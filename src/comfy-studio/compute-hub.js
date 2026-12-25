@@ -6,9 +6,57 @@
  * Phase 3: Automatic VRAM Orchestrator (`prepareVramForComfy` & `onComfyIdle`) with conflict protection & restore tracking.
  */
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const WIN_NVIDIA_SMI_CANDIDATES = [
+  'C:\\Windows\\System32\\nvidia-smi.exe',
+  'C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe',
+];
+
+function resolveNvidiaSmiBin() {
+  if (process.platform === 'win32') {
+    for (const p of WIN_NVIDIA_SMI_CANDIDATES) {
+      try { if (fs.existsSync(p)) return p; } catch {}
+    }
+  }
+  return 'nvidia-smi';
+}
+
+function parseFiniteNum(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || /^\[?n\/a\]?$/i.test(s) || /^\[?not supported\]?$/i.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function classifyGpuProcess(rawName = '') {
+  const base = path.basename(String(rawName || '').trim()).replace(/[\0-\x1f\x7f]+/g, '') || 'unknown';
+  const low = base.toLowerCase();
+  if (low.includes('insufficient permissions')) return { name: '系统受保护进程', category: 'system', priority: 5 };
+  if (low.includes('ollama')) return { name: base, category: 'ai-ollama', priority: 1 };
+  if (low.includes('llama-server') || low.includes('llama')) return { name: base, category: 'ai-llama', priority: 1 };
+  if (low === 'python.exe' || low === 'python3' || low === 'python') return { name: `${base} (ComfyUI / AI)`, category: 'ai-comfy', priority: 1 };
+  if (low.includes('agent chat') || low.includes('agent-chat')) return { name: base, category: 'agentchat', priority: 2 };
+  if (low.includes('chrome') || low.includes('msedge') || low.includes('firefox') || low.includes('webview')) return { name: base, category: 'browser', priority: 4 };
+  if (low.includes('explorer') || low.includes('dwm') || low.includes('searchapp') || low.includes('textinput') || low.includes('shellexperience') || low.includes('lockapp')) {
+    return { name: base, category: 'system', priority: 5 };
+  }
+  return { name: base, category: 'other', priority: 3 };
+}
+
+export const CURATED_OLLAMA_MODELS = Object.freeze([
+  { id: 'qwen3:8b', name: 'Qwen3 8B', vramHint: '~6 GB', tag: '全能主力', desc: '中文理解与指令遵循极强，适合日常聊天与协作室执行' },
+  { id: 'qwen3:14b', name: 'Qwen3 14B', vramHint: '~10 GB', tag: '高智商推荐', desc: '12G+ 显存首选，代码、规划与工具调用表现出色' },
+  { id: 'deepseek-r1:8b', name: 'DeepSeek-R1 8B', vramHint: '~6 GB', tag: '深度推理', desc: '强逻辑推理与数学分析，本地轻量思考模型' },
+  { id: 'qwen2.5vl:7b', name: 'Qwen2.5-VL 7B', vramHint: '~6.5 GB', tag: '视觉审图', desc: '原生多模态视觉模型，可本地识图与 ComfyUI 自动审图' },
+  { id: 'gemma3:12b', name: 'Gemma 3 12B', vramHint: '~8.5 GB', tag: '文风细腻', desc: 'Google 开源多模态模型，写作润色与角色扮演自然' },
+  { id: 'bge-m3', name: 'BGE-M3', vramHint: '~1.2 GB', tag: '本地向量', desc: '多语言文本嵌入模型，适合本地记忆检索与知识库' },
+]);
 
 export const COMPUTE_PROFILES = Object.freeze({
   balanced: {
@@ -157,9 +205,12 @@ export function createComputeHub({
   dataDir,
   systemMonitor,
   getComfyUrl = () => 'http://127.0.0.1:8188',
+  getComfyDir = () => '',
+  getComfyModelsDir = () => '',
   getComfyClient = () => null,
   fetchImpl = globalThis.fetch,
   spawnImpl = spawn,
+  execFileFn = execFileAsync,
   nowFn = () => Date.now(),
 } = {}) {
   const configFile = path.join(String(dataDir || '.'), 'comfy-studio', 'compute-hub.json');
@@ -183,6 +234,18 @@ export function createComputeHub({
       autoRestoreLlamaAfterComfy: true,
       minFreeVramMB: 3072,
     },
+    hardwareGuard: {
+      enabled: true,
+      maxTempC: 85,
+      maxVramPct: 95,
+      autoFreeOnVramSpike: true,
+    },
+    extraEngines: {
+      ttsUrl: 'http://127.0.0.1:9880',
+      ttsName: 'GPT-SoVITS / Fish Speech',
+      whisperUrl: 'http://127.0.0.1:8000',
+      whisperName: 'Faster-Whisper ASR',
+    },
   };
 
   const actionLogs = [];
@@ -190,6 +253,13 @@ export function createComputeHub({
   let managedLlamaProc = null;
   let managedLlamaModel = '';
   let managedLlamaStartedAt = 0;
+  let lastAutoGuardFreeAt = 0;
+  let cachedGpuExt = null;
+  let cachedGpuExtAt = 0;
+  let cachedStorage = null;
+  let cachedStorageAt = 0;
+  let smiBin = '';
+  let ollamaPullJob = null;
 
   let yieldedState = {
     ollamaModels: [],
@@ -229,6 +299,24 @@ export function createComputeHub({
           autoFreeComfyOnIdle: Boolean(raw.vramPolicy.autoFreeComfyOnIdle),
           autoRestoreLlamaAfterComfy: raw.vramPolicy.autoRestoreLlamaAfterComfy !== false,
           minFreeVramMB: Math.max(512, Math.min(49152, Math.round(Number(raw.vramPolicy.minFreeVramMB) || 3072))),
+        };
+      }
+      if (raw.hardwareGuard && typeof raw.hardwareGuard === 'object') {
+        state.hardwareGuard = {
+          ...state.hardwareGuard,
+          enabled: raw.hardwareGuard.enabled !== false,
+          maxTempC: Math.max(60, Math.min(98, Math.round(Number(raw.hardwareGuard.maxTempC) || 85))),
+          maxVramPct: Math.max(70, Math.min(99, Math.round(Number(raw.hardwareGuard.maxVramPct) || 95))),
+          autoFreeOnVramSpike: raw.hardwareGuard.autoFreeOnVramSpike !== false,
+        };
+      }
+      if (raw.extraEngines && typeof raw.extraEngines === 'object') {
+        state.extraEngines = {
+          ...state.extraEngines,
+          ttsUrl: validateLoopbackUrl(raw.extraEngines.ttsUrl, 'http://127.0.0.1:9880'),
+          ttsName: String(raw.extraEngines.ttsName || 'GPT-SoVITS / Fish Speech').trim().slice(0, 60),
+          whisperUrl: validateLoopbackUrl(raw.extraEngines.whisperUrl, 'http://127.0.0.1:8000'),
+          whisperName: String(raw.extraEngines.whisperName || 'Faster-Whisper ASR').trim().slice(0, 60),
         };
       }
     } catch { /* ignore corrupted config */ }
@@ -472,10 +560,317 @@ export function createComputeHub({
         ...(vp.minFreeVramMB !== undefined ? { minFreeVramMB: Math.max(512, Math.min(49152, Math.round(Number(vp.minFreeVramMB) || 3072))) } : {}),
       };
     }
+    if (patch.hardwareGuard && typeof patch.hardwareGuard === 'object') {
+      const hg = patch.hardwareGuard;
+      state.hardwareGuard = {
+        ...state.hardwareGuard,
+        ...(hg.enabled !== undefined ? { enabled: Boolean(hg.enabled) } : {}),
+        ...(hg.maxTempC !== undefined ? { maxTempC: Math.max(60, Math.min(98, Math.round(Number(hg.maxTempC) || 85))) } : {}),
+        ...(hg.maxVramPct !== undefined ? { maxVramPct: Math.max(70, Math.min(99, Math.round(Number(hg.maxVramPct) || 95))) } : {}),
+        ...(hg.autoFreeOnVramSpike !== undefined ? { autoFreeOnVramSpike: Boolean(hg.autoFreeOnVramSpike) } : {}),
+      };
+    }
+    if (patch.extraEngines && typeof patch.extraEngines === 'object') {
+      const ee = patch.extraEngines;
+      state.extraEngines = {
+        ...state.extraEngines,
+        ...(ee.ttsUrl !== undefined ? { ttsUrl: validateLoopbackUrl(ee.ttsUrl, state.extraEngines.ttsUrl) } : {}),
+        ...(ee.ttsName !== undefined ? { ttsName: String(ee.ttsName || 'GPT-SoVITS / Fish Speech').trim().slice(0, 60) } : {}),
+        ...(ee.whisperUrl !== undefined ? { whisperUrl: validateLoopbackUrl(ee.whisperUrl, state.extraEngines.whisperUrl) } : {}),
+        ...(ee.whisperName !== undefined ? { whisperName: String(ee.whisperName || 'Faster-Whisper ASR').trim().slice(0, 60) } : {}),
+      };
+    }
     saveState();
     cachedEngines = null;
-    pushLog('config', '已更新算力中枢引擎与显存调度配置');
+    pushLog('config', '已更新算力中枢引擎与硬件保护配置');
     return { ...state };
+  }
+
+  // ---- Module 4: AI Disk Storage Scanner ----
+  function dirSizeBytes(dirPath, maxDepth = 4) {
+    if (!dirPath) return { bytes: 0, files: 0 };
+    let rootReal;
+    try {
+      const resolved = path.resolve(dirPath);
+      const lst = fs.lstatSync(resolved);
+      if (lst.isSymbolicLink() || !lst.isDirectory()) return { bytes: 0, files: 0 };
+      rootReal = fs.realpathSync(resolved);
+    } catch {
+      return { bytes: 0, files: 0 };
+    }
+    let bytes = 0;
+    let files = 0;
+    const walk = (cur, depth) => {
+      if (depth > maxDepth || files > 8000) return;
+      let ents;
+      try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
+      for (const e of ents) {
+        if (!e || !e.name || e.name.startsWith('.')) continue;
+        const full = path.join(cur, e.name);
+        if (e.isSymbolicLink() && !isInsideRoot(rootReal, full)) continue;
+        if (e.isDirectory()) walk(full, depth + 1);
+        else if (e.isFile()) {
+          try {
+            bytes += fs.statSync(full).size || 0;
+            files += 1;
+          } catch {}
+        }
+      }
+    };
+    walk(rootReal, 0);
+    return { bytes, files };
+  }
+
+  async function scanAiStorage({ force = false } = {}) {
+    const now = nowFn();
+    if (!force && cachedStorage && (now - cachedStorageAt) < 30_000) {
+      return cachedStorage;
+    }
+    const comfyDir = String(getComfyDir?.() || '').trim();
+    const comfyModelsExtra = String(getComfyModelsDir?.() || '').trim();
+    const comfyModelsRoot = comfyModelsExtra || (comfyDir ? path.join(comfyDir, 'models') : '');
+
+    const comfySubs = [
+      ['checkpoints', '底模 Checkpoints'],
+      ['diffusion_models', '扩散主模 Diffusion'],
+      ['unet', 'UNet 主模'],
+      ['loras', 'LoRA 角色/画风'],
+      ['vae', 'VAE 解码器'],
+      ['clip', 'CLIP 编码器'],
+      ['text_encoders', '文本编码器'],
+      ['controlnet', 'ControlNet'],
+      ['upscale_models', '超分放大模型'],
+    ];
+
+    const categories = [];
+    let comfyTotalBytes = 0;
+    let comfyTotalFiles = 0;
+    if (comfyModelsRoot && fs.existsSync(comfyModelsRoot)) {
+      for (const [sub, label] of comfySubs) {
+        const subDir = path.join(comfyModelsRoot, sub);
+        const r = dirSizeBytes(subDir, 3);
+        comfyTotalBytes += r.bytes;
+        comfyTotalFiles += r.files;
+        if (r.bytes > 0) {
+          categories.push({ key: `comfy_${sub}`, group: 'comfy', label, sizeGB: Math.round((r.bytes / (1024 ** 3)) * 100) / 100, files: r.files });
+        }
+      }
+    }
+
+    const ollamaDir = process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models');
+    const ollamaStat = dirSizeBytes(ollamaDir, 3);
+    if (ollamaStat.bytes > 0) {
+      categories.push({ key: 'ollama', group: 'ollama', label: 'Ollama 本地模型', sizeGB: Math.round((ollamaStat.bytes / (1024 ** 3)) * 100) / 100, files: ollamaStat.files });
+    }
+
+    const ggufStat = dirSizeBytes(state.llamaConfig.modelsDir, 2);
+    if (ggufStat.bytes > 0) {
+      categories.push({ key: 'gguf', group: 'llama', label: 'GGUF 本地权重', sizeGB: Math.round((ggufStat.bytes / (1024 ** 3)) * 100) / 100, files: ggufStat.files });
+    }
+
+    categories.sort((a, b) => b.sizeGB - a.sizeGB);
+    const totalAiGB = Math.round(((comfyTotalBytes + ollamaStat.bytes + ggufStat.bytes) / (1024 ** 3)) * 100) / 100;
+
+    // Check local drive free space via Node 22+ fs.statfsSync
+    const drives = [];
+    const probeRoots = process.platform === 'win32' ? ['C:\\', 'D:\\', 'E:\\', 'F:\\'] : ['/'];
+    for (const rootPath of probeRoots) {
+      try {
+        if (!fs.existsSync(rootPath)) continue;
+        const sf = fs.statfsSync(rootPath);
+        const totalBytes = Number(sf.blocks) * Number(sf.bsize);
+        const freeBytes = Number(sf.bavail) * Number(sf.bsize);
+        if (!Number.isFinite(totalBytes) || totalBytes <= 0) continue;
+        const totalGB = Math.round((totalBytes / (1024 ** 3)) * 10) / 10;
+        const freeGB = Math.round((freeBytes / (1024 ** 3)) * 10) / 10;
+        const usedPct = Math.max(0, Math.min(100, Math.round(((totalBytes - freeBytes) / totalBytes) * 1000) / 10));
+        drives.push({
+          label: process.platform === 'win32' ? rootPath.slice(0, 2) : '/',
+          totalGB,
+          freeGB,
+          usedPct,
+          level: freeGB < 10 ? 'critical' : (freeGB < 25 ? 'warn' : 'ok'),
+        });
+      } catch {}
+    }
+
+    cachedStorage = {
+      scannedAt: nowFn(),
+      totalAiGB,
+      comfyFiles: comfyTotalFiles,
+      categories,
+      drives,
+    };
+    cachedStorageAt = cachedStorage.scannedAt;
+    return cachedStorage;
+  }
+
+  // ---- Module 5: Local AI Port Health & Latency Matrix ----
+  async function probePortQuick(name, url, healthPath = '') {
+    const t0 = nowFn();
+    try {
+      const target = `${url}${healthPath}`;
+      const resp = await fetchImpl(target, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(900),
+      });
+      return { name, url, online: resp.status > 0 && resp.status < 500, status: resp.status, latencyMs: Math.max(1, nowFn() - t0) };
+    } catch {
+      return { name, url, online: false, status: 0, latencyMs: null };
+    }
+  }
+
+  async function probePortMatrix(engines) {
+    const comfyUrl = validateLoopbackUrl(getComfyUrl?.(), 'http://127.0.0.1:8188');
+    const ollamaUrl = validateLoopbackUrl(state.ollamaUrl, 'http://127.0.0.1:11434');
+    const llamaUrl = validateLoopbackUrl(state.llamaUrl, 'http://127.0.0.1:8080');
+    const ttsUrl = validateLoopbackUrl(state.extraEngines?.ttsUrl, 'http://127.0.0.1:9880');
+    const whisperUrl = validateLoopbackUrl(state.extraEngines?.whisperUrl, 'http://127.0.0.1:8000');
+
+    const [p3322, p3323, pTts, pWhisper] = await Promise.all([
+      probePortQuick('本机 Bot 桥接 (:3322)', 'http://127.0.0.1:3322', '/api/local-bot-status'),
+      probePortQuick('独立协作引擎 (:3323)', 'http://127.0.0.1:3323', '/api/collab-health'),
+      probePortQuick(state.extraEngines?.ttsName || '本地 TTS', ttsUrl, '/'),
+      probePortQuick(state.extraEngines?.whisperName || '本地 Whisper', whisperUrl, '/'),
+    ]);
+
+    return [
+      p3323,
+      p3322,
+      { name: 'ComfyUI 创作引擎', url: comfyUrl, online: Boolean(engines?.comfy?.online), status: engines?.comfy?.online ? 200 : 0, latencyMs: engines?.comfy?.online ? 2 : null },
+      { name: 'Ollama 模型服务', url: ollamaUrl, online: Boolean(engines?.ollama?.online), status: engines?.ollama?.online ? 200 : 0, latencyMs: engines?.ollama?.online ? 2 : null },
+      { name: 'llama-server', url: llamaUrl, online: Boolean(engines?.llama?.online), status: engines?.llama?.online ? 200 : 0, latencyMs: engines?.llama?.online ? 2 : null },
+      pTts,
+      pWhisper,
+    ];
+  }
+
+  // ---- Module 1: GPU Power Limit + Active GPU Processes + Thermal/VRAM Guard ----
+  async function probeGpuExtended({ force = false } = {}) {
+    const now = nowFn();
+    if (!force && cachedGpuExt && (now - cachedGpuExtAt) < 2500) {
+      return cachedGpuExt;
+    }
+    const bin = smiBin || (smiBin = resolveNvidiaSmiBin());
+    const powerRanges = {};
+    const processMap = new Map();
+    try {
+      const [pwrRes, appRes] = await Promise.all([
+        execFileFn(
+          bin,
+          ['--query-gpu=index,power.limit,power.min_limit,power.max_limit,power.default_limit', '--format=csv,noheader,nounits'],
+          { timeout: 2500, windowsHide: true, maxBuffer: 256 * 1024 },
+        ).catch(() => ({ stdout: '' })),
+        execFileFn(
+          bin,
+          ['--query-compute-apps=gpu_uuid,process_name,used_memory', '--format=csv,noheader,nounits'],
+          { timeout: 2500, windowsHide: true, maxBuffer: 512 * 1024 },
+        ).catch(() => ({ stdout: '' })),
+      ]);
+
+      for (const line of String(pwrRes?.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+        const cols = line.split(',').map((c) => c.trim());
+        if (cols.length < 5) continue;
+        const idx = parseFiniteNum(cols[0]);
+        if (idx === null) continue;
+        const limitW = parseFiniteNum(cols[1]);
+        const minW = parseFiniteNum(cols[2]);
+        const maxW = parseFiniteNum(cols[3]);
+        const defaultW = parseFiniteNum(cols[4]);
+        powerRanges[Math.round(idx)] = {
+          limitW: limitW !== null ? Math.round(limitW) : null,
+          minW: minW !== null ? Math.round(minW) : null,
+          maxW: maxW !== null ? Math.round(maxW) : null,
+          defaultW: defaultW !== null ? Math.round(defaultW) : null,
+        };
+      }
+
+      for (const line of String(appRes?.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+        const cols = line.split(',').map((c) => c.trim());
+        if (cols.length < 3) continue;
+        const memMB = parseFiniteNum(cols[cols.length - 1]);
+        const rawName = cols.slice(1, cols.length - 1).join(', ');
+        const info = classifyGpuProcess(rawName);
+        const key = `${info.category}:${info.name}`;
+        const prev = processMap.get(key) || { name: info.name, category: info.category, priority: info.priority, count: 0, vramMB: 0 };
+        prev.count += 1;
+        if (memMB !== null && memMB > 0) prev.vramMB += Math.round(memMB);
+        processMap.set(key, prev);
+      }
+    } catch { /* ignore if nvidia-smi unavailable */ }
+
+    const processes = [...processMap.values()]
+      .sort((a, b) => a.priority - b.priority || b.vramMB - a.vramMB || b.count - a.count)
+      .slice(0, 16)
+      .map(({ priority, ...rest }) => rest);
+
+    cachedGpuExt = { powerRanges, processes };
+    cachedGpuExtAt = nowFn();
+    return cachedGpuExt;
+  }
+
+  async function setGpuPowerLimit({ gpuIndex = 0, watts } = {}) {
+    const idx = Math.max(0, Math.round(Number(gpuIndex) || 0));
+    const targetW = Math.round(Number(watts));
+    if (!Number.isFinite(targetW) || targetW < 50 || targetW > 1000) {
+      throw new Error('功耗墙数值无效');
+    }
+    const ext = await probeGpuExtended({ force: true });
+    const range = ext.powerRanges[idx];
+    if (range?.minW && targetW < range.minW) {
+      throw new Error(`GPU #${idx} 最低功耗墙为 ${range.minW}W`);
+    }
+    if (range?.maxW && targetW > range.maxW) {
+      throw new Error(`GPU #${idx} 最高功耗墙为 ${range.maxW}W`);
+    }
+    const bin = smiBin || (smiBin = resolveNvidiaSmiBin());
+    try {
+      await execFileFn(bin, ['-i', String(idx), '-pl', String(targetW)], { timeout: 4000, windowsHide: true });
+    } catch (err) {
+      const msg = String(err?.stderr || err?.stdout || err?.message || err);
+      if (/permission|insufficient|administrator|root|denied/i.test(msg)) {
+        throw new Error('调节显卡功耗墙需要以管理员身份运行 Agent Chat 或本机协作引擎');
+      }
+      throw new Error(`设置 GPU #${idx} 功耗墙失败：${msg.slice(0, 140)}`);
+    }
+    cachedGpuExt = null;
+    pushLog('gpu', `⚡ 已将 GPU #${idx} 功耗墙设定为 ${targetW}W`);
+    return { ok: true, gpuIndex: idx, watts: targetW };
+  }
+
+  function evaluateHardwareGuard(hardware) {
+    const alerts = [];
+    if (!state.hardwareGuard.enabled) return alerts;
+    const gpus = Array.isArray(hardware?.gpus) ? hardware.gpus : [];
+    const now = nowFn();
+    let needAutoFree = false;
+    for (const g of gpus) {
+      if (g.tempC !== null && g.tempC >= state.hardwareGuard.maxTempC) {
+        alerts.push({
+          level: 'critical',
+          code: 'gpu_temp_high',
+          message: `GPU #${g.index} 温度达到 ${g.tempC}°C（告警阈值 ${state.hardwareGuard.maxTempC}°C），建议降低功耗墙或暂停连续出图`,
+          ts: now,
+        });
+      }
+      if (g.vramPct !== null && g.vramPct >= state.hardwareGuard.maxVramPct) {
+        alerts.push({
+          level: 'warn',
+          code: 'gpu_vram_high',
+          message: `GPU #${g.index} 显存占用达到 ${g.vramPct}%（告警阈值 ${state.hardwareGuard.maxVramPct}%）`,
+          ts: now,
+        });
+        if (state.hardwareGuard.autoFreeOnVramSpike && (now - lastAutoGuardFreeAt) > 60_000) {
+          needAutoFree = true;
+        }
+      }
+    }
+    if (needAutoFree) {
+      lastAutoGuardFreeAt = now;
+      pushLog('guard', `🛡️ 显存触及 ${state.hardwareGuard.maxVramPct}% 警戒线，触发自动预防性显存清理`);
+      releaseVram({ target: 'all', force: false }).catch(() => {});
+    }
+    return alerts;
   }
 
   // ---- Phase 2: Ollama Control ----
@@ -552,6 +947,187 @@ export function createComputeHub({
     cachedEngines = null;
     pushLog('bench', `Ollama 测速 ${model}：${tokensPerSec} tok/s（首字 ${ttftMs}ms）`);
     return { model, tokensPerSec, evalCount, ttftMs, elapsedMs };
+  }
+
+  async function pullOllamaModel(modelName) {
+    const model = String(modelName || '').trim().slice(0, 96);
+    if (!model || !/^[a-zA-Z0-9._:/-]+$/.test(model)) {
+      throw new Error('模型名称格式无效（示例：qwen3:8b）');
+    }
+    if (ollamaPullJob?.active) {
+      throw new Error(`已有模型正在拉取中：${ollamaPullJob.model} (${ollamaPullJob.pct}%)`);
+    }
+    const url = validateLoopbackUrl(state.ollamaUrl, 'http://127.0.0.1:11434');
+    ollamaPullJob = {
+      model,
+      active: true,
+      status: '连接 Ollama 拉取中…',
+      pct: 0,
+      completedMB: 0,
+      totalMB: 0,
+      error: '',
+      startedAt: nowFn(),
+    };
+    pushLog('ollama', `开始拉取 Ollama 模型：${model}`);
+
+    // Run streaming pull in background so HTTP response returns immediately and UI polls live progress
+    (async () => {
+      try {
+        const resp = await fetchImpl(`${url}/api/pull`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: model, stream: true }),
+          redirect: 'error',
+        });
+        if (!resp.ok) {
+          const txt = await resp.text().catch(() => '');
+          throw new Error(`HTTP ${resp.status}: ${txt.slice(0, 140)}`);
+        }
+        const reader = resp.body?.getReader?.();
+        if (reader) {
+          const dec = new TextDecoder();
+          let buf = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += dec.decode(value, { stream: true });
+            const lines = buf.split('\n');
+            buf = lines.pop() || '';
+            for (const line of lines) {
+              if (!line.trim()) continue;
+              try {
+                const evt = JSON.parse(line);
+                if (evt.error) throw new Error(evt.error);
+                if (evt.status) ollamaPullJob.status = String(evt.status).slice(0, 80);
+                if (Number(evt.total) > 0) {
+                  ollamaPullJob.totalMB = Math.round(Number(evt.total) / (1024 * 1024));
+                  ollamaPullJob.completedMB = Math.round((Number(evt.completed) || 0) / (1024 * 1024));
+                  ollamaPullJob.pct = Math.max(0, Math.min(100, Math.round((Number(evt.completed || 0) / Number(evt.total)) * 100)));
+                }
+              } catch (parseErr) {
+                if (parseErr?.message && !/JSON/i.test(parseErr.message)) throw parseErr;
+              }
+            }
+          }
+        }
+        ollamaPullJob.active = false;
+        ollamaPullJob.pct = 100;
+        ollamaPullJob.status = '下载完成';
+        cachedEngines = null;
+        pushLog('ollama', `✅ Ollama 模型拉取完成：${model}`);
+      } catch (err) {
+        ollamaPullJob.active = false;
+        ollamaPullJob.error = String(err?.message || err).slice(0, 160);
+        ollamaPullJob.status = '拉取失败';
+        pushLog('ollama', `Ollama 模型拉取失败 (${model})：${ollamaPullJob.error}`);
+      }
+    })();
+
+    return { ok: true, pullJob: { ...ollamaPullJob } };
+  }
+
+  async function deleteOllamaModel(modelName) {
+    const model = String(modelName || '').trim();
+    if (!model) throw new Error('模型名不能为空');
+    const url = validateLoopbackUrl(state.ollamaUrl, 'http://127.0.0.1:11434');
+    const resp = await fetchImpl(`${url}/api/delete`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: model }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`删除 Ollama 模型失败 (${resp.status}): ${txt.slice(0, 160)}`);
+    }
+    cachedEngines = null;
+    pushLog('ollama', `已从本地磁盘删除 Ollama 模型：${model}`);
+    return { ok: true, model };
+  }
+
+  async function quickChatTest({ engine = 'ollama', model = '', prompt = '' } = {}) {
+    const eng = engine === 'llama' ? 'llama' : 'ollama';
+    const text = String(prompt || '').trim().slice(0, 1500);
+    if (!text) throw new Error('请输入要测试的问题');
+    const beforeHw = await systemMonitor.getSnapshot({ force: true }).catch(() => null);
+    const beforeVram = Number(beforeHw?.gpus?.[0]?.memUsedMB) || 0;
+    const t0 = nowFn();
+
+    let reply = '';
+    let tokensPerSec = 0;
+    let ttftMs = 0;
+    let evalCount = 0;
+    let usedModel = String(model || '').trim();
+
+    if (eng === 'ollama') {
+      if (!usedModel) throw new Error('请选择要测试的 Ollama 模型');
+      const url = validateLoopbackUrl(state.ollamaUrl, 'http://127.0.0.1:11434');
+      const resp = await fetchImpl(`${url}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: usedModel,
+          messages: [{ role: 'user', content: text }],
+          stream: false,
+          options: { num_predict: 256 },
+        }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!resp.ok) {
+        const errTxt = await resp.text().catch(() => '');
+        throw new Error(`Ollama 对话测试失败 (${resp.status}): ${errTxt.slice(0, 160)}`);
+      }
+      const data = await resp.json();
+      const elapsedMs = Math.max(1, nowFn() - t0);
+      reply = String(data?.message?.content || data?.message?.thinking || '').trim();
+      evalCount = Number(data?.eval_count) || 0;
+      const evalNs = Number(data?.eval_duration) || 0;
+      const promptNs = Number(data?.prompt_eval_duration) || 0;
+      tokensPerSec = evalCount > 0 && evalNs > 0
+        ? Math.round((evalCount / (evalNs / 1e9)) * 10) / 10
+        : Math.round((evalCount / (elapsedMs / 1000)) * 10) / 10;
+      ttftMs = promptNs > 0 ? Math.round(promptNs / 1e6) : elapsedMs;
+    } else {
+      const url = validateLoopbackUrl(state.llamaUrl, 'http://127.0.0.1:8080');
+      const resp = await fetchImpl(`${url}/v1/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: usedModel || managedLlamaModel || 'local',
+          messages: [{ role: 'user', content: text }],
+          max_tokens: 256,
+          stream: false,
+        }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(60_000),
+      });
+      if (!resp.ok) {
+        const errTxt = await resp.text().catch(() => '');
+        throw new Error(`llama-server 对话测试失败 (${resp.status}): ${errTxt.slice(0, 160)}`);
+      }
+      const data = await resp.json();
+      const elapsedMs = Math.max(1, nowFn() - t0);
+      const msg = data?.choices?.[0]?.message || {};
+      reply = String(msg.content || msg.reasoning_content || '').trim();
+      usedModel = String(data?.model || usedModel || managedLlamaModel || 'llama-server');
+      evalCount = Number(data?.usage?.completion_tokens || data?.timings?.predicted_n || 0);
+      const nativeTps = Number(data?.timings?.predicted_per_second);
+      tokensPerSec = Number.isFinite(nativeTps) && nativeTps > 0
+        ? Math.round(nativeTps * 10) / 10
+        : Math.round((evalCount / (elapsedMs / 1000)) * 10) / 10;
+      ttftMs = Number.isFinite(Number(data?.timings?.prompt_ms))
+        ? Math.round(Number(data.timings.prompt_ms))
+        : elapsedMs;
+    }
+
+    const afterHw = await systemMonitor.getSnapshot({ force: true }).catch(() => null);
+    const afterVram = Number(afterHw?.gpus?.[0]?.memUsedMB) || beforeVram;
+    const vramDeltaMB = Math.round(afterVram - beforeVram);
+    cachedEngines = null;
+    pushLog('sandbox', `秒测沙盒 (${eng}/${usedModel})：${tokensPerSec} tok/s · 首字 ${ttftMs}ms`);
+    return { engine: eng, model: usedModel, reply, tokensPerSec, ttftMs, evalCount, vramDeltaMB };
   }
 
   // ---- Phase 2: Managed llama-server Launcher ----
@@ -881,15 +1457,19 @@ export function createComputeHub({
   }
 
   async function getOverview({ force = false } = {}) {
-    const [hardware, engines] = await Promise.all([
+    const [hardware, engines, gpuExt, storage] = await Promise.all([
       systemMonitor.getSnapshot({ force }),
       probeEngines({ force }),
+      probeGpuExtended({ force }),
+      scanAiStorage({ force: false }),
     ]);
+    const portMatrix = await probePortMatrix(engines);
     const vramBreakdown = computeVramBreakdown(hardware?.gpus || [], {
       comfyVramMB: engines.comfy.vramMB,
       ollamaVramMB: engines.ollama.vramMB,
       llamaVramMB: engines.llama.vramMB,
     });
+    const alerts = evaluateHardwareGuard(hardware);
     const ggufModels = scanGgufModels(state.llamaConfig.modelsDir);
     return {
       sampledAt: nowFn(),
@@ -900,6 +1480,15 @@ export function createComputeHub({
       hardware,
       engines,
       vramBreakdown,
+      gpuPowerRanges: gpuExt.powerRanges,
+      gpuProcesses: gpuExt.processes,
+      hardwareGuard: { ...state.hardwareGuard },
+      alerts,
+      curatedOllamaModels: CURATED_OLLAMA_MODELS,
+      ollamaPullJob: ollamaPullJob ? { ...ollamaPullJob } : null,
+      storage,
+      portMatrix,
+      extraEngines: { ...state.extraEngines },
       llamaConfig: { ...state.llamaConfig },
       ggufModels,
       llamaLogs: llamaLogs.slice(-25),
@@ -914,9 +1503,14 @@ export function createComputeHub({
     setProfile,
     updateConfig,
     releaseVram,
+    setGpuPowerLimit,
+    scanAiStorage,
     loadOllamaModel,
     unloadOllamaModel,
     benchmarkOllamaModel,
+    pullOllamaModel,
+    deleteOllamaModel,
+    quickChatTest,
     startLlamaServer,
     stopLlamaServer,
     benchmarkLlamaServer,

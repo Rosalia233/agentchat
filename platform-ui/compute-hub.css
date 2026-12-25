@@ -896,3 +896,250 @@ html[data-theme="light"] .ch-bar-track {
     grid-template-columns: 1fr;
   }
 }
+
+/* Module 1: GPU 功耗墙滑块、GPU 进程清单、告警横幅 */
+.ch-alert-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: rgba(224, 90, 90, 0.12);
+  border: 1px solid rgba(224, 90, 90, 0.36);
+  color: #fca5a5;
+  font-size: 12.5px;
+}
+
+.ch-pl-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--panel, #2b2b2b);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.06));
+}
+
+.ch-pl-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-pl-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ch-range {
+  flex: 1;
+  accent-color: #46bf72;
+  cursor: pointer;
+}
+
+.ch-pl-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ch-proc-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ch-proc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--panel, #2b2b2b);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.07));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-proc-chip.cat-ai-comfy,
+.ch-proc-chip.cat-ai-ollama,
+.ch-proc-chip.cat-ai-llama {
+  border-color: rgba(70, 191, 114, 0.36);
+  background: rgba(70, 191, 114, 0.09);
+}
+
+.ch-proc-chip.cat-agentchat {
+  border-color: rgba(91, 156, 246, 0.36);
+  background: rgba(91, 156, 246, 0.09);
+}
+
+.ch-proc-tag {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--muted-text, #949494);
+}
+
+/* Module 2 & 3: Ollama 模型商店、拉取进度条、秒测对话沙盒 */
+.ch-store-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.ch-store-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel, #2b2b2b);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.07));
+}
+
+.ch-store-desc {
+  font-size: 11.5px;
+  color: var(--muted-text, #949494);
+  line-height: 1.45;
+}
+
+.ch-pull-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(70, 191, 114, 0.08);
+  border: 1px solid rgba(70, 191, 114, 0.3);
+  font-size: 12px;
+}
+
+.ch-sandbox-reply {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #141414;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text, #ededed);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+html[data-theme="light"] .ch-sandbox-reply,
+html[data-theme="light"] .ch-console {
+  background: #f3f4f6;
+  color: #1f2937;
+}
+
+/* Module 4, 5, 6: Bento 顶部硬件总览条、存储磁盘条、端口矩阵、算力账本 */
+.ch-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ch-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: var(--panel-bg, #202020);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-kpi-label {
+  font-size: 11px;
+  color: var(--muted-text, #949494);
+  letter-spacing: 0.04em;
+}
+
+.ch-kpi-val {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--text, #ededed);
+}
+
+.ch-kpi-sub {
+  font-size: 11px;
+  color: var(--muted-text, #949494);
+}
+
+.ch-port-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.ch-port-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--panel, #2b2b2b);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.07));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-port-item.online {
+  border-color: rgba(70, 191, 114, 0.28);
+}
+
+.ch-drive-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.ch-drive-card {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--panel, #2b2b2b);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.07));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ch-drive-card.is-warn { border-color: rgba(229, 169, 60, 0.45); }
+.ch-drive-card.is-critical { border-color: rgba(224, 90, 90, 0.52); }
+
+.ch-storage-cats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.ch-storage-cat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--panel, #2b2b2b);
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.06));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 980px) {
+  .ch-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

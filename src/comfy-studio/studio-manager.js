@@ -1833,6 +1833,8 @@ async function polishForStudio(ownerId,wf,input) {
     dataDir,
     systemMonitor,
     getComfyUrl: () => config.comfyUrl,
+    getComfyDir: () => config.comfyDir,
+    getComfyModelsDir: () => config.comfyModelsDir,
     getComfyClient: () => comfyClientFactory(config.comfyUrl),
   });
   extensionHost.registerBuiltInExtension({
@@ -1978,6 +1980,73 @@ async function polishForStudio(ownerId,wf,input) {
           const benchmark = await computeHub.benchmarkLlamaServer();
           const overview = await computeHub.getOverview({ force: true });
           json(200, { ok: true, benchmark, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/gpu/power-limit',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(16 * 1024).catch(() => ({}));
+          const result = await computeHub.setGpuPowerLimit({
+            gpuIndex: input?.gpuIndex ?? 0,
+            watts: input?.watts,
+          });
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, result, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/ollama/pull',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(16 * 1024).catch(() => ({}));
+          const resData = await computeHub.pullOllamaModel(input?.model);
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/ollama/delete',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(16 * 1024).catch(() => ({}));
+          const resData = await computeHub.deleteOllamaModel(input?.model);
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/sandbox/chat',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024).catch(() => ({}));
+          const chat = await computeHub.quickChatTest(input || {});
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, chat, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/storage/scan',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => {
+          const storage = await computeHub.scanAiStorage({ force: true });
+          const overview = await computeHub.getOverview({ force: false });
+          json(200, { ok: true, storage, overview });
         },
       },
     ],

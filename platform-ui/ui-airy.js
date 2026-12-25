@@ -3339,7 +3339,6 @@
         run: () => { closePop(); window.AiryShell?.open?.('compute'); } },
       { group: railWork, key: 'apibots', label: 'AI', icon: 'prism', target: tab('apibots') },
       { group: railWork, key: 'memory', label: '记忆', icon: 'brain', target: tab('memory') },
-      { group: railWork, key: 'usage', label: '用量', icon: 'bar-chart', target: tab('usage') },
       { group: railWork, key: 'market', label: '市场', icon: 'store', target: tab('market') },
       { group: railWork, key: 'plugins', label: '插件', icon: 'package', target: tab('plugins') },
       { group: railWork, key: 'space', label: '空间', icon: 'compass', target: tab('space') },

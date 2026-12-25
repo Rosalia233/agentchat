@@ -24,6 +24,9 @@
     bridgeHost: '',
     bridgeToken: '',
     benchByKey: {},
+    powerDraftByGpu: {},
+    sandbox: { engine: 'ollama', model: '', prompt: '用一句话介绍一下你自己。', lastResult: null },
+    ledger: { range: '7d', data: null, loading: false, error: '' },
     toastTimer: null,
   };
 
@@ -217,7 +220,7 @@
     `;
   }
 
-  function renderGpuCard(gpu, breakdown, history) {
+  function renderGpuCard(gpu, breakdown, history, powerRange) {
     const bd = breakdown || { totalMB: gpu.memTotalMB || 0, usedMB: gpu.memUsedMB || 0, freeMB: Math.max(0, (gpu.memTotalMB || 0) - (gpu.memUsedMB || 0)), segments: [] };
     const totalMB = Math.max(1, bd.totalMB || gpu.memTotalMB || 1);
     const segsHtml = (bd.segments || [])
@@ -237,6 +240,31 @@
       ? `${gpu.powerDrawW}W${gpu.powerLimitW ? ` / ${Math.round(gpu.powerLimitW)}W` : ''}`
       : '--';
     const fanText = gpu.fanPct !== null ? `${gpu.fanPct}%` : '--';
+
+    const minW = powerRange?.minW || null;
+    const maxW = powerRange?.maxW || null;
+    const defW = powerRange?.defaultW || (gpu.powerLimitW ? Math.round(gpu.powerLimitW) : null);
+    const curLimW = powerRange?.limitW || (gpu.powerLimitW ? Math.round(gpu.powerLimitW) : null);
+    const draftW = state.powerDraftByGpu[gpu.index] ?? curLimW ?? defW;
+    const quietW = (minW && maxW) ? Math.round(minW + (maxW - minW) * 0.18) : null;
+
+    const powerSliderHtml = (minW && maxW && maxW > minW) ? `
+      <div class="ch-pl-box">
+        <div class="ch-pl-head">
+          <span>GPU 功耗墙调谐 (Power Limit)</span>
+          <span>目标 <b id="ch-pl-val-${gpu.index}">${esc(draftW)}W</b> <span style="color:var(--muted-text,#949494);">(${minW}W ~ ${maxW}W)</span></span>
+        </div>
+        <div class="ch-pl-row">
+          <input type="range" class="ch-range" data-ch-pl-slider="${gpu.index}" min="${minW}" max="${maxW}" step="5" value="${esc(draftW)}" />
+          <button type="button" class="ch-btn sm primary" data-ch-pl-apply="${gpu.index}" ${state.busyAction ? 'disabled' : ''}>应用</button>
+        </div>
+        <div class="ch-pl-presets">
+          ${quietW ? `<button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${quietW}" ${state.busyAction ? 'disabled' : ''}>静音 ${quietW}W</button>` : ''}
+          ${defW ? `<button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${defW}" ${state.busyAction ? 'disabled' : ''}>默认 ${defW}W</button>` : ''}
+          <button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${maxW}" ${state.busyAction ? 'disabled' : ''}>狂暴 ${maxW}W</button>
+        </div>
+      </div>
+    ` : '';
 
     return `
       <article class="ch-card">
@@ -266,6 +294,7 @@
             <span class="ch-leg-item"><i class="ch-leg-dot seg-free"></i>空闲可用 <b>${esc(fmtGB(bd.freeMB))}</b></span>
           </div>
         </div>
+        ${powerSliderHtml}
         <div class="ch-spark-row">
           ${renderSparkline(history, 'maxGpuUtilPct', '#46bf72', 100)}
         </div>
@@ -285,6 +314,9 @@
     const activeProfile = ov?.profile || 'balanced';
     const gpus = Array.isArray(hw?.gpus) ? hw.gpus : [];
     const breakdowns = Array.isArray(ov?.vramBreakdown) ? ov.vramBreakdown : [];
+    const powerRanges = ov?.gpuPowerRanges || {};
+    const gpuProcs = Array.isArray(ov?.gpuProcesses) ? ov.gpuProcesses : [];
+    const alerts = Array.isArray(ov?.alerts) ? ov.alerts : [];
     const history = Array.isArray(hw?.history) ? hw.history : [];
     const cpuPct = hw?.cpu?.utilPct ?? null;
     const ramPct = hw?.ram?.usedPct ?? null;
@@ -294,7 +326,19 @@
     const llama = engines?.llama || { online: false, activeModel: '', managedRunning: false };
     const logs = Array.isArray(ov?.logs) ? ov.logs : [];
 
+    const catLabel = (c) => ({
+      'ai-comfy': 'AI 引擎',
+      'ai-ollama': 'Ollama',
+      'ai-llama': 'llama.cpp',
+      agentchat: 'Agent Chat',
+      browser: '浏览器',
+      system: '系统',
+      other: '其他',
+    }[c] || '进程');
+
     return `
+      ${alerts.length ? `<div class="ch-alert-banner">${alerts.map((a) => `<div>⚠️ ${esc(a.message)}</div>`).join('')}</div>` : ''}
+
       <section>
         <div class="ch-sec-head" style="margin-bottom:10px;">
           <span class="ch-sec-title">情景调度模式 · PERFORMANCE PROFILE</span>
@@ -311,12 +355,30 @@
 
       <section>
         <div class="ch-sec-head" style="margin-bottom:10px;">
-          <span class="ch-sec-title">GPU 硬件遥测与显存分布 · GRAPHICS PROCESSORS</span>
+          <span class="ch-sec-title">GPU 硬件遥测与功耗调谐 · GRAPHICS PROCESSORS</span>
         </div>
         ${gpus.length
-          ? `<div class="ch-gpu-grid">${gpus.map((g, i) => renderGpuCard(g, breakdowns[i], history)).join('')}</div>`
+          ? `<div class="ch-gpu-grid">${gpus.map((g, i) => renderGpuCard(g, breakdowns[i], history, powerRanges[g.index])).join('')}</div>`
           : `<div class="ch-empty">${state.error ? '暂无法读取本机显卡信息（请确认客户端本机协作引擎在线）' : '未检测到 NVIDIA 独立显卡，已自动切换为 CPU 与内存监控模式。'}</div>`}
       </section>
+
+      ${gpuProcs.length ? `
+        <section class="ch-card" style="gap:10px;">
+          <div class="ch-sec-head" style="margin-bottom:0;">
+            <span class="ch-sec-title">GPU 活跃进程透视 · ACTIVE GPU PROCESSES (${gpuProcs.length})</span>
+          </div>
+          <div class="ch-proc-grid">
+            ${gpuProcs.map((p) => `
+              <span class="ch-proc-chip cat-${esc(p.category)}">
+                <span class="ch-proc-tag">${esc(catLabel(p.category))}</span>
+                <span>${esc(p.name)}</span>
+                ${p.count > 1 ? `<span style="color:var(--muted-text,#949494);">×${p.count}</span>` : ''}
+                ${p.vramMB > 0 ? `<b>${esc(fmtGB(p.vramMB))}</b>` : ''}
+              </span>
+            `).join('')}
+          </div>
+        </section>
+      ` : ''}
 
       <section class="ch-sys-grid">
         <div class="ch-sys-card">
@@ -409,6 +471,23 @@
 
       <section class="ch-log-card">
         <div class="ch-sec-head" style="margin-bottom:0;">
+          <span class="ch-sec-title">本机 AI 端口与服务健康矩阵 · PORT MATRIX</span>
+        </div>
+        <div class="ch-port-grid" style="margin-top:10px;">
+          ${(Array.isArray(ov?.portMatrix) ? ov.portMatrix : []).map((pm) => `
+            <div class="ch-port-item ${pm.online ? 'online' : ''}">
+              <div style="min-width:0;overflow:hidden;">
+                <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pm.name)}</div>
+                <div style="font-size:11px;color:var(--muted-text,#949494);">${esc(pm.url)}</div>
+              </div>
+              <span class="ch-status-chip ${pm.online ? 'online' : ''}">${pm.online ? `${pm.latencyMs || 1}ms` : '离线'}</span>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+
+      <section class="ch-log-card">
+        <div class="ch-sec-head" style="margin-bottom:0;">
           <span class="ch-sec-title">显存调度日志 · ORCHESTRATOR LOG</span>
         </div>
         <div class="ch-log-list">
@@ -426,20 +505,34 @@
     const lc = ov?.llamaConfig || { binPath: '', modelsDir: '', selectedModel: '', port: 8080, ngl: 99, ctxSize: 8192, disableThinking: false };
     const ggufs = Array.isArray(ov?.ggufModels) ? ov.ggufModels : [];
     const llamaLogs = Array.isArray(ov?.llamaLogs) ? ov.llamaLogs : [];
+    const curated = Array.isArray(ov?.curatedOllamaModels) ? ov.curatedOllamaModels : [];
+    const pullJob = ov?.ollamaPullJob || null;
+    const installedSet = new Set((ollama.models || []).map((m) => m.name));
     const llamaBench = state.benchByKey['llama'];
+    const sb = state.sandbox;
+    const sbDefaultModel = sb.model || ollama.models?.[0]?.name || llama.activeModel || '';
 
     return `
       <section class="ch-card">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
             <span class="ch-gpu-idx">OLLAMA</span>
-            <span class="ch-gpu-name">Ollama 本地模型库</span>
+            <span class="ch-gpu-name">Ollama 本地模型库 & 商店</span>
             <span class="ch-status-chip ${ollama.online ? 'online' : ''}">${ollama.online ? `在线 · ${ollama.models?.length || 0} 个模型` : '未检测到服务'}</span>
           </div>
           <div class="ch-gpu-meta">
             <span>OpenAI 兼容地址 <b>${esc(ollama.openaiUrl || 'http://127.0.0.1:11434/v1')}</b></span>
           </div>
         </div>
+        ${pullJob ? `
+          <div class="ch-pull-bar">
+            <div style="display:flex;justify-content:space-between;gap:8px;">
+              <span>正在拉取 <b>${esc(pullJob.model)}</b> · ${esc(pullJob.status || '')}${pullJob.error ? `（${esc(pullJob.error)}）` : ''}</span>
+              <b>${pullJob.pct}%${pullJob.totalMB ? ` (${fmtGB(pullJob.completedMB)} / ${fmtGB(pullJob.totalMB)})` : ''}</b>
+            </div>
+            <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${pullJob.pct}%"></div></div>
+          </div>
+        ` : ''}
         ${ollama.online && ollama.models?.length
           ? `<div class="ch-model-list">${ollama.models.map((m) => {
             const bench = state.benchByKey[`ollama:${m.name}`];
@@ -458,12 +551,83 @@
                     ? `<button type="button" class="ch-btn sm" data-ch-ollama-unload="${esc(m.name)}" ${state.busyAction ? 'disabled' : ''}>卸载显存</button>`
                     : `<button type="button" class="ch-btn sm" data-ch-ollama-load="${esc(m.name)}" ${state.busyAction ? 'disabled' : ''}>预热加载</button>`}
                   <button type="button" class="ch-btn sm" data-ch-ollama-bench="${esc(m.name)}" ${state.busyAction ? 'disabled' : ''}>⚡ 测速</button>
-                  <button type="button" class="ch-btn sm" data-ch-copy-endpoint="${esc(ollama.openaiUrl || 'http://127.0.0.1:11434/v1')}" data-ch-copy-model="${esc(m.name)}">复制接入配置</button>
+                  <button type="button" class="ch-btn sm primary" data-ch-inject-bot="${esc(ollama.openaiUrl || 'http://127.0.0.1:11434/v1')}" data-ch-inject-model="${esc(m.name)}">一键建 Bot</button>
+                  <button type="button" class="ch-btn sm" data-ch-copy-endpoint="${esc(ollama.openaiUrl || 'http://127.0.0.1:11434/v1')}" data-ch-copy-model="${esc(m.name)}">复制配置</button>
+                  <button type="button" class="ch-btn sm" data-ch-ollama-delete="${esc(m.name)}" ${state.busyAction ? 'disabled' : ''}>删除</button>
                 </div>
               </div>
             `;
           }).join('')}</div>`
-          : `<div class="ch-empty">${ollama.online ? 'Ollama 已在线，但本机尚未拉取任何模型（可在终端执行 ollama pull qwen3:8b）。' : `未检测到本机 Ollama（默认 ${esc(ollama.url)}），启动 Ollama 后将自动发现全部模型。`}</div>`}
+          : `<div class="ch-empty">${ollama.online ? 'Ollama 已在线，但本机尚未拉取任何模型，可在下方精选商店一键下载。' : `未检测到本机 Ollama（默认 ${esc(ollama.url)}），启动 Ollama 后即可一键拉取和管理模型。`}</div>`}
+
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:4px;">
+          <input type="text" class="ch-input" id="ch-ollama-pull-input" style="flex:1;min-width:200px;" placeholder="输入任意 Ollama 模型名拉取，例如 qwen3:8b / deepseek-r1:14b" />
+          <button type="button" class="ch-btn primary" id="ch-ollama-pull-btn" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>⬇ 拉取模型</button>
+        </div>
+
+        ${curated.length ? `
+          <div class="ch-store-grid">
+            ${curated.map((c) => {
+              const has = installedSet.has(c.id);
+              return `
+                <div class="ch-store-card">
+                  <div>
+                    <div class="ch-engine-head" style="margin-bottom:5px;">
+                      <b style="font-size:13px;">${esc(c.name)}</b>
+                      <span class="ch-status-chip">${esc(c.vramHint)} · ${esc(c.tag)}</span>
+                    </div>
+                    <div class="ch-store-desc">${esc(c.desc)}</div>
+                  </div>
+                  <div class="ch-engine-foot" style="justify-content:space-between;">
+                    <code style="font-size:11px;color:var(--muted-text,#949494);">${esc(c.id)}</code>
+                    <button type="button" class="ch-btn sm ${has ? '' : 'primary'}" data-ch-ollama-pull="${esc(c.id)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>${has ? '已安装 (重拉)' : '⬇ 一键下载'}</button>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        ` : ''}
+      </section>
+
+      <section class="ch-card">
+        <div class="ch-gpu-head">
+          <div class="ch-gpu-name-wrap">
+            <span class="ch-gpu-idx">SANDBOX</span>
+            <span class="ch-gpu-name">本地模型秒测对话沙盒</span>
+          </div>
+          <span class="ch-status-chip">实测首字延迟 TTFT · tok/s · 显存增量</span>
+        </div>
+        <div class="ch-form-grid">
+          <label class="ch-field">
+            <span>测试引擎</span>
+            <select class="ch-select" id="ch-sb-engine">
+              <option value="ollama" ${sb.engine === 'ollama' ? 'selected' : ''}>Ollama (${ollama.online ? '在线' : '离线'})</option>
+              <option value="llama" ${sb.engine === 'llama' ? 'selected' : ''}>llama-server (${llama.online ? '在线' : '离线'})</option>
+            </select>
+          </label>
+          <label class="ch-field">
+            <span>目标模型名</span>
+            <input type="text" class="ch-input" id="ch-sb-model" value="${esc(sbDefaultModel)}" placeholder="例如 qwen3:8b 或留空使用 llama-server 当前模型" />
+          </label>
+          <label class="ch-field full">
+            <span>测试问题</span>
+            <div style="display:flex;gap:8px;">
+              <input type="text" class="ch-input" id="ch-sb-prompt" style="flex:1;" value="${esc(sb.prompt || '')}" placeholder="输入一句话测试本地推理速度与显存占用…" />
+              <button type="button" class="ch-btn primary" id="ch-sb-send" ${state.busyAction ? 'disabled' : ''}>▶ 发送实测</button>
+            </div>
+          </label>
+        </div>
+        ${sb.lastResult ? `
+          <div class="ch-sandbox-reply">
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:11.5px;color:#63d28b;font-family:ui-monospace,Consolas,monospace;">
+              <span>⚡ ${sb.lastResult.tokensPerSec} tok/s</span>
+              <span>首字 ${sb.lastResult.ttftMs} ms</span>
+              <span>输出 ${sb.lastResult.evalCount} tokens</span>
+              <span>显存变化 ${sb.lastResult.vramDeltaMB >= 0 ? '+' : ''}${sb.lastResult.vramDeltaMB} MB</span>
+            </div>
+            <div>${esc(sb.lastResult.reply || '（无文字回复）')}</div>
+          </div>
+        ` : ''}
       </section>
 
       <section class="ch-card">
@@ -476,7 +640,8 @@
           </div>
           <div class="ch-engine-foot">
             ${llama.online ? `<button type="button" class="ch-btn sm" id="ch-llama-bench" ${state.busyAction ? 'disabled' : ''}>⚡ 测速</button>` : ''}
-            ${llama.online ? `<button type="button" class="ch-btn sm" data-ch-copy-endpoint="${esc(llama.openaiUrl || 'http://127.0.0.1:8080/v1')}" data-ch-copy-model="${esc(llama.activeModel || 'local')}">复制接入配置</button>` : ''}
+            ${llama.online ? `<button type="button" class="ch-btn sm primary" data-ch-inject-bot="${esc(llama.openaiUrl || 'http://127.0.0.1:8080/v1')}" data-ch-inject-model="${esc(llama.activeModel || 'local')}">一键建 Bot</button>` : ''}
+            ${llama.online ? `<button type="button" class="ch-btn sm" data-ch-copy-endpoint="${esc(llama.openaiUrl || 'http://127.0.0.1:8080/v1')}" data-ch-copy-model="${esc(llama.activeModel || 'local')}">复制配置</button>` : ''}
           </div>
         </div>
 
@@ -524,15 +689,116 @@
 
         ${llamaLogs.length ? `<div class="ch-console">${esc(llamaLogs.join('\n'))}</div>` : ''}
       </section>
+
+      <section class="ch-card">
+        <div class="ch-gpu-head">
+          <div class="ch-gpu-name-wrap">
+            <span class="ch-gpu-idx">VOICE / EXTRA</span>
+            <span class="ch-gpu-name">本地语音引擎端点配置（TTS / Whisper）</span>
+          </div>
+        </div>
+        <div class="ch-form-grid">
+          <label class="ch-field">
+            <span>本地 TTS 地址（GPT-SoVITS / Fish Speech）</span>
+            <input type="text" class="ch-input" id="ch-ee-tts" value="${esc(ov?.extraEngines?.ttsUrl || 'http://127.0.0.1:9880')}" />
+          </label>
+          <label class="ch-field">
+            <span>本地 Whisper ASR 地址</span>
+            <input type="text" class="ch-input" id="ch-ee-whisper" value="${esc(ov?.extraEngines?.whisperUrl || 'http://127.0.0.1:8000')}" />
+          </label>
+        </div>
+        <div class="ch-engine-foot">
+          <button type="button" class="ch-btn sm primary" id="ch-ee-save" ${state.busyAction ? 'disabled' : ''}>保存语音端点</button>
+        </div>
+      </section>
     `;
   }
 
   function renderOrchestratorTab(ov) {
     const vp = ov?.vramPolicy || { autoYieldOnComfyRun: true, autoFreeComfyOnIdle: false, autoRestoreLlamaAfterComfy: true, minFreeVramMB: 3072 };
+    const hg = ov?.hardwareGuard || { enabled: true, maxTempC: 85, maxVramPct: 95, autoFreeOnVramSpike: true };
+    const st = ov?.storage || { totalAiGB: 0, categories: [], drives: [] };
     const orch = ov?.orchestrator || { ollamaModels: [], llamaWasRunning: false, yieldedAt: 0 };
     const logs = Array.isArray(ov?.logs) ? ov.logs : [];
 
     return `
+      <section class="ch-card">
+        <div class="ch-gpu-head">
+          <div class="ch-gpu-name-wrap">
+            <span class="ch-gpu-idx">STORAGE</span>
+            <span class="ch-gpu-name">AI 模型硬盘存储大管家</span>
+            <span class="ch-status-chip online">AI 模型总占用 ${st.totalAiGB || 0} GB</span>
+          </div>
+          <button type="button" class="ch-btn sm" id="ch-storage-rescan" ${state.busyAction ? 'disabled' : ''}>重新扫描磁盘</button>
+        </div>
+
+        ${st.drives?.length ? `
+          <div class="ch-drive-grid">
+            ${st.drives.map((d) => `
+              <div class="ch-drive-card ${d.level === 'critical' ? 'is-critical' : (d.level === 'warn' ? 'is-warn' : '')}">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <b>磁盘 ${esc(d.label)}</b>
+                  <span style="color:${d.level === 'critical' ? '#f07474' : (d.level === 'warn' ? '#f0b84b' : '#63d28b')};">剩 ${d.freeGB} GB</span>
+                </div>
+                <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${d.usedPct}%;background:${d.level === 'critical' ? '#e05a5a' : (d.level === 'warn' ? '#e5a93c' : '#46bf72')};"></div></div>
+                <div style="font-size:11px;color:var(--muted-text,#949494);">已用 ${d.usedPct}% · 总容量 ${d.totalGB} GB</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${st.categories?.length ? `
+          <div class="ch-storage-cats">
+            ${st.categories.map((c) => `
+              <div class="ch-storage-cat">
+                <span>${esc(c.label)} <small style="color:var(--muted-text,#949494);">(${c.files} 文件)</small></span>
+                <b>${c.sizeGB} GB</b>
+              </div>
+            `).join('')}
+          </div>
+        ` : '<div class="ch-empty">暂未扫描到 ComfyUI / Ollama / GGUF 模型文件，配置目录后点「重新扫描磁盘」。</div>'}
+      </section>
+
+      <section class="ch-card">
+        <div class="ch-gpu-head">
+          <div class="ch-gpu-name-wrap">
+            <span class="ch-gpu-idx">HARDWARE GUARD</span>
+            <span class="ch-gpu-name">高温与爆显存自动保护规则</span>
+          </div>
+          <span class="ch-status-chip ${hg.enabled ? 'online' : ''}">${hg.enabled ? '保护守护中' : '已关闭'}</span>
+        </div>
+
+        <div class="ch-switch-row">
+          <div class="ch-switch-text">
+            <b>启用硬件温控与显存警戒保护</b>
+            <span>显卡温度超过 ${hg.maxTempC}°C 或显存占用超过 ${hg.maxVramPct}% 时自动弹出顶部告警条。</span>
+          </div>
+          <button type="button" class="ch-toggle ${hg.enabled ? 'on' : ''}" data-ch-guard-toggle="enabled" aria-pressed="${hg.enabled}"></button>
+        </div>
+
+        <div class="ch-switch-row">
+          <div class="ch-switch-text">
+            <b>显存触及警戒线时自动预防性清缓存</b>
+            <span>当显存占比达到 ${hg.maxVramPct}% 时自动执行一次安全清理（60 秒冷却，绝不打断正在出图的队列）。</span>
+          </div>
+          <button type="button" class="ch-toggle ${hg.autoFreeOnVramSpike ? 'on' : ''}" data-ch-guard-toggle="autoFreeOnVramSpike" aria-pressed="${hg.autoFreeOnVramSpike}"></button>
+        </div>
+
+        <div class="ch-switch-row">
+          <div class="ch-switch-text">
+            <b>高温告警阈值 (°C) / 爆显存告警阈值 (%)</b>
+            <span>可根据显卡散热能力微调，推荐温度 82~88°C、显存 92~96%。</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <input type="number" class="ch-input" id="ch-hg-temp" style="width:76px;" value="${esc(hg.maxTempC)}" min="60" max="98" />
+            <span style="font-size:12px;color:var(--muted-text,#949494);">°C</span>
+            <input type="number" class="ch-input" id="ch-hg-vram" style="width:76px;" value="${esc(hg.maxVramPct)}" min="70" max="99" />
+            <span style="font-size:12px;color:var(--muted-text,#949494);">%</span>
+            <button type="button" class="ch-btn sm" id="ch-hg-save" ${state.busyAction ? 'disabled' : ''}>应用</button>
+          </div>
+        </div>
+      </section>
+
       <section class="ch-card">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
@@ -592,6 +858,76 @@
     `;
   }
 
+  function fmtTok(n) {
+    const num = Number(n) || 0;
+    if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+    if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
+    return String(Math.round(num));
+  }
+
+  function renderLedgerTab(ov) {
+    const ld = state.ledger;
+    const summary = ld.data;
+    const totals = summary?.totals || summary?.summary || null;
+    const byTool = Array.isArray(summary?.byTool) ? summary.byTool : [];
+    const totalTok = Number(totals?.totalTokens || totals?.tokens || 0);
+    const totalCostUsd = Number(totals?.totalCostUsd || totals?.costUsd || 0);
+
+    return `
+      <section class="ch-card">
+        <div class="ch-gpu-head">
+          <div class="ch-gpu-name-wrap">
+            <span class="ch-gpu-idx">LEDGER</span>
+            <span class="ch-gpu-name">算力与 Token 用量账本（融合原「用量」面板）</span>
+          </div>
+          <div class="ch-engine-foot">
+            ${['1d', '7d', '30d'].map((r) => `<button type="button" class="ch-btn sm ${ld.range === r ? 'primary' : ''}" data-ch-ledger-range="${r}">${r === '1d' ? '今日' : (r === '7d' ? '近 7 天' : '近 30 天')}</button>`).join('')}
+            <button type="button" class="ch-btn sm" id="ch-ledger-refresh">刷新账本</button>
+          </div>
+        </div>
+        ${ld.loading ? '<div class="ch-empty">正在读取协作室与本机算力用量账本…</div>'
+          : (ld.error ? `<div class="ch-empty">${esc(ld.error)}</div>`
+            : `
+              <div class="ch-sys-grid">
+                <div class="ch-sys-card">
+                  <div class="ch-sys-top"><span class="ch-sys-label">累计推理 Token</span><span class="ch-sys-val">${esc(fmtTok(totalTok))}</span></div>
+                  <div class="ch-sys-sub">统计周期：${ld.range === '1d' ? '今日' : (ld.range === '7d' ? '近 7 天' : '近 30 天')}</div>
+                </div>
+                <div class="ch-sys-card">
+                  <div class="ch-sys-top"><span class="ch-sys-label">估算云端等值成本</span><span class="ch-sys-val">$${totalCostUsd.toFixed(2)}</span></div>
+                  <div class="ch-sys-sub">本机显卡直跑模型可实现零边际 Token 费用</div>
+                </div>
+              </div>
+              ${byTool.length ? `
+                <div class="ch-storage-cats">
+                  ${byTool.map((t) => `
+                    <div class="ch-storage-cat">
+                      <span><b>${esc(t.tool || t.name || 'Agent')}</b> <small style="color:var(--muted-text,#949494);">(${t.calls || t.turns || 0} 次调用)</small></span>
+                      <b>${esc(fmtTok(t.totalTokens || t.tokens || 0))} tok</b>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : '<div class="ch-empty">当前周期内暂无云端/协作室 Token 记录。</div>'}
+            `)}
+      </section>
+    `;
+  }
+
+  async function loadLedger() {
+    state.ledger.loading = true;
+    state.ledger.error = '';
+    render();
+    try {
+      const data = await computeApi(`/api/collab/usage/summary?range=${encodeURIComponent(state.ledger.range)}`);
+      state.ledger.data = data;
+    } catch (err) {
+      state.ledger.error = err?.message || '暂未获取到用量账本数据';
+    } finally {
+      state.ledger.loading = false;
+      render();
+    }
+  }
+
   function render() {
     if (!state.root) return;
     const ov = state.overview;
@@ -601,10 +937,18 @@
       ? 'is-critical'
       : (health.level === 'warm' ? 'is-warm' : (hw ? '' : 'is-offline'));
     const gpus = Array.isArray(hw?.gpus) ? hw.gpus : [];
+    const totalPowerW = gpus.reduce((s, g) => s + (Number(g.powerDrawW) || 0), 0);
+    const totalLimitW = gpus.reduce((s, g) => s + (Number(g.powerLimitW) || 0), 0);
+    const maxTempC = gpus.reduce((m, g) => (g.tempC !== null && (m === null || g.tempC > m) ? g.tempC : m), null);
+    const totalVramUsedMB = gpus.reduce((s, g) => s + (Number(g.memUsedMB) || 0), 0);
+    const totalVramMB = gpus.reduce((s, g) => s + (Number(g.memTotalMB) || 0), 0);
+    const portMatrix = Array.isArray(ov?.portMatrix) ? ov.portMatrix : [];
+    const onlinePorts = portMatrix.filter((p) => p.online).length;
 
     let bodyHtml = '';
     if (state.activeTab === 'engines') bodyHtml = renderEnginesTab(ov);
     else if (state.activeTab === 'orchestrator') bodyHtml = renderOrchestratorTab(ov);
+    else if (state.activeTab === 'ledger') bodyHtml = renderLedgerTab(ov);
     else bodyHtml = renderOverviewTab(ov);
 
     state.root.innerHTML = `
@@ -626,12 +970,42 @@
             <div class="ch-tabs" role="tablist">
               <button type="button" class="ch-tab-btn ${state.activeTab === 'overview' ? 'active' : ''}" data-ch-tab="overview">总览仪表</button>
               <button type="button" class="ch-tab-btn ${state.activeTab === 'engines' ? 'active' : ''}" data-ch-tab="engines">模型引擎</button>
-              <button type="button" class="ch-tab-btn ${state.activeTab === 'orchestrator' ? 'active' : ''}" data-ch-tab="orchestrator">显存协调</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'orchestrator' ? 'active' : ''}" data-ch-tab="orchestrator">存储与调度</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-ch-tab="ledger">算力账本</button>
             </div>
             <button type="button" class="ch-btn" id="ch-refresh-btn" ${state.busyAction ? 'disabled' : ''}>刷新</button>
             <button type="button" class="ch-btn primary" id="ch-release-all-btn" ${state.busyAction || !ov ? 'disabled' : ''}>⚡ 一键清显存</button>
           </div>
         </header>
+
+        <section class="ch-kpi-strip">
+          <div class="ch-kpi-card">
+            <span class="ch-kpi-label">整机 GPU 功耗</span>
+            <span class="ch-kpi-val">${gpus.length ? `${totalPowerW.toFixed(1)} W` : '--'}</span>
+            <span class="ch-kpi-sub">${totalLimitW ? `功耗墙 ${Math.round(totalLimitW)} W` : '无独显'}</span>
+          </div>
+          <div class="ch-kpi-card">
+            <span class="ch-kpi-label">GPU 最高温度</span>
+            <span class="ch-kpi-val">${maxTempC !== null ? `${maxTempC} °C` : '--'}</span>
+            <span class="ch-kpi-sub">告警线 ${ov?.hardwareGuard?.maxTempC || 85} °C</span>
+          </div>
+          <div class="ch-kpi-card">
+            <span class="ch-kpi-label">总显存占用</span>
+            <span class="ch-kpi-val">${totalVramMB ? fmtGB(totalVramUsedMB) : '--'}</span>
+            <span class="ch-kpi-sub">${totalVramMB ? `共 ${fmtGB(totalVramMB)}` : '未检测'}</span>
+          </div>
+          <div class="ch-kpi-card">
+            <span class="ch-kpi-label">AI 模型磁盘占用</span>
+            <span class="ch-kpi-val">${ov?.storage ? `${ov.storage.totalAiGB} GB` : '--'}</span>
+            <span class="ch-kpi-sub">${ov?.storage?.categories?.length || 0} 类模型库</span>
+          </div>
+          <div class="ch-kpi-card">
+            <span class="ch-kpi-label">本机服务在线</span>
+            <span class="ch-kpi-val">${portMatrix.length ? `${onlinePorts} / ${portMatrix.length}` : '--'}</span>
+            <span class="ch-kpi-sub">当前模式：${esc(ov?.profileMeta?.name || '平衡调度')}</span>
+          </div>
+        </section>
+
         ${bodyHtml}
       </div>
     `;
@@ -689,10 +1063,29 @@
         const next = btn.getAttribute('data-ch-tab') || btn.getAttribute('data-ch-tab-jump');
         if (next && next !== state.activeTab) {
           state.activeTab = next;
-          render();
+          if (next === 'ledger' && !state.ledger.data) loadLedger();
+          else render();
         }
       });
     });
+    state.root.querySelector('#ch-storage-rescan')?.addEventListener('click', () => {
+      runAction(() => computeApi('/api/collab/comfy/compute/storage/scan', { method: 'POST', body: '{}' }), '磁盘模型库扫描完成');
+    });
+    state.root.querySelector('#ch-ee-save')?.addEventListener('click', () => {
+      const ttsUrl = state.root.querySelector('#ch-ee-tts')?.value?.trim() || 'http://127.0.0.1:9880';
+      const whisperUrl = state.root.querySelector('#ch-ee-whisper')?.value?.trim() || 'http://127.0.0.1:8000';
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ extraEngines: { ttsUrl, whisperUrl } }),
+      }), '本地语音引擎端点已保存');
+    });
+    state.root.querySelectorAll('[data-ch-ledger-range]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.ledger.range = btn.getAttribute('data-ch-ledger-range') || '7d';
+        loadLedger();
+      });
+    });
+    state.root.querySelector('#ch-ledger-refresh')?.addEventListener('click', () => loadLedger());
     state.root.querySelectorAll('[data-ch-profile]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.getAttribute('data-ch-profile');
@@ -762,6 +1155,82 @@
       });
     });
 
+    // Module 2: Ollama pull / delete & Quick Chat Sandbox
+    state.root.querySelectorAll('[data-ch-ollama-pull]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const model = btn.getAttribute('data-ch-ollama-pull');
+        runAction(() => computeApi('/api/collab/comfy/compute/ollama/pull', {
+          method: 'POST',
+          body: JSON.stringify({ model }),
+        }), `已开始后台拉取 ${model}`);
+      });
+    });
+    state.root.querySelector('#ch-ollama-pull-btn')?.addEventListener('click', () => {
+      const model = state.root.querySelector('#ch-ollama-pull-input')?.value?.trim() || '';
+      if (!model) { showToast('请输入模型名（如 qwen3:8b）', true); return; }
+      runAction(() => computeApi('/api/collab/comfy/compute/ollama/pull', {
+        method: 'POST',
+        body: JSON.stringify({ model }),
+      }), `已开始后台拉取 ${model}`);
+    });
+    state.root.querySelectorAll('[data-ch-ollama-delete]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const model = btn.getAttribute('data-ch-ollama-delete');
+        if (!confirm(`确定要从本地磁盘永久删除 Ollama 模型「${model}」吗？`)) return;
+        runAction(() => computeApi('/api/collab/comfy/compute/ollama/delete', {
+          method: 'POST',
+          body: JSON.stringify({ model }),
+        }), `已删除 ${model}`);
+      });
+    });
+    state.root.querySelector('#ch-sb-send')?.addEventListener('click', async () => {
+      const engine = state.root.querySelector('#ch-sb-engine')?.value || 'ollama';
+      const model = state.root.querySelector('#ch-sb-model')?.value?.trim() || '';
+      const prompt = state.root.querySelector('#ch-sb-prompt')?.value?.trim() || '';
+      state.sandbox = { ...state.sandbox, engine, model, prompt };
+      const res = await runAction(() => computeApi('/api/collab/comfy/compute/sandbox/chat', {
+        method: 'POST',
+        body: JSON.stringify({ engine, model, prompt }),
+      }));
+      if (res?.chat) {
+        state.sandbox.lastResult = res.chat;
+        showToast(`⚡ ${res.chat.tokensPerSec} tok/s · 首字 ${res.chat.ttftMs}ms`);
+        render();
+      }
+    });
+
+    // Module 3: One-click inject local model as Agent Chat API Bot
+    state.root.querySelectorAll('[data-ch-inject-bot]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const baseUrl = btn.getAttribute('data-ch-inject-bot') || '';
+        const model = btn.getAttribute('data-ch-inject-model') || '';
+        const userToken = getAuthToken();
+        if (!userToken) {
+          try { await navigator.clipboard.writeText(`${baseUrl} | ${model}`); } catch {}
+          showToast('当前为免登录预览模式：已复制接入参数，在正式客户端内点此按钮将直接创建聊天 Bot！');
+          return;
+        }
+        const botName = `本地 ${model}`.slice(0, 32);
+        runAction(async () => {
+          const resp = await fetch('/api/apibots', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+            body: JSON.stringify({
+              name: botName,
+              provider: 'openai',
+              baseUrl,
+              apiKey: 'local',
+              model,
+              systemPrompt: `你是运行在用户本机显卡上的本地 AI 助手（${model}），回复简洁高效。`,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data?.ok === false) throw new Error(data?.error || `创建 Bot 失败 (${resp.status})`);
+          return {};
+        }, `✅ 已一键创建聊天 Bot「${botName}」，可直接去消息列表或 AI 指挥舱对话！`);
+      });
+    });
+
     // Phase 2: llama-server controls
     state.root.querySelector('#ch-lc-save')?.addEventListener('click', () => {
       const llamaConfig = readLlamaForm();
@@ -812,6 +1281,58 @@
         method: 'POST',
         body: JSON.stringify({ vramPolicy: { minFreeVramMB: val } }),
       }), `显存让位阈值已设为 ${val} MB`);
+    });
+
+    // Module 1: GPU Power Limit slider & presets + Hardware Guard
+    state.root.querySelectorAll('[data-ch-pl-slider]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const idx = Number(inp.getAttribute('data-ch-pl-slider'));
+        const w = Math.round(Number(inp.value));
+        state.powerDraftByGpu[idx] = w;
+        const lbl = state.root.querySelector(`#ch-pl-val-${idx}`);
+        if (lbl) lbl.textContent = `${w}W`;
+      });
+    });
+    state.root.querySelectorAll('[data-ch-pl-apply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-ch-pl-apply'));
+        const slider = state.root.querySelector(`[data-ch-pl-slider="${idx}"]`);
+        const watts = Math.round(Number(state.powerDraftByGpu[idx] ?? slider?.value ?? 0));
+        runAction(() => computeApi('/api/collab/comfy/compute/gpu/power-limit', {
+          method: 'POST',
+          body: JSON.stringify({ gpuIndex: idx, watts }),
+        }), `GPU #${idx} 功耗墙已设定为 ${watts}W`);
+      });
+    });
+    state.root.querySelectorAll('[data-ch-pl-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [idxStr, wStr] = String(btn.getAttribute('data-ch-pl-preset') || '').split(':');
+        const idx = Number(idxStr);
+        const watts = Math.round(Number(wStr));
+        state.powerDraftByGpu[idx] = watts;
+        runAction(() => computeApi('/api/collab/comfy/compute/gpu/power-limit', {
+          method: 'POST',
+          body: JSON.stringify({ gpuIndex: idx, watts }),
+        }), `GPU #${idx} 功耗墙已切换至 ${watts}W`);
+      });
+    });
+    state.root.querySelectorAll('[data-ch-guard-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-ch-guard-toggle');
+        const cur = Boolean(state.overview?.hardwareGuard?.[key]);
+        runAction(() => computeApi('/api/collab/comfy/compute/config', {
+          method: 'POST',
+          body: JSON.stringify({ hardwareGuard: { [key]: !cur } }),
+        }), '硬件保护规则已更新');
+      });
+    });
+    state.root.querySelector('#ch-hg-save')?.addEventListener('click', () => {
+      const maxTempC = Math.max(60, Math.min(98, Number(state.root.querySelector('#ch-hg-temp')?.value) || 85));
+      const maxVramPct = Math.max(70, Math.min(99, Number(state.root.querySelector('#ch-hg-vram')?.value) || 95));
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ hardwareGuard: { maxTempC, maxVramPct } }),
+      }), `硬件保护阈值已更新 (${maxTempC}°C / ${maxVramPct}%)`);
     });
   }
 
