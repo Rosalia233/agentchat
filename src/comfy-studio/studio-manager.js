@@ -66,6 +66,7 @@ import {
 } from './comfy-profiles.js';
 import { createStudioExtensionHost } from './studio-extensions.js';
 import { createSystemMonitor } from './system-monitor.js';
+import { createComputeHub } from './compute-hub.js';
 import { createUserExtensionsManager } from './user-extensions.js';
 import { evaluateEnhancersAgainstInventory, matchCatalogToEnvironment } from './base-catalog.js';
 import {
@@ -1823,6 +1824,69 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ json }) => {
           const snapshot = await systemMonitor.getSnapshot();
           json(200, { ok: true, snapshot });
+        },
+      },
+    ],
+  });
+
+  const computeHub = createComputeHub({
+    dataDir,
+    systemMonitor,
+    getComfyUrl: () => config.comfyUrl,
+    getComfyClient: () => comfyClientFactory(config.comfyUrl),
+  });
+  extensionHost.registerBuiltInExtension({
+    manifest: {
+      manifestVersion: 1,
+      id: 'compute-hub',
+      name: '本机算力中枢',
+      version: '1.0.0',
+      description: '奥创/ProArt 风格本机 AI 算力总控台：多卡精密遥测、引擎级显存分段条、情景模式与一键显存清场。',
+      category: 'monitor',
+      permissions: ['read_status', 'config'],
+      capabilities: ['compute_hub', 'vram_orchestrator'],
+    },
+    routes: [
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/compute/overview',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ req, json }) => {
+          const url = new URL(req.url || '/', 'http://127.0.0.1');
+          const force = url.searchParams.get('force') === '1';
+          const overview = await computeHub.getOverview({ force });
+          json(200, { ok: true, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/profile',
+        actionType: 'mutate_config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ req, body, json }) => {
+          const input = await body(req, 32 * 1024).catch(() => ({}));
+          const resData = await computeHub.setProfile(input?.profile);
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/release-vram',
+        actionType: 'mutate_config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ req, body, json }) => {
+          const input = await body(req, 32 * 1024).catch(() => ({}));
+          const result = await computeHub.releaseVram({
+            target: input?.target || 'all',
+            force: input?.force === true,
+          });
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, result, overview });
         },
       },
     ],

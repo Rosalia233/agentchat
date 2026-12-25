@@ -1238,6 +1238,7 @@
 
       const quickActions = [
         ['进入创作台', 'ComfyUI 生图 / 视频 / 漫画工作台', () => (window.AgentChatComfyStudio?.open ? window.AgentChatComfyStudio.open() : document.querySelector('[data-view="comfy"], #cs-nav-btn')?.click())],
+        ['打开算力中枢', '奥创风格多卡 GPU 遥测 / 引擎级显存分布 / 情景调度模式', () => window.AiryShell?.open?.('compute')],
         ['打开硬件健康监控', '实时查看本机 GPU 温度 / 显存 / 功耗 / CPU / 内存', () => window.AgentChatComfyStudio?.openHardwareMonitor?.()],
         ['Civitai 搜 LoRA', '搜索 Civitai SafeTensor LoRA 并一键导入', () => window.AgentChatComfyStudio?.openCivitaiSearch?.()],
         ['扩展与魔改中心', '开关内置扩展、热加载本机 extensions/*.ext.json 魔改包', () => window.AgentChatComfyStudio?.openExtensionsCenter?.()],
@@ -3333,6 +3334,9 @@
       { group: railWork, key: 'comfy', label: '创作台', icon: 'palette', target: tab('comfy'),
         keepVisible: () => !!window.ACStudioAccount?.ready() || Boolean(window.AgentChatDesktop && window.AgentChatComfyStudio),
         run: (btn) => openComfyWhenReady(btn) },
+      { group: railWork, key: 'compute', label: '算力', icon: 'cpu',
+        keepVisible: () => Boolean(window.AgentChatDesktop || localStorage.getItem('agent-chat-collab-local-host') || location.hostname === '127.0.0.1' || location.hostname === 'localhost'),
+        run: () => { closePop(); window.AiryShell?.open?.('compute'); } },
       { group: railWork, key: 'apibots', label: 'AI', icon: 'prism', target: tab('apibots') },
       { group: railWork, key: 'memory', label: '记忆', icon: 'brain', target: tab('memory') },
       { group: railWork, key: 'usage', label: '用量', icon: 'bar-chart', target: tab('usage') },
