@@ -1,6 +1,6 @@
 {
   "name": "agent-chat",
-  "version": "3.0.48",
+  "version": "3.0.49",
   "private": true,
   "description": "Agent Chat：本地优先的多 Agent 协作开发工作台与 AI 聊天平台。",
   "type": "module",
