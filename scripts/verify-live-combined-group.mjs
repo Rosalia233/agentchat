@@ -1,0 +1,10 @@
+import fs from 'node:fs';import WebSocket from 'ws';
+const root='D:/AgentChat-LocalBots/platform',groupId='g_d953016dd903420d',expected=['ab_cd739320daa18bbe','ab_3246a3a2e0b1beae','ab_1662d0ce7f18b483'];
+const accounts=JSON.parse(fs.readFileSync(root+'/accounts.json','utf8').replace(/^\uFEFF/,''));const group=accounts.groups[groupId];if(!group||group.members.length!==1||group.members[0]!=='21240935')throw Error('Only the owner-only test group may be used');
+const token=fs.readFileSync(root+'/.web-bot-token','utf8').trim();const listing=await(await fetch('http://127.0.0.1:3322/api/apibots',{headers:{origin:'http://127.0.0.1:3322',authorization:'Bearer '+token}})).json();if(!expected.every(id=>listing.bots.some(b=>b.id===id)))throw Error('All three Bots must load');
+const report={ownerOnly:true,loadedBots:listing.bots.length,expected,received:[],startedAt:new Date().toISOString()};
+const out='C:/Users/Administrator/Desktop/记忆星网/合并群聊实测.json';const save=()=>fs.writeFileSync(out,JSON.stringify(report,null,2));save();
+await new Promise((resolve,reject)=>{const ws=new WebSocket('ws://127.0.0.1:3322/connect?role=user&token='+encodeURIComponent(token));const started=Date.now();const timer=setTimeout(()=>{ws.close();reject(Error('Not all three Bots replied within 150 seconds'));},150000);let sent=false;
+ws.on('message',data=>{const m=JSON.parse(String(data));if(m.type==='ready'&&!sent){sent=true;ws.send(JSON.stringify({type:'message',kind:'group',groupId,peerId:groupId,text:'【合并验证】小柚、桐子、椿花，请各自只回答一个字：在。不要替别人回答。',mentions:expected,id:'combined-'+Date.now(),at:Date.now()}));}
+if(m.type==='group-message'&&m.fromAgent&&expected.includes(m.agentId)&&!report.received.some(r=>r.agentId===m.agentId)){report.received.push({agentId:m.agentId,name:m.senderName,text:m.text,elapsedMs:Date.now()-started});save();console.log(JSON.stringify({name:m.senderName,elapsedMs:Date.now()-started,text:m.text}));if(report.received.length===3){clearTimeout(timer);report.passed=true;save();ws.close();resolve();}}});ws.on('error',e=>{clearTimeout(timer);reject(e);});});
+console.log('PASS owner-only live group: all three Bots loaded and replied');

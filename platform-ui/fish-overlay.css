@@ -1,0 +1,15 @@
+#fish-overlay[hidden],#fish-conversation-drawer[hidden]{display:none!important}
+#fish-overlay{position:fixed;inset:22px;z-index:1600;display:flex;flex-direction:column;overflow:hidden;background:#ad8e5c;border:6px solid #795c35;box-shadow:inset 0 0 0 2px #f6dda6,0 10px 50px #0008;padding:3px;color:#493621}
+.fish-overlay-bar{display:flex;align-items:center;gap:10px;min-height:38px;padding:3px 8px;background:#dfc18a;flex-shrink:0}
+.fish-overlay-bar small{font-size:11px}.fish-overlay-status{flex:1;font-size:12px}
+#fish-overlay button{border:2px solid #876a40;border-radius:0;background:#e5c993;color:#493621;padding:7px 10px;box-shadow:inset 0 0 0 1px #fff0bc;cursor:pointer}
+#fish-overlay>iframe{width:100%;flex:1;min-height:0;border:0;background:#202b25}
+#fish-chat-tab{position:absolute;left:3px;top:47%;z-index:2;writing-mode:vertical-rl}
+#fish-conversation-drawer{position:absolute;left:3px;top:47px;bottom:3px;width:min(440px,calc(100% - 42px));display:flex;flex-direction:column;z-index:3;border:4px solid #795c35;background:var(--bg,#f4f6f9);box-shadow:5px 0 20px #0006}
+#fish-conversation-drawer>.conversation{display:flex!important;flex-direction:column;position:relative!important;inset:auto!important;transform:none!important;width:100%!important;flex:1;min-height:0;border:0;overflow:hidden}
+#fish-conversation-drawer>.conversation>.messages{flex:1;min-height:0}
+.fish-is-open{overflow:hidden!important}
+#fish-overlay:fullscreen,#fish-overlay.fish-expanded{inset:0;width:100%;height:100%;margin:0;box-sizing:border-box}
+@media(max-width:760px),(max-height:540px){#fish-overlay{top:var(--fish-top,0px);left:0;right:0;bottom:auto;height:var(--fish-height,100dvh);box-sizing:border-box;border-width:4px;padding:1px}.fish-overlay-bar{gap:6px;min-height:32px;padding:2px 4px}.fish-overlay-bar button{padding:5px 7px}#fish-conversation-drawer{top:40px}#fish-overlay .fish-overlay-status{font-size:10px}}
+
+.fish-chat-picker{width:100%;flex:none;min-height:36px;background:#e5c993;color:#493621;border:2px solid #876a40;padding:6px;font:14px Microsoft YaHei;box-sizing:border-box}

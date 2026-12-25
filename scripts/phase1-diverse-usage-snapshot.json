@@ -1,0 +1,810 @@
+{
+  "at": "2026-11-07T15:26:28.494Z",
+  "profiles": [
+    {
+      "fixture": "0-after",
+      "rows": [
+        {
+          "at": 1794064167506,
+          "promptTokens": 8051,
+          "completionTokens": 3,
+          "cachedTokens": 8047,
+          "totalMs": 1846,
+          "firstTokenMs": 1405
+        },
+        {
+          "kind": "turn",
+          "at": 1794064167520,
+          "totalMs": 1984
+        },
+        {
+          "at": 1794064181665,
+          "promptTokens": 9396,
+          "completionTokens": 15,
+          "cachedTokens": 0,
+          "totalMs": 14126,
+          "firstTokenMs": 13397
+        },
+        {
+          "kind": "turn",
+          "at": 1794064181670,
+          "totalMs": 14135
+        },
+        {
+          "at": 1794064225029,
+          "promptTokens": 9750,
+          "completionTokens": 57,
+          "cachedTokens": 0,
+          "totalMs": 17090,
+          "firstTokenMs": 15184
+        },
+        {
+          "kind": "turn",
+          "at": 1794064225037,
+          "totalMs": 17102
+        },
+        {
+          "at": 1794064237217,
+          "promptTokens": 8072,
+          "completionTokens": 73,
+          "cachedTokens": 0,
+          "totalMs": 12157,
+          "firstTokenMs": 9755
+        },
+        {
+          "kind": "turn",
+          "at": 1794064237239,
+          "totalMs": 12181
+        },
+        {
+          "at": 1794064272114,
+          "promptTokens": 9397,
+          "completionTokens": 32,
+          "cachedTokens": 0,
+          "totalMs": 19032,
+          "firstTokenMs": 17264
+        },
+        {
+          "kind": "turn",
+          "at": 1794064272119,
+          "totalMs": 19051
+        },
+        {
+          "at": 1794064287829,
+          "promptTokens": 9643,
+          "completionTokens": 10,
+          "cachedTokens": 0,
+          "totalMs": 15680,
+          "firstTokenMs": 14952
+        },
+        {
+          "kind": "turn",
+          "at": 1794064287835,
+          "totalMs": 15690
+        },
+        {
+          "at": 1794064321981,
+          "promptTokens": 9755,
+          "completionTokens": 24,
+          "cachedTokens": 0,
+          "totalMs": 10991,
+          "firstTokenMs": 10221
+        },
+        {
+          "kind": "turn",
+          "at": 1794064321990,
+          "totalMs": 11005
+        },
+        {
+          "at": 1794064332327,
+          "promptTokens": 8049,
+          "completionTokens": 25,
+          "cachedTokens": 0,
+          "totalMs": 10295,
+          "firstTokenMs": 9450
+        },
+        {
+          "kind": "turn",
+          "at": 1794064332331,
+          "totalMs": 10314
+        },
+        {
+          "at": 1794064363314,
+          "promptTokens": 9626,
+          "completionTokens": 4,
+          "cachedTokens": 0,
+          "totalMs": 17514,
+          "firstTokenMs": 11333
+        },
+        {
+          "kind": "turn",
+          "at": 1794064363324,
+          "totalMs": 17526
+        },
+        {
+          "at": 1794064380411,
+          "promptTokens": 8044,
+          "completionTokens": 127,
+          "cachedTokens": 0,
+          "totalMs": 17069,
+          "firstTokenMs": 12834
+        },
+        {
+          "kind": "turn",
+          "at": 1794064380415,
+          "totalMs": 17077
+        }
+      ]
+    },
+    {
+      "fixture": "0-before",
+      "rows": [
+        {
+          "at": 1794064165469,
+          "promptTokens": 8051,
+          "completionTokens": 3,
+          "cachedTokens": 0,
+          "totalMs": 36635,
+          "firstTokenMs": 34655
+        },
+        {
+          "kind": "turn",
+          "at": 1794064165473,
+          "totalMs": 36654
+        },
+        {
+          "at": 1794064192765,
+          "promptTokens": 9435,
+          "completionTokens": 15,
+          "cachedTokens": 0,
+          "totalMs": 11042,
+          "firstTokenMs": 10592
+        },
+        {
+          "kind": "turn",
+          "at": 1794064192772,
+          "totalMs": 11082
+        },
+        {
+          "at": 1794064207899,
+          "promptTokens": 10945,
+          "completionTokens": 57,
+          "cachedTokens": 0,
+          "totalMs": 15030,
+          "firstTokenMs": 13069
+        },
+        {
+          "kind": "turn",
+          "at": 1794064207905,
+          "totalMs": 15090
+        },
+        {
+          "at": 1794064241714,
+          "promptTokens": 8072,
+          "completionTokens": 43,
+          "cachedTokens": 8068,
+          "totalMs": 4431,
+          "firstTokenMs": 3097
+        },
+        {
+          "kind": "turn",
+          "at": 1794064241719,
+          "totalMs": 4441
+        },
+        {
+          "at": 1794064253008,
+          "promptTokens": 9436,
+          "completionTokens": 9,
+          "cachedTokens": 0,
+          "totalMs": 11226,
+          "firstTokenMs": 10921
+        },
+        {
+          "kind": "turn",
+          "at": 1794064253019,
+          "totalMs": 11270
+        },
+        {
+          "at": 1794064299112,
+          "promptTokens": 9681,
+          "completionTokens": 10,
+          "cachedTokens": 0,
+          "totalMs": 11221,
+          "firstTokenMs": 10910
+        },
+        {
+          "kind": "turn",
+          "at": 1794064299118,
+          "totalMs": 11251
+        },
+        {
+          "at": 1794064310960,
+          "promptTokens": 9821,
+          "completionTokens": 34,
+          "cachedTokens": 0,
+          "totalMs": 11791,
+          "firstTokenMs": 10699
+        },
+        {
+          "kind": "turn",
+          "at": 1794064310964,
+          "totalMs": 11817
+        },
+        {
+          "at": 1794064334135,
+          "promptTokens": 8049,
+          "completionTokens": 53,
+          "cachedTokens": 8045,
+          "totalMs": 1786,
+          "firstTokenMs": 181
+        },
+        {
+          "kind": "turn",
+          "at": 1794064334144,
+          "totalMs": 1797
+        },
+        {
+          "at": 1794064345777,
+          "promptTokens": 10832,
+          "completionTokens": 4,
+          "cachedTokens": 0,
+          "totalMs": 11600,
+          "firstTokenMs": 11441
+        },
+        {
+          "kind": "turn",
+          "at": 1794064345781,
+          "totalMs": 11621
+        },
+        {
+          "at": 1794064383710,
+          "promptTokens": 8044,
+          "completionTokens": 85,
+          "cachedTokens": 8040,
+          "totalMs": 3264,
+          "firstTokenMs": 411
+        },
+        {
+          "kind": "turn",
+          "at": 1794064383715,
+          "totalMs": 3272
+        }
+      ]
+    },
+    {
+      "fixture": "1-after",
+      "rows": [
+        {
+          "at": 1794064394557,
+          "promptTokens": 7755,
+          "completionTokens": 3,
+          "cachedTokens": 0,
+          "totalMs": 10659,
+          "firstTokenMs": 9716
+        },
+        {
+          "kind": "turn",
+          "at": 1794064394563,
+          "totalMs": 10714
+        },
+        {
+          "at": 1794064417877,
+          "promptTokens": 9464,
+          "completionTokens": 14,
+          "cachedTokens": 0,
+          "totalMs": 10650,
+          "firstTokenMs": 10219
+        },
+        {
+          "kind": "turn",
+          "at": 1794064417891,
+          "totalMs": 10668
+        },
+        {
+          "at": 1794064433742,
+          "promptTokens": 9359,
+          "completionTokens": 37,
+          "cachedTokens": 0,
+          "totalMs": 15818,
+          "firstTokenMs": 14740
+        },
+        {
+          "kind": "turn",
+          "at": 1794064433747,
+          "totalMs": 15834
+        },
+        {
+          "at": 1794064457074,
+          "promptTokens": 7781,
+          "completionTokens": 11,
+          "cachedTokens": 7777,
+          "totalMs": 536,
+          "firstTokenMs": 252
+        },
+        {
+          "kind": "turn",
+          "at": 1794064457078,
+          "totalMs": 703
+        },
+        {
+          "at": 1794064468173,
+          "promptTokens": 9219,
+          "completionTokens": 34,
+          "cachedTokens": 0,
+          "totalMs": 11077,
+          "firstTokenMs": 10144
+        },
+        {
+          "kind": "turn",
+          "at": 1794064468176,
+          "totalMs": 11083
+        },
+        {
+          "at": 1794064500970,
+          "promptTokens": 9465,
+          "completionTokens": 10,
+          "cachedTokens": 0,
+          "totalMs": 10388,
+          "firstTokenMs": 10109
+        },
+        {
+          "kind": "turn",
+          "at": 1794064500975,
+          "totalMs": 10398
+        },
+        {
+          "at": 1794064511823,
+          "promptTokens": 9334,
+          "completionTokens": 31,
+          "cachedTokens": 0,
+          "totalMs": 10825,
+          "firstTokenMs": null
+        },
+        {
+          "at": 1794064515805,
+          "promptTokens": 10235,
+          "completionTokens": 71,
+          "cachedTokens": 9364,
+          "totalMs": 3978,
+          "firstTokenMs": 1510
+        },
+        {
+          "kind": "turn",
+          "at": 1794064515809,
+          "totalMs": 14813
+        },
+        {
+          "at": 1794064540495,
+          "promptTokens": 7757,
+          "completionTokens": 18,
+          "cachedTokens": 7753,
+          "totalMs": 641,
+          "firstTokenMs": 115
+        },
+        {
+          "kind": "turn",
+          "at": 1794064540504,
+          "totalMs": 678
+        },
+        {
+          "at": 1794064551003,
+          "promptTokens": 9469,
+          "completionTokens": 4,
+          "cachedTokens": 0,
+          "totalMs": 10479,
+          "firstTokenMs": 10380
+        },
+        {
+          "kind": "turn",
+          "at": 1794064551007,
+          "totalMs": 10487
+        },
+        {
+          "at": 1794064578972,
+          "promptTokens": 7753,
+          "completionTokens": 80,
+          "cachedTokens": 7749,
+          "totalMs": 2825,
+          "firstTokenMs": 175
+        },
+        {
+          "kind": "turn",
+          "at": 1794064578978,
+          "totalMs": 2833
+        }
+      ]
+    },
+    {
+      "fixture": "1-before",
+      "rows": [
+        {
+          "at": 1794064395259,
+          "promptTokens": 7755,
+          "completionTokens": 3,
+          "cachedTokens": 7751,
+          "totalMs": 676,
+          "firstTokenMs": 543
+        },
+        {
+          "kind": "turn",
+          "at": 1794064395263,
+          "totalMs": 683
+        },
+        {
+          "at": 1794064407195,
+          "promptTokens": 9498,
+          "completionTokens": 14,
+          "cachedTokens": 0,
+          "totalMs": 11897,
+          "firstTokenMs": 11445
+        },
+        {
+          "kind": "turn",
+          "at": 1794064407199,
+          "totalMs": 11919
+        },
+        {
+          "at": 1794064446980,
+          "promptTokens": 10533,
+          "completionTokens": 66,
+          "cachedTokens": 0,
+          "totalMs": 13173,
+          "firstTokenMs": 11145
+        },
+        {
+          "kind": "turn",
+          "at": 1794064446991,
+          "totalMs": 13216
+        },
+        {
+          "at": 1794064456357,
+          "promptTokens": 7781,
+          "completionTokens": 12,
+          "cachedTokens": 0,
+          "totalMs": 9347,
+          "firstTokenMs": 8985
+        },
+        {
+          "kind": "turn",
+          "at": 1794064456361,
+          "totalMs": 9353
+        },
+        {
+          "at": 1794064478829,
+          "promptTokens": 9252,
+          "completionTokens": 35,
+          "cachedTokens": 0,
+          "totalMs": 10619,
+          "firstTokenMs": 9645
+        },
+        {
+          "kind": "turn",
+          "at": 1794064478840,
+          "totalMs": 10646
+        },
+        {
+          "at": 1794064490553,
+          "promptTokens": 9495,
+          "completionTokens": 33,
+          "cachedTokens": 0,
+          "totalMs": 11681,
+          "firstTokenMs": 10501
+        },
+        {
+          "kind": "turn",
+          "at": 1794064490558,
+          "totalMs": 11702
+        },
+        {
+          "at": 1794064527636,
+          "promptTokens": 10509,
+          "completionTokens": 29,
+          "cachedTokens": 0,
+          "totalMs": 11795,
+          "firstTokenMs": null
+        },
+        {
+          "at": 1794064530505,
+          "promptTokens": 11408,
+          "completionTokens": 66,
+          "cachedTokens": 10537,
+          "totalMs": 2865,
+          "firstTokenMs": 1064
+        },
+        {
+          "kind": "turn",
+          "at": 1794064530510,
+          "totalMs": 14686
+        },
+        {
+          "at": 1794064539805,
+          "promptTokens": 7757,
+          "completionTokens": 37,
+          "cachedTokens": 0,
+          "totalMs": 9276,
+          "firstTokenMs": 8226
+        },
+        {
+          "kind": "turn",
+          "at": 1794064539809,
+          "totalMs": 9282
+        },
+        {
+          "at": 1794064563121,
+          "promptTokens": 10648,
+          "completionTokens": 4,
+          "cachedTokens": 0,
+          "totalMs": 12082,
+          "firstTokenMs": 11897
+        },
+        {
+          "kind": "turn",
+          "at": 1794064563125,
+          "totalMs": 12103
+        },
+        {
+          "at": 1794064576123,
+          "promptTokens": 7753,
+          "completionTokens": 113,
+          "cachedTokens": 0,
+          "totalMs": 12980,
+          "firstTokenMs": 9199
+        },
+        {
+          "kind": "turn",
+          "at": 1794064576128,
+          "totalMs": 12987
+        }
+      ]
+    },
+    {
+      "fixture": "2-after",
+      "rows": [
+        {
+          "at": 1794064602055,
+          "promptTokens": 9096,
+          "completionTokens": 13,
+          "cachedTokens": 0,
+          "totalMs": 10492,
+          "firstTokenMs": 10104
+        },
+        {
+          "kind": "turn",
+          "at": 1794064602069,
+          "totalMs": 10509
+        },
+        {
+          "at": 1794064615024,
+          "promptTokens": 10023,
+          "completionTokens": 14,
+          "cachedTokens": 0,
+          "totalMs": 12848,
+          "firstTokenMs": 11964
+        },
+        {
+          "kind": "turn",
+          "at": 1794064615041,
+          "totalMs": 12952
+        },
+        {
+          "at": 1794064744833,
+          "promptTokens": 9811,
+          "completionTokens": 31,
+          "cachedTokens": 0,
+          "totalMs": 46795,
+          "firstTokenMs": null
+        },
+        {
+          "kind": "turn",
+          "at": 1794064757151,
+          "totalMs": 60013
+        },
+        {
+          "at": 1794064769800,
+          "promptTokens": 8755,
+          "completionTokens": 79,
+          "cachedTokens": 0,
+          "totalMs": 12537,
+          "firstTokenMs": 10070
+        },
+        {
+          "kind": "turn",
+          "at": 1794064769805,
+          "totalMs": 12619
+        },
+        {
+          "at": 1794064834262,
+          "promptTokens": 9808,
+          "completionTokens": 7,
+          "cachedTokens": 0,
+          "totalMs": 41617,
+          "firstTokenMs": 38597
+        },
+        {
+          "kind": "turn",
+          "at": 1794064834267,
+          "totalMs": 41630
+        },
+        {
+          "at": 1794064870898,
+          "promptTokens": 9809,
+          "completionTokens": 8,
+          "cachedTokens": 0,
+          "totalMs": 36601,
+          "firstTokenMs": 36313
+        },
+        {
+          "kind": "turn",
+          "at": 1794064870912,
+          "totalMs": 36627
+        },
+        {
+          "at": 1794064968708,
+          "promptTokens": 9914,
+          "completionTokens": 90,
+          "cachedTokens": 0,
+          "totalMs": 15328,
+          "firstTokenMs": 12527
+        },
+        {
+          "kind": "turn",
+          "at": 1794064968713,
+          "totalMs": 15339
+        },
+        {
+          "at": 1794064981725,
+          "promptTokens": 8619,
+          "completionTokens": 100,
+          "cachedTokens": 0,
+          "totalMs": 12992,
+          "firstTokenMs": 9810
+        },
+        {
+          "kind": "turn",
+          "at": 1794064981730,
+          "totalMs": 12998
+        },
+        {
+          "at": 1794065143056,
+          "promptTokens": 9813,
+          "completionTokens": 11,
+          "cachedTokens": 0,
+          "totalMs": 41237,
+          "firstTokenMs": 40753
+        },
+        {
+          "kind": "turn",
+          "at": 1794065143068,
+          "totalMs": 41261
+        },
+        {
+          "at": 1794065160502,
+          "promptTokens": 8553,
+          "completionTokens": 68,
+          "cachedTokens": 0,
+          "totalMs": 17410,
+          "firstTokenMs": 9324
+        },
+        {
+          "kind": "turn",
+          "at": 1794065160507,
+          "totalMs": 17417
+        }
+      ]
+    },
+    {
+      "fixture": "2-before",
+      "rows": [
+        {
+          "at": 1794064591536,
+          "promptTokens": 9099,
+          "completionTokens": 16,
+          "cachedTokens": 0,
+          "totalMs": 12409,
+          "firstTokenMs": 10959
+        },
+        {
+          "kind": "turn",
+          "at": 1794064591541,
+          "totalMs": 12415
+        },
+        {
+          "at": 1794064637066,
+          "promptTokens": 10058,
+          "completionTokens": 14,
+          "cachedTokens": 0,
+          "totalMs": 21823,
+          "firstTokenMs": 20990
+        },
+        {
+          "kind": "turn",
+          "at": 1794064637072,
+          "totalMs": 21963
+        },
+        {
+          "at": 1794064652839,
+          "promptTokens": 11195,
+          "completionTokens": 30,
+          "cachedTokens": 0,
+          "totalMs": 15719,
+          "firstTokenMs": null
+        },
+        {
+          "at": 1794064659386,
+          "promptTokens": 12139,
+          "completionTokens": 57,
+          "cachedTokens": 11224,
+          "totalMs": 6543,
+          "firstTokenMs": null
+        },
+        {
+          "kind": "turn",
+          "at": 1794064697115,
+          "totalMs": 60023
+        },
+        {
+          "at": 1794064779615,
+          "promptTokens": 8770,
+          "completionTokens": 18,
+          "cachedTokens": 0,
+          "totalMs": 9765,
+          "firstTokenMs": 8849
+        },
+        {
+          "kind": "turn",
+          "at": 1794064779620,
+          "totalMs": 9787
+        },
+        {
+          "at": 1794064792614,
+          "promptTokens": 9842,
+          "completionTokens": 7,
+          "cachedTokens": 0,
+          "totalMs": 12944,
+          "firstTokenMs": 9867
+        },
+        {
+          "kind": "turn",
+          "at": 1794064792618,
+          "totalMs": 12967
+        },
+        {
+          "at": 1794064908976,
+          "promptTokens": 9843,
+          "completionTokens": 4,
+          "cachedTokens": 0,
+          "totalMs": 37999,
+          "firstTokenMs": 37817
+        },
+        {
+          "kind": "turn",
+          "at": 1794064908981,
+          "totalMs": 38036
+        },
+        {
+          "at": 1794064953331,
+          "promptTokens": 11275,
+          "completionTokens": 41,
+          "cachedTokens": 0,
+          "totalMs": 44314,
+          "firstTokenMs": 42712
+        },
+        {
+          "kind": "turn",
+          "at": 1794064953346,
+          "totalMs": 44348
+        },
+        {
+          "kind": "turn",
+          "at": 1794065041761,
+          "totalMs": 60005
+        },
+        {
+          "kind": "turn",
+          "at": 1794065101790,
+          "totalMs": 60001
+        }
+      ]
+    }
+  ]
+}

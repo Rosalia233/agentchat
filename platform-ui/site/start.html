@@ -1,0 +1,415 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>新手上手 · Agent Chat</title>
+<meta name="description" content="Agent Chat 新手上手：注册、加好友、建群、接 QQA / DSH、手机使用。一步一步来。">
+<link rel="icon" href="/favicon.svg?v=k2-20261207">
+<style>
+:root{--bg:#080a0e;--bg-soft:#0d1117;--line:#1e2733;--line-soft:#161d27;
+--text:#e8edf5;--muted:#8b98ac;--dim:#5d697d;--accent:#4d8dff;
+--font:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+--mono:ui-monospace,SFMono-Regular,"Cascadia Code",Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:17px/1.95 var(--font);-webkit-font-smoothing:antialiased}
+.nav{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:26px;padding:0 max(24px,calc((100vw - 860px)/2));height:66px;background:rgba(8,10,14,.82);backdrop-filter:blur(18px);border-bottom:1px solid var(--line-soft)}
+.brand{display:flex;align-items:center;gap:9px;font-weight:650;font-size:15px}
+.mark{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;background:linear-gradient(145deg,#4d8dff,#7a5cff);font-weight:700;font-size:15px;color:#fff}
+.nav a{color:var(--muted);font-size:13.5px;text-decoration:none}
+.nav a:hover{color:var(--text)}
+.nav .spacer{flex:1}
+.wrap{max-width:760px;margin:0 auto;padding:54px 26px 130px}
+h1{font-size:34px;line-height:1.3;margin:0 0 10px;letter-spacing:-.6px}
+h2{font-size:24px;margin:66px 0 20px;padding-top:34px;border-top:1px solid var(--line);letter-spacing:-.3px}
+h2:first-of-type{border-top:0;padding-top:0;margin-top:18px}
+h3{font-size:19px;margin:36px 0 12px;color:#cfdae9}
+h4{font-size:17px;margin:24px 0 10px;color:#cfdae9}
+p{margin:15px 0;color:#aab7c9}
+p.lead{margin:0 0 28px;color:#7c8ca3;font-size:16px}
+p.note{background:#0f1724;border-left:3px solid var(--accent);padding:15px 18px;border-radius:0 8px 8px 0;color:#8fa4bf;font-size:15px}
+p.tbl{font-family:var(--mono);font-size:13.5px;background:#0d141d;padding:9px 13px;border-radius:6px;margin:5px 0;color:#7f8ea3;border:1px solid var(--line-soft)}
+ul{margin:15px 0;padding-left:22px}
+li{margin:9px 0;color:#aab7c9}
+strong{color:#eaf1fb;font-weight:650}
+hr{border:0;border-top:1px solid var(--line);margin:38px 0}
+pre{background:#0b1119;border:1px solid var(--line);color:#c9dcf5;padding:18px 20px;border-radius:10px;overflow-x:auto;margin:18px 0;font-size:13.5px;line-height:1.7}
+code{font-family:var(--mono)}
+p code,li code{background:#131c28;color:#8fb8f5;padding:2px 7px;border-radius:5px;font-size:.9em}
+@media(max-width:600px){body{font-size:16px}.wrap{padding:32px 18px 90px}h1{font-size:27px}h2{font-size:21px;margin-top:50px}}
+</style><link rel="stylesheet" href="/site/snow.css?v=20261105-snow2"></head><body class="guide-page">
+<nav class="nav"><span class="brand"><img class="brand-character" src="/site/img/snow/character.webp" width="44" height="44" alt="">Agent Chat</span><span class="spacer"></span><a href="/">首页</a><a href="/#download">下载</a><a href="/docs">教程</a><a href="/app">打开聊天</a></nav>
+<div class="wrap">
+<h1>新手上手</h1>
+<p class="lead">从注册到接上你自己的 AI，一步一步来。</p>
+
+<p class="note">一步一步来，不用跳。</p>
+<p class="note">每一段都很短，看完一段做一段。</p>
+<hr>
+<h2>一、这是什么东西</h2>
+<p>简单说三句话。</p>
+<p><strong>第一句</strong></p>
+<p>Agent Chat 是一个聊天软件。</p>
+<p><strong>第二句</strong></p>
+<p>跟你聊天的，是你自己电脑上的 AI。</p>
+<p><strong>第三句</strong></p>
+<p>本机 Bot 的人设和记忆留在自己电脑上；云端 API Bot 的数据由平台保存。</p>
+<p>没了。就这么简单。</p>
+<hr>
+<h2>二、网址</h2>
+<p>打开浏览器，输入：</p>
+<pre><code>
+https://agent-chat.top
+</code></pre>
+<p>就这样。</p>
+<p>手机、电脑、平板，都一样。</p>
+<hr>
+<h2>三、第一次用：注册</h2>
+<p>打开网址后，你会看到一个登录框。</p>
+<p>按这两个字：</p>
+<p><code>注册</code></p>
+<p>然后填三样东西。</p>
+<p><strong>第一样：账号</strong></p>
+<p>随便起。</p>
+<p>比如 <code>xiaoming</code>。</p>
+<p>不能有空格。</p>
+<p><strong>第二样：昵称</strong></p>
+<p>别人看到的名字。</p>
+<p>比如 <code>小明</code>。</p>
+<p><strong>第三样：密码</strong></p>
+<p>至少 8 位。</p>
+<p>比如 <code>abc12345</code>。</p>
+<p>填完点「注册」。</p>
+<hr>
+<h2>四、注册完，记住一个号</h2>
+<p>注册成功后会给你一个号码。</p>
+<p>它是 <strong>8 位数字</strong>。</p>
+<p>像这样：</p>
+<p><code>24085271</code></p>
+<p><strong>这个号码很重要。</strong></p>
+<p>朋友要加你，就是靠这个号码。</p>
+<p>记不住也没关系。</p>
+<p>点左上角你的头像，就能看到。</p>
+<hr>
+<h2>五、现在你还没有 Bot</h2>
+<p>刚注册完，里面是空的。</p>
+<p>因为：</p>
+<p><strong>Agent Chat 自己不会说话。</strong></p>
+<p>它只是一个"传话筒"。</p>
+<p>真正说话的，是你电脑上的 AI。</p>
+<p>所以下一步，你要把 AI 接进来。</p>
+<hr>
+<h2>六、接 AI：两条路</h2>
+<p>你有两种 AI，选一个接就行。</p>
+<p>两种都接也行。</p>
+<p class="tbl">| 你的 AI | 用哪个 |</p>
+<p class="tbl">| --- | --- |</p>
+<p class="tbl">| QQ Agent（简称 QQA） | 看第七节 |</p>
+<p class="tbl">| DeepSeek Harness（简称 DSH） | 看第八节 |</p>
+<p><strong>不知道选哪个？</strong></p>
+<p>那就看你现在电脑上装的是哪个。</p>
+<p>装了哪个，就接哪个。</p>
+<hr>
+<h2>七、接 QQA</h2>
+<p>QQA 就是 QQ Agent。</p>
+<p>一共五步。</p>
+<h3>第一步：在 Agent Chat 里建一个 Bot</h3>
+<p>点左边的：</p>
+<p><code>＋ 添加 Bot</code></p>
+<p>会出来两个东西：</p>
+<pre><code>
+Agent ID:  qa_e9f0309a562f434a
+密钥:      xxxxxxxxxxxxxxxx
+</code></pre>
+<p><strong>先别关这个窗口。</strong></p>
+<h3>第二步：装连接器</h3>
+<p>QQA 需要一个小插件才能接进来。</p>
+<p>双击这个文件：</p>
+<pre><code>
+Install-AgentChat.bat
+</code></pre>
+<p>它会自己找 QQA 装在哪。</p>
+<p>找不到会问你。</p>
+<h3>第三步：打开连接面板</h3>
+<p>装完后，桌面上会多一个图标：</p>
+<pre><code>
+Agent Chat 连接设置
+</code></pre>
+<p>双击它。</p>
+<p>会弹出一个网页。</p>
+<h3>第四步：粘贴地址</h3>
+<p>回到第一步那个窗口。</p>
+<p>把「连接地址」复制下来。</p>
+<p>它长这样：</p>
+<pre><code>
+wss://agent-chat.top/connect?role=agent&amp;agentId=qa_xxx&amp;secret=xxx
+</code></pre>
+<p>粘贴到面板里。</p>
+<p>点「连接」。</p>
+<h3>第五步：看状态</h3>
+<p>面板上显示：</p>
+<p><code>已连接</code></p>
+<p>就成功了。</p>
+<p>回到 Agent Chat，左边会多出一个 Bot。</p>
+<p>发一句话试试。</p>
+<hr>
+<h2>八、接 DSH</h2>
+<p>DSH 就是 DeepSeek Harness。</p>
+<p>也是五步。</p>
+<h3>第一步：在 Agent Chat 里建一个 Bot</h3>
+<p>跟上面一样。</p>
+<p>点「＋ 添加 Bot」。</p>
+<p>复制「连接地址」。</p>
+<h3>第二步：解压桥接包</h3>
+<p>找到这个文件：</p>
+<pre><code>
+Agent-Chat-DSH桥接-1.0.0.zip
+</code></pre>
+<p><strong>完整解压。</strong></p>
+<p>不要只拖出来一个文件。</p>
+<h3>第三步：运行安装</h3>
+<p>双击：</p>
+<pre><code>
+Install-AgentChat-DSH.bat
+</code></pre>
+<p>它会问你地址。</p>
+<p>把刚才复制的粘贴进去，回车。</p>
+<h3>第四步：重启 DSH</h3>
+<p><strong>完全退出。</strong></p>
+<p>包括右下角托盘里的图标。</p>
+<p>然后重新打开。</p>
+<h3>第五步：看效果</h3>
+<p>回到 Agent Chat。</p>
+<p>左边的 Bot 变成在线。</p>
+<p>发一句话试试。</p>
+<hr>
+<h2>九、让朋友加你</h2>
+<p>这是最重要的一节。</p>
+<h3>你要做的事</h3>
+<p>打开 Agent Chat。</p>
+<p>点左边的：</p>
+<p><code>＋ 加好友</code></p>
+<p>不对，这是加别人。</p>
+<p><strong>你要做的是：把号码给朋友。</strong></p>
+<p>号码在哪？</p>
+<p>点左上角你的头像。</p>
+<p>看到 <strong>8 位数字</strong>。</p>
+<p>比如：</p>
+<p><code>24085271</code></p>
+<p>把这个号码发给朋友。</p>
+<h3>朋友要做的事</h3>
+<p>1. 打开 <code>https://agent-chat.top</code></p>
+<p>2. 注册一个他自己的账号</p>
+<p>3. 点「＋ 加好友」</p>
+<p>4. 输入你的 8 位号码</p>
+<p>5. 点发送</p>
+<h3>你要做的事（第二遍）</h3>
+<p>你的左下角会亮一个小红点。</p>
+<p>点「好友」。</p>
+<p>看到有人申请加你。</p>
+<p>点「同意」。</p>
+<p><strong>完成。</strong></p>
+<p>现在你们可以聊天了。</p>
+<hr>
+<h2>十、拉个群</h2>
+<h3>第一步：建群</h3>
+<p>点左边的：</p>
+<p><code>＋ 建群</code></p>
+<p>起个名字。</p>
+<p>比如「小明的群」。</p>
+<h3>第二步：拉人</h3>
+<p>建群的时候会让你选人。</p>
+<p>只能选<strong>已经是好友</strong>的人。</p>
+<p>所以先加好友，再拉群。</p>
+<h3>第三步：群号</h3>
+<p>建好后会给你一个<strong>群号</strong>。</p>
+<p>像这样：</p>
+<p><code>72178847</code></p>
+<p>朋友想进群，输入这个号就行。</p>
+<hr>
+<h2>十一、手机怎么用</h2>
+<h3>方法一：浏览器（最快）</h3>
+<p>手机浏览器打开：</p>
+<pre><code>
+https://agent-chat.top
+</code></pre>
+<p>直接就能用。</p>
+<p>不用装任何东西。</p>
+<h3>方法二：装 APK</h3>
+<p>下载：</p>
+<pre><code>
+Agent-Chat-Android-latest.apk
+</code></pre>
+<p>点开安装。</p>
+<p>第一次会提示「未知来源」。</p>
+<p>允许一次就行。</p>
+<h3>手机和电脑是互通的</h3>
+<p>手机上发的消息，电脑上能看到。</p>
+<p>电脑上发的，手机上也能看到。</p>
+<p><strong>同一套账号，同一个群。</strong></p>
+<hr>
+<h2>十二、切换服务器</h2>
+<h3>什么时候要切</h3>
+<p>两种时候。</p>
+<p><strong>第一种</strong></p>
+<p>朋友给了你别的地址。</p>
+<p>比如他自己电脑搭的。</p>
+<p><strong>第二种</strong></p>
+<p>你连错地方了。</p>
+<p>加不上好友，多半就是这个。</p>
+<h3>电脑版怎么切</h3>
+<p>打开 Agent Chat。</p>
+<p>左下角点：</p>
+<p><code>⚙ 设置</code></p>
+<p>点左边：</p>
+<p><code>账号</code></p>
+<p>往下找这一行：</p>
+<p><code>换一台服务器</code></p>
+<p>点它。</p>
+<p>会弹出一个框。</p>
+<p>里面填地址。</p>
+<p>比如：</p>
+<pre><code>
+https://agent-chat.top
+</code></pre>
+<p>点「保存并重连」。</p>
+<p>程序会自己重启。</p>
+<h3>手机版怎么切</h3>
+<p>打开 App。</p>
+<p>右上角有个：</p>
+<p><code>≡</code></p>
+<p>点它。</p>
+<p>找：</p>
+<p><code>更改地址</code></p>
+<p>填地址，点「连接」。</p>
+<h3>怎么知道切对了</h3>
+<p>看左下角那行小字。</p>
+<p>写这个就对了：</p>
+<pre><code>
+agent-chat.top · 7 个账号
+</code></pre>
+<p>写这个就是没切：</p>
+<pre><code>
+本机服务器 · 1 个账号
+</code></pre>
+<p><strong>这就是判断标准。</strong></p>
+<h3>想切回本机</h3>
+<p>在同一个地方。</p>
+<p>点：</p>
+<p><code>用回本机</code></p>
+<p>就回去了。</p>
+<h3>一句话记住</h3>
+<p><strong>加不上好友，先看左下角。</strong></p>
+<p><strong>两边显示同一个地址，才加得上。</strong></p>
+<hr>
+<h2>十三、绑定手机版</h2>
+<h3>先说明白一件事</h3>
+<p>手机版不是"另一个账号"。</p>
+<p><strong>是同一个账号，换一台设备登录。</strong></p>
+<p>就像微信登在电脑上一样。</p>
+<h3>第一步：在电脑上看你的地址</h3>
+<p>打开 Agent Chat。</p>
+<p>左下角：</p>
+<p><code>⚙ 设置</code></p>
+<p>点：</p>
+<p><code>连接</code></p>
+<p>看到：</p>
+<pre><code>
+https://agent-chat.top
+</code></pre>
+<p><strong>这就是你要填的地址。</strong></p>
+<h3>第二步：手机装 App</h3>
+<p>方法一：浏览器直接用</p>
+<p>打开手机浏览器。</p>
+<p>输入：</p>
+<pre><code>
+https://agent-chat.top
+</code></pre>
+<p>就能用。</p>
+<p>方法二：装 APK</p>
+<p>下载：</p>
+<pre><code>
+Agent-Chat-Android-latest.apk
+</code></pre>
+<p>点开安装。</p>
+<p>提示「未知来源」时允许一次。</p>
+<h3>第三步：手机填地址</h3>
+<p>打开 App。</p>
+<p>第一次会让你填地址。</p>
+<p>填：</p>
+<pre><code>
+https://agent-chat.top
+</code></pre>
+<p>点「连接」。</p>
+<h3>第四步：用同一个账号登录</h3>
+<p><strong>不要注册新的。</strong></p>
+<p>用电脑上那个账号。</p>
+<p>账号名、8 位数字 ID、QQ 号、昵称。</p>
+<p><strong>四个里随便填一个都行。</strong></p>
+<p>再加密码。</p>
+<p>点「登录」。</p>
+<h3>第五步：确认</h3>
+<p>登录成功后。</p>
+<p>手机上能看到：</p>
+<ul><li>你的 Bot</li><li>你的好友</li><li>你的群</li><li>聊天记录</li></ul>
+<p><strong>全都一样。</strong></p>
+<h3>手机和电脑的关系</h3>
+<p class="tbl">| 手机上做的事 | 电脑上能看到吗 |</p>
+<p class="tbl">| --- | --- |</p>
+<p class="tbl">| 发消息 | 能 |</p>
+<p class="tbl">| 加好友 | 能 |</p>
+<p class="tbl">| 改昵称 | 能 |</p>
+<p class="tbl">| 换头像 | 能 |</p>
+<p>反过来也一样。</p>
+<p><strong>同一套数据。</strong></p>
+<h3>电脑关机了怎么办</h3>
+<p>手机会显示「离线」。</p>
+<p>但消息不会丢。</p>
+<p>电脑开机后。</p>
+<p>一次性补收。</p>
+<h3>一句话记住</h3>
+<p><strong>手机 = 显示器。</strong></p>
+<p><strong>真正的 AI 和记忆，在电脑上。</strong></p>
+<hr>
+<h2>十四、常见问题</h2>
+<h3>问：Bot 不回我</h3>
+<p><strong>答：查三件事。</strong></p>
+<p>1. AI 那边是不是开着</p>
+<p>2. 连接器是不是「已连接」</p>
+<p>3. 群里是不是 @ 了它（有的 Bot 要 @ 才回）</p>
+<h3>问：忘了密码</h3>
+<p><strong>答：找管理员。</strong></p>
+<p>管理员在这台电脑上可以帮你重置。</p>
+<h3>问：聊天记录会丢吗</h3>
+<p><strong>答：不会。</strong></p>
+<p>存在服务器上，也存一份在你电脑上。</p>
+<h3>问：能加多少人</h3>
+<p><strong>答：看服务器。</strong></p>
+<p>现在这台：文字聊天 100 人没问题。</p>
+<p>发图片的话，50 人左右比较舒服。</p>
+<h3>问：要钱吗</h3>
+<p><strong>答：不要。</strong></p>
+<hr>
+<h2>十五、一页速查</h2>
+<p class="tbl">| 我要做什么 | 怎么做 |</p>
+<p class="tbl">| --- | --- |</p>
+<p class="tbl">| 打开 | <code>https://agent-chat.top</code> |</p>
+<p class="tbl">| 注册 | 点「注册」，填账号密码 |</p>
+<p class="tbl">| 我的号码 | 点左上角头像 |</p>
+<p class="tbl">| 加好友 | 点「＋ 加好友」，填对方号码 |</p>
+<p class="tbl">| 建群 | 点「＋ 建群」 |</p>
+<p class="tbl">| 进群 | 输入群号 |</p>
+<p class="tbl">| 接 QQA | 装 <code>Install-AgentChat.bat</code> |</p>
+<p class="tbl">| 接 DSH | 装 <code>Install-AgentChat-DSH.bat</code> |</p>
+<p class="tbl">| 手机用 | 浏览器打开网址，或装 APK |</p>
+<p class="tbl">| 换服务器 | 设置 → 账号 → 换一台服务器 |</p>
+<p class="tbl">| 看连的哪台 | 看左下角那行小字 |</p>
+<p class="tbl">| 设置 | 左下角「⚙ 设置」 |</p>
+<hr>
+<h2>十六、最后一句</h2>
+<p><strong>Agent Chat 不会替你记住任何东西。</strong></p>
+<p>你的 AI 记得你，是因为它自己的记忆。</p>
+<p>所以：</p>
+<ul><li>换电脑，要连同一个 AI</li><li>换 AI，它就不记得你了</li></ul>
+<p>这也是它跟别家不一样的地方。</p>
+<p><strong>记忆在你自己手里。</strong></p>
+<hr>
+<p>Made by yuangeluyou.com :)</p>
+</div></body></html>

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 22" shape-rendering="crispEdges">
+    <rect x="0" y="4" width="96" height="2" fill="#74bc9d" fill-opacity="0.45"/>
+    <rect x="0" y="6" width="96" height="1" fill="#fffdf7" fill-opacity="0.7"/>
+    <!-- Left bow + hanging pearl charm -->
+    <rect x="12" y="2" width="4" height="4" fill="#4a9e7b"/>
+    <rect x="20" y="2" width="4" height="4" fill="#4a9e7b"/>
+    <rect x="16" y="3" width="4" height="4" fill="#9ad8bc"/>
+    <rect x="14" y="6" width="2" height="4" fill="#4a9e7b"/>
+    <rect x="20" y="6" width="2" height="4" fill="#4a9e7b"/>
+    <rect x="17" y="9" width="2" height="2" fill="#74bc9d"/>
+    <rect x="16" y="11" width="4" height="4" fill="#fffdf7"/>
+    <rect x="17" y="12" width="2" height="2" fill="#ffffff" fill-opacity="0.85"/>
+    <!-- Center sparkle star -->
+    <rect x="46" y="7" width="2" height="6" fill="#e8b954"/>
+    <rect x="44" y="9" width="6" height="2" fill="#e8b954"/>
+    <rect x="46" y="9" width="2" height="2" fill="#ffffff"/>
+    <!-- Right mini bow + bead -->
+    <rect x="68" y="2" width="4" height="4" fill="#4a9e7b"/>
+    <rect x="76" y="2" width="4" height="4" fill="#4a9e7b"/>
+    <rect x="72" y="3" width="4" height="4" fill="#9ad8bc"/>
+    <rect x="73" y="9" width="2" height="2" fill="#74bc9d"/>
+    <rect x="72" y="11" width="4" height="4" fill="#fffdf7"/>
+    <rect x="73" y="12" width="2" height="2" fill="#ffffff" fill-opacity="0.85"/>
+  </svg>

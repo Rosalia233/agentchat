@@ -1,0 +1,11 @@
+html.fish-embedded,html.fish-embedded body{width:100%;height:100%;min-height:0;margin:0;padding:0;overflow:hidden}
+.fish-embedded .shell{position:relative;width:100%;max-width:none;height:100%;gap:0}
+.fish-embedded .shell>.topbar{position:absolute;top:8px;left:12px;right:12px;z-index:15;pointer-events:none}
+.fish-embedded .topbar .title{display:none}.fish-embedded .topbar .status{margin-left:auto}
+.fish-embedded .shell>.stage,.fish-embedded .shell>.garden-panel,.fish-embedded .shell>.street-panel{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:0;box-shadow:none;overflow:hidden}
+.fish-embedded .shell>[style]:first-child{display:none}
+.fish-embedded .stage>canvas,.fish-embedded .game-viewport>canvas{width:100%!important;max-width:none!important;height:100%!important;max-height:none!important;object-fit:contain}
+.fish-embedded .game-viewport{width:100%;height:100%}
+.fish-embedded .shell>.dialogue,.fish-embedded .shell>.hintbar{display:none}
+
+.home-camera-controls{position:absolute;left:64px;bottom:12px;z-index:12;display:flex;gap:4px}.home-camera-controls button{font:12px Microsoft YaHei;color:#493921;background:#e4c995;border:2px solid #806642;box-shadow:inset 0 0 0 1px #fff1bb;padding:5px 8px;cursor:pointer}

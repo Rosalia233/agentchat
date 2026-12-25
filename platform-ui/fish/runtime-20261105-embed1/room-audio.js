@@ -1,0 +1,9 @@
+const RoomAudio=(()=>{
+  let context,muted=false;
+  async function unlock(){try{if(context?.state==='closed')context=null;context||=new (window.AudioContext||window.webkitAudioContext)();if(context.state==='suspended')await context.resume();}catch{}}
+  window.addEventListener('pointerdown',unlock,{passive:true});window.addEventListener('keydown',unlock,{passive:true});
+  function tone(freq,duration,volume,time,type='sine',end=freq){const o=context.createOscillator(),g=context.createGain();o.type=type;o.frequency.setValueAtTime(freq,time);o.frequency.exponentialRampToValueAtTime(Math.max(20,end),time+duration);g.gain.setValueAtTime(volume,time);g.gain.exponentialRampToValueAtTime(.001,time+duration);o.connect(g).connect(context.destination);o.start(time);o.stop(time+duration);}
+  function noise(duration,volume,time,frequency){const buffer=context.createBuffer(1,Math.ceil(context.sampleRate*duration),context.sampleRate),data=buffer.getChannelData(0);for(let i=0;i<data.length;i++)data[i]=(Math.random()*2-1)*(1-i/data.length);const source=context.createBufferSource(),filter=context.createBiquadFilter(),g=context.createGain();source.buffer=buffer;filter.type='bandpass';filter.frequency.value=frequency;g.gain.value=volume;source.connect(filter).connect(g).connect(context.destination);source.start(time);}
+  async function hit(kind,complete=false){if(muted)return;await unlock();if(!context||context.state!=='running')return;const t=context.currentTime;noise(.13,.07,t,1100);if(kind==='axe'){tone(210,.16,.16,t+.1,'triangle',65);noise(.09,.13,t+.11,500);}else{noise(.025,.22,t+.1,2600);noise(.11,.16,t+.105,650);tone(185,.055,.1,t+.11,'triangle');noise(.09,.07,t+.16,1400);}if(complete){for(let i=0;i<4;i++)noise(.11,.07,t+.2+i*.04,kind==='axe'?700:1900);noise(.035,.045,t+.44,3100);noise(.025,.035,t+.5,2200);}}
+  return{hit,unlock,get muted(){return muted;},toggle(){muted=!muted;return muted;}};
+})();

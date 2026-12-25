@@ -1,0 +1,93 @@
+{
+  "plugins": {
+    "Agent-Chat-连接QQA0.4-一键安装-1.1.0": {
+      "title": "连接 QQA · 一键安装",
+      "author": "Agent Chat",
+      "note": "把 QQ Agent 0.4 里的她接进 Agent Chat。不改一行源码，魔改版也能装。",
+      "tags": [
+        "QQA",
+        "连接器"
+      ],
+      "order": 1
+    },
+    "Agent-Chat-DSH桥接-1.0.0": {
+      "title": "连接 DeepSeek Harness",
+      "author": "Agent Chat",
+      "note": "让本机 DSH 成为 Agent Chat 里的一个 Bot。模型、人格、会话都留在 DSH。",
+      "tags": [
+        "DSH",
+        "桥接"
+      ],
+      "order": 2
+    }
+  },
+  "personas": {
+    "温柔姐姐": {
+      "title": "温柔姐姐",
+      "author": "Agent Chat",
+      "note": "说话慢，记得住细节，不吵你",
+      "tags": [
+        "温柔",
+        "治愈"
+      ],
+      "order": 1
+    },
+    "毒舌损友": {
+      "title": "毒舌损友",
+      "author": "Agent Chat",
+      "note": "嘴上不饶人，心里比谁都在意",
+      "tags": [
+        "直爽",
+        "搞笑"
+      ],
+      "order": 2
+    },
+    "话少型": {
+      "title": "话少型",
+      "author": "Agent Chat",
+      "note": "能一个字说完绝不说两个字",
+      "tags": [
+        "安静"
+      ],
+      "order": 3
+    }
+  },
+  "themes": {
+    "深海": {
+      "title": "深海",
+      "author": "Agent Chat",
+      "note": "默认深色，安静不刺眼",
+      "tags": [
+        "深色"
+      ],
+      "order": 1
+    },
+    "暖阳": {
+      "title": "暖阳",
+      "author": "Agent Chat",
+      "note": "浅色配暖橙，白天舒服",
+      "tags": [
+        "浅色"
+      ],
+      "order": 2
+    },
+    "墨绿": {
+      "title": "墨绿",
+      "author": "Agent Chat",
+      "note": "深色底加薄荷绿",
+      "tags": [
+        "深色"
+      ],
+      "order": 3
+    },
+    "樱花": {
+      "title": "樱花",
+      "author": "Agent Chat",
+      "note": "浅粉，软一点的颜色",
+      "tags": [
+        "浅色"
+      ],
+      "order": 4
+    }
+  }
+}

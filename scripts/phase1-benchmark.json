@@ -1,0 +1,29 @@
+{
+  "before": {
+    "cards": 3500,
+    "sourceBytes": 29302141,
+    "reconcileMs": 1396,
+    "threeReadsP50Ms": 228.39,
+    "threeReadsP95Ms": 275.16,
+    "indexChangedByReads": true
+  },
+  "after": {
+    "cards": 3500,
+    "sourceBytes": 29302141,
+    "reconcileMs": 1385,
+    "threeReadsP50Ms": 3.36,
+    "threeReadsP95Ms": 15.33,
+    "indexChangedByReads": false
+  },
+  "contextBudget": {
+    "window": 12000,
+    "output": 128,
+    "input": 11360,
+    "method": "conservative-utf8-bytes-plus-framing; estimated-not-tokenized",
+    "memoryCards": 1,
+    "omittedCards": 9,
+    "historyMessages": 2,
+    "omittedHistoryMessages": 18,
+    "estimatedMemoryTokens": 3016
+  }
+}

@@ -1,0 +1,57 @@
+/* ═══════════════════════════════════════════════════════════════════════════
+   3.0 动效 · 统一入场过渡（2026-12-07）
+   原则：
+   - 只做「入场」，不拦退场：页面一切换，旧内容立刻让位，新内容 .2s 左右淡入 + 轻微上浮。不会拖慢任何操作。
+   - 几乎全靠 CSS：元素从 display:none 变回显示时 @keyframes 会自动重播，所以不用改各页面的切换逻辑。
+     同一个元素只换内容的切换（切会话、切会话列表、AI 页签）由 JS 补一下：app.js motionEnter() / apibot.js .mo-swap。
+   - 位移用独立的 translate / scale 属性，不用 transform，不会顶掉元素自己已有的 transform。
+   - 系统开了「减弱动态效果」就全部不播。
+   ═══════════════════════════════════════════════════════════════════════════ */
+:root {
+  --mo-ease: cubic-bezier(.2, .8, .2, 1);
+  --mo-page: .26s;
+  --mo-panel: .2s;
+  --mo-pop: .16s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* ① 开屏 → 工作台：开屏圆环向外散开的同时，Rail → 会话栏 → 主面板依次浮上来。
+        app.js bootSplashDone() 加 html.boot-entering，约 1 秒后摘掉。fill backwards：开屏还盖着时先停在起始帧；播完不留 translate（否则会给里面的 position:fixed 浮层造包含块）。 */
+  html.boot-entering #app-rail { animation: mo-rail-in .46s var(--mo-ease) .14s backwards; }
+  html.boot-entering #home > aside.sidebar { animation: mo-side-in .46s var(--mo-ease) .2s backwards; }
+  html.boot-entering #home > main.conversation,
+  html.boot-entering #home > .v3-xws:not([hidden]) { animation: mo-stage-in .52s var(--mo-ease) .24s backwards; }
+  html.boot-entering #auth { animation: mo-page-in .46s var(--mo-ease) .2s backwards; }
+
+  /* ② 工作区：app.js 的 .workspace（市场 / 记忆 / AI / 空间 / 插件 / 用量）和 3.0 壳层的独立工作区 .v3-xws（心情 / 鱼缸 / 设置…）。
+        协作室 .collab-studio 自带 is-entering 过渡，不叠加。 */
+  #home .workspace:not(.hidden):not(.collab-studio),
+  #home > .v3-xws:not([hidden]) { animation: mo-page-in var(--mo-page) var(--mo-ease) backwards; }
+
+  /* ③ 从工作区回到聊天：#chat 从 display:none 变回来时淡入 */
+  main.conversation > #chat.messages { animation: mo-fade-up var(--mo-panel) var(--mo-ease) backwards; }
+
+  /* ④ 设置分页（外观 / 聊天 / 连接 / 账号） */
+  .settings-page.active { animation: mo-fade-up var(--mo-panel) var(--mo-ease) backwards; }
+
+  /* ⑤ AI 驾驶舱页签（概览 / 对话 / 会话 / 记忆 …）：apibot.js 只在换页签或换 Bot 时给 #apibot-body 加 .mo-swap */
+  #apibot-body.mo-swap { animation: mo-fade-up var(--mo-panel) var(--mo-ease) backwards; }
+
+  /* ⑥ 弹窗：模态框轻微放大淡入，遮罩同步淡入。非模态（设置被挂成工作区时）不加，免得和工作区入场叠两层。 */
+  dialog:modal { animation: mo-dialog-in .22s var(--mo-ease); }
+  dialog:modal::backdrop { animation: mo-fade-in .22s ease; }
+
+  /* ⑦ Rail 弹层（＋ / 帮助 / 头像 / 反馈）：只用位移不用缩放 —— showPop() 打开瞬间要量弹层尺寸定位 */
+  html.airy-v6-on .v6-pop:not([hidden]) { animation: mo-pop-in var(--mo-pop) var(--mo-ease); }
+
+  /* ⑧ 群聊选群抽屉、成员栏已有 v3-drawer-in / airy-drawer-in，这里不重复定义 */
+}
+
+@keyframes mo-rail-in { from { opacity: 0; translate: -12px 0; } }
+@keyframes mo-side-in { from { opacity: 0; translate: -8px 0; } }
+@keyframes mo-stage-in { from { opacity: 0; translate: 0 14px; scale: .985; } }
+@keyframes mo-page-in { from { opacity: 0; translate: 0 10px; } }
+@keyframes mo-fade-up { from { opacity: 0; translate: 0 6px; } }
+@keyframes mo-fade-in { from { opacity: 0; } }
+@keyframes mo-dialog-in { from { opacity: 0; translate: 0 8px; scale: .97; } }
+@keyframes mo-pop-in { from { opacity: 0; translate: 0 -4px; } }

@@ -1,0 +1,13 @@
+{
+  "name": "墨绿",
+  "mode": "dark",
+  "accent": "#4fbf9a",
+  "note": "深色底加薄荷绿",
+  "vars": {
+    "--accent": "#4fbf9a",
+    "--accent-soft": "#16261f",
+    "--line": "#233830",
+    "--panel": "#131c18"
+  },
+  "css": ""
+}

@@ -1,0 +1,662 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>Agent Chat 3.0 — 多个 AI，一张工作台</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="Agent Chat 是本地优先的多 Agent 协作开发工作台与 AI 聊天平台：接入 Codex、Claude Code、DeepSeek、Gemini 与自定义 API Bot，分头干活、跨模型互相审查，每条结论都标明实测、推算或未做。">
+<meta name="theme-color" content="#161616">
+<meta property="og:title" content="Agent Chat 3.0 — 多个 AI，一张工作台">
+<meta property="og:description" content="把本机 Codex、Claude Code、DeepSeek、Gemini 编成一支队伍，分头干活、跨模型互审、用量可记账。">
+<meta property="og:type" content="website">
+<link rel="icon" href="/favicon.svg?v=k2-20261207" type="image/svg+xml">
+<link rel="stylesheet" href="/site/site.css?v=v306-20261212">
+</head>
+<body>
+
+<header class="nav" id="nav">
+  <div class="wrap">
+    <a class="logo" href="#top" aria-label="Agent Chat 首页">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 11L52 52L45.5 52L40.04 40.8L23.96 40.8L18.5 52L12 52ZM32 24.33L38.38 37.4L25.62 37.4Z" fill="currentColor" fill-rule="evenodd"/></svg>
+      <span>Agent Chat</span>
+    </a>
+    <nav aria-label="主导航">
+      <a href="#chat">聊天</a>
+      <a href="#features">功能</a>
+      <a href="#studio">创作台</a>
+      <a href="#trust">可信度</a>
+      <a href="#usage">用量</a>
+      <a href="#memory">记忆</a>
+      <a href="#download">下载</a>
+      <a href="/plugins">插件市场</a>
+      <a href="/dev">开发专区</a>
+      <a href="/docs">文档</a>
+    </nav>
+    <div class="right">
+      <button type="button" class="btn icon-btn" id="theme-btn" aria-label="切换深色 / 浅色" title="切换深色 / 浅色">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg>
+      </button>
+      <a class="btn" href="/app">打开工作台</a>
+      <a class="btn primary" href="#download">下载</a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero paper">
+    <div class="wrap">
+      <div class="hero-grid">
+        <div>
+          <div class="readout"><i></i><b>v3.0</b><s>/</s>Windows · Android · macOS<s>/</s>本地优先 · 开源免费<s>/</s>免费无广告</div>
+          <h1>多个 AI，<br><span>一张</span>工作台。</h1>
+          <p class="lead">多 Agent 分头干活、跨模型互审，内置本地 ComfyUI 创作台、多卡硬件监控与可魔改扩展生态。收工后，也能在同一处继续日常聊天。</p>
+          <div class="cta">
+            <a class="btn primary lg" id="hero-win" href="/downloads/Agent-Chat-latest.exe">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13h10"/></svg>
+              <span><b>下载 Windows 版</b><small id="hero-win-meta">Windows 直装版 · 支持应用内增量秒升</small></span>
+            </a>
+            <a class="btn lg" id="hero-apk" href="/downloads/Agent-Chat-Android-latest.apk">
+              <span><b>下载 Android 版</b><small id="hero-apk-meta">APK 直装</small></span>
+            </a>
+            <a class="btn lg" href="/app">打开网页版</a>
+          </div>
+          <div class="hero-meta-row">
+            <span id="hero-latest">正在读取最新版本…</span>
+            <span id="hero-first">全新精简安装包 · <a id="hero-full" href="/downloads/Agent-Chat-latest.exe">绿色便携版<span id="hero-full-size"></span></a> · <a href="/start">上手指南 →</a></span>
+            <button type="button" class="text-button" id="release-notes-open" hidden>查看更新日志</button>
+          </div>
+        </div>
+
+        <figure class="room" aria-label="示例：像在群里聊天一样派活">
+          <div class="room-h">
+            <span class="room-av" aria-hidden="true">#</span>
+            <div><b>修登录超时</b><small>协作室 · 你 + 3 个 AI</small></div>
+            <span class="stack" aria-label="成员：点击填充 @提及">
+              <button type="button" class="chip-el f-claude chip-btn" data-mention="@主控 " title="点击 @主控">Cl</button>
+              <button type="button" class="chip-el f-codex chip-btn" data-mention="@Codex " title="点击 @Codex">Cx</button>
+              <button type="button" class="chip-el f-deepseek chip-btn" data-mention="@DeepSeek " title="点击 @DeepSeek">Ds</button>
+            </span>
+          </div>
+          <div class="room-pin">
+            <div class="rx-eq" role="group" aria-label="点击切换协作阶段">
+              <button type="button" class="rx-step on" data-stage="plan" aria-pressed="false">规划</button><em>⟶</em>
+              <button type="button" class="rx-step on" data-stage="exec" aria-pressed="false">执行</button><em title="执行 ⇌ 审查：审查不过就返工">⇌</em>
+              <button type="button" class="rx-step on current" data-stage="review" aria-pressed="true">审查<sup>×1</sup></button><em>⟶</em>
+              <button type="button" class="rx-step off" data-stage="done" aria-pressed="false">定稿</button>
+            </div>
+            <div class="burette" id="burette"></div>
+            <div class="rx-foot"><span id="rx-round">返工 1 轮 · 点击阶段切换进度</span><span>进度 <b id="rx-pct">72%</b></span></div>
+          </div>
+          <div class="msgs" id="demo-msgs">
+            <div class="msg me"><time>14:02</time><p class="bub"><span class="at">@主控</span> 登录老是超时，修一下，改完换个模型审。</p></div>
+            <div class="msg f-claude"><span class="chip-el f-claude" aria-hidden="true">Cl</span><div><h6><b>主控</b><span class="ai-tag">AI</span><time>14:02</time></h6><p class="bub">拆成两步：<span class="at">@Codex</span> 改代码，<span class="at">@DeepSeek</span> 审查。</p></div></div>
+            <div class="msg f-codex"><span class="chip-el f-codex" aria-hidden="true">Cx</span><div><h6><b>Codex</b><span class="ai-tag">AI</span><time>14:09</time></h6><p class="bub">改好了，单测 12/12 通过<span class="ev m">实测</span></p></div></div>
+            <div class="sys">DeepSeek 审查：弱网重试没测 · <code>退回 ×1</code></div>
+            <div class="msg f-deepseek"><span class="chip-el f-deepseek" aria-hidden="true">Ds</span><div><h6><b>DeepSeek</b> 正在复审…</h6><p class="bub dots" aria-label="正在输入"><i></i><i></i><i></i></p></div></div>
+          </div>
+          <div class="demo-quick" role="group" aria-label="快捷派活演示">
+            <button type="button" class="quick-pill" data-cmd="@Codex 补弱网测试">@Codex 补弱网测试</button>
+            <button type="button" class="quick-pill" data-cmd="@DeepSeek 复审通过">@DeepSeek 复审通过</button>
+            <button type="button" class="quick-pill reset" data-cmd="__reset__" id="demo-reset" hidden>重置演示</button>
+          </div>
+          <form class="composer" id="demo-composer">
+            <input id="demo-input" type="text" maxlength="120" placeholder="发消息到 修登录超时…（试试 @Codex 或点上方胶囊）" autocomplete="off">
+            <kbd>Enter 发送</kbd>
+            <button type="submit" class="send" aria-label="发送演示指令" title="发送"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3M4 7l4-4 4 4"/></svg></button>
+          </form>
+        </figure>
+      </div>
+
+      <div class="frame" id="collab-frame">
+        <div class="bar">
+          <i></i><i></i><i></i>
+          <span class="bar-label">协作室 · 3.0 实机界面</span>
+          <div class="frame-ctrl" role="group" aria-label="协作室截图预览控制">
+            <button type="button" class="mini-pill is-on" data-preview-target="#collab-frame" data-preview-theme="auto" aria-pressed="true">跟随主题</button>
+            <button type="button" class="mini-pill" data-preview-target="#collab-frame" data-preview-theme="dark" aria-pressed="false">深色</button>
+            <button type="button" class="mini-pill" data-preview-target="#collab-frame" data-preview-theme="light" aria-pressed="false">浅色</button>
+            <button type="button" class="mini-pill" data-open-lightbox="#collab-frame">全屏查看</button>
+          </div>
+        </div>
+        <div class="frame-stage" data-zoom-host>
+          <img class="shot-d" src="/site/img/v3-collab-dark.png" alt="Agent Chat 协作室深色界面截图">
+          <img class="shot-l" src="/site/img/v3-collab-light.png" alt="Agent Chat 协作室浅色界面截图">
+          <span class="zoom-pill" aria-hidden="true">悬停放大 · 点击全屏查看</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="table-row">
+    <div class="wrap">
+      <div class="cap"><span>接入你已经在用的模型 —— 本机 CLI 或任意兼容 API</span><span class="mono">点击查看接入方式 · 颜色 = 工具族</span></div>
+      <ul class="pt">
+        <li class="el f-claude"><button type="button" class="el-btn" data-model="claude" aria-pressed="false"><i>01</i><b>Cl</b><span>Claude Code</span></button></li>
+        <li class="el f-codex"><button type="button" class="el-btn" data-model="codex" aria-pressed="false"><i>02</i><b>Cx</b><span>Codex</span></button></li>
+        <li class="el f-deepseek"><button type="button" class="el-btn" data-model="deepseek" aria-pressed="false"><i>03</i><b>Ds</b><span>DeepSeek</span></button></li>
+        <li class="el f-gemini"><button type="button" class="el-btn" data-model="gemini" aria-pressed="false"><i>04</i><b>Gm</b><span>Gemini</span></button></li>
+        <li class="el"><button type="button" class="el-btn" data-model="glm" aria-pressed="false"><i>05</i><b>Gl</b><span>GLM</span></button></li>
+        <li class="el"><button type="button" class="el-btn" data-model="kimi" aria-pressed="false"><i>06</i><b>Km</b><span>Kimi</span></button></li>
+        <li class="el"><button type="button" class="el-btn" data-model="qwen" aria-pressed="false"><i>07</i><b>Qw</b><span>Qwen</span></button></li>
+        <li class="el add"><button type="button" class="el-btn" data-model="custom" aria-pressed="false"><i>08</i><b>+</b><span>自定义 API</span></button></li>
+      </ul>
+      <div class="pt-detail" id="pt-detail" hidden></div>
+    </div>
+  </section>
+
+  <section class="block" id="chat">
+    <div class="wrap">
+      <div class="split">
+        <div>
+          <div class="kicker">聊天</div>
+          <h2>还是那个纯粹的聊天软件。</h2>
+          <p class="sub" style="margin-bottom:0">好友、群聊、API Bot 都在同一套列表里。协作室只是多了一种工作区房间。</p>
+          <ul>
+            <li><code>@</code>群里 @ 一个 Bot，它就来回话。</li>
+            <li><code>AI</code>消息角标与气泡区分，真人和 Bot 一眼分清。</li>
+            <li><code>副指挥</code>好友可受邀担任副指挥，远程协作与排队。</li>
+            <li><code>未读</code>协作室与日常对话统一进消息未读数。</li>
+          </ul>
+        </div>
+        <div class="card convo" aria-label="示例：消息列表">
+          <label class="cv-search">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
+            <input id="cv-search-input" type="search" placeholder="搜索会话（如 DeepSeek、官方群）" autocomplete="off">
+            <button type="button" class="kbd-btn" id="cv-kbd" title="快捷聚焦搜索（Ctrl K）">Ctrl K</button>
+          </label>
+          <div class="cv-tabs" role="tablist" aria-label="筛选会话类型">
+            <button type="button" role="tab" data-filter="all" aria-selected="true" class="on">全部</button>
+            <button type="button" role="tab" data-filter="unread" aria-selected="false">未读</button>
+            <button type="button" role="tab" data-filter="bot" aria-selected="false">Bot</button>
+            <button type="button" role="tab" data-filter="group" aria-selected="false">群</button>
+            <button type="button" role="tab" data-filter="collab" aria-selected="false">协作室</button>
+          </div>
+          <div class="cv on" role="button" tabindex="0" data-id="login-fix" data-kind="collab" data-unread="3"><span class="av sq room-av" aria-hidden="true">#</span><div class="mid"><div class="t"><b>修登录超时</b><span class="ai-tag">协作室</span><time>14:09</time></div><div class="p"><span>DeepSeek 正在复审…</span><span class="mini" title="进度 72%"><i></i></span><span class="badge">3</span></div></div></div>
+          <div class="cv" role="button" tabindex="0" data-id="partner" data-kind="friend" data-unread="2"><span class="av" aria-hidden="true">友</span><div class="mid"><div class="t"><b>开发搭档</b><time>14:32</time></div><div class="p"><span>接口契约我已经签收，直接开跑吧</span><span class="badge">2</span></div></div></div>
+          <div class="cv" role="button" tabindex="0" data-id="code-bot" data-kind="bot" data-unread="0"><span class="av" aria-hidden="true"><span class="chip-el f-deepseek">Ds</span><span class="ai">AI</span></span><div class="mid"><div class="t"><b>代码助手</b><time>10:30</time></div><div class="p"><span>已整理今天测试通过的模块清单</span></div></div></div>
+          <div class="cv" role="button" tabindex="0" data-id="official" data-kind="group" data-unread="12"><span class="av sq" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 64 64" aria-hidden="true"><path d="M32 11L52 52L45.5 52L40.04 40.8L23.96 40.8L18.5 52L12 52ZM32 24.33L38.38 37.4L25.62 37.4Z" fill="currentColor" fill-rule="evenodd"/></svg></span><div class="mid"><div class="t"><b>Agent Chat 官方群</b><time>昨天</time></div><div class="p"><span>3.0 已集成：用量面板、互审绿标、记忆星网</span><span class="badge mute">12</span></div></div></div>
+          <div class="cv-empty" id="cv-empty" hidden>没有匹配的会话，点“全部”恢复。</div>
+          <div class="cv-preview" id="cv-preview"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="features">
+    <div class="wrap">
+      <div class="kicker">功能</div>
+      <h2>从派活到交付，一张台子。</h2>
+      <p class="sub">你只在关键节点和需要拍板的时候出现。</p>
+      <div class="grid3">
+        <div class="feat" tabindex="0" data-target="#collab-frame">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="三种协作方式：分工汇总、多视角提案、依次接力"><g fill="none" stroke-width="1.5" stroke-linecap="round" class="ink"><path d="M12 18h22M12 38h22M12 58h22M34 18l20 20M34 58l20-20M34 38h20"/><circle cx="58" cy="38" r="4" fill="var(--sky)" stroke="none"/><path d="M82 22h40M82 38h40M82 54h40" class="dim"/><circle cx="126" cy="38" r="4" fill="var(--sky)" stroke="none"/><path d="M150 38h10m6 0h10m6 0h8"/><circle cx="163" cy="38" r="3"/><circle cx="179" cy="38" r="3"/><circle cx="194" cy="38" r="4" fill="var(--sky)" stroke="none"/></g><text x="10" y="74">∑ 分工</text><text x="82" y="74">∥ 提案</text><text x="150" y="74">→ 接力</text></svg></div>
+          <h3>协作室 <span class="feat-go">查看实机 ↓</span></h3><p>主控拆任务，成员按文件边界推进，独立审查把关。</p>
+        </div>
+        <div class="feat" tabindex="0" data-target="#trust">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="Codex 执行，Claude 审查，通过亮绿标"><rect x="4" y="18" width="40" height="40" rx="8" fill="color-mix(in srgb, var(--f-codex) 12%, transparent)" stroke="color-mix(in srgb, var(--f-codex) 40%, transparent)"/><text x="10" y="30" style="fill:var(--f-codex)">02</text><text x="13" y="49" style="fill:var(--f-codex);font:600 15px Inter,sans-serif">Cx</text><text x="54" y="43" style="font-size:14px">+</text><rect x="70" y="18" width="40" height="40" rx="8" fill="color-mix(in srgb, var(--f-claude) 12%, transparent)" stroke="color-mix(in srgb, var(--f-claude) 40%, transparent)"/><text x="76" y="30" style="fill:var(--f-claude)">01</text><text x="80" y="49" style="fill:var(--f-claude);font:600 15px Inter,sans-serif">Cl</text><text x="120" y="43" style="font-size:16px">⇌</text><circle cx="164" cy="38" r="18" fill="none" stroke="var(--good)" stroke-width="1.5"/><path d="m155 38 6 6 12-12" fill="none" stroke="var(--good)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+          <h3>跨模型互审 <small>3.0</small><span class="feat-go">试拍板 ↓</span></h3><p>换另一家模型审查通过才亮绿标，同模型仅标注自审。</p>
+        </div>
+        <div class="feat" tabindex="0" data-target="#usage">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="额度管与 20% 提醒线" id="fig-quota"></svg></div>
+          <h3>用量与额度 <small>3.0</small><span class="feat-go">看曲线 ↓</span></h3><p>本机账本长期记账 180 天，低于 20% 显式提醒。</p>
+        </div>
+        <div class="feat" tabindex="0" data-target="#memory">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="记忆星网示意图" id="fig-stars"></svg></div>
+          <h3>记忆星网 <small>3.0</small><span class="feat-go">看全景 ↓</span></h3><p>本地海马体提取与主题星网，随时查看和编辑原文。</p>
+          <div class="star-readout" id="star-readout">点击上方星图任意一颗星，直接看记忆原文</div>
+        </div>
+        <div class="feat" tabindex="0" data-target="#faq">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="Git Worktree 隔离与改前快照"><g fill="none" stroke-width="1.5" stroke-linecap="round"><path d="M8 38H192" class="ink"/><path d="M40 38c14 0 14-22 30-22h50c16 0 16 22 30 22" class="dim"/><path d="M60 38c14 0 14 22 30 22h20c16 0 16-22 30-22" class="dim"/><circle cx="40" cy="38" r="4" fill="var(--panel)" class="ink"/><circle cx="92" cy="16" r="3.5" fill="var(--panel)" class="dim"/><circle cx="100" cy="60" r="3.5" fill="var(--panel)" class="dim"/><circle cx="150" cy="38" r="4" fill="var(--panel)" class="ink"/><circle cx="192" cy="38" r="4.5" fill="var(--sky)" stroke="none"/><path d="M120 66l-6 4 6 4" class="dim"/></g><text x="60" y="10">分支</text><text x="126" y="74">快照</text></svg></div>
+          <h3>安全隔离 <span class="feat-go">读细则 ↓</span></h3><p>Worktree 隔离改动、工作前自动快照、支持随时回滚。</p>
+        </div>
+        <div class="feat" tabindex="0" data-target="#download">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="本机执行，手机只同步摘要"><g fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="12" width="78" height="48" rx="5" class="ink"/><path d="M30 68h30M45 60v8" class="ink"/><path d="M18 28l8 6-8 6M32 40h14" class="dim"/><path d="M96 36h40" class="dim" stroke-dasharray="2 4"/><path d="M130 31l6 5-6 5" class="dim"/><rect x="150" y="8" width="34" height="60" rx="6" class="ink"/><path d="M162 60h10" class="ink"/><path d="M158 40v8M165 34v14M172 28v20" stroke="var(--sky)" stroke-width="2.5"/></g><text x="98" y="22">只同步汇总</text></svg></div>
+          <h3>本地优先 · 跨端协同 <span class="feat-go">选平台 ↓</span></h3><p>源码、凭证与完整账本留在本地，副指挥与手机只看汇总。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="studio">
+    <div class="wrap">
+      <div class="kicker">创作台 · 硬件监控 · 魔改生态</div>
+      <h2>本地 ComfyUI 创作台，和顺手到停不下来的小工具。</h2>
+      <p class="sub">生图、视频、漫画、多卡实时监控与群聊一键同款复刻，全部跑在你的本机显卡上。</p>
+      <div class="grid3">
+        <div class="feat">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="ComfyUI 双向节点流与多实例"><g fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="12" y="18" width="44" height="28" rx="6" class="ink"/><rect x="78" y="12" width="44" height="24" rx="6" class="ink"/><rect x="78" y="42" width="44" height="24" rx="6" class="dim"/><rect x="144" y="22" width="44" height="32" rx="6" class="ink"/><path d="M56 32h22M122 24l22 10M122 54l22-12" class="dim"/><circle cx="166" cy="38" r="5" fill="var(--good)" stroke="none"/></g><text x="16" y="68">双向同步 · 本地模型目录</text></svg></div>
+          <h3>原生 ComfyUI 双向工作流 <small>NEW</small></h3>
+          <p>节点画布与原生 ComfyUI 一键互推、自动挂载已有本地模型库、支持多实例切换与安全释放显存。</p>
+        </div>
+        <div class="feat">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="Civitai 安全 LoRA 市场与作品墙"><g fill="none" stroke-width="1.5"><rect x="12" y="12" width="50" height="44" rx="6" class="ink"/><rect x="75" y="12" width="50" height="44" rx="6" class="ink"/><rect x="138" y="12" width="50" height="44" rx="6" class="dim"/><path d="M26 36l8-9 10 11 6-6 6 7" class="dim"/><path d="M90 36l8-9 10 11 6-6 6 7" class="ink"/><circle cx="116" cy="21" r="3" fill="var(--good)" stroke="none"/></g><text x="12" y="70">SafeTensor 校验 · 瀑布流作品墙</text></svg></div>
+          <h3>Civitai 市场 &amp; 瀑布流作品墙 <small>NEW</small></h3>
+          <p>3 列画廊检索安全 SafeTensor LoRA 自动带出触发词；作品墙支持星标捞金、工作流筛选与参数卡导出。</p>
+        </div>
+        <div class="feat">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="多卡 GPU 温度显存实时波形与 it/s 队列"><g fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="10" y="10" width="180" height="44" rx="8" class="dim"/><path d="M22 42 L48 34 L74 38 L104 24 L132 30 L160 18 L180 22" stroke="var(--good)" stroke-width="1.8"/><path d="M22 46 L52 44 L86 40 L118 36 L152 38 L180 34" class="ink" stroke-dasharray="3 3"/></g><text x="12" y="70">多卡 GPU · 显存功耗 · it/s 测速</text></svg></div>
+          <h3>多卡硬件监控 &amp; 队列测速 <small>NEW</small></h3>
+          <p>创作台、协作室顶栏与左下角状态小窗随时原地弹出，实时看多卡温度、显存、功耗波形与队列进度。</p>
+        </div>
+        <div class="feat">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="双图卷帘对比与 PNG 咒语反查"><g fill="none" stroke-width="1.5" stroke-linecap="round"><rect x="16" y="12" width="76" height="44" rx="6" class="ink"/><line x1="54" y1="10" x2="54" y2="58" stroke="var(--sky)" stroke-width="2"/><circle cx="54" cy="34" r="5" fill="var(--panel)" stroke="var(--sky)"/><rect x="108" y="14" width="76" height="16" rx="8" class="dim"/><rect x="108" y="36" width="52" height="16" rx="8" class="ink"/></g><text x="16" y="70">卷帘对比 · PNG 反查 · 滚轮调权</text></svg></div>
+          <h3>创作者效率小玩具 <small>NEW</small></h3>
+          <p>双图卷帘同步缩放对比、拖入 PNG 原图秒拆正负向咒语与 Seed、提示词胶囊滚轮调权与一键去重。</p>
+        </div>
+        <div class="feat">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="聊天 /draw 出图与群内一键同款复刻"><g fill="none" stroke-width="1.5" stroke-linecap="round"><rect x="12" y="14" width="78" height="38" rx="8" class="ink"/><text x="22" y="37" style="font:600 12px monospace">/draw …</text><path d="M96 33h18m-5-5 5 5-5 5" stroke="var(--good)"/><rect x="120" y="14" width="68" height="38" rx="8" class="dim"/><text x="130" y="37" style="font-size:11px">一键同款</text></g><text x="12" y="70">聊天直连出图 · 群内咒语复刻</text></svg></div>
+          <h3>聊天 × 创作台双向联动 <small>NEW</small></h3>
+          <p>成品一键发到群聊生成互动咒语卡，群友点一下即同款复刻；聊天输入 <code>/draw</code> 直连本机 ComfyUI 开抽。</p>
+        </div>
+        <div class="feat">
+          <div class="fig"><svg viewBox="0 0 200 76" role="img" aria-label="扩展与魔改中心及全站小组件"><g fill="none" stroke-width="1.5" stroke-linecap="round"><rect x="12" y="14" width="54" height="40" rx="7" class="ink"/><rect x="74" y="14" width="54" height="40" rx="7" class="dim"/><rect x="136" y="14" width="52" height="40" rx="7" class="ink"/><text x="22" y="38" style="font:600 11px monospace">Alt+1</text><text x="82" y="38" style="font:600 10px monospace">.ext.json</text><text x="148" y="38" style="font-size:11px">记忆</text></g><text x="12" y="70">本地魔改包 · 命令面板 · 记忆透视</text></svg></div>
+          <h3>扩展魔改 &amp; 全站效率套件 <small>NEW</small></h3>
+          <p><code>Alt+1</code> 命令面板、划词浮条、Bot 记忆透视与实时轻提示、AI 指挥舱直改本机 CLI Bot，支持 30 行 <code>.ext.json</code> 热加载魔改。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="trust">
+    <div class="wrap">
+      <div class="split">
+        <div>
+          <div class="kicker">可信度 · 3.0</div>
+          <h2>每条结论，都看得出验没验过。</h2>
+          <p class="sub" style="margin-bottom:0">口头宣称“已完成”不作数，真实命令和证据才作数。</p>
+          <ul>
+            <li><code>PASS</code>执行与审查使用不同厂商模型并通过审查，才亮跨模型互审绿标。</li>
+            <li><code>实测</code>汇报与成果自动标注 [实测]、[推算]、[未做]，无命令输出的假实测直接打回。</li>
+            <li><code>A ⇌ B</code>多模型存在方案分歧时弹出拍板卡，由你选 A、选 B 或让主控再议。</li>
+          </ul>
+        </div>
+        <div class="card" aria-label="示例：跨模型互审与证据徽章">
+          <div class="rv-head"><b>修复登录超时</b><span class="chip-el f-codex" title="Codex 执行">Cx</span><span class="arr">⟶</span><span class="chip-el f-claude" title="Claude Code 审查">Cl</span><span class="pass" id="trust-pass-badge">PASS · 待拍板</span></div>
+          <div class="claim">
+            <button type="button" class="claim-btn" aria-expanded="false"><span class="t">单测 <code>auth-timeout.test</code> 12/12 通过</span><span class="ev m">实测</span></button>
+            <div class="claim-detail" hidden><code>$ node --test auth-timeout.test.mjs</code> → 12 passed, 0 failed（含令牌刷新竞态校验）。</div>
+          </div>
+          <div class="claim">
+            <button type="button" class="claim-btn" aria-expanded="false"><span class="t">旧版客户端兼容性不受影响</span><span class="ev e">推算</span></button>
+            <div class="claim-detail" hidden>推算依据：仅延长超时阈值与退避间隔，未改动旧版鉴权请求字段与响应结构。</div>
+          </div>
+          <div class="claim">
+            <button type="button" class="claim-btn" aria-expanded="false"><span class="t">弱网环境高压重试实测</span><span class="ev n">未做</span></button>
+            <div class="claim-detail" hidden>尚未跑真机弱网限速压测——互审阶段据此标出，供你在下方拍板是否补测。</div>
+          </div>
+          <div class="diff" id="trust-diff" role="group" aria-label="模型分歧">
+            <div class="diff-h"><code>A ⇌ B</code><b id="diff-heading">1 处分歧，等你拍板</b></div>
+            <div class="who">
+              <div data-opt="A"><span class="chip-el f-codex">Cx</span><span><b>方案 A：</b>超时改为 30 秒</span></div>
+              <span>⇌</span>
+              <div data-opt="B"><span class="chip-el f-claude">Cl</span><span><b>方案 B：</b>保持 15 秒并加 1 次重试</span></div>
+            </div>
+            <div class="act">
+              <button type="button" class="btn" data-decision="A">采用 A</button>
+              <button type="button" class="btn" data-decision="B">采用 B</button>
+              <button type="button" class="btn" data-decision="rethink">让主控再议</button>
+              <button type="button" class="text-button" data-decision="reset" id="diff-reset" hidden>重置</button>
+            </div>
+            <div class="diff-result" id="diff-result" hidden></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="split rev" id="usage">
+        <div>
+          <div class="kicker">用量 · 3.0</div>
+          <h2>花了多少，一眼看清。</h2>
+          <p class="sub" style="margin-bottom:0">本机查看完整 JSONL 账本；副指挥和手机端仅看脱敏后的按天/工具汇总。</p>
+          <ul>
+            <li><code>每天</code>按工具堆叠柱展示每日调用，图例常驻并支持表格切换。</li>
+            <li><code>额度</code>Codex 5h 与本周剩余独立成图，低于 20% 高亮偏低提醒。</li>
+            <li><code>隔离</code>绝不落盘任何提示词、输出内容或工作区文件路径。</li>
+          </ul>
+        </div>
+        <div class="card">
+          <div class="tiles">
+            <button type="button" class="tile low" data-metric="codex5h" aria-pressed="false"><small>Codex 5 小时 · 偏低</small><b>18%</b></button>
+            <button type="button" class="tile" data-metric="codexWeek" aria-pressed="false"><small>Codex 本周</small><b>62%</b></button>
+            <button type="button" class="tile" data-metric="today" aria-pressed="false"><small>今天调用</small><b>146</b><em>次</em></button>
+            <button type="button" class="tile" data-metric="collab" aria-pressed="false"><small>本周协作</small><b>23</b><em>轮</em></button>
+          </div>
+          <div class="chart-h"><b>每天调用次数</b><div class="legend" id="lg" role="group" aria-label="点击筛选工具系列"></div><div class="seg" role="group" aria-label="切换图表或表格"><button type="button" aria-pressed="true" data-v="chart">图</button><button type="button" aria-pressed="false" data-v="table">表</button></div></div>
+          <div class="viz" id="bars"></div>
+          <div class="tablewrap" id="bars-table" hidden></div>
+          <div class="chart-h" style="margin-top:14px"><b>Codex 本周剩余额度 %</b></div>
+          <div class="viz" id="line"></div>
+          <div class="note" id="usage-note">示意数据：点击上方指标卡或工具图例可筛选联动，工作台内实时读取本地账本。</div>
+        </div>
+      </div>
+
+      <div class="split" id="memory">
+        <div>
+          <div class="kicker">记忆 · 3.0</div>
+          <h2>Bot 记住了什么，摊开给你看。</h2>
+          <p class="sub" style="margin-bottom:0">在工作区打开「记忆」，即可浏览每个 Bot 的近期锚点、海马体召回开关与记忆星网。</p>
+          <ul>
+            <li><code>★</code>每颗星代表一条结构化记忆，同一主题自动连成星座。</li>
+            <li><code>锚点</code>直观展示当前会话锚点与近期上下文开关状态。</li>
+            <li><code>改</code>支持直接检视、编辑、置顶或清理任何一条记忆。</li>
+          </ul>
+        </div>
+        <div class="shotcard" id="memory-shotcard" aria-label="记忆星网实机预览，鼠标悬停自然放大">
+          <div class="shotcard-stage" data-zoom-host>
+            <img class="shot-d" src="/site/img/v3-memory-dark.png" alt="Agent Chat 记忆星网深色界面截图">
+            <img class="shot-l" src="/site/img/v3-memory-light.png" alt="Agent Chat 记忆星网浅色界面截图">
+            <div class="shot-hud">
+              <span class="shot-hud-title">记忆星网 · 实机界面</span>
+              <div class="shot-hud-actions">
+                <button type="button" class="mini-pill is-on" data-preview-target="#memory-shotcard" data-preview-theme="auto" aria-pressed="true">跟随</button>
+                <button type="button" class="mini-pill" data-preview-target="#memory-shotcard" data-preview-theme="dark" aria-pressed="false">深</button>
+                <button type="button" class="mini-pill" data-preview-target="#memory-shotcard" data-preview-theme="light" aria-pressed="false">浅</button>
+                <button type="button" class="mini-pill" data-open-lightbox="#memory-shotcard">全屏</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block">
+    <div class="wrap">
+      <div class="kicker">上手</div>
+      <h2>三步开工。</h2>
+      <p class="sub">不用部署后端，不用上传源码。</p>
+      <div class="steps">
+        <div class="step"><i>01</i><h3>安装客户端</h3><p>Windows 增量自动部署，Android 直装 APK，macOS 一行命令拉起本机桥接。</p></div>
+        <em aria-hidden="true">⟶</em>
+        <div class="step"><i>02</i><h3>扫描 CLI 或接 API</h3><p>自动发现本机 Codex、Claude Code、DeepSeek 与 Gemini CLI，也可接入自定义 API。</p></div>
+        <em aria-hidden="true">⟶</em>
+        <div class="step"><i>03</i><h3>@ 成员开干</h3><p>输入需求或 <span class="at">@成员</span> 派活，审查把关与分歧拍板都在同一屏幕完成。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="download">
+    <div class="wrap">
+      <div class="kicker">下载</div>
+      <h2>选你的平台。</h2>
+      <p class="sub">Windows 支持增量只换 <code>app.asar</code>，完整数据与配置永久保留在用户目录。</p>
+      <div class="dl-tabs" role="tablist" aria-label="下载平台">
+        <button type="button" role="tab" aria-selected="true" data-p="win">Windows</button>
+        <button type="button" role="tab" aria-selected="false" data-p="and">Android</button>
+        <button type="button" role="tab" aria-selected="false" data-p="mac">macOS</button>
+      </div>
+
+      <div class="dl-pane on" id="p-win" role="tabpanel">
+        <div class="card">
+          <dl>
+            <dt>定位</dt><dd id="dl-win-ver">标准完整安装包 · 装好后自动应用内增量更新</dd>
+            <dt>系统</dt><dd>Windows 10 / 11 · 64 位</dd>
+            <dt>更新</dt><dd id="dl-win-full-ver">支持应用内一键升级或终端 npx 纯 Node.js 更新，免下载 .cmd 脚本</dd>
+          </dl>
+          <div class="dl-win-ps-box" style="margin-top:12px;">
+            <div class="muted" style="font-size:12.5px;margin-bottom:6px;">首次安装 · 零拦截一键命令（Edge 提示“很少有人下载”时推荐，按 <code>Win+X</code> 打开终端粘贴回车）</div>
+            <pre class="dl-cmd-box" id="dl-win-ps-cmd" title="点击复制命令"><code>irm https://agent-chat.top/install.ps1 | iex</code></pre>
+            <div class="dl-tools" style="margin-top:6px;">
+              <button type="button" class="btn sm" id="dl-win-ps-copy">一键复制 Windows 安装命令</button>
+              <button type="button" class="text-button" id="win-smartscreen-open">查看 Edge 放行步骤 →</button>
+            </div>
+          </div>
+          <div class="dl-win-npx-box" style="margin-top:12px;">
+            <div class="muted" style="font-size:12.5px;margin-bottom:6px;">已有客户端 · 极速增量更新（纯 Node.js，不触发浏览器 .cmd 拦截）</div>
+            <pre class="dl-cmd-box" id="dl-win-npx-cmd" title="点击复制命令"><code>npx -y agentchat-cli update</code></pre>
+            <button type="button" class="btn sm" id="dl-win-npx-copy" style="margin-top:6px;">一键复制终端更新命令</button>
+          </div>
+          <details class="patch-box" id="patch-box" style="margin-top:12px;">
+            <summary>增量更新原理：只替换程序包，不动本机数据</summary>
+            <div class="patch-body">
+              <p>所有记忆、聊天记录、协作室与密钥都保存在本地用户数据目录。已有客户端时直接差量升级：</p>
+              <ol>
+                <li><strong>推荐：</strong>直接打开客户端「设置 → 检查更新」应用内自动差量升级，无浏览器拦截风险。</li>
+                <li><strong>终端升级：</strong>运行 <code>npx -y agentchat-cli update</code>（或源码目录执行 <code>node scripts/agentchat-updater.mjs</code>）。</li>
+                <li><strong>兜底手动：</strong>下载 <a id="patch-file" href="/downloads/Agent-Chat-latest.asar.deflate" download>增量包</a>，或使用 <a id="patch-script" href="/downloads/AgentChat-Patch.cmd" download>旧版兼容脚本 AgentChat-Patch.cmd</a>（注意：部分浏览器可能拦截未签名 .cmd 下载）。</li>
+              </ol>
+            </div>
+          </details>
+        </div>
+        <div class="dl-actions">
+          <a class="btn primary lg full" id="dl-win-full" href="/downloads/Agent-Chat-latest.exe">多线程加速下载 Windows 安装包</a>
+          <a class="btn lg full" id="dl-win" href="/downloads/Agent-Chat-latest.exe">下载绿色便携版</a>
+          <div class="dl-tools">
+            <a id="dl-win-normal" href="/downloads/Agent-Chat-latest.exe">普通直链下载安装包</a>
+            <button id="dl-win-pause" class="text-button" type="button" hidden>暂停</button>
+            <button id="dl-win-cancel" class="text-button" type="button" hidden>取消</button>
+          </div>
+          <div class="dl-progress" id="dl-win-progress" aria-live="polite"></div>
+        </div>
+      </div>
+
+      <div class="dl-pane" id="p-and" role="tabpanel">
+        <div class="card">
+          <dl>
+            <dt>版本</dt><dd id="dl-apk-ver">Android 安装包</dd>
+            <dt>系统</dt><dd>Android 8.0 及以上</dd>
+            <dt>用途</dt><dd>随时聊天、远程看协作室、向电脑派活、查看用量汇总</dd>
+          </dl>
+        </div>
+        <div class="dl-actions">
+          <a class="btn primary lg full" id="dl-apk" href="/downloads/Agent-Chat-Android-latest.apk">下载 Android APK</a>
+          <p class="note">安装后可直接连接官服 <code>agent-chat.top</code>，或在局域网/公网绑定自己电脑。</p>
+        </div>
+      </div>
+
+      <div class="dl-pane" id="p-mac" role="tabpanel">
+        <div class="card" id="dl-mac-card">
+          <dl>
+            <dt>方式</dt><dd id="dl-mac-ver">轻量本机桥接 · 一行终端命令启动</dd>
+            <dt>要求</dt><dd>Apple Silicon / Intel · Node.js ≥ 20</dd>
+            <dt>命令</dt><dd><pre class="dl-cmd-box" id="dl-mac-cmd" title="点击复制命令"><code>curl -fsSL https://agent-chat.top/downloads/agentchat-mac-bridge.sh | bash</code></pre></dd>
+          </dl>
+        </div>
+        <div class="dl-actions">
+          <button class="btn primary lg full" id="dl-mac-copy" type="button">一键复制启动命令</button>
+          <div class="dl-tools">
+            <a href="/downloads/agentchat-mac-bridge.sh" download>下载脚本 (.sh)</a>
+            <a href="/app">直接打开网页版</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="mirror-box hidden" id="mirror-box">
+        <div>
+          <p class="mirror-title" id="mirror-title">官网下载慢？走网盘分流</p>
+          <p class="mirror-note">同源官方安装包，不限速下载后照样支持后续增量更新。</p>
+        </div>
+        <div class="mirror-links" id="mirror-links"></div>
+      </div>
+
+      <div class="changelog" id="changelog">
+        <div class="changelog-head"><h3>版本更新日志</h3><span id="changelog-ver" class="chip">—</span></div>
+        <div id="changelog-body" class="changelog-body"><p class="muted">正在读取最新版本说明…</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="plugins">
+    <div class="wrap">
+      <div class="kicker">插件市场与开发专区</div>
+      <div class="plug-head-bar">
+        <div>
+          <h2>接入现有 Bot，或打造自己的扩展与魔改包。</h2>
+          <p class="sub">模型调用与聊天记录留在本地；支持在 AI 指挥舱直接编辑本机 CLI Bot，也可往 <code>extensions/</code> 放入 30 行声明式 <code>.ext.json</code> 热加载专属提词宏与指令。</p>
+        </div>
+        <div class="plug-head-actions">
+          <a class="btn primary" href="/plugins">进入完整插件市场 →</a>
+          <a class="btn" href="/dev">开发专区 &amp; API 文档 →</a>
+          <a class="btn" href="/downloads/agentchat-plugin-starter.zip" download="agentchat-plugin-starter.zip">下载插件模板 (.zip)</a>
+          <a class="btn" href="https://github.com/Rosalia233/agentchat" target="_blank" rel="noopener">GitHub 开源仓库 (MIT) →</a>
+        </div>
+      </div>
+      <div class="plug-grid" id="plug-grid">
+        <p class="muted plug-loading">正在读取插件市场…</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="block" id="faq">
+    <div class="wrap">
+      <div class="kicker">常见问题</div>
+      <h2>常见问题</h2>
+      <details class="q"><summary>我的代码和密钥会被上传到云端吗？</summary><p>不会。协作引擎、代码读写、改前快照和记忆都在你的本机运行；只有启用好友协同后，经过脱敏筛选的房间摘要与对话消息才会通过加密通道同步。</p></details>
+      <details class="q"><summary>好友和手机端能看到我的用量账本明细吗？</summary><p>不能。中继接口与用量面板严格限制为白名单汇总字段（按天 × 工具统计与 Codex 额度曲线），不含房间名称、单次调用、提示词、输出与路径。</p></details>
+      <details class="q"><summary>「实测 / 推算 / 未做」是怎么判定的？</summary><p>执行成员在汇报中显式标注，审查提示词会核验每条标称 [实测] 的结论是否附带真实命令或运行输出，缺失则直接打回 REWORK。</p></details>
+      <details class="q"><summary>跨模型互审绿标什么时候会亮？</summary><p>必须同时满足：审查通过（PASS）、审查者与所有执行者不属于同一模型厂商、且最终成果中没有未拍板的分歧卡。</p></details>
+      <details class="q"><summary>日常聊天和外观主题还在吗？</summary><p>全部保留。3.0 工作台默认使用无炫光墨黑与 K2 极简图标，原来的主题和轻量娱乐入口仍在「设置 → 外观」中保留兼容。</p></details>
+      <details class="q"><summary>没有独立显卡或没装 ComfyUI 能用吗？</summary><p>完全可以。聊天、AI 指挥舱、记忆星网、多 Agent 协作室与网页端都不依赖 ComfyUI；创作台与多卡硬件监控仅在本机桌面端按需启用，无 NVIDIA 显卡时硬件监控也会自动优雅降级为 CPU 与内存监测。</p></details>
+      <details class="q"><summary>如何自己魔改或开发本地扩展包？</summary><p>打开创作台右上角「工具 → 扩展与魔改」，点击「生成入门模板」即可在本地 <code>extensions/</code> 目录自动创建 30 行 <code>my-first-mod.ext.json</code> 示例；支持纯声明式配置自定义提词宏、<code>Alt+1</code> 快捷指令与主题变量，零任意代码执行风险，修改后点「重新扫描」即时生效。</p></details>
+    </div>
+  </section>
+
+  <section class="block" id="supporters">
+    <div class="wrap">
+      <div class="kicker">致谢</div>
+      <h2>谢谢这些朋友。</h2>
+      <p class="sub">Agent Chat 一直免费、无广告。55 笔心意（累计 ¥989.60）支撑服务器长期在线。</p>
+      <ul class="supporter-list" id="supporter-list">
+        <li><b>追芒</b><span>¥130</span></li>
+        <li title="一半纪念死去的 kj，一半支持豆姐和 jk 的爱恨情仇！"><b>月夜晚星</b><span>¥96</span></li>
+        <li><b>Jady</b><span>¥91</span></li>
+        <li><b>默</b><span>¥91</span></li>
+        <li title="波斯猫"><b>波斯猫</b><span>¥91</span></li>
+        <li title="QQ 专属红包"><b>鱼宗</b><span>¥66.66</span></li>
+        <li title="这是我最后的波纹了😭 还有支持 jk 和豆姐在一起"><b>Sakura</b><span>¥37.80</span></li>
+        <li><b>无绝</b><span>¥30</span></li>
+        <li><b>龙</b><span>¥30</span></li>
+        <li><b>鹤栖</b><span>¥20</span></li>
+        <li><b>Lwhit_</b><span>¥20</span></li>
+        <li><b>Shaunlee</b><span>¥20</span></li>
+        <li><b>炫</b><span>¥20</span></li>
+        <li><b>汐风</b><span>¥20</span></li>
+        <li><b>wuwu</b><span>¥20</span></li>
+        <li title="10 块当赞助，3 块当烧给 kj 的纸钱😭"><b>洛羽·德·克莉丝特</b><span>¥13</span></li>
+        <li title="老大加油"><b>天空净</b><span>¥10</span></li>
+        <li title="堂主"><b>堂主</b><span>¥10</span></li>
+        <li title="我是 EZ"><b>EZBΨA</b><span>¥10</span></li>
+        <li title="支持老大"><b>贞德食泥鸭</b><span>¥10</span></li>
+        <li><b>下水道🐭人</b><span>¥10</span></li>
+        <li><b>一枚Yusaki</b><span>¥10</span></li>
+        <li title="感谢大佬的ac"><b>稻子</b><span>¥10</span></li>
+        <li><b>笔墨</b><span>¥7.28</span></li>
+        <li title="老大我们敬爱你啊"><b>苏嫣兮</b><span>¥6.66</span></li>
+        <li title="wz521"><b>洛穗</b><span>¥6</span></li>
+        <li><b>feiyu飞羽</b><span>¥6</span></li>
+        <li title="爱你喵"><b>solitude</b><span>¥5.20</span></li>
+        <li><b>流年</b><span>¥5</span></li>
+        <li><b>⁶₆⁶</b><span>¥5</span></li>
+        <li><b>响尾蛇</b><span>¥5</span></li>
+        <li title="老大早日踹飞 tx"><b>Alive</b><span>¥5</span></li>
+        <li><b>浮沉若安</b><span>¥5</span></li>
+        <li><b>菊猫</b><span>¥5</span></li>
+        <li><b>Weiße Nacht</b><span>¥5</span></li>
+        <li title="只有红茶可以吗"><b>ID</b><span>¥5</span></li>
+        <li title="5 位匿名朋友，合计 ¥52"><b>匿名（5 笔）</b><span>¥52</span></li>
+      </ul>
+      <div style="margin-top:16px;"><button type="button" class="btn primary" id="reward-open-2">我也想支持</button></div>
+    </div>
+  </section>
+
+  <section class="block" id="community">
+    <div class="wrap">
+      <div class="community">
+        <div>
+          <div class="kicker">社区与反馈</div>
+          <h2>一起把它打磨得更顺手。</h2>
+          <p class="sub" style="margin-bottom:20px;">遇到问题可直接点击右下角反馈，或加入官方交流群交流编排配置与使用心得。</p>
+          <div class="cta">
+            <button type="button" class="btn primary" id="community-group">复制官群群号 59989018</button>
+            <a class="btn" href="/app">打开工作台</a>
+          </div>
+        </div>
+        <ul class="comm-list">
+          <li><b>官群 59989018</b><span>讨论多模型分工模板、审查规矩与版本发布进度。</span></li>
+          <li><b>问题反馈无需登录</b><span>右下角「意见反馈」支持匿名直接投递到管理员收件箱。</span></li>
+          <li><b>本地资料与教程</b><span>查看 <a href="/docs" style="color:var(--sky);text-decoration:underline;">新手教程</a> 或 <a href="/start" style="color:var(--sky);text-decoration:underline;">快速上手指南</a>。</span></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<button type="button" id="reward-open" class="reward-edge" title="赞赏码" aria-label="赞赏码">♥</button>
+<dialog id="reward-dialog" class="reward-dialog">
+  <form method="dialog" class="reward-head"><h2>赞赏码</h2><button class="reward-close" aria-label="关闭">×</button></form>
+  <div class="reward-body">
+    <img src="/site/img/reward-qr.png" alt="Agent Chat 赞赏码" width="260" height="260">
+    <p>Agent Chat 一直免费、无广告。如果它帮到了你，扫个码请作者喝杯茶就好。</p>
+  </div>
+</dialog>
+
+<dialog id="feedback-dialog">
+  <form method="dialog" class="dialog-head"><h2>意见反馈</h2><button class="icon-btn" aria-label="关闭">×</button></form>
+  <div class="dialog-body">
+    <p class="muted">下载、安装或使用中遇到的问题、功能建议，不用登录即可直接提交。</p>
+    <label class="fixed-url-label">类型
+      <select id="feedback-kind">
+        <option value="bug">遇到了 Bug</option>
+        <option value="suggestion">功能建议</option>
+        <option value="other">其他想说的话</option>
+      </select>
+    </label>
+    <label class="fixed-url-label">具体说说<textarea id="feedback-text" rows="6" maxlength="4000" placeholder="请描述复现步骤、现象或建议…"></textarea></label>
+    <label class="fixed-url-label">联系方式（选填）<input id="feedback-contact" maxlength="160" placeholder="QQ / 邮箱"></label>
+    <button class="btn primary full" type="button" id="feedback-send">发送反馈</button>
+    <p class="hint" id="feedback-status"></p>
+  </div>
+</dialog>
+<button type="button" id="feedback-open" class="feedback-edge" title="意见反馈" aria-label="意见反馈">意见反馈</button>
+
+<dialog id="release-notes-site" class="site-dialog">
+  <form method="dialog">
+    <h2 id="release-notes-site-title">更新日志</h2>
+    <div id="release-notes-site-body"></div>
+    <button class="btn primary full" type="submit">知道了</button>
+  </form>
+</dialog>
+
+<dialog id="win-install-guide-dialog" class="install-guide-dialog">
+  <div class="dialog-head">
+    <h2>Windows 安装提示（防 Edge 拦截）</h2>
+    <form method="dialog" style="margin:0;"><button class="reward-close" aria-label="关闭">×</button></form>
+  </div>
+  <div class="dialog-body">
+    <p class="muted" style="margin:0;font-size:13px;">Agent Chat 为免费独立软件，安装包暂未购买商业代码签名；Edge 或 Windows 提示“很少有人下载”属正常现象。</p>
+    <ol class="guide-steps">
+      <li><b>Edge 浏览器放行：</b>在右上角下载列表把鼠标移到 <code>.exe</code> 文件上 → 点右侧 <kbd class="guide-kbd">···</kbd> → <b>保留</b> → <b>显示详细信息</b> → <b>仍然保留</b>。</li>
+      <li><b>Windows 蓝屏放行：</b>双击若弹出「Windows 已保护你的电脑」→ 点左侧 <b>更多信息</b> → 点下方 <b>仍要运行</b>。</li>
+    </ol>
+    <div class="guide-ps-box">
+      <div class="muted" style="font-size:12.5px;margin-bottom:4px;"><b>不想点来点去？零拦截一行安装（推荐）：</b>按 <kbd class="guide-kbd">Win</kbd>+<kbd class="guide-kbd">X</kbd> 打开「终端 / PowerShell」，粘贴回车即可自动校验并启动安装：</div>
+      <pre class="dl-cmd-box" id="guide-win-ps-cmd" title="点击复制命令"><code>irm https://agent-chat.top/install.ps1 | iex</code></pre>
+      <div class="guide-actions">
+        <button type="button" class="btn primary sm" id="guide-win-ps-copy">一键复制安装命令</button>
+        <form method="dialog" style="margin:0;"><button type="submit" class="btn sm">知道了，继续下载</button></form>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <div class="logo" style="color:var(--fg)">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 11L52 52L45.5 52L40.04 40.8L23.96 40.8L18.5 52L12 52ZM32 24.33L38.38 37.4L25.62 37.4Z" fill="currentColor" fill-rule="evenodd"/></svg>
+        <span>Agent Chat</span>
+      </div>
+      <p style="margin:10px 0 0">本地优先的多 Agent 工作台与聊天平台。</p>
+      <p class="mono" style="margin:6px 0 0">v3.0.1 · Made by yuangeluyou.com :)</p>
+    </div>
+    <div><h4>产品</h4><a href="#features">功能</a><a href="#trust">可信度</a><a href="#usage">用量</a><a href="#download">下载</a></div>
+    <div><h4>开发者与资源</h4><a href="/plugins">插件市场</a><a href="/dev">开发专区</a><a href="/docs">教程文档</a><a href="/start">快速上手</a><a href="#faq">常见问题</a><a href="/app">打开工作台</a></div>
+    <div><h4>社区</h4><a href="#supporters">致谢名单</a><a href="#community">官方交流群</a><button type="button" class="foot-link" onclick="document.getElementById('feedback-open')?.click()">意见反馈</button></div>
+  </div>
+</footer>
+
+<script src="/site/fast-download.js?v=2.2.0"></script>
+<script src="/site/site.js?v=v306-20261212"></script>
+<script src="/site/site-v3.js?v=v301-20261207"></script>
+<script src="/site/release-notes.js?v=2.2.0"></script>
+</body>
+</html>

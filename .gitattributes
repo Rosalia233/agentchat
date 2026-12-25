@@ -1,0 +1,7 @@
+* text=auto
+platform-ui/ui-airy.js text eol=crlf
+platform-ui/site/index.html text eol=crlf
+*.png binary
+*.jpg binary
+*.ico binary
+*.webp binary

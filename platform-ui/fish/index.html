@@ -1,0 +1,812 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>鱼缸 · Agent Chat</title>
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    background:radial-gradient(circle at 50% 12%,#26375a 0%,#111a2b 58%,#080d17 100%);
+    color:#e8f0ff;font:14px/1.6 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+    display:flex;align-items:center;justify-content:center;padding:12px;min-height:100dvh;
+    -webkit-font-smoothing:antialiased;
+  }
+  .shell{width:min(940px,96vw);display:flex;flex-direction:column;gap:10px}
+  .topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:0 3px}
+  .title{font-size:16px;font-weight:600;letter-spacing:.03em}
+  .title small{display:block;font-size:11.5px;font-weight:400;color:#7f95bb;margin-top:2px}
+  .status{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+  .hearts{display:flex;align-items:center;gap:5px;padding:5px 11px;border-radius:999px;
+    background:#1a2438;border:1px solid #2e4166;font-size:12px;color:#ffd7e3;white-space:nowrap}
+  .hearts b{color:#ff9fbd;font-size:13px}
+  .clock{padding:5px 10px;border-radius:999px;background:#1a2438;border:1px solid #2e4166;font-size:11.5px;color:#9db3d6}
+  .stage{position:relative;border-radius:14px;overflow:hidden;border:1px solid #34496f;
+    box-shadow:0 18px 60px rgba(0,0,0,.5),inset 0 0 0 3px #0d1524;background:#0d1524}
+  canvas{display:block;width:696px;max-width:100%;height:auto;
+    image-rendering:pixelated;image-rendering:crisp-edges;touch-action:none}
+  .hover-label{position:absolute;left:9px;top:9px;padding:3px 9px;border-radius:6px;
+    background:rgba(12,19,33,.85);border:1px solid #38507c;color:#dbe8ff;font-size:11px;opacity:0;
+    transition:opacity .12s;pointer-events:none}
+  .hover-label.show{opacity:1}
+  .dialogue{min-height:60px;padding:11px 15px;border-radius:11px;background:#16202f;
+    border:1px solid #2c3f61;color:#d7e4f8;font-size:13.5px;line-height:1.75}
+  .dialogue .who{color:#8db2f0;font-size:11px;margin-right:6px}
+  .dialogue.dim{color:#7385a3}
+  .hintbar{display:flex;align-items:center;justify-content:space-between;gap:9px;
+    font-size:11.5px;color:#7385a3;padding:0 3px}
+  .hintbar .acts{display:flex;gap:6px}
+  .hintbar button{padding:6px 14px;border-radius:8px;border:1px solid #30456b;background:#182339;
+    color:#cfe0ff;font-size:11.5px;cursor:pointer}
+  .hintbar button:hover{background:#22304d}
+  .hintbar button.primary{background:#2f4a8a;border-color:#3f63b8}
+body{align-items:flex-start;height:auto;min-height:100dvh}.room-life-panel{padding:12px 15px;background:#16202f;border:1px solid #2c3f61;border-radius:11px}.room-life-panel details{margin-top:10px}.room-life-panel button{margin:5px;padding:6px 10px;color:#d8e8ff;background:#263c64;border:1px solid #4a6abe;border-radius:6px;cursor:pointer}.room-life-panel input,.room-life-panel select{max-width:100%;padding:6px;color:#d8e8ff;background:#182339;border:1px solid #4a6abe}.room-life-panel label{display:inline-block;margin:5px}.room-life-panel #fish-tank{width:320px;border:3px solid #4a6abe;max-width:100%;margin:12px auto;image-rendering:pixelated}.room-life-panel #room-bot-reply{white-space:pre-wrap;max-height:240px;overflow:auto}.room-life-panel #room-diary{max-height:220px;overflow:auto;font-size:12px}.room-life-panel #life-status{color:#a8c8f0;font-size:12px}.room-life-panel #room-chat{display:flex;gap:8px}.room-life-panel #room-chat input{flex:1;min-width:0}
+#room-platform-back{font-size:11px;color:#9db3d6;text-decoration:none;margin-left:12px}
+.owner-credit{font-size:10px;font-weight:400;color:#9db3d6;margin-left:8px;letter-spacing:.04em;vertical-align:middle}
+.bed-sequence{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;font-size:11px;color:#7385a3}.bed-sequence[hidden]{display:none}.bed-sequence span{padding:3px 8px;border:1px solid #30456b;border-radius:8px}.bed-sequence span.active{background:#2f4a8a;color:#e8f0ff;border-color:#5a7ed8}
+
+[hidden]{display:none!important}.world-dialog{color:#e8f0ff;background:#16243b;border:2px solid #6283b8;border-radius:14px;padding:20px;max-width:min(94vw,630px)}.world-dialog::backdrop{background:#081225b8}.world-dialog button,.garden-panel button{color:#e5edff;background:#263d65;border:1px solid #6284b4;border-radius:7px;padding:8px 12px;cursor:pointer;margin:4px}.outfit-options{display:flex;gap:10px;flex-wrap:wrap}.outfit-card{display:flex;flex-direction:column;align-items:center}.outfit-card canvas{width:115px;height:140px}.garden-panel{border:1px solid #34496f;border-radius:12px;background:#16243b;overflow:hidden}.garden-panel>p,.garden-tools,.garden-seeds,#garden-inventory{margin:10px 14px}.garden-heading{display:flex;align-items:center;justify-content:space-between;padding:8px 14px}.garden-panel canvas{width:100%}.stage>canvas{width:100%;height:auto}.garden-panel canvas{width:100%;height:auto;max-height:78dvh;object-fit:contain}.garden-panel button.selected{background:#49699a;outline:2px solid #c7dcfa}.garden-guide{font-size:12px;color:#9bb2ce}.token-coin{display:inline-flex;width:19px;height:19px;border-radius:50%;background:#f5c749;border:2px solid #b47720;color:#8a5410;box-shadow:inset 0 0 0 2px #ffeb91;align-items:center;justify-content:center;font:bold 11px monospace;margin-right:4px}.token-wallet{color:#ffdf89;font-size:12px;padding:5px 8px;border:1px solid #655638;border-radius:15px;background:#29283a}.memory-preview{max-height:120px;overflow:auto;color:#9bb2ce;font-size:12px}.inventory-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.street-panel{background:#16243b;border:1px solid #34496f;border-radius:12px;overflow:hidden}.street-panel button,.street-shop button{padding:7px 10px;margin:4px;border-radius:7px;border:1px solid #6284b4;background:#263d65;color:#e8f0ff;cursor:pointer}.street-panel canvas{width:100%;touch-action:none}.street-item{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid #3c5275;padding:10px 0}.street-shop{max-height:85vh;overflow:auto}#street-wallet,#street-places{margin:10px 14px}
+.park-panel #park-chat{display:flex;gap:8px;padding:10px}.park-panel #park-chat input{flex:1;min-width:0;padding:8px;background:#293d34;color:#f1eddf;border:1px solid #819577}.park-panel p,.park-panel #park-roster,.park-panel #park-chat-log{margin:8px 14px}.park-panel button{padding:7px 10px;margin:4px;background:#3d5c4b;border:1px solid #7a977c;color:#f4f0df;border-radius:5px}.park-panel button:disabled{opacity:.45}.shop-tabs{display:flex;gap:8px;margin-bottom:10px}
+.garden-inventory-layout{position:relative;padding-left:66px}.garden-inventory-layout .garden-tools{position:absolute;left:0;top:65px;bottom:12px;width:60px;max-height:700px;overflow:auto;margin:0;display:flex;flex-direction:column;gap:3px;padding:3px}.garden-inventory-layout .garden-tools button{font-size:11px;padding:7px 2px;margin:1px;min-height:39px}.garden-inventory-layout:not(.inventory-expanded) .garden-seeds,.garden-inventory-layout:not(.inventory-expanded)>details{display:none}.garden-inventory-layout .garden-seeds{display:grid;grid-template-columns:repeat(auto-fit,minmax(90px,1fr));gap:3px}.garden-inventory-layout .garden-heading{flex-wrap:wrap;gap:3px}
+</style>
+<link rel="stylesheet" href="responsive-v72.css?v=253-final-20261107"><script>if(new URLSearchParams(location.search).get('embedded')==='1')document.documentElement.classList.add('fish-embedded');</script><style>
+.fish-online{display:flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:#eaf3ff;color:#2f6cd0;font-size:12px;font-weight:600;white-space:nowrap}
+.fish-online-dot{width:7px;height:7px;border-radius:50%;background:#39b56a;box-shadow:0 0 0 3px #39b56a22}
+.fish-online.solo .fish-online-dot{background:#8a94a6;box-shadow:0 0 0 3px #8a94a622}
+:root[data-theme="dark"] .fish-online{background:#1e2b40;color:#9dc2ff}
+</style>
+</head>
+<body>
+<style>.resident-talk{background:#dfc38d;color:#493b2b;border:5px solid #88683f;border-radius:2px;box-shadow:inset 0 0 0 2px #f4dfa9;min-width:min(360px,80vw)}.resident-talk p{font:15px/1.8 Microsoft YaHei,sans-serif}.resident-talk button{background:#ceb079;color:#493b2b;border:3px solid #8d6d42;border-radius:0;padding:8px 12px;margin:5px;font:14px Microsoft YaHei,sans-serif}</style>
+<div class="shell" data-fish-build="fish-v72-20261105-fit1">
+  <div style="background:#4b3e27;color:#f7e3b4;border:1px solid #b69762;padding:6px 10px;font:12px/1.5 Microsoft YaHei;border-radius:5px">鱼缸 · 新像素居民 / 行动时间 / 等比视口</div>
+  <div class="topbar">
+    <div class="title">鱼缸<span class="owner-credit">喵喵大王</span><a id="room-platform-back" href="/app">返回聊天</a><small id="mood-line">她正在发呆</small></div>
+    <div class="status">
+      <div class="token-wallet"><span class="token-coin">T</span><span id="token-balance">120</span> token币</div><div class="clock" id="clock">--:--</div>
+      <div class="hearts">亲密度 <b>♥</b> <span id="affection">0</span></div>
+<div class="fish-online" id="fish-online" title="当前在鱼缸里的玩家数"><span class="fish-online-dot"></span><span id="fish-online-count">--</span> 人在线</div>
+    </div>
+  </div>
+  <div class="stage">
+    <canvas id="game" width="696" height="708"></canvas>
+    <div class="hover-label" id="hover-label"></div>
+  </div>
+  <div class="dialogue dim" id="dialogue">点地板让她走过去；点她摸摸头；点床、书桌、衣柜可以互动。</div>
+  <div class="hintbar">
+    <span>点按摸摸 · 长按拎起拖动 · WASD 走路</span>
+    <div class="acts">
+
+      <button type="button" id="pet-btn">摸摸她</button>
+      <button type="button" class="primary" id="talk-btn">和她说说话</button>
+    </div>
+  </div>
+</div>
+<script src="responsive-v72.js?v=253-final-20261107"></script><script src="fish-v72-20261105-fit1/world-art.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-art-v4.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-navigation.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-controls.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/pixel-world-view.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-doors.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-work.js?v=253-hf-worklock-20261107"></script>
+<script src="fish-v72-20261105-fit1/resident-roster-v7.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/resident-community.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-rules.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-atmosphere.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/quarry-layout.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/item-quality.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/livestock-model.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/housing-plans.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/farm-world.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-audio.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-sleep-ui.js?v=253-hf-sleepwait-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-game-ui.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/furnace-model.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/crafting-model.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/inventory-model.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/chest-model.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-props.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/world-ecology.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/food-frames-v71.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/crop-frames.js?v=253-final-20261107"></script><script src="fish-v72-20261105-fit1/item-renderer.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/held-items.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-inventory-ui.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/plaza-frames-v7.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/village-renderer.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/village-landscape.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/npc-schedule.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/residential-frames.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/home-layout.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-shop-interior.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-forest.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-content.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-navigation.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-layout.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-scene.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-drag.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-bed.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/garden-model.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/commerce-model.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/wardrobe-frames.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/animation-frames.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/player-v7-frames.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-animations.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-wardrobe.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-furnace-ui.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-chest-ui.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/crop-pests.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/auto-pickup.js?v=253-hf-autopick-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-garden.js?v=253-hf-autopick-20261107"></script>
+<script src="fish-v72-20261105-fit1/mining-art.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-quarry.js?v=253-hf-autopick-20261107"></script>
+<script src="fish-v72-20261105-fit1/town-layout-v7.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-street.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/room-park.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/scene-command-handler.js?v=253-final-20261107"></script>
+<script src="fish-v72-20261105-fit1/shipping-model.js?v=253-final-20261107"></script><script src="fish-v72-20261105-fit1/room-shipping-ui.js?v=253-final-20261107"></script><script src="fish-v72-20261105-fit1/economy-transport.js?v=253-hf-worklock-20261107"></script><script src="fish-v72-20261105-fit1/room-life.js?v=253-hf-sleepwait-20261107"></script>
+<script>
+(() => {
+  'use strict';
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  const W = 696, H = 708;
+  const $ = (id) => document.getElementById(id);
+
+  // ── 素材 ─────────────────────────────────────────────
+  const roomImg = new Image();
+  const walkImg = new Image();
+  const idleImg = new Image();
+  roomImg.src = 'room.png';
+  walkImg.src = 'sprite-walk.png';
+  idleImg.src = 'sprite-idle.png';
+
+  // 精灵表：166×220 每帧，2x 高清
+  const FW = 166, FH = 220;
+  const WALK_FRAMES = 6;
+  const IDLE_FRAMES = 4;
+  const SCALE = 0.75;                  // 显示为 124×165
+  const DW = FW * SCALE;
+  const DH = FH * SCALE;
+  const FOOT = FH - 10;                // 脚底在帧内的位置
+  const ROW = { down: 0, left: 1, right: 2, up: 3 };
+
+  // ── 时间 ─────────────────────────────────────────────
+  function hourNow() {
+    const wallet=window.__whale?.life?.state?.garden;if(!wallet)return 8;const t=FarmWorld.gameTime(wallet);return t.hour+t.minute/60;
+  }
+  function timeTheme() {
+    const h = hourNow();
+    if (h >= 5 && h < 8) return 'rgba(255,196,140,0.16)';
+    if (h >= 8 && h < 11) return 'rgba(255,236,200,0.08)';
+    if (h >= 11 && h < 16) return 'rgba(255,250,230,0.05)';
+    if (h >= 16 && h < 19) return 'rgba(255,150,90,0.18)';
+    if (h >= 19 && h < 22) return 'rgba(40,60,140,0.30)';
+    return 'rgba(20,32,78,0.44)';
+  }
+  let themeTint = timeTheme();
+
+  // ── 角色 ─────────────────────────────────────────────
+  const girl = {
+    x: 348, y: 610,
+    dir: 'down',
+    walk: 0, target: null, pending: null,
+    animTime: 0, frameIndex: 0,
+    idleFrame: 0, idleFrameAt: 0, nextBlinkAt: 2500 + Math.random() * 3000,
+    idleTime: 0, autoPlan: null,
+    pet: 0, happy: 0, mood: 'calm',
+    speech: null
+  };
+
+  // ── 家具 ─────────────────────────────────────────────
+  // rect: [x, y, w, h]  点击范围
+  // stand: [x, y]       走过去站的位置
+  const objects = [
+    { id: 'bed', name: '床', rect: [20, 95, 195, 300], stand: [260, 460], mood: 'sleepy',
+      lines: ['被子晒过太阳，暖烘烘的。', '她抱着鲸鱼抱枕，在床边坐了一会儿。', '床上铺着海浪纹的被子。', '她趴在床上，把脸埋进枕头里。'] },
+    { id: 'window', name: '窗', rect: [270, 20, 240, 190], stand: [390, 300], mood: 'curious',
+      lines: ['窗外是海，偶尔有鲸鱼游过去。', '她踮起脚，趴在窗台上看了好一会儿。', '今天的海很蓝。', '她把额头贴在凉凉的玻璃上。'] },
+    { id: 'desk', name: '书桌', rect: [350, 65, 290, 260], stand: [400, 400], mood: 'curious',
+      lines: ['桌上摊着一本讲深海的书。', '她把书翻到折了角的那一页。', '贝壳灯亮着，暖黄色。', '她拿起羽毛笔，又放下了。'] },
+    { id: 'shelf', name: '书架', rect: [615, 30, 75, 340], stand: [600, 420], mood: 'curious',
+      lines: ['最上层全是她捡回来的贝壳。', '她踮脚够了够，没够到。', '书脊上有一道细细的裂纹。'] },
+    { id: 'wardrobe', name: '衣柜', rect: [575, 315, 110, 240], stand: [555, 570], mood: 'happy',
+      lines: ['衣柜里一水儿的蓝白色裙子。', '她挑了一件，又放了回去。', '裙子上有淡淡的海盐味。'] },
+    { id: 'tea', name: '茶桌', rect: [20, 450, 285, 200], stand: [340, 620], mood: 'happy',
+      lines: ['茶还温着，有淡淡的海盐味。', '她端起杯子，抿了一小口。', '点心是刚烤好的。', '她掰了一小块点心，慢慢嚼。'] },
+    { id: 'rug', name: '鲸鱼地毯', rect: [230, 310, 250, 180], stand: [355, 500], mood: 'happy',
+      lines: ['她在鲸鱼地毯上打了个滚。', '地毯软软的，踩上去像踩在云上。', '她蹲下来，摸了摸地毯上的鲸鱼。'] },
+    { id: 'whale-rug', name: '小鲸鱼地毯', rect: [480, 480, 170, 115], stand: [470, 600], mood: 'happy',
+      lines: ['小鲸鱼地毯在冲她眨眼睛。', '她用脚尖描了描鲸鱼的尾巴。'] },
+    { id: 'plant-l', name: '绿植', rect: [10, 325, 90, 120], stand: [120, 450], mood: 'calm',
+      lines: ['叶子刚浇过水，亮亮的。', '她伸手拨了拨叶子。'] },
+    { id: 'plant-r', name: '绿植', rect: [590, 545, 105, 125], stand: [575, 640], mood: 'calm',
+      lines: ['叶子上停着一颗小水珠。', '她把水珠弹掉了。'] }
+  ];
+
+  for (const obj of objects) { if (ROOM_STORIES[obj.id]) obj.lines = ROOM_STORIES[obj.id]; }
+
+  // 碰撞区
+  const obstacles = [
+    [18, 92, 205, 320],
+    [342, 55, 305, 290],
+    [608, 20, 84, 360],
+    [568, 305, 125, 260],
+    [14, 438, 298, 222],
+    [5, 315, 102, 138],
+    [580, 535, 118, 140]
+  ];
+
+  const scene = createRoomScene({ctx,objects});
+  const FLOOR = { top: 210, bottom: 660, left: 40, right: 655 };
+  function blocked(x, y) {
+    if (x < FLOOR.left || x > FLOOR.right || y < FLOOR.top || y > FLOOR.bottom) return true;
+    const r = 14;
+    const wallet=window.__whale?.life?.state?.garden;if(wallet&&(wallet.placedFurniture||[]).some(id=>{const box=RoomLayout.decor[id];if(!wallet.owned?.[id]||!box)return false;const[a,b,w,h]=box;return x+r>a&&x-r<a+w&&y+r>b&&y-r<b+h;}))return true;
+    for (const [ox, oy, ow, oh] of (scene.ready && scene.enabled ? scene.obstacles : obstacles)) {
+      if (x + r > ox && x - r < ox + ow && y + r > oy && y - r < oy + oh) return true;
+    }
+    return false;
+  }
+
+  // ── 粒子 ─────────────────────────────────────────────
+  const hearts = [], sparkles = [], puffs = [], ripples = [], dust = [], fireflies = [];
+  for (let i = 0; i < 24; i++) {
+    dust.push({
+      x: 150 + Math.random() * 450, y: 150 + Math.random() * 420,
+      vx: (Math.random() - 0.5) * 5, vy: -1.5 - Math.random() * 4,
+      life: 3 + Math.random() * 5
+    });
+  }
+  for (let i = 0; i < 8; i++) {
+    fireflies.push({
+      x: 120 + Math.random() * 480, y: 260 + Math.random() * 280,
+      phase: Math.random() * Math.PI * 2
+    });
+  }
+
+  let affection = Number(localStorage.getItem('whale-room-affection') || 0) || 0;
+  let hovered = null;
+  let lastTime = performance.now();
+  const keys = new Set();
+
+  // ── 文案 ─────────────────────────────────────────────
+  const PET_LOW = ['唔……', '（她愣了一下）', '（耳朵动了动）', '诶？'];
+  const PET_HIGH = ['咕噜咕噜……', '呼哇～被摸到了。', '（她眯起眼睛蹭了蹭你的手）', '再摸一下也可以哦。', '（尾巴不自觉地摇起来）'];
+  const TALK = ['今天的海很安静呢。', '你回来啦。', '我一直在这儿。', '刚才窗外有鲸鱼游过去。',
+    '你要不要坐一会儿？', '（她想了想，又笑了）', '我不太会说话……但我在听。'];
+
+  function tier() {
+    if (affection < 5) return '还没熟';
+    if (affection < 15) return '有点熟';
+    if (affection < 30) return '亲近';
+    if (affection < 60) return '黏人';
+    return '离不开';
+  }
+
+  function setDialogue(text) {
+    const box = $('dialogue');
+    box.classList.remove('dim');
+    box.innerHTML = '<span class="who">她</span>' + text;
+  }
+  function idleDialogue() {
+    const box = $('dialogue');
+    box.classList.add('dim');
+    box.textContent = '点地板让她走过去；点她摸摸头；点床、书桌、衣柜可以互动。';
+  }
+  function updateMoodLine() {
+    const m = { calm: '安静地待着', happy: '心情很好', curious: '有点好奇', sleepy: '有点困了' }[girl.mood] || '安静地待着';
+    $('mood-line').textContent = tier() + ' · ' + m;
+  }
+  function updateClock() {
+    const t=FarmWorld.gameTime(life.state.garden);
+    $('clock').textContent='第'+t.day+'天 '+String(t.hour).padStart(2,'0')+':'+String(t.minute).padStart(2,'0');$('clock').title='行动推进游戏时间；待机与离线暂停，回购预算仍按真实北京时间每日重置';
+  }
+  function say(text, life = 2.6) { girl.speech = { text, life, max: life }; }
+
+  // ── 粒子生成 ─────────────────────────────────────────
+  function spawnHearts(n) {
+    for (let i = 0; i < n; i++) {
+      hearts.push({
+        x: girl.x + (Math.random() - 0.5) * 40,
+        y: girl.y - 110,
+        vx: (Math.random() - 0.5) * 26,
+        vy: -32 - Math.random() * 26,
+        life: 1.6 + Math.random() * 0.7,
+        size: 3 + Math.floor(Math.random() * 3)
+      });
+    }
+  }
+  function spawnSparkles(x, y, n) {
+    for (let i = 0; i < n; i++) {
+      sparkles.push({
+        x: x + (Math.random() - 0.5) * 66,
+        y: y + (Math.random() - 0.5) * 46,
+        vy: -20 - Math.random() * 22,
+        life: 0.8 + Math.random() * 0.6,
+        color: Math.random() > 0.5 ? '#ffffff' : '#ffe9a8'
+      });
+    }
+  }
+  function spawnPuff(x, y) {
+    puffs.push({
+      x: x + (Math.random() - 0.5) * 12, y,
+      vx: (Math.random() - 0.5) * 20, vy: -6 - Math.random() * 8,
+      life: 0.42, size: 2 + Math.random() * 2
+    });
+  }
+
+  // ── 动作 ─────────────────────────────────────────────
+  function petGirl() {
+    if(garden.active&&garden.busy||quarry.active&&quarry.busy){say('先等她完成手上的动作呀。');return;}
+    if(park.active)park.send('gesture',{kind:'pet'});
+    if(garden.active||street.active||quarry.active||forest.active||street.interior.active){const actor=garden.active?garden.actor:street.active?street.actor:quarry.active?quarry.actor:forest.active?forest.actor:street.interior.actor;const activity={kind:'pet',started:performance.now()};actor.activity=activity;setTimeout(()=>{if(actor.activity===activity)actor.activity=null;},1600);}
+
+    life.action("pet", 4);
+    girl.pet = 1.4; girl.happy = 2.4; girl.mood = 'happy';
+    spawnHearts(7);
+    affection++;
+    localStorage.setItem('whale-room-affection', String(affection));
+    $('affection').textContent = affection;
+    updateMoodLine();
+    const pool = affection < 10 ? PET_LOW : PET_HIGH;
+    const line = pool[(Math.random() * pool.length) | 0];
+    say(line); setDialogue(line);
+  }
+  function talkToHer() {
+    if(life.state.binding){life.openChat();return;}
+    life.action("wave", 4);
+    const line = TALK[(Math.random() * TALK.length) | 0];
+    girl.happy = 1.4; girl.mood = 'happy';
+    say(line); setDialogue(line);
+    spawnSparkles(girl.x, girl.y - 90, 6);
+  }
+  const navigator = createRoomNavigator({ floor: FLOOR, blocked });
+  function setDestination(x,y) {
+    girl.route=navigator.find(girl.x,girl.y,x,y);
+    girl.target=girl.route.shift() || null;
+  }
+  function interact(obj) {
+    if(obj.id==='wardrobe'&&!obj._auto){wardrobe.open();return;}
+    girl.pending = obj;
+    setDestination(obj.stand[0], obj.stand[1]);
+    girl.autoPlan = null;
+    setDialogue('（朝' + obj.name + '走过去…）');
+  }
+  async function finishInteract(obj) {
+    if(obj._leaveRoom){if(Math.hypot(girl.x-348,girl.y-660)<=16)animateRoomExit(obj._leaveRoom).catch(e=>say(e.message));return;}
+    girl.pending = null;
+    girl.happy = 1.5;
+    girl.mood = obj.mood || 'calm';
+    spawnSparkles(girl.x, girl.y - 100, 8);
+    const line = obj.lines[(Math.random() * obj.lines.length) | 0];
+    await life.interact(obj, line);
+    say(line); setDialogue(line);
+    updateMoodLine();
+  }
+
+  // 自主行为
+  const AUTO = objects.filter((o) => o.id !== 'shelf');
+  function planAuto() {
+    const chance = affection < 5 ? 0.35 : affection < 15 ? 0.55 : 0.8;
+    if (Math.random() > chance) {
+      girl.autoPlan = { type: 'idle', until: performance.now() + 4000 + Math.random() * 4000 };
+      return;
+    }
+    const needs = life.state;
+    const wanted = needs.energy < 30 ? 'bed' : needs.hunger > 65 ? 'tea' : null;
+    const spot = AUTO.find(o => o.id === (wanted||life.preference())) || AUTO[(Math.random() * AUTO.length) | 0];
+    girl.autoPlan = { type: 'walk', until: performance.now() + 12000 };
+    setDestination(spot.stand[0], spot.stand[1]);
+    girl.pending = { ...spot, _auto: true };
+  }
+
+  // ── 移动 ─────────────────────────────────────────────
+  function moveToward(dt) {
+    if (!girl.target) { girl.walk = 0; return; }
+    if(girl.outfit==='pajamas'){girl.outfit='day';spawnPuff(girl.x,girl.y);}
+    const dx = girl.target.x - girl.x;
+    const dy = girl.target.y - girl.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 4) {
+      girl.x=girl.target.x; girl.y=girl.target.y;
+      if (girl.route?.length) { girl.target=girl.route.shift(); return; }
+      girl.target = null; girl.walk = 0;
+      if (girl.pending) {
+        const p = girl.pending;
+        girl.pending = null;
+        finishInteract(p).catch(e=>say(e.message));
+      }
+      return;
+    }
+    const speed = 105*WorldRules.factors(life.state.garden).walk;
+    const nx = (dx / d) * speed * dt;
+    const ny = (dy / d) * speed * dt;
+    let moved = false;
+    if (!blocked(girl.x + nx, girl.y)) { girl.x += nx; moved = true; }
+    if (!blocked(girl.x, girl.y + ny)) { girl.y += ny; moved = true; }
+    if (!moved) { girl.target = null; girl.walk = 0; return; }
+    girl.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    girl.walk += dt * 10;
+    if (Math.random() < dt * 4) spawnPuff(girl.x, girl.y);
+  }
+
+  // ── 更新 ─────────────────────────────────────────────
+  function update(dt) {
+    street.community.update(dt);
+    if(!update._t||performance.now()-update._t>1000){update._t=performance.now();themeTint=timeTheme();updateClock();}
+    const place=forest.active?'林地':street.interior.active?'店内':garden.active?'后院':street.active?'小镇':quarry.active?'采石场':park.active?(park.scene==='park'?'公园':'好友家'):'房间',actor=garden.active?garden.actor:street.active?street.actor:quarry.active?quarry.actor:forest.active?forest.actor:street.interior.active?street.interior.actor:park.active?(park.peers.get(park.self)||girl):girl,kind=actor.activity?.kind||actor.action?.kind||(!garden.active&&!street.active&&!quarry.active&&!park.active&&!forest.active&&!street.interior.active?(bed.active?bed.description:life.pose):'');life.observeActivity(place+'里'+(({axe:'正在伐木',pick:'正在敲矿',plant:'正在播种',water:'正在浇水',fertilize:'正在施肥',harvest:'正在收获',pest:'正在除虫',hoe:'正在翻土',scythe:'正在清草',tea:'正在喝茶',rice:'正在吃白饭',snack:'正在吃零食',read:'正在读书',pet:'正被轻轻摸头',wave:'正在招手'})[kind]||kind||(actor.walk||actor.walking?'正在走路':actor.partner?'正和好友牵着手':'自由活动')));
+    RoomAudio.update(dt,{actor,scene:place,weather:WorldRules.weather(life.state.garden)});
+    if(garden.active||street.active||park.active||quarry.active||forest.active||street.interior.active){life.update(dt);if(girl.speech){girl.speech.life-=dt;if(girl.speech.life<=0)girl.speech=null;}return;}
+    bed.update(dt);
+    life.update(dt);
+    girl.pet = Math.max(0, girl.pet - dt);
+    girl.happy = Math.max(0, girl.happy - dt);
+
+    // 走路动画
+    girl.animTime += dt;
+    if (girl.animTime >= 0.11) {
+      girl.animTime = 0;
+      girl.frameIndex = (girl.frameIndex + 1) % WALK_FRAMES;
+    }
+    // 待机：呼吸 + 眨眼
+    if (!girl.target) {
+      girl.idleFrameAt += dt;
+      if (girl.idleFrameAt > 1.5) {
+        girl.idleFrameAt = 0;
+        girl.idleFrame = girl.idleFrame === 0 ? 1 : 0;
+      }
+      if (performance.now() > girl.nextBlinkAt) {
+        girl.idleFrame = 3;
+        setTimeout(() => { if (!girl.target && girl.idleFrame === 3) girl.idleFrame = 0; }, 170);
+        girl.nextBlinkAt = performance.now() + 3400 + Math.random() * 4200;
+      }
+    }
+
+
+    // 自主
+    if (!girl.target && !girl.held && !bed.active) {
+      girl.idleTime += dt;
+      if (girl.idleTime > 7 && !girl.autoPlan && girl.pet <= 0) { planAuto(); girl.idleTime = 0; }
+    } else girl.idleTime = 0;
+    if (girl.autoPlan && performance.now() > girl.autoPlan.until) girl.autoPlan = null;
+
+    // 键盘
+    if(homeView.transitioning)return;
+    let kx = 0, ky = 0;
+    if (keys.has('ArrowLeft') || keys.has('a')) kx--;
+    if (keys.has('ArrowRight') || keys.has('d')) kx++;
+    if (keys.has('ArrowUp') || keys.has('w')) ky--;
+    if (keys.has('ArrowDown') || keys.has('s')) ky++;
+    if ((kx || ky) && !girl.held) {
+      if(girl.outfit==='pajamas'){girl.outfit='day';spawnPuff(girl.x,girl.y);}
+      girl.target = null; girl.route = []; girl.pending = null; girl.autoPlan = null;
+      const len = Math.hypot(kx, ky) || 1;
+      const nx = (kx / len) * 115 * WorldRules.factors(life.state.garden).walk * dt;
+      const ny = (ky / len) * 115 * WorldRules.factors(life.state.garden).walk * dt;
+      if (!blocked(girl.x + nx, girl.y)) girl.x += nx;
+      if (!blocked(girl.x, girl.y + ny)) girl.y += ny;
+      girl.dir = Math.abs(kx) > Math.abs(ky) ? (kx > 0 ? 'right' : 'left') : (ky > 0 ? 'down' : 'up');
+      girl.walk += dt * 10;if(ky>0&&Math.abs(girl.x-348)<30&&girl.y>=642){keys.clear();animateRoomExit(()=>garden.open()).catch(e=>say(e.message));}
+      if (Math.random() < dt * 4) spawnPuff(girl.x, girl.y);
+    } else if (!girl.held) moveToward(dt);
+
+    // 气泡
+    if (girl.speech) {
+      girl.speech.life -= dt;
+      if (girl.speech.life <= 0) girl.speech = null;
+    }
+
+    // 粒子
+    for (let i = hearts.length - 1; i >= 0; i--) {
+      const h = hearts[i];
+      h.life -= dt; h.x += h.vx * dt; h.y += h.vy * dt;
+      if (h.life <= 0) hearts.splice(i, 1);
+    }
+    for (let i = sparkles.length - 1; i >= 0; i--) {
+      const s = sparkles[i];
+      s.life -= dt; s.y += s.vy * dt;
+      if (s.life <= 0) sparkles.splice(i, 1);
+    }
+    for (let i = puffs.length - 1; i >= 0; i--) {
+      const p = puffs[i];
+      p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt;
+      if (p.life <= 0) puffs.splice(i, 1);
+    }
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      ripples[i].life -= dt;
+      if (ripples[i].life <= 0) ripples.splice(i, 1);
+    }
+    for (const d of dust) {
+      d.x += d.vx * dt; d.y += d.vy * dt; d.life -= dt;
+      if (d.life <= 0) {
+        d.x = 150 + Math.random() * 450;
+        d.y = 200 + Math.random() * 400;
+        d.life = 4 + Math.random() * 5;
+      }
+    }
+  }
+
+  // ── 绘制 ─────────────────────────────────────────────
+  function drawHeart(x, y, size, alpha) {
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = '#ff8fb3';
+    ctx.fillRect(x - size, y, size, size);
+    ctx.fillRect(x, y, size, size);
+    ctx.fillRect(x - size * 2, y + size, size * 5, size);
+    ctx.fillRect(x - size, y + size * 2, size * 3, size);
+    ctx.fillRect(x, y + size * 3, size, size);
+    ctx.globalAlpha = 1;
+  }
+
+  function drawGirl() {
+    if (!walkImg.complete || !idleImg.complete) return;
+    const walking = girl.walk > 0;
+
+    // 影子
+    ctx.globalAlpha = (life.inBed || girl.lifted) ? 0 : 0.26;
+    ctx.fillStyle = '#2e3f5e';
+    ctx.beginPath();
+    ctx.ellipse(girl.x, girl.y + 2, DW * 0.24, 9, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+
+    const row = ROW[girl.dir] ?? 0;
+    const sheet = walking ? walkImg : idleImg;
+    const col = walking ? (girl.frameIndex % WALK_FRAMES) : (girl.idleFrame % IDLE_FRAMES);
+    const dx = girl.x - DW / 2;
+    const dy = girl.y - (FOOT / FH) * DH;
+
+    ctx.save();
+    if (girl.pet > 0&&life.pose!=='pet') ctx.translate(Math.sin(performance.now() / 85) * 2.2, 0);
+    if (!life.drawPose() && !wardrobe.draw() && sheet.complete && sheet.naturalWidth) {
+      ctx.drawImage(sheet, col * FW, row * FH, FW, FH,
+        Math.round(dx), Math.round(dy), Math.round(DW), Math.round(DH));
+    }
+    ctx.restore();
+
+    street.drawAccessory(ctx,girl);
+    drawPixelSpeech(ctx,{...life.anchor,renderHeight:life.inBed?125:DH},girl.speech);
+  }
+
+  function drawAtmosphere() {
+    const h = hourNow();
+    const day = h >= 7 && h < 18;
+    if (day) {
+      const g = ctx.createLinearGradient(300, 60, 520, 480);
+      g.addColorStop(0, 'rgba(255,248,220,0.16)');
+      g.addColorStop(1, 'rgba(255,248,220,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(300, 80); ctx.lineTo(430, 80);
+      ctx.lineTo(560, 480); ctx.lineTo(330, 480);
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = '#fff8dc';
+    for (const d of dust) {
+      ctx.globalAlpha = Math.max(0, Math.min(0.5, d.life / 8)) * (day ? 0.5 : 0.2);
+      ctx.fillRect(d.x | 0, d.y | 0, 2, 2);
+    }
+    ctx.globalAlpha = 1;
+    if (h >= 19 || h < 5) {
+      for (const f of fireflies) {
+        f.phase += 0.016;
+        const x = f.x + Math.sin(f.phase) * 18;
+        const y = f.y + Math.cos(f.phase * 0.7) * 14;
+        ctx.globalAlpha = Math.max(0, 0.4 + Math.sin(f.phase * 2) * 0.35);
+        ctx.fillStyle = '#ffe9a0';
+        ctx.beginPath();
+        ctx.arc(x, y, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const homeCamera=window.FishViewport?.home(canvas,girl)||{scale:1,x:0,y:0};
+    ctx.save();ctx.scale(homeCamera.scale,homeCamera.scale);ctx.translate(-homeCamera.x,-homeCamera.y);
+    scene.hideBed=bed.rendering;
+    if (scene.ready && scene.enabled) {
+      scene.drawBackground();scene.drawBack();WorldDoors.drawInterior(ctx,roomDoor);scene.drawBeforeCharacter({y:life.anchor.y,furniture:life.inBed?'bed':null});
+    } else {
+      ctx.fillStyle='#c8d8dc';ctx.fillRect(0,0,W,H);ctx.fillStyle='#4b5449';ctx.font='14px Microsoft YaHei';ctx.textAlign='center';ctx.fillText(scene.failed?'房间素材未能加载，请刷新重试':'正在布置房间…',W/2,H/2);ctx.textAlign='left';
+    }
+
+    street.drawRoomDecor(ctx,true);
+    if(bed.rendering){bed.drawBack();if(!bed.inBed)bed.drawQuilt();}
+    drawAtmosphere();
+    if (!drag.dragging) drawGirl();
+    if (scene.ready && scene.enabled) scene.drawAfterCharacter({y:life.anchor.y,furniture:life.inBed?'bed':null});
+    else life.drawFront();
+    street.drawRoomDecor(ctx,false);
+    if(bed.rendering&&bed.inBed)bed.drawQuilt();
+    if (drag.dragging) drawGirl();
+
+    for (const p of puffs) {
+      ctx.globalAlpha = Math.max(0, p.life * 1.4);
+      ctx.fillStyle = '#e8dcc4';
+      ctx.fillRect(p.x | 0, p.y | 0, Math.max(1, p.size | 0), Math.max(1, p.size | 0));
+      ctx.globalAlpha = 1;
+    }
+    for (const r of ripples) {
+      const t = 1 - r.life / r.max;
+      ctx.globalAlpha = (1 - t) * 0.7;
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 6 + t * 22, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    for (const h of hearts) drawHeart(h.x, h.y, h.size, Math.max(0, h.life / 2.3));
+    for (const s of sparkles) {
+      ctx.globalAlpha = Math.max(0, s.life);
+      ctx.fillStyle = s.color;
+      ctx.fillRect(s.x | 0, s.y | 0, 2, 2);
+      ctx.globalAlpha = 1;
+    }
+
+    if (themeTint) {
+      ctx.fillStyle = themeTint;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    if (hovered && !girl.target) {
+      const [x, y, w, h] = hovered.rect;
+      ctx.strokeStyle = 'rgba(255,255,255,.5)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x + 1, y + 1, w - 2, h - 2);
+      ctx.fillStyle = 'rgba(255,255,255,.06)';
+      ctx.fillRect(x, y, w, h);
+    }
+    drag.drawIndicator(ctx);
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  const life = createRoomLife({ girl, objects, ctx, say, setDialogue });
+  life.animations=createRoomAnimations({state:life.state,girl,ctx});
+  const wardrobe=createRoomWardrobe({girl,life,ctx,say});
+  const garden=createRoomGarden({life,girl,wardrobe,say,setDialogue,leaveRoom(change){setDestination(348,660);girl.pending={_leaveRoom:change};girl.autoPlan=null;},returnToRoom(){Object.assign(girl,{x:348,y:640,dir:'up',target:null,route:[],pending:null,walk:0,idleTime:0,autoPlan:null});},goStreet(){garden.close();forest.open();},goHome(){garden.close();forest.openHome('west');},goQuarry(){if(!garden.busy){garden.close();quarry.open();}}});
+  const quarry=createRoomQuarry({life,girl,say,back(){garden.open();}});
+  const roomDoor={key:'home-interior',source:[222,260,56,84],x:348,y:710,w:110,h:140,threshold:{x:348,y:660},inside:{x:348,y:708},exit:true};
+  const homeView={actor:girl,get active(){return !document.querySelector('.stage').hidden;},clearKeys(){keys.clear();},stop(){girl.target=null;girl.route=[];girl.pending=null;girl.walk=0;},travel(x,y){return Math.hypot(girl.x-x,girl.y-y)<=22?Promise.resolve():Promise.reject(Error('先走到门前'));}};
+  function animateRoomExit(change){return WorldDoors.enter(homeView,roomDoor,change);}
+  const street=createRoomStreet({life,girl,wardrobe,say,setDialogue,garden,forest:()=>forest,goPark(){park.open();},goQuarry(){quarry.open();},home(){document.querySelector('.stage').hidden=false;Object.assign(girl,{x:348,y:640,dir:'up',target:null,route:[],pending:null,walk:0,idleTime:0,autoPlan:null});}});
+  const forest=createRoomForest({life,girl,say,toGarden(from){garden.open(from);},toTown(from){street.open(from||'forest');},openCarpenter(shop){street.enterShop(shop,'forest');},community:street.community});
+  life.forest=forest;
+  const park=createRoomPark({life,girl,objects,wardrobe,say,openTown(){street.open('park');},home(){Object.assign(girl,{x:348,y:640,target:null,route:[],walk:0});}});
+  life.park=park;
+  life.street=street;
+  life.setGameActionHandler(createSceneCommandHandler({garden,quarry,street,forest,park,leaveRoom(signal){
+    return new Promise((resolve,reject)=>{
+      const abort=()=>{girl.target=null;girl.route=[];girl.pending=null;finish(new DOMException('已取消','AbortError'));};
+      let timer;const finish=error=>{clearTimeout(timer);signal?.removeEventListener('abort',abort);error?reject(error):resolve();};
+      if(signal?.aborted){abort();return;}signal?.addEventListener('abort',abort,{once:true});
+      timer=setTimeout(()=>{girl.target=null;girl.route=[];girl.pending=null;finish(Error('未能走到房门'));},30000);
+      setDestination(348,660);girl.autoPlan=null;girl.pending={_leaveRoom:()=>{if(signal?.aborted)throw new DOMException('已取消','AbortError');garden.open();finish();}};
+    });
+  }}));
+  life.wardrobe=wardrobe;
+  const bed = createBedRoutine({girl,life,scene,objects,ctx,say,setDialogue});
+  life.bedRoutine=bed;
+  life.onPassout=rest=>{
+    for(const s of [park,street.interior,street,forest,quarry,garden]){s.view?.stop?.();s.world?.stop?.();if(s.active){if(s.hide)s.hide();else s.close?.();}}
+    document.querySelectorAll('dialog[open]').forEach(d=>d.close());document.querySelector('.stage').hidden=false;
+    life.bedRoutine?.cancel();const bed=objects.find(o=>o.id==='bed').rect;
+    Object.assign(girl,{x:bed[0]+bed[2]+28,y:bed[1]+bed[3]*.7,dir:'down',outfit:'pajamas',target:null,route:[],pending:null,walk:0,autoPlan:null,activity:null});
+    life.state.location='room';const line='凌晨两点昏倒了，在第二天早晨的床边醒来。'+(rest.lost?'遗失了1件'+rest.lost.name+'。':'工具都在，没有遗失物品。');say(line,12);setDialogue(line);life.record(line);
+  };
+  life.requestBed=()=>interact(objects.find(obj=>obj.id==='bed')); 
+  const drag = createRoomDrag({ canvas, girl, life, point:canvasPoint, hitGirl, onTap, navigator, pet:petGirl, say:text=>{say(text);setDialogue(text);},
+    land(x,y){spawnPuff(x,y);spawnSparkles(x,y-15,6);}
+  });
+  requestAnimationFrame(loop);
+
+  // ── 输入 ─────────────────────────────────────────────
+  window.addEventListener('keydown', (e) => {
+    if (document.querySelector('.stage').hidden||/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','w','a','s','d'].includes(e.key)) {
+      if(homeView.transitioning){e.preventDefault();return;}keys.add(e.key);
+      e.preventDefault();
+    }
+  });
+  window.addEventListener('keyup', (e) => keys.delete(e.key));window.addEventListener('blur',()=>keys.clear());document.addEventListener('focusin',e=>{if(/INPUT|TEXTAREA|SELECT/.test(e.target.tagName))keys.clear();});
+
+  function canvasPoint(event) {
+    const rect = canvas.getBoundingClientRect();
+    const cx = event.touches ? event.touches[0].clientX : event.clientX;
+    const cy = event.touches ? event.touches[0].clientY : event.clientY;
+    return {
+      x: window.FishViewport?FishViewport.point(canvas,cx,cy).x:((cx-rect.left)/rect.width)*W,
+      y: window.FishViewport?FishViewport.point(canvas,cx,cy).y:((cy-rect.top)/rect.height)*H
+    };
+  }
+  function hitObject(x, y) {
+    for (let i = objects.length - 1; i >= 0; i--) {
+      const [ox, oy, ow, oh] = objects[i].rect;
+      if (x >= ox && x <= ox + ow && y >= oy && y <= oy + oh) return objects[i];
+    }
+    return null;
+  }
+  function hitGirl(x, y) {
+    if(bed.inBed){const a=bed.anchor;return x>a.x-80&&x<a.x+80&&y>a.y-170&&y<a.y+10;}
+    if (life.inBed) { const a=life.anchor; return x>a.x-80 && x<a.x+80 && y>a.y-110 && y<a.y; }
+    return x > girl.x - DW * 0.55 && x < girl.x + DW * 0.55
+      && y > girl.y - DH * 1.02 && y < girl.y + 12;
+  }
+  function onTap(x, y, event) {
+    if(typeof WorldControls!=='undefined'&&WorldControls.keyboard(event)&&!hitGirl(x,y)){
+      const obj=hitObject(x,y);if(obj&&Math.hypot(girl.x-obj.stand[0],girl.y-obj.stand[1])<=85){girl.target=null;girl.route=[];girl.pending=null;girl.autoPlan=null;if(obj.id==='wardrobe')wardrobe.open();else finishInteract(obj).catch(e=>say(e.message));}
+      else if(y>=665&&x>=275&&x<=425&&Math.hypot(girl.x-348,girl.y-660)<=22)animateRoomExit(()=>garden.open()).catch(e=>say(e.message));
+      else if(obj)say('先用键盘走到旁边，再点击互动。');return;
+    }
+    if (hitGirl(x, y)) { petGirl(); return; }
+    if(y>=665&&x>=275&&x<=425){garden.choose();return;}
+    const obj = hitObject(x, y);
+    if (obj) { interact(obj); return; }
+    if (!blocked(x, y)) {
+      ripples.push({ x, y, life: 0.55, max: 0.55 });
+      setDestination(x,y);
+      girl.pending = null;
+      girl.autoPlan = null;
+      idleDialogue();
+    }
+  }
+  canvas.addEventListener('mousemove', (e) => {
+    if (drag.active) return;
+    const p = canvasPoint(e);
+    const obj = hitObject(p.x, p.y);
+    hovered = obj;
+    const label = $('hover-label');
+    if (obj && !hitGirl(p.x, p.y)) {
+      label.textContent = obj.name;
+      label.classList.add('show');
+      canvas.style.cursor = 'pointer';
+    } else {
+      label.classList.remove('show');
+      canvas.style.cursor = hitGirl(p.x, p.y) ? 'grab' : 'pointer';
+    }
+  });
+  canvas.addEventListener('mouseleave', () => {
+    hovered = null;
+    $('hover-label').classList.remove('show');
+  });
+
+  if(location.protocol==='file:')$('room-platform-back').style.display='none';
+  window.addEventListener('blur',()=>keys.clear());
+
+  $('pet-btn').onclick = petGirl;
+  $('talk-btn').onclick = talkToHer;
+
+  // 调试接口
+  window.__whale = {
+    get girl() { return girl; },
+    get life() { return life; },
+    get objects() { return objects; },
+    navigator, interact, update, scene, drag, blocked, bed, wardrobe, garden, street, park, quarry, forest,
+    setPose(pose, x, y, extra = {}) { Object.assign(girl, { pose, x, y, ...extra }); }
+  };
+
+  setInterval(updateClock,1000);
+  $('affection').textContent = affection;
+  updateMoodLine();
+  updateClock();
+  idleDialogue();
+})();
+</script>
+<script src="fish-online.js?v=253-final-20261107"></script></body>
+</html>
+
+

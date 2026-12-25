@@ -1,0 +1,971 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>群聊样本标注工作台 · V3 DPO / SFT</title>
+<style>
+  :root {
+    --bg: #0f1219;
+    --panel: #161b26;
+    --panel-2: #1d2433;
+    --border: #2a3346;
+    --text: #e6ebf5;
+    --muted: #93a0b8;
+    --accent: #6aa4ff;
+    --accent-bg: rgba(106, 164, 255, 0.14);
+    --good: #3dd68c;
+    --good-bg: rgba(61, 214, 140, 0.12);
+    --bad: #ff6b81;
+    --bad-bg: rgba(255, 107, 129, 0.12);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid var(--border); background: var(--panel-2); color: var(--text); border-radius: 8px; padding: 6px 12px; transition: background .15s, border-color .15s, opacity .15s; }
+  button:hover:not(:disabled) { border-color: #465573; background: #242d40; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: #2c5be0; border-color: #3d6cf0; color: #fff; }
+  button.primary:hover:not(:disabled) { background: #3667f2; }
+  button.good-btn { border-color: rgba(61,214,140,.4); background: rgba(61,214,140,.1); color: #8ff0be; }
+  button.good-btn:hover:not(:disabled) { background: rgba(61,214,140,.22); }
+  button.bad-btn { border-color: rgba(255,107,129,.4); background: rgba(255,107,129,.1); color: #ffa6b4; }
+  button.bad-btn:hover:not(:disabled) { background: rgba(255,107,129,.22); }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .app { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+  .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--border); background: var(--panel); }
+  .title-wrap { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .title-wrap h1 { margin: 0; font-size: 16px; font-weight: 700; }
+  .cheat { font-size: 12px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border); padding: 4px 10px; border-radius: 999px; }
+  .cheat code { color: #bcd5ff; font-family: ui-monospace, Consolas, monospace; }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .stats-bar { display: flex; gap: 10px; padding: 10px 18px; border-bottom: 1px solid var(--border); background: #121722; overflow-x: auto; }
+  .bot-stat-card { min-width: 230px; flex: 0 0 auto; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 9px 12px; display: flex; flex-direction: column; gap: 5px; }
+  .bot-stat-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(106,164,255,.3); }
+  .bot-stat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .bot-stat-name { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .bot-stat-nums { font-size: 12px; color: var(--muted); display: flex; gap: 10px; flex-wrap: wrap; }
+  .bot-stat-nums b { color: var(--text); font-weight: 600; }
+  .bot-stat-nums .c-good { color: var(--good); }
+  .bot-stat-nums .c-bad { color: var(--bad); }
+
+  .workspace { display: flex; flex: 1; min-height: 0; }
+  .sidebar { width: 290px; flex-shrink: 0; border-right: 1px solid var(--border); background: var(--panel); display: flex; flex-direction: column; min-height: 0; }
+  .side-section { padding: 12px; border-bottom: 1px solid var(--border); }
+  .side-title { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; }
+  .group-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .group-item { text-align: left; width: 100%; background: var(--panel-2); border: 1px solid transparent; border-radius: 10px; padding: 9px 11px; display: flex; flex-direction: column; gap: 4px; }
+  .group-item:hover { border-color: #3b4a69; }
+  .group-item.active { border-color: var(--accent); background: var(--accent-bg); }
+  .group-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-weight: 600; }
+  .group-item-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; color: var(--muted); }
+  .pill { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 999px; font-size: 11px; border: 1px solid var(--border); background: rgba(255,255,255,.04); }
+  .pill.private { border-color: rgba(106,164,255,.45); color: #9fc4ff; }
+  .pill.public { border-color: rgba(246,185,59,.4); color: #fbd276; }
+  .pill.good { border-color: rgba(61,214,140,.5); color: var(--good); background: var(--good-bg); }
+  .pill.bad { border-color: rgba(255,107,129,.5); color: var(--bad); background: var(--bad-bg); }
+
+  .filter-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  select, input[type="text"], textarea { width: 100%; background: #0f131c; border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; outline: none; }
+  select:focus, input[type="text"]:focus, textarea:focus { border-color: var(--accent); }
+
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); }
+  .main-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 18px; border-bottom: 1px solid var(--border); background: #131823; flex-wrap: wrap; }
+  .main-bar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .main-bar-left h2 { margin: 0; font-size: 15px; }
+  .main-bar-right { display: flex; align-items: center; gap: 8px; }
+  .mobile-group-sel { display: none; max-width: 240px; }
+
+  .timeline { flex: 1; overflow-y: auto; padding: 16px 20px 28px; display: flex; flex-direction: column; gap: 10px; }
+  .load-more-wrap { display: flex; justify-content: center; margin-bottom: 6px; }
+  .empty { margin: 40px auto; text-align: center; color: var(--muted); max-width: 440px; }
+  .auth-box { margin: 36px auto; max-width: 420px; width: 100%; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+
+  .msg-card { max-width: 820px; border-radius: 12px; border: 1px solid var(--border); background: var(--panel); padding: 10px 13px; display: flex; flex-direction: column; gap: 6px; }
+  .msg-card.human { align-self: flex-end; background: #1a2233; border-color: #2c3850; }
+  .msg-card.owner { background: #1d2840; border-color: #354970; }
+  .msg-card.bot { align-self: flex-start; width: min(820px, 96%); }
+  .msg-card.mark-good { border-color: rgba(61,214,140,.6); background: linear-gradient(180deg, rgba(61,214,140,.08), var(--panel)); }
+  .msg-card.mark-bad { border-color: rgba(255,107,129,.6); background: linear-gradient(180deg, rgba(255,107,129,.08), var(--panel)); }
+
+  .msg-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .msg-sender { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
+  .msg-quote { border-left: 3px solid #445679; padding: 3px 8px; font-size: 12px; color: var(--muted); background: rgba(0,0,0,.18); border-radius: 0 6px 6px 0; white-space: pre-wrap; word-break: break-word; }
+  .msg-text { white-space: pre-wrap; word-break: break-word; font-size: 14px; }
+  .msg-imgs { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+  .msg-imgs img { max-width: 220px; max-height: 180px; border-radius: 8px; border: 1px solid var(--border); object-fit: cover; cursor: zoom-in; }
+
+  .msg-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 4px; border-top: 1px dashed rgba(255,255,255,.08); }
+  .msg-actions select.mode-sel { width: auto; padding: 3px 8px; font-size: 12px; }
+  .mark-summary { font-size: 12px; padding: 5px 8px; border-radius: 8px; display: flex; flex-direction: column; gap: 3px; }
+  .mark-summary.good { background: var(--good-bg); color: #aaf4ce; }
+  .mark-summary.bad { background: var(--bad-bg); color: #ffb5c0; }
+
+  .bad-editor { margin-top: 6px; padding: 10px; border-radius: 10px; background: #101520; border: 1px solid rgba(255,107,129,.45); display: flex; flex-direction: column; gap: 8px; }
+  .chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { padding: 4px 10px; font-size: 12px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); color: var(--muted); }
+  .chip:hover { color: var(--text); border-color: var(--bad); }
+  .editor-btns { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+
+  .toast { position: fixed; right: 18px; bottom: 18px; background: #1d2638; border: 1px solid var(--accent); color: var(--text); padding: 10px 14px; border-radius: 10px; box-shadow: 0 10px 28px rgba(0,0,0,.45); max-width: 440px; font-size: 13px; z-index: 50; opacity: 0; pointer-events: none; transform: translateY(8px); transition: opacity .18s, transform .18s; }
+  .toast.show { opacity: 1; transform: translateY(0); }
+
+  @media (max-width: 768px) {
+    .topbar { padding: 10px 12px; }
+    .cheat { display: none; }
+    .stats-bar { padding: 8px 12px; }
+    .bot-stat-card { min-width: 195px; padding: 7px 10px; }
+    .workspace { flex-direction: column; }
+    .sidebar { width: 100%; max-height: none; border-right: 0; border-bottom: 1px solid var(--border); }
+    .side-section { padding: 8px 12px; }
+    .group-list { display: none; }
+    .mobile-group-sel { display: inline-block; }
+    .main-bar { padding: 8px 12px; }
+    .main-bar-left h2 { display: none; }
+    .timeline { padding: 12px 12px 24px; }
+    .msg-actions button, .chip { min-height: 36px; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="title-wrap">
+      <h1>样本标注工作台 · V3 DPO / SFT</h1>
+      <span class="cheat">客户端群聊/私聊快捷指令：<code>/正</code> · <code>/负 原因</code> · <code>/负 原因 | 希望这样回</code></span>
+    </div>
+    <div class="top-actions">
+      <button type="button" id="btn-copy-mobile" style="display:none">📱 复制手机标注链接</button>
+      <button type="button" id="btn-reload-all">刷新群与统计</button>
+      <button type="button" class="primary" id="btn-export-all">一键导出全部数据集</button>
+      <a href="/app" style="padding:6px 10px">返回工作台</a>
+    </div>
+  </header>
+
+  <section class="stats-bar" id="stats-bar" aria-label="Bot 样本统计"></section>
+
+  <div class="workspace">
+    <aside class="sidebar">
+      <div class="side-section">
+        <div class="side-title">
+          <span>筛选条件</span>
+          <span id="cloud-badge" class="pill">读取中…</span>
+        </div>
+        <div class="filter-grid">
+          <select id="filter-bot" aria-label="筛选 Bot">
+            <option value="">全部我方 Bot</option>
+          </select>
+          <select id="filter-view" aria-label="筛选消息">
+            <option value="all">全部发言</option>
+            <option value="bot-only">仅我方 Bot</option>
+            <option value="unmarked">仅未标注 Bot</option>
+            <option value="marked">仅已标注 Bot</option>
+          </select>
+        </div>
+      </div>
+      <div class="group-list" id="group-list" aria-label="群列表"></div>
+    </aside>
+
+    <main class="main">
+      <div class="main-bar">
+        <div class="main-bar-left">
+          <select id="mobile-group-select" class="mobile-group-sel" aria-label="切换会话"></select>
+          <h2 id="active-group-title">请选择群聊或私聊</h2>
+          <select id="channel-select" aria-label="选择频道" style="width:auto;display:none"></select>
+          <span id="active-group-scope" class="pill" style="display:none"></span>
+        </div>
+        <div class="main-bar-right">
+          <span id="msg-count-tip" style="font-size:12px;color:var(--muted)"></span>
+          <button type="button" id="btn-refresh-chat">刷新</button>
+        </div>
+      </div>
+      <div class="timeline" id="timeline">
+        <div class="empty">正在读取会话列表与历史消息…</div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+const QUICK_REASONS = ['太人机', '岔开话题', '自相矛盾', '刻板复读', '太长说教', '认错人', '语气不对', '抢话/不该回'];
+const DPO_TOKEN_KEY = 'agent-chat-dpo-token';
+
+function consumeUrlHashToken() {
+  try {
+    const h = String(location.hash || '');
+    const m = /token=([a-f0-9]{32,128})/i.exec(h);
+    if (m && m[1]) {
+      localStorage.setItem(DPO_TOKEN_KEY, m[1]);
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  } catch { /* ignore */ }
+}
+consumeUrlHashToken();
+
+const state = {
+  bots: [],
+  groups: [],
+  mobileUrl: '',
+  activeGroup: null,
+  activeChannelId: '',
+  messages: [],
+  hasMore: false,
+  oldestTs: 0,
+  oldestId: '',
+  filterBotId: '',
+  filterView: 'all',
+  loadingHistory: false,
+  openBadEditorMsgKey: '',
+  pendingIds: new Set(),
+};
+
+let toastTimer = null;
+function showToast(msg, ms = 3600) {
+  const el = document.getElementById('toast');
+  el.textContent = String(msg || '');
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+function localToken() {
+  try {
+    return localStorage.getItem('agent-chat-token') || localStorage.getItem('qqa-platform-token') || '';
+  } catch {
+    return '';
+  }
+}
+
+function dpoToken() {
+  try {
+    return localStorage.getItem(DPO_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+async function reqJson(url, opts = {}) {
+  const headers = { 'content-type': 'application/json', ...(opts.headers || {}) };
+  const tok = localToken();
+  if (tok) headers.authorization = 'Bearer ' + tok;
+  const dTok = dpoToken();
+  if (dTok) headers['x-dpo-token'] = dTok;
+  const r = await fetch(url, { ...opts, headers });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const err = new Error(data.error || ('HTTP ' + r.status));
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+
+function fmtTime(ts) {
+  if (!ts) return '';
+  const d = new Date(Number(ts));
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  return sameDay
+    ? d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    : d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function msgDomKey(m, idx) {
+  return String(m.id || `idx_${idx}_${m.ts || 0}`);
+}
+
+/** Build alternating `{ userText, history }` context before `targetIdx` (`isPrivateDm` omits `[senderName]` brackets). */
+function buildSampleContext(allMsgs, targetIdx, targetBotId, isPrivateDm = false) {
+  const idx = Math.max(0, Math.min(allMsgs.length, Number(targetIdx) || 0));
+  const targetId = String(targetBotId || '').trim();
+  const prev = [];
+  for (let i = Math.max(0, idx - 12); i < idx; i += 1) {
+    const m = allMsgs[i];
+    if (!m) continue;
+    const txt = String(m.text || '').trim();
+    if (!txt) continue;
+    prev.push({ ...m, _cleanText: txt });
+  }
+  while (prev.length > 0 && targetId && String(prev[prev.length - 1].agentId || '').trim() === targetId) {
+    prev.pop();
+  }
+  const turns = [];
+  let seenUser = false;
+  for (const m of prev) {
+    const isTargetBot = Boolean(targetId && String(m.agentId || '').trim() === targetId);
+    let role;
+    let content;
+    if (isTargetBot) {
+      if (!seenUser) continue;
+      role = 'assistant';
+      content = m._cleanText;
+    } else {
+      seenUser = true;
+      role = 'user';
+      if (isPrivateDm) {
+        content = m._cleanText;
+      } else {
+        const sender = String(m.senderName || '成员').trim().slice(0, 40) || '成员';
+        let qp = '';
+        if (m.quote && m.quote.text) {
+          const qs = String(m.quote.senderName || '某条消息').trim().slice(0, 40) || '某条消息';
+          qp = `（引用 ${qs}：「${String(m.quote.text).trim().slice(0, 120)}」）`;
+        }
+        const body = qp ? `${qp} ${m._cleanText}` : m._cleanText;
+        content = /^\[[^\]]+\]\s*/.test(body) ? body : `[${sender}] ${body}`;
+      }
+    }
+    const last = turns[turns.length - 1];
+    if (last && last.role === role) last.content = `${last.content}\n${content}`;
+    else turns.push({ role, content });
+  }
+  if (turns.length && turns[turns.length - 1].role === 'user') {
+    const userText = turns.pop().content;
+    return { userText, history: turns.slice(-10) };
+  }
+  return { userText: '', history: turns.slice(-10) };
+}
+
+function renderBotStats() {
+  const bar = document.getElementById('stats-bar');
+  bar.textContent = '';
+  if (!state.bots.length) {
+    const span = document.createElement('span');
+    span.style.color = 'var(--muted)';
+    span.textContent = '本机暂未检测到 Bot。';
+    bar.append(span);
+    return;
+  }
+  for (const b of state.bots) {
+    const s = b.stats || {};
+    const card = document.createElement('div');
+    card.className = 'bot-stat-card' + (state.filterBotId === b.id ? ' active' : '');
+
+    const head = document.createElement('div');
+    head.className = 'bot-stat-head';
+
+    const nameBtn = document.createElement('span');
+    nameBtn.className = 'bot-stat-name';
+    nameBtn.textContent = b.name || b.id;
+    nameBtn.title = '点击仅看该 Bot 的消息';
+    nameBtn.onclick = () => {
+      state.filterBotId = state.filterBotId === b.id ? '' : b.id;
+      document.getElementById('filter-bot').value = state.filterBotId;
+      renderBotStats();
+      renderTimeline();
+    };
+
+    const expBtn = document.createElement('button');
+    expBtn.type = 'button';
+    expBtn.textContent = '导出';
+    expBtn.style.cssText = 'padding:3px 9px;font-size:12px;';
+    expBtn.onclick = () => exportBots(b.id);
+
+    head.append(nameBtn, expBtn);
+
+    const nums = document.createElement('div');
+    nums.className = 'bot-stat-nums';
+    nums.innerHTML =
+      `<span>总计 <b class="c-good">${Number(s.good || 0)}赞</b> / <b class="c-bad">${Number(s.bad || 0)}踩</b> · <b>${Number(s.pairs || 0)}对</b></span>` +
+      `<span>群聊 <b>${Number(s.groupTotal || 0)}</b> (${Number(s.groupPairs || 0)}对)</span>`;
+
+    card.append(head, nums);
+    bar.append(card);
+  }
+}
+
+function syncBotFilterOptions() {
+  const sel = document.getElementById('filter-bot');
+  const prev = state.filterBotId;
+  sel.textContent = '';
+  const allOpt = document.createElement('option');
+  allOpt.value = '';
+  allOpt.textContent = '全部我方 Bot';
+  sel.append(allOpt);
+  for (const b of state.bots) {
+    const opt = document.createElement('option');
+    opt.value = b.id;
+    opt.textContent = b.name || b.id;
+    sel.append(opt);
+  }
+  sel.value = state.bots.some((b) => b.id === prev) ? prev : '';
+  state.filterBotId = sel.value;
+}
+
+function renderGroups() {
+  const host = document.getElementById('group-list');
+  const mobSel = document.getElementById('mobile-group-select');
+  host.textContent = '';
+  mobSel.textContent = '';
+  if (!state.groups.length) {
+    const p = document.createElement('div');
+    p.className = 'empty';
+    p.style.margin = '20px 10px';
+    p.textContent = '没有找到可用群聊或私聊。';
+    host.append(p);
+    return;
+  }
+  state.groups.forEach((g, idx) => {
+    const opt = document.createElement('option');
+    opt.value = String(idx);
+    const scopeLabel = g.scope === 'private-group' ? '私密群' : (g.scope === 'private' ? '私聊' : '公开群');
+    opt.textContent = `[${scopeLabel}] ${g.name || g.groupId}`;
+    if (state.activeGroup && state.activeGroup.source === g.source && state.activeGroup.groupId === g.groupId) {
+      opt.selected = true;
+    }
+    mobSel.append(opt);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    const isActive = state.activeGroup && state.activeGroup.source === g.source && state.activeGroup.groupId === g.groupId;
+    btn.className = 'group-item' + (isActive ? ' active' : '');
+
+    const top = document.createElement('div');
+    top.className = 'group-item-top';
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = g.name || g.groupId;
+    const srcPill = document.createElement('span');
+    srcPill.className = 'pill';
+    srcPill.textContent = g.source === 'cloud' ? '官网' : (g.source === 'cloud-dm' ? '私聊' : '本机');
+    top.append(nameSpan, srcPill);
+
+    const meta = document.createElement('div');
+    meta.className = 'group-item-meta';
+    const scopePill = document.createElement('span');
+    scopePill.className = 'pill ' + (g.scope === 'public-group' ? 'public' : 'private');
+    scopePill.textContent = scopeLabel;
+    meta.append(scopePill);
+    const botCnt = document.createElement('span');
+    botCnt.textContent = g.ownedBots?.length ? `我方 ${g.ownedBots.length} Bot` : '无我方 Bot';
+    meta.append(botCnt);
+    if (g.memberCount && g.scope !== 'private') {
+      const mCnt = document.createElement('span');
+      mCnt.textContent = `${g.memberCount} 人`;
+      meta.append(mCnt);
+    }
+
+    btn.append(top, meta);
+    btn.onclick = () => selectGroup(g);
+    host.append(btn);
+  });
+}
+
+function renderHeaderForGroup() {
+  const g = state.activeGroup;
+  const titleEl = document.getElementById('active-group-title');
+  const chSel = document.getElementById('channel-select');
+  const scopeEl = document.getElementById('active-group-scope');
+  if (!g) {
+    titleEl.textContent = '请选择群聊或私聊';
+    chSel.style.display = 'none';
+    scopeEl.style.display = 'none';
+    return;
+  }
+  const srcName = g.source === 'cloud' ? '官网' : (g.source === 'cloud-dm' ? '私聊' : '本机');
+  titleEl.textContent = `${g.name} (${srcName})`;
+  scopeEl.style.display = 'inline-flex';
+  scopeEl.className = 'pill ' + (g.scope === 'public-group' ? 'public' : 'private');
+  scopeEl.textContent = g.scope || 'public-group';
+
+  const channels = Array.isArray(g.channels) && g.channels.length ? g.channels : [{ id: '', name: '默认频道' }];
+  chSel.textContent = '';
+  for (const ch of channels) {
+    const opt = document.createElement('option');
+    opt.value = ch.id;
+    opt.textContent = ch.name || ch.id || '默认频道';
+    chSel.append(opt);
+  }
+  if (!channels.some((c) => c.id === state.activeChannelId)) {
+    state.activeChannelId = channels[0].id;
+  }
+  chSel.value = state.activeChannelId;
+  chSel.style.display = channels.length > 1 ? 'inline-block' : 'none';
+}
+
+function renderAuthPrompt(errText) {
+  const tl = document.getElementById('timeline');
+  tl.textContent = '';
+  const box = document.createElement('div');
+  box.className = 'auth-box';
+  const title = document.createElement('b');
+  title.textContent = '需要手机标注访问令牌';
+  const desc = document.createElement('div');
+  desc.style.cssText = 'font-size:13px;color:var(--muted)';
+  desc.textContent = `${errText}。请在电脑上打开工作台的「复制手机标注链接」，或直接粘贴本机 data 目录 .local-dpo-token 中的 64 位令牌：`;
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.placeholder = '粘贴 64 位访问令牌';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'primary';
+  btn.textContent = '保存并进入标注';
+  btn.onclick = () => {
+    const val = inp.value.trim();
+    if (!val) return;
+    try { localStorage.setItem(DPO_TOKEN_KEY, val); } catch { /* ignore */ }
+    loadInitialGroups();
+  };
+  box.append(title, desc, inp, btn);
+  tl.append(box);
+}
+
+async function loadInitialGroups() {
+  try {
+    const data = await reqJson('/api/local-dpo/groups');
+    state.bots = Array.isArray(data.bots) ? data.bots : [];
+    state.groups = Array.isArray(data.groups) ? data.groups : [];
+    state.mobileUrl = String(data.mobileUrl || '');
+    const copyMobBtn = document.getElementById('btn-copy-mobile');
+    copyMobBtn.style.display = state.mobileUrl ? 'inline-block' : 'none';
+
+    const badge = document.getElementById('cloud-badge');
+    if (data.cloudConnected) {
+      badge.textContent = '官网已连接';
+      badge.className = 'pill good';
+    } else {
+      badge.textContent = '官网未连接';
+      badge.className = 'pill bad';
+      badge.title = data.cloudError || '';
+    }
+    syncBotFilterOptions();
+    renderBotStats();
+    renderGroups();
+
+    if (state.activeGroup) {
+      const still = state.groups.find((g) => g.source === state.activeGroup.source && g.groupId === state.activeGroup.groupId);
+      if (still) {
+        state.activeGroup = still;
+        renderGroups();
+        renderHeaderForGroup();
+        return;
+      }
+    }
+    if (state.groups.length) {
+      await selectGroup(state.groups[0]);
+    } else {
+      renderTimeline();
+    }
+  } catch (e) {
+    if (e.status === 401 || e.status === 403) {
+      renderAuthPrompt(e.message);
+      return;
+    }
+    showToast('读取群列表失败：' + e.message, 5000);
+    const emptyEl = document.createElement('div');
+    emptyEl.className = 'empty';
+    emptyEl.textContent = '读取群列表失败：' + e.message;
+    document.getElementById('timeline').replaceChildren(emptyEl);
+  }
+}
+
+async function selectGroup(g) {
+  state.activeGroup = g;
+  const channels = Array.isArray(g.channels) && g.channels.length ? g.channels : [{ id: '' }];
+  state.activeChannelId = channels[0].id;
+  state.openBadEditorMsgKey = '';
+  renderGroups();
+  renderHeaderForGroup();
+  await fetchHistory({ loadOlder: false });
+}
+
+async function fetchHistory({ loadOlder = false } = {}) {
+  const g = state.activeGroup;
+  if (!g || state.loadingHistory) return;
+  state.loadingHistory = true;
+  const timeline = document.getElementById('timeline');
+  const prevScrollHeight = timeline.scrollHeight;
+  const prevScrollTop = timeline.scrollTop;
+
+  if (!loadOlder) {
+    timeline.innerHTML = '<div class="empty">正在拉取消息记录…</div>';
+  }
+  try {
+    const qs = new URLSearchParams({
+      source: g.source,
+      groupId: g.groupId,
+      channelId: state.activeChannelId || '',
+      limit: '60',
+    });
+    if (loadOlder && state.oldestTs > 0) {
+      qs.set('before', String(state.oldestTs));
+      if (state.oldestId) qs.set('beforeId', state.oldestId);
+    }
+    const data = await reqJson('/api/local-dpo/history?' + qs.toString());
+    const incoming = Array.isArray(data.messages) ? data.messages : [];
+    state.hasMore = Boolean(data.hasMore);
+    if (loadOlder) {
+      const existingIds = new Set(state.messages.map((m) => m.id).filter(Boolean));
+      const prepend = incoming.filter((m) => !m.id || !existingIds.has(m.id));
+      state.messages = [...prepend, ...state.messages];
+      state.messages.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    } else {
+      state.messages = incoming;
+    }
+    state.oldestTs = state.messages[0]?.ts || Number(data.oldestTs || 0);
+    state.oldestId = state.messages[0]?.id || String(data.oldestId || '');
+    renderTimeline();
+    if (loadOlder) {
+      const added = timeline.scrollHeight - prevScrollHeight;
+      timeline.scrollTop = Math.max(0, prevScrollTop + added);
+    } else {
+      timeline.scrollTop = timeline.scrollHeight;
+    }
+  } catch (e) {
+    if (!loadOlder) {
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'empty';
+      emptyEl.textContent = '读取消息失败：' + e.message;
+      timeline.replaceChildren(emptyEl);
+    } else {
+      showToast('加载更早记录失败：' + e.message);
+    }
+  } finally {
+    state.loadingHistory = false;
+  }
+}
+
+async function submitMark(msg, idx, { rating, reason = '', preferredText = '', mode = '' }) {
+  const g = state.activeGroup;
+  if (!g || !msg?.isOwnedBot || !msg.botId) return;
+  const key = msgDomKey(msg, idx);
+  if (state.pendingIds.has(key)) return;
+  state.pendingIds.add(key);
+  try {
+    if (rating === 'remove') {
+      const out = await reqJson('/api/local-dpo/feedback', {
+        method: 'POST',
+        body: JSON.stringify({ botId: msg.botId, rating: 'remove', messageId: msg.id }),
+      });
+      msg.mark = null;
+      updateBotStatsLocal(msg.botId, out.stats);
+      showToast(`已撤销 ${msg.botName} 的该条标注`);
+    } else {
+      const isPrivateDm = g.scope === 'private';
+      const { userText, history } = buildSampleContext(state.messages, idx, msg.botId, isPrivateDm);
+      const out = await reqJson('/api/local-dpo/feedback', {
+        method: 'POST',
+        body: JSON.stringify({
+          botId: msg.botId,
+          rating,
+          reason,
+          preferredText,
+          mode: (mode === 'everyday' || mode === 'intimate') ? mode : undefined,
+          scope: g.scope || 'public-group',
+          groupId: isPrivateDm ? '' : g.groupId,
+          groupName: isPrivateDm ? '' : g.name,
+          channelId: isPrivateDm ? '' : (state.activeChannelId || ''),
+          messageId: msg.id || '',
+          sessionId: isPrivateDm ? `bot:${msg.botId}` : `group:${g.groupId}${state.activeChannelId ? ':' + state.activeChannelId : ''}`,
+          userText,
+          assistantText: msg.text,
+          history,
+        }),
+      });
+      const rec = out.record || {};
+      msg.mark = {
+        id: rec.id || '',
+        rating: rec.rating || rating,
+        reason: rec.reason || '',
+        preferredText: (rating === 'bad' && rec.paired) ? (rec.chosenText || preferredText) : '',
+        mode: rec.mode || 'everyday',
+        scope: rec.scope || g.scope,
+        at: rec.at || Date.now(),
+        paired: Boolean(rec.paired),
+      };
+      state.openBadEditorMsgKey = '';
+      updateBotStatsLocal(msg.botId, out.stats);
+      const label = rating === 'good' ? '👍 正样本' : '👎 负样本';
+      const pairMsg = rec.paired ? '（已形成 DPO 配对）' : '';
+      showToast(`已保存 ${msg.botName} ${label}${pairMsg}`);
+    }
+    const timeline = document.getElementById('timeline');
+    const keepTop = timeline.scrollTop;
+    renderBotStats();
+    renderTimeline();
+    timeline.scrollTop = keepTop;
+  } catch (e) {
+    showToast('保存失败：' + e.message, 4500);
+  } finally {
+    state.pendingIds.delete(key);
+  }
+}
+
+function updateBotStatsLocal(botId, stats) {
+  if (!stats) return;
+  const bot = state.bots.find((b) => b.id === botId);
+  if (bot) bot.stats = stats;
+}
+
+async function exportBots(botId = 'all') {
+  try {
+    const out = await reqJson('/api/local-dpo/export', {
+      method: 'POST',
+      body: JSON.stringify({ botId }),
+    });
+    const list = Array.isArray(out.results) ? out.results : [];
+    for (const r of list) updateBotStatsLocal(r.botId, r.stats);
+    renderBotStats();
+    const summary = list.map((r) => `${r.botName}: ${r.pairs}对DPO / ${r.sftCount || 0}条SFT`).join('；');
+    showToast(`导出完成 → ${summary}（保存在 D:\\StrataBench\\gemma4-cloud-kit\\data）`, 6000);
+  } catch (e) {
+    showToast('导出失败：' + e.message, 5000);
+  }
+}
+
+function renderTimeline() {
+  const timeline = document.getElementById('timeline');
+  timeline.textContent = '';
+
+  if (state.hasMore) {
+    const wrap = document.createElement('div');
+    wrap.className = 'load-more-wrap';
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.textContent = '加载更早 60 条记录';
+    moreBtn.onclick = () => fetchHistory({ loadOlder: true });
+    wrap.append(moreBtn);
+    timeline.append(wrap);
+  }
+
+  let shownCount = 0;
+  for (let i = 0; i < state.messages.length; i += 1) {
+    const m = state.messages[i];
+    if (state.filterView === 'bot-only' && !m.isOwnedBot) continue;
+    if (state.filterView === 'unmarked' && (!m.isOwnedBot || m.mark)) continue;
+    if (state.filterView === 'marked' && (!m.isOwnedBot || !m.mark)) continue;
+    if (state.filterBotId && m.isOwnedBot && m.botId !== state.filterBotId) continue;
+    if (state.filterBotId && state.filterView === 'bot-only' && !m.isOwnedBot) continue;
+    shownCount += 1;
+
+    const key = msgDomKey(m, i);
+    const card = document.createElement('article');
+    let cls = 'msg-card ' + (m.isOwnedBot ? 'bot' : 'human');
+    if (!m.isOwnedBot && m.isOwner) cls += ' owner';
+    if (m.mark?.rating === 'good') cls += ' mark-good';
+    if (m.mark?.rating === 'bad') cls += ' mark-bad';
+    card.className = cls;
+
+    const head = document.createElement('div');
+    head.className = 'msg-head';
+    const sender = document.createElement('span');
+    sender.className = 'msg-sender';
+    sender.textContent = m.senderName || (m.isOwner ? '主人' : '成员');
+    if (m.isOwnedBot) {
+      const bPill = document.createElement('span');
+      bPill.className = 'pill private';
+      bPill.textContent = '我方 Bot';
+      sender.append(bPill);
+    } else if (m.isOwner) {
+      const oPill = document.createElement('span');
+      oPill.className = 'pill';
+      oPill.textContent = '主人';
+      sender.append(oPill);
+    } else if (m.agentId) {
+      const fPill = document.createElement('span');
+      fPill.className = 'pill public';
+      fPill.textContent = '外部 Bot';
+      sender.append(fPill);
+    }
+    const time = document.createElement('span');
+    time.textContent = fmtTime(m.ts);
+    head.append(sender, time);
+    card.append(head);
+
+    if (m.quote && m.quote.text) {
+      const q = document.createElement('div');
+      q.className = 'msg-quote';
+      q.textContent = `回复 ${m.quote.senderName || '某条消息'}：${m.quote.text}`;
+      card.append(q);
+    }
+
+    const body = document.createElement('div');
+    body.className = 'msg-text';
+    body.textContent = m.text || '';
+    card.append(body);
+
+    const imgs = (m.attachments || []).filter((a) => a && a.url && (!a.kind || a.kind === 'image' || a.kind === 'sticker'));
+    if (imgs.length) {
+      const imgWrap = document.createElement('div');
+      imgWrap.className = 'msg-imgs';
+      for (const a of imgs) {
+        const img = document.createElement('img');
+        img.src = a.url;
+        img.alt = a.name || '图片';
+        img.loading = 'lazy';
+        img.onclick = () => window.open(a.url, '_blank', 'noopener');
+        imgWrap.append(img);
+      }
+      card.append(imgWrap);
+    }
+
+    if (m.isOwnedBot) {
+      if (m.mark) {
+        const ms = document.createElement('div');
+        ms.className = 'mark-summary ' + (m.mark.rating === 'good' ? 'good' : 'bad');
+        const headLine = m.mark.rating === 'good'
+          ? `👍 已记为正样本 (${m.mark.mode === 'intimate' ? '亲密' : '日常'}${m.mark.paired ? ' · 已自动配对' : ''})`
+          : `👎 已记为负样本 (${m.mark.mode === 'intimate' ? '亲密' : '日常'}${m.mark.paired ? ' · 已配对' : ''})${m.mark.reason ? ' · 原因：' + m.mark.reason : ''}`;
+        ms.textContent = headLine;
+        if (m.mark.preferredText) {
+          const pref = document.createElement('div');
+          pref.textContent = `理想回复：${m.mark.preferredText}`;
+          ms.append(pref);
+        }
+        card.append(ms);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'msg-actions';
+
+      const modeSel = document.createElement('select');
+      modeSel.className = 'mode-sel';
+      modeSel.title = '指定日常或亲密分桶（默认自动识别）';
+      modeSel.innerHTML = '<option value="">模式：自动</option><option value="everyday">日常 everyday</option><option value="intimate">亲密 intimate</option>';
+      modeSel.value = m.mark?.mode || '';
+
+      const goodBtn = document.createElement('button');
+      goodBtn.type = 'button';
+      goodBtn.className = 'good-btn';
+      goodBtn.textContent = m.mark?.rating === 'good' ? '👍 重记正样本' : '👍 灵（正样本）';
+      goodBtn.onclick = () => submitMark(m, i, { rating: 'good', mode: modeSel.value });
+
+      const badBtn = document.createElement('button');
+      badBtn.type = 'button';
+      badBtn.className = 'bad-btn';
+      badBtn.textContent = m.mark?.rating === 'bad' ? '👎 修改负样本' : '👎 怪（负样本）';
+      badBtn.onclick = () => {
+        state.openBadEditorMsgKey = state.openBadEditorMsgKey === key ? '' : key;
+        const keepTop = timeline.scrollTop;
+        renderTimeline();
+        timeline.scrollTop = keepTop;
+      };
+
+      actions.append(modeSel, goodBtn, badBtn);
+
+      if (m.mark && m.id) {
+        const undoBtn = document.createElement('button');
+        undoBtn.type = 'button';
+        undoBtn.textContent = '撤销';
+        undoBtn.onclick = () => submitMark(m, i, { rating: 'remove' });
+        actions.append(undoBtn);
+      }
+      card.append(actions);
+
+      if (state.openBadEditorMsgKey === key) {
+        const ed = document.createElement('div');
+        ed.className = 'bad-editor';
+
+        const chips = document.createElement('div');
+        chips.className = 'chip-row';
+        const reasonInput = document.createElement('input');
+        reasonInput.type = 'text';
+        reasonInput.placeholder = '哪里怪？（可留空，或点上方快捷标签；回车直接保存）';
+        reasonInput.value = m.mark?.rating === 'bad' ? (m.mark.reason || '') : '';
+
+        for (const tag of QUICK_REASONS) {
+          const cBtn = document.createElement('button');
+          cBtn.type = 'button';
+          cBtn.className = 'chip';
+          cBtn.textContent = tag;
+          cBtn.onclick = () => {
+            const cur = reasonInput.value.trim();
+            if (!cur) reasonInput.value = tag;
+            else if (!cur.includes(tag)) reasonInput.value = `${cur}、${tag}`;
+            reasonInput.focus();
+          };
+          chips.append(cBtn);
+        }
+
+        const prefInput = document.createElement('textarea');
+        prefInput.rows = 2;
+        prefInput.placeholder = '希望这样回（选填：填了直接形成 DPO chosen/rejected 配对）';
+        prefInput.value = m.mark?.rating === 'bad' ? (m.mark.preferredText || '') : '';
+
+        const edBtns = document.createElement('div');
+        edBtns.className = 'editor-btns';
+        const cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.textContent = '取消';
+        cancelBtn.onclick = () => {
+          state.openBadEditorMsgKey = '';
+          const keepTop = timeline.scrollTop;
+          renderTimeline();
+          timeline.scrollTop = keepTop;
+        };
+        const saveBtn = document.createElement('button');
+        saveBtn.type = 'button';
+        saveBtn.className = 'bad-btn';
+        saveBtn.textContent = '保存负样本';
+        const doSave = () => submitMark(m, i, {
+          rating: 'bad',
+          reason: reasonInput.value.trim(),
+          preferredText: prefInput.value.trim(),
+          mode: modeSel.value,
+        });
+        saveBtn.onclick = doSave;
+        reasonInput.onkeydown = (ev) => {
+          if (ev.key === 'Enter') { ev.preventDefault(); doSave(); }
+          if (ev.key === 'Escape') { ev.preventDefault(); cancelBtn.click(); }
+        };
+
+        edBtns.append(cancelBtn, saveBtn);
+        ed.append(chips, reasonInput, prefInput, edBtns);
+        card.append(ed);
+      }
+    }
+
+    timeline.append(card);
+  }
+
+  document.getElementById('msg-count-tip').textContent = `${state.messages.length} 条 · 显示 ${shownCount}`;
+  if (!shownCount) {
+    const emp = document.createElement('div');
+    emp.className = 'empty';
+    emp.textContent = state.messages.length ? '当前筛选条件下没有消息，可切换筛选条件或加载更早记录。' : '该会话暂无消息记录。';
+    timeline.append(emp);
+  }
+}
+
+document.getElementById('filter-bot').onchange = (e) => {
+  state.filterBotId = e.target.value;
+  renderBotStats();
+  renderTimeline();
+};
+document.getElementById('filter-view').onchange = (e) => {
+  state.filterView = e.target.value;
+  renderTimeline();
+};
+document.getElementById('mobile-group-select').onchange = (e) => {
+  const g = state.groups[Number(e.target.value)];
+  if (g) selectGroup(g);
+};
+document.getElementById('channel-select').onchange = (e) => {
+  state.activeChannelId = e.target.value;
+  fetchHistory({ loadOlder: false });
+};
+document.getElementById('btn-refresh-chat').onclick = () => fetchHistory({ loadOlder: false });
+document.getElementById('btn-reload-all').onclick = async () => {
+  await loadInitialGroups();
+  if (state.activeGroup) await fetchHistory({ loadOlder: false });
+};
+document.getElementById('btn-export-all').onclick = () => exportBots('all');
+document.getElementById('btn-copy-mobile').onclick = async () => {
+  if (!state.mobileUrl) return;
+  try {
+    await navigator.clipboard.writeText(state.mobileUrl);
+    showToast('已复制手机标注链接（已内含安全访问令牌，勿分享给他人）', 4500);
+  } catch {
+    prompt('复制下方手机标注链接到手机浏览器打开：', state.mobileUrl);
+  }
+};
+
+loadInitialGroups();
+</script>
+</body>
+</html>

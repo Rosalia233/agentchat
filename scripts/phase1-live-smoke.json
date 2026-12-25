@@ -1,0 +1,7 @@
+{
+  "synthetic": true,
+  "endpoint": "127.0.0.1:18085",
+  "firstTokenMs": 4564,
+  "totalMs": 4884,
+  "answerCorrect": true
+}

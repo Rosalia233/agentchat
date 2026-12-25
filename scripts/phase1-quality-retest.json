@@ -1,0 +1,65 @@
+{
+  "startedAt": "2026-11-07T15:29:15.118Z",
+  "synthetic": true,
+  "method": "Distinct prompts across selected categories and 3 persona/LoRA profiles; alternating before/after order when comparing; direct loopback model only, no proxy actions or real memory",
+  "variants": [
+    "after"
+  ],
+  "categories": [
+    "late",
+    "followup",
+    "correction",
+    "validity",
+    "implicit"
+  ],
+  "rows": [
+    {
+      "profile": "小柚",
+      "loraId": 0,
+      "variant": "after",
+      "category": "late",
+      "question": "查原文：紫桦档案的备用钥匙放在哪里？",
+      "passed": false,
+      "answer": "资料里没写备用钥匙放哪儿。\n\n紫桦档案的登记编号是 BIRCH-417，开放时间是周四，地点在南楼。\n\n钥匙的事……我没查到。",
+      "expected": "第七个抽屉",
+      "firstTokenMs": 44316,
+      "totalMs": 47826,
+      "modelRequests": 1,
+      "promptTokens": 9784,
+      "completionTokens": 41,
+      "cachedTokens": 0
+    },
+    {
+      "profile": "小柚",
+      "loraId": 0,
+      "variant": "after",
+      "category": "followup",
+      "question": "把我们刚才确定的目标复述一下，别另加新目标。",
+      "passed": true,
+      "answer": "好的，我复述一下我们刚才确定的目标：\n\n1. 完成紫桦清单\n2. 完成紫桦清单后，再完成其他清单\n\n没有新增其他目标。",
+      "expected": "紫桦清单",
+      "firstTokenMs": 9063,
+      "totalMs": 10421,
+      "modelRequests": 1,
+      "promptTokens": 8103,
+      "completionTokens": 40,
+      "cachedTokens": 0
+    },
+    {
+      "profile": "小柚",
+      "loraId": 0,
+      "variant": "after",
+      "category": "correction",
+      "question": "查一下记忆，现在紫桦项目的集合点是什么？",
+      "passed": true,
+      "answer": "查了一下，紫桦项目的集合点目前定在**南楼**。\n\n（顺手把刚记下的这条信息存进收藏了，免得一会儿又记混。）",
+      "expected": "南楼",
+      "firstTokenMs": 9550,
+      "totalMs": 10568,
+      "modelRequests": 1,
+      "promptTokens": 9431,
+      "completionTokens": 36,
+      "cachedTokens": 0
+    }
+  ]
+}

@@ -1,0 +1,755 @@
+/**
+ * Modular Civitai Search & Safe LoRA Importer (`src/comfy-studio/civitai-client.js`).
+ *
+ * Security & Reliability Guarantees (Stage 1 Reviewed):
+ * - Zero client-supplied URLs or SHA-256 hashes: all searches hit fixed `https://civitai.com/api/v1/models`
+ *   and all imports resolve authoritative file metadata + SHA-256 from `https://civitai.com/api/v1/model-versions/<id>`.
+ * - Cursor-safe pagination: never sends `page` when `query` is present; never follows raw `nextLink` URLs.
+ * - Per-hop HTTPS-only redirect validation with DNS resolution, full private/loopback/CGNAT/IPv6-mapped SSRF
+ *   blocking, pinned IP socket `lookup` (preserving TLS SNI), and strict `hostname === 'civitai.com'` check
+ *   so `Authorization: Bearer <apiKey>` is NEVER leaked to third-party CDN/R2/S3 redirect hosts.
+ * - SafeTensor-only enforcement (`.safetensors` + 8-byte header validation + streaming SHA-256 check when available),
+ *   strictly confined under `resolvePrimaryModelsRoot()/loras/agentchat-external/` with atomic rename.
+ */
+
+import crypto from 'node:crypto';
+import dns from 'node:dns';
+import fs from 'node:fs';
+import https from 'node:https';
+import net from 'node:net';
+import path from 'node:path';
+import { URL } from 'node:url';
+import { isPathWithinRoot, resolveModelSearchRoots, resolvePrimaryModelsRoot } from './comfy-client.js';
+import { updateLoraMeta, validateSafetensorsFile } from './lora-manager.js';
+
+const CIVITAI_ORIGIN = 'https://civitai.com';
+const CIVITAI_HOST = 'civitai.com';
+const CIVITAI_IMAGE_HOST = 'image.civitai.com';
+const USER_AGENT = 'AgentChat-ComfyStudio/1.0';
+const VERSION_ID_RE = /^[1-9]\d{0,11}$/;
+const SAFE_CURSOR_RE = /^[A-Za-z0-9|._~:-]{1,200}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+const WIN_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const MAX_REDIRECTS = 5;
+const MAX_LORA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
+const API_TIMEOUT_MS = 15_000;
+
+const ALLOWED_SORTS = new Set(['Most Downloaded', 'Highest Rated', 'Newest']);
+const ALLOWED_BASE_MODELS = new Map([
+  ['Illustrious', 'Illustrious'],
+  ['NoobAI', 'NoobAI'],
+  ['Pony', 'Pony'],
+  ['SDXL 1.0', 'SDXL 1.0'],
+  ['Flux.1 D', 'Flux.1 D'],
+  ['Flux.1 S', 'Flux.1 S'],
+  ['SD 1.5', 'SD 1.5'],
+  ['Anima', 'Anima'],
+]);
+
+function stripControlChars(s = '') {
+  return String(s || '').replace(/[\0-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function canonicalCmp(p = '') {
+  const raw = String(p || '').trim();
+  if (!raw) return '';
+  const resolved = path.resolve(raw);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function mapCivitaiBaseModelToFamily(baseModel = '') {
+  const s = String(baseModel || '').trim().toLowerCase();
+  if (!s) return 'general';
+  if (s.includes('anima')) return 'anima';
+  if (s.includes('illustrious') || s.includes('noobai') || s.includes('pony') || s.includes('sdxl')) return 'sdxl';
+  if (s.includes('flux.2') || s.includes('flux2') || s.includes('klein')) return 'flux2';
+  if (s.includes('flux')) return 'flux';
+  if (s.includes('sd 1.5') || s.includes('sd1.5') || s.includes('sd15')) return 'sd15';
+  if (s.includes('wan')) return 'wan';
+  return 'general';
+}
+
+export function sanitizeCivitaiPreviewUrl(rawUrl = '') {
+  const raw = String(rawUrl || '').trim();
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== CIVITAI_IMAGE_HOST) return '';
+    // Use lightweight width=450 thumbnail transform instead of multi-megabyte original=true
+    u.pathname = u.pathname.replace(/\/original=true\//i, '/width=450/');
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
+export function sanitizeCivitaiFilename(rawName = '', fallbackVersionId = '') {
+  let base = path.basename(String(rawName || '').trim());
+  base = base.replace(/[^\w.\-() ]+/g, '_').replace(/\s+/g, '_').replace(/^[._-]+/, '');
+  if (!base || base.length < 3) {
+    base = `civitai_${fallbackVersionId || 'lora'}.safetensors`;
+  }
+  if (!/\.safetensors$/i.test(base)) {
+    base = `${base.replace(/\.[^.]+$/, '')}.safetensors`;
+  }
+  base = base.slice(0, 140);
+  if (!/\.safetensors$/i.test(base)) base = `${base}.safetensors`;
+  if (
+    base.includes('..')
+    || base.includes('/')
+    || base.includes('\\')
+    || base.includes(':')
+    || /[\0-\x1f]/.test(base)
+    || /[. ]$/.test(base)
+    || WIN_RESERVED_DEVICE_RE.test(base)
+  ) {
+    base = `civitai_${fallbackVersionId || Date.now()}.safetensors`;
+  }
+  return base;
+}
+
+function isBlockedIpv4Octets(a, b, c) {
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && c === 0) return true;
+  if (a === 192 && b === 0 && c === 2) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv6ToGroups(ipRaw = '') {
+  let ip = String(ipRaw || '').trim().toLowerCase().split('%')[0];
+  if (!ip) return null;
+  // Convert trailing embedded IPv4 (e.g. ::ffff:127.0.0.1 or 0:0:0:0:0:ffff:127.0.0.1) to two hex groups
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon >= 0 && ip.slice(lastColon + 1).includes('.')) {
+    const v4 = ip.slice(lastColon + 1);
+    if (!net.isIPv4(v4)) return null;
+    const oct = v4.split('.').map(Number);
+    const g1 = ((oct[0] << 8) | oct[1]).toString(16);
+    const g2 = ((oct[2] << 8) | oct[3]).toString(16);
+    ip = `${ip.slice(0, lastColon)}:${g1}:${g2}`;
+  }
+  const halves = ip.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 0) return null;
+  const full = halves.length === 2 ? [...left, ...Array(missing).fill('0'), ...right] : left;
+  if (full.length !== 8) return null;
+  const nums = [];
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    nums.push(parseInt(part, 16));
+  }
+  return nums;
+}
+
+export function isBlockedIpAddress(ipRaw = '') {
+  const ip = String(ipRaw || '').trim().toLowerCase();
+  if (!ip) return true;
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    return parts.length !== 4 || isBlockedIpv4Octets(parts[0], parts[1], parts[2]);
+  }
+  if (net.isIPv6(ip)) {
+    const g = parseIpv6ToGroups(ip);
+    if (!g) return true;
+    const isAllZeroPrefix5 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+    // :: (unspecified) or ::1 (loopback)
+    if (isAllZeroPrefix5 && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
+    // IPv4-mapped IPv6 (::ffff:0:0/96) — catches BOTH compressed and expanded forms like 0:0:0:0:0:ffff:7f00:1!
+    if (isAllZeroPrefix5 && g[5] === 0xffff) {
+      return isBlockedIpv4Octets((g[6] >> 8) & 0xff, g[6] & 0xff, (g[7] >> 8) & 0xff);
+    }
+    // Unique local fc00::/7, link-local fe80::/10, multicast ff00::/8
+    if ((g[0] & 0xfe00) === 0xfc00) return true;
+    if ((g[0] & 0xffc0) === 0xfe80) return true;
+    if ((g[0] & 0xff00) === 0xff00) return true;
+    return false;
+  }
+  return true;
+}
+
+async function resolvePublicHost(urlStr, dnsLookupFn) {
+  let u;
+  try {
+    u = new URL(urlStr);
+  } catch {
+    throw new Error('上游地址无效');
+  }
+  if (u.protocol !== 'https:') {
+    throw new Error('安全限制：仅允许 HTTPS 连接');
+  }
+  if (u.username || u.password) {
+    throw new Error('安全限制：不允许在 URL 中嵌入凭据');
+  }
+  const host = u.hostname.toLowerCase();
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new Error('安全限制：拒绝访问本机或内网域名');
+  }
+  if (net.isIP(host)) {
+    if (isBlockedIpAddress(host)) throw new Error('安全限制：拒绝访问私网或回环 IP');
+    return { url: u, host, pinnedIp: host, family: net.isIPv6(host) ? 6 : 4 };
+  }
+  const records = await dnsLookupFn(host, { all: true, verbatim: true });
+  if (!Array.isArray(records) || !records.length) {
+    throw new Error(`DNS 解析失败：${host}`);
+  }
+  for (const rec of records) {
+    if (!rec?.address || isBlockedIpAddress(rec.address)) {
+      throw new Error(`安全限制：目标主机解析到受保护的内网地址 (${host})`);
+    }
+  }
+  const chosen = records.find((r) => r.family === 4) || records[0];
+  return { url: u, host, pinnedIp: chosen.address, family: chosen.family || (net.isIPv6(chosen.address) ? 6 : 4) };
+}
+
+function selectPrimarySafeTensorFile(files = []) {
+  const list = Array.isArray(files) ? files : [];
+  const isSafe = (f) => {
+    if (!f || typeof f !== 'object') return false;
+    const fmt = String(f?.metadata?.format || '').toLowerCase();
+    const name = String(f?.name || '').toLowerCase();
+    return fmt === 'safetensor' || name.endsWith('.safetensors');
+  };
+  const safeFiles = list.filter(isSafe);
+  if (!safeFiles.length) return null;
+  return safeFiles.find((f) => f.primary === true && String(f.type || '').toLowerCase() === 'model')
+    || safeFiles.find((f) => f.primary === true)
+    || safeFiles.find((f) => String(f.type || '').toLowerCase() === 'model')
+    || safeFiles[0];
+}
+
+function redactKeyFromText(text = '', apiKey = '') {
+  let out = String(text || '');
+  const cleanKey = String(apiKey || '').trim();
+  if (cleanKey && cleanKey.length >= 6) {
+    const escKey = cleanKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(escKey, 'g'), '[REDACTED_CIVITAI_KEY]');
+  }
+  return out;
+}
+
+export function createCivitaiClient({
+  dataDir,
+  getConfig,
+  isEnabled = () => true,
+  fetchFn = globalThis.fetch,
+  httpsModule = https,
+  dnsLookupFn = (hostname, opts) => dns.promises.lookup(hostname, opts),
+  onImported = null,
+} = {}) {
+  const imports = new Map(); // id -> job
+  const activeByVersionId = new Map(); // versionId -> id
+  const pendingVersionStarts = new Map(); // versionId -> Promise<job>
+  const activeByTargetPath = new Map(); // canonicalPath -> id
+  const abortById = new Map(); // id -> AbortController
+
+  function getApiKey() {
+    return String(getConfig?.()?.civitaiApiKey || '').trim();
+  }
+
+  function isFilenameInstalled(filename) {
+    const cfg = getConfig?.() || {};
+    const roots = resolveModelSearchRoots({ comfyDir: cfg.comfyDir || '', comfyModelsDir: cfg.comfyModelsDir || '' });
+    const cleanName = String(filename || '').trim();
+    if (!cleanName) return false;
+    for (const r of roots) {
+      const p1 = path.join(r.modelsDir, 'loras', 'agentchat-external', cleanName);
+      const p2 = path.join(r.modelsDir, 'loras', cleanName);
+      if (fs.existsSync(p1) || fs.existsSync(p2)) return true;
+    }
+    return false;
+  }
+
+  async function fetchCivitaiJson(apiPath) {
+    const url = `${CIVITAI_ORIGIN}${apiPath}`;
+    const apiKey = getApiKey();
+    const headers = {
+      'User-Agent': USER_AGENT,
+      Accept: 'application/json',
+    };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    let resp;
+    try {
+      resp = await fetchFn(url, {
+        method: 'GET',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(API_TIMEOUT_MS),
+      });
+    } catch (err) {
+      throw new Error(`连接 Civitai 失败：${redactKeyFromText(err?.message || err, apiKey)}`);
+    }
+
+    const ct = String(resp.headers?.get?.('content-type') || '').toLowerCase();
+    if (!resp.ok) {
+      if (resp.status === 401 || resp.status === 403) {
+        throw Object.assign(new Error('Civitai 拒绝访问（401/403）：请检查设置中的 Civitai API Key 是否有效'), { status: resp.status });
+      }
+      if (resp.status === 429) {
+        throw Object.assign(new Error('Civitai 请求过于频繁（429），请稍后再试'), { status: 429 });
+      }
+      throw Object.assign(new Error(`Civitai 接口返回错误 (${resp.status})`), { status: resp.status });
+    }
+    if (!ct.includes('application/json')) {
+      throw new Error('Civitai 返回了非 JSON 响应（可能被网络代理或防火墙拦截）');
+    }
+    try {
+      return await resp.json();
+    } catch {
+      throw new Error('解析 Civitai JSON 响应失败');
+    }
+  }
+
+  async function searchModels({
+    query = '',
+    baseModel = '',
+    sort = 'Most Downloaded',
+    nsfw = false,
+    limit = 12,
+    cursor = '',
+    page = 1,
+  } = {}) {
+    const cleanQuery = stripControlChars(query).slice(0, 120);
+    const cleanLimit = Math.max(1, Math.min(24, Number(limit) || 12));
+    const cleanSort = ALLOWED_SORTS.has(sort) ? sort : 'Most Downloaded';
+    const cleanBase = ALLOWED_BASE_MODELS.get(String(baseModel || '').trim()) || '';
+    const cleanCursor = String(cursor || '').trim();
+    const allowNsfw = nsfw === true || nsfw === 'true' || nsfw === '1';
+
+    const params = new URLSearchParams();
+    params.set('limit', String(cleanLimit));
+    params.set('types', 'LORA');
+    params.set('sort', cleanSort);
+    params.set('nsfw', allowNsfw ? 'true' : 'false');
+    if (cleanBase) params.set('baseModels', cleanBase);
+    if (cleanQuery) {
+      params.set('query', cleanQuery);
+      // Civitai forbids `page` when `query` is present — use validated `cursor` only!
+      if (cleanCursor && SAFE_CURSOR_RE.test(cleanCursor)) {
+        params.set('cursor', cleanCursor);
+      }
+    } else if (cleanCursor && SAFE_CURSOR_RE.test(cleanCursor)) {
+      params.set('cursor', cleanCursor);
+    } else {
+      const cleanPage = Math.max(1, Math.min(50, Number(page) || 1));
+      if (cleanPage > 1) params.set('page', String(cleanPage));
+    }
+
+    const data = await fetchCivitaiJson(`/api/v1/models?${params.toString()}`);
+    const rawItems = Array.isArray(data?.items) ? data.items : [];
+    const items = [];
+
+    for (const m of rawItems) {
+      const versions = Array.isArray(m?.modelVersions) ? m.modelVersions : [];
+      let chosenVer = null;
+      let chosenFile = null;
+      for (const v of versions) {
+        const f = selectPrimarySafeTensorFile(v?.files);
+        if (f && VERSION_ID_RE.test(String(v?.id || ''))) {
+          chosenVer = v;
+          chosenFile = f;
+          break;
+        }
+      }
+      if (!chosenVer || !chosenFile) continue;
+
+      const versionId = String(chosenVer.id);
+      const safeFile = sanitizeCivitaiFilename(chosenFile.name, versionId);
+      const trainedWords = Array.isArray(chosenVer.trainedWords)
+        ? chosenVer.trainedWords.map((w) => stripControlChars(w).slice(0, 120)).filter(Boolean).slice(0, 12)
+        : [];
+      const imgs = Array.isArray(chosenVer.images) ? chosenVer.images : [];
+      const safeImg = imgs.find((i) => !allowNsfw ? (Number(i?.nsfwLevel || 1) <= 1) : true) || imgs[0];
+      const previewUrl = sanitizeCivitaiPreviewUrl(safeImg?.url || '');
+      const baseModelStr = stripControlChars(chosenVer.baseModel || '').slice(0, 60);
+      const sha = String(chosenFile?.hashes?.SHA256 || '').trim().toLowerCase();
+
+      items.push({
+        modelId: String(m.id || ''),
+        versionId,
+        name: stripControlChars(m.name || 'Unnamed LoRA').slice(0, 120),
+        versionName: stripControlChars(chosenVer.name || '').slice(0, 60),
+        creator: stripControlChars(m?.creator?.username || '').slice(0, 60),
+        baseModel: baseModelStr,
+        family: mapCivitaiBaseModelToFamily(baseModelStr),
+        trainedWords,
+        filename: safeFile,
+        sizeBytes: Math.max(0, Math.round(Number(chosenFile.sizeKB || 0) * 1024)),
+        sha256: SHA256_HEX_RE.test(sha) ? sha : '',
+        previewUrl,
+        nsfw: Boolean(m.nsfw),
+        downloads: Number(m?.stats?.downloadCount || 0),
+        modelUrl: `https://civitai.com/models/${encodeURIComponent(String(m.id || ''))}`,
+        alreadyInstalled: isFilenameInstalled(safeFile),
+      });
+    }
+
+    const rawNextCursor = String(data?.metadata?.nextCursor || '').trim();
+    const nextCursor = rawNextCursor && rawNextCursor !== cleanCursor && SAFE_CURSOR_RE.test(rawNextCursor)
+      ? rawNextCursor
+      : '';
+
+    return {
+      items,
+      nextCursor,
+      hasMore: Boolean(nextCursor),
+    };
+  }
+
+  async function openDownloadStreamWithRedirects(initialUrl, { signal, apiKey }) {
+    let currentUrl = initialUrl;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      const target = await resolvePublicHost(currentUrl, dnsLookupFn);
+      const isExactCivitai = target.host === CIVITAI_HOST;
+      const reqHeaders = {
+        'User-Agent': USER_AGENT,
+        Accept: '*/*',
+      };
+      // CRITICAL: ONLY send Authorization to exact `civitai.com`; NEVER forward to redirected CDN/R2/S3 hosts!
+      if (isExactCivitai && apiKey) {
+        reqHeaders.Authorization = `Bearer ${apiKey}`;
+      }
+
+      const res = await new Promise((resolve, reject) => {
+        if (signal?.aborted) return reject(new Error('ABORTED'));
+        const req = httpsModule.request({
+          protocol: 'https:',
+          hostname: target.host,
+          port: target.url.port ? Number(target.url.port) : 443,
+          path: `${target.url.pathname}${target.url.search}`,
+          method: 'GET',
+          headers: reqHeaders,
+          servername: target.host,
+          lookup: (_h, opts, cb) => {
+            if (typeof opts === 'function') return opts(null, target.pinnedIp, target.family);
+            if (opts && opts.all) return cb(null, [{ address: target.pinnedIp, family: target.family }]);
+            return cb(null, target.pinnedIp, target.family);
+          },
+        }, resolve);
+
+        const onAbort = () => {
+          req.destroy(new Error('ABORTED'));
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+        req.on('error', (err) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(err);
+        });
+        req.on('response', () => {
+          signal?.removeEventListener('abort', onAbort);
+        });
+        req.setTimeout(30_000, () => {
+          req.destroy(new Error('下载连接超时'));
+        });
+        req.end();
+      });
+
+      const status = Number(res.statusCode || 0);
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const loc = String(res.headers?.location || '').trim();
+        res.resume();
+        if (!loc) throw new Error('下载重定向缺少 Location 头');
+        currentUrl = new URL(loc, target.url).toString();
+        continue;
+      }
+
+      if (status === 401 || status === 403) {
+        res.resume();
+        if (isExactCivitai) {
+          throw new Error('Civitai 要求登录/API Key 才能下载此模型，请先在设置中填写 Civitai API Key 后重试');
+        }
+        throw new Error('模型对象存储链接拒绝访问或已过期（403），请重新点击导入');
+      }
+      if (status !== 200) {
+        res.resume();
+        throw new Error(`模型下载失败（HTTP ${status}）`);
+      }
+
+      const ct = String(res.headers?.['content-type'] || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        res.resume();
+        throw new Error('上游返回了 HTML 网页而非模型文件（可能需要 Civitai API Key 或模型已下架）');
+      }
+      return res;
+    }
+    throw new Error('下载重定向次数过多');
+  }
+
+  function sanitizeJob(job) {
+    if (!job) return null;
+    return {
+      id: job.id,
+      versionId: job.versionId,
+      modelId: job.modelId,
+      name: job.name,
+      filename: job.filename,
+      relativePath: job.relativePath || '',
+      status: job.status,
+      bytesDownloaded: Number(job.bytesDownloaded || 0),
+      totalBytes: Number(job.totalBytes || 0),
+      percent: job.totalBytes > 0 ? Math.min(100, Math.round((Number(job.bytesDownloaded || 0) / Number(job.totalBytes)) * 100)) : 0,
+      error: job.error || '',
+      createdAt: job.createdAt,
+      finishedAt: job.finishedAt || 0,
+    };
+  }
+
+  function listImports() {
+    return [...imports.values()]
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .slice(0, 30)
+      .map(sanitizeJob);
+  }
+
+  function cancelImport(id) {
+    const job = imports.get(String(id || '').trim());
+    if (!job) throw Object.assign(new Error('导入任务不存在'), { status: 404 });
+    const ac = abortById.get(job.id);
+    if (ac) ac.abort();
+    if (['queued', 'downloading', 'verifying'].includes(job.status)) {
+      job.status = 'cancelled';
+      job.error = '已取消导入';
+      job.finishedAt = Date.now();
+    }
+    return sanitizeJob(job);
+  }
+
+  async function startImport({
+    versionId = '',
+    aliases = '',
+    category = '',
+    recommendedStrength = 0.75,
+    overwrite = false,
+  } = {}) {
+    const cleanVerId = String(versionId || '').trim();
+    if (!VERSION_ID_RE.test(cleanVerId)) {
+      throw Object.assign(new Error('无效的 Civitai 模型版本 ID'), { status: 400 });
+    }
+    const existingId = activeByVersionId.get(cleanVerId);
+    if (existingId && imports.has(existingId)) {
+      return sanitizeJob(imports.get(existingId));
+    }
+    if (pendingVersionStarts.has(cleanVerId)) {
+      return pendingVersionStarts.get(cleanVerId);
+    }
+
+    const startTaskPromise = (async () => {
+      const cfg = getConfig?.() || {};
+      const resolvedModels = resolvePrimaryModelsRoot({ comfyDir: cfg.comfyDir || '', comfyModelsDir: cfg.comfyModelsDir || '' });
+      if (!resolvedModels.ok || !resolvedModels.modelsDir) {
+        throw Object.assign(new Error(resolvedModels.error || '请先在设置中配置 ComfyUI 目录或独立模型目录'), { status: 400 });
+      }
+
+      // Fetch authoritative metadata from Civitai API (never trust client-supplied URL/hash)
+      const verData = await fetchCivitaiJson(`/api/v1/model-versions/${cleanVerId}`);
+      if (!isEnabled()) {
+        throw Object.assign(new Error('Civitai 扩展已停用，已中止导入'), { status: 403 });
+      }
+      // Re-check after await to eliminate concurrent duplicate-start race
+      const afterAwaitId = activeByVersionId.get(cleanVerId);
+      if (afterAwaitId && imports.has(afterAwaitId)) {
+        return sanitizeJob(imports.get(afterAwaitId));
+      }
+    const fileSpec = selectPrimarySafeTensorFile(verData?.files);
+    if (!fileSpec) {
+      throw Object.assign(new Error('该模型版本不含安全的 .safetensors 文件，已拒绝导入'), { status: 400 });
+    }
+    const expectedBytes = Math.max(0, Math.round(Number(fileSpec.sizeKB || 0) * 1024));
+    if (expectedBytes > MAX_LORA_BYTES) {
+      throw Object.assign(new Error('该 LoRA 超过 2 GB 上限，暂不支持一键导入'), { status: 400 });
+    }
+
+    const safeFilename = sanitizeCivitaiFilename(fileSpec.name, cleanVerId);
+    const lorasRoot = path.join(resolvedModels.modelsDir, 'loras');
+    const extDir = path.join(lorasRoot, 'agentchat-external');
+    fs.mkdirSync(extDir, { recursive: true });
+    const realExtDir = fs.realpathSync(extDir);
+    if (!isPathWithinRoot(resolvedModels.baseRoot, realExtDir, { allowEqual: false })) {
+      throw Object.assign(new Error('安全限制：目标 LoRA 目录越界或包含符号链接'), { status: 400 });
+    }
+    const finalPath = path.join(realExtDir, safeFilename);
+    const finalCanon = canonicalCmp(finalPath);
+    if (activeByTargetPath.has(finalCanon)) {
+      const dupId = activeByTargetPath.get(finalCanon);
+      if (dupId && imports.has(dupId)) return sanitizeJob(imports.get(dupId));
+    }
+    if (fs.existsSync(finalPath) && !overwrite) {
+      const lst = fs.lstatSync(finalPath);
+      if (lst.isSymbolicLink() || lst.isDirectory()) {
+        throw Object.assign(new Error('安全限制：目标路径为符号链接或目录'), { status: 400 });
+      }
+      throw Object.assign(new Error(`本机已存在同名 LoRA：agentchat-external/${safeFilename}`), { status: 409 });
+    }
+
+    const modelId = String(verData?.modelId || '');
+    const modelName = stripControlChars(verData?.model?.name || verData?.name || safeFilename).slice(0, 120);
+    const baseModelStr = stripControlChars(verData?.baseModel || '').slice(0, 60);
+    const family = mapCivitaiBaseModelToFamily(baseModelStr);
+    const trainedWords = Array.isArray(verData?.trainedWords)
+      ? verData.trainedWords.map((w) => stripControlChars(w).slice(0, 120)).filter(Boolean).slice(0, 16)
+      : [];
+    const expectedSha256 = String(fileSpec?.hashes?.SHA256 || '').trim().toLowerCase();
+
+    const jobId = `civ_${crypto.randomBytes(6).toString('hex')}`;
+    const job = {
+      id: jobId,
+      versionId: cleanVerId,
+      modelId,
+      name: modelName,
+      filename: safeFilename,
+      relativePath: `agentchat-external/${safeFilename}`,
+      status: 'downloading',
+      bytesDownloaded: 0,
+      totalBytes: expectedBytes,
+      error: '',
+      createdAt: Date.now(),
+      finishedAt: 0,
+    };
+    const ac = new AbortController();
+    imports.set(jobId, job);
+    activeByVersionId.set(cleanVerId, jobId);
+    activeByTargetPath.set(finalCanon, jobId);
+    abortById.set(jobId, ac);
+
+    // Run async download in background so HTTP responds immediately with job handle
+    const apiKey = getApiKey();
+    const partPath = path.join(realExtDir, `.${safeFilename}.${jobId}.civitai.part`);
+    const downloadUrl = `${CIVITAI_ORIGIN}/api/download/models/${cleanVerId}?type=Model&format=SafeTensor`;
+
+    (async () => {
+      let ws = null;
+      try {
+        const res = await openDownloadStreamWithRedirects(downloadUrl, { signal: ac.signal, apiKey });
+        const contentLen = Number(res.headers?.['content-length'] || 0);
+        if (contentLen > MAX_LORA_BYTES) {
+          res.resume();
+          throw new Error('模型文件超过 2 GB 上限');
+        }
+        if (contentLen > 0) job.totalBytes = contentLen;
+
+        const hasher = crypto.createHash('sha256');
+        ws = fs.createWriteStream(partPath, { flags: 'wx', mode: 0o600 });
+
+        await new Promise((resolve, reject) => {
+          let settled = false;
+          const fail = (err) => {
+            if (settled) return;
+            settled = true;
+            try { res.destroy(); } catch {}
+            try { ws.destroy(); } catch {}
+            reject(err);
+          };
+          const onAbort = () => fail(new Error('ABORTED'));
+          ac.signal.addEventListener('abort', onAbort, { once: true });
+
+          res.on('data', (chunk) => {
+            job.bytesDownloaded += chunk.length;
+            if (job.bytesDownloaded > MAX_LORA_BYTES) {
+              return fail(new Error('下载字节数超过 2 GB 上限'));
+            }
+            hasher.update(chunk);
+          });
+          res.on('error', fail);
+          ws.on('error', fail);
+          ws.on('finish', () => {
+            ac.signal.removeEventListener('abort', onAbort);
+            if (!settled) { settled = true; resolve(); }
+          });
+          res.pipe(ws);
+        });
+
+        job.status = 'verifying';
+        // 1. Validate SafeTensor 8-byte header & tensor table
+        validateSafetensorsFile(partPath);
+        // 2. Verify SHA-256 against Civitai authoritative hash when present
+        const actualSha = hasher.digest('hex').toLowerCase();
+        if (SHA256_HEX_RE.test(expectedSha256) && actualSha !== expectedSha256) {
+          throw new Error('文件 SHA-256 校验不匹配，已自动删除损坏文件');
+        }
+        // 3. Re-verify target containment right before atomic rename
+        const realExtAgain = fs.realpathSync(extDir);
+        if (!isPathWithinRoot(resolvedModels.baseRoot, realExtAgain, { allowEqual: false })) {
+          throw new Error('安全限制：写入前目录越界校验失败');
+        }
+        const safeFinal = path.join(realExtAgain, safeFilename);
+        if (fs.existsSync(safeFinal)) {
+          const lst = fs.lstatSync(safeFinal);
+          if (lst.isSymbolicLink() || lst.isDirectory()) {
+            throw new Error('安全限制：目标文件不能是符号链接或目录');
+          }
+        }
+        fs.renameSync(partPath, safeFinal);
+
+        // 4. Write metadata atomically into lora-meta.json
+        const cleanAlias = stripControlChars(aliases || modelName).slice(0, 200);
+        const strength = Number.isFinite(Number(recommendedStrength))
+          ? Math.max(-2, Math.min(2, Number(recommendedStrength)))
+          : 0.75;
+        updateLoraMeta({
+          dataDir,
+          loraName: job.relativePath,
+          triggerWords: trainedWords.join(', '),
+          aliases: cleanAlias,
+          category: category || undefined,
+          recommendedStrength: strength,
+          family,
+          notes: `Civitai #${modelId} v${cleanVerId} (${baseModelStr || family})`,
+          source: 'civitai',
+        });
+
+        job.status = 'completed';
+        job.finishedAt = Date.now();
+        try { onImported?.(job); } catch {}
+      } catch (err) {
+        try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
+        if (job.status !== 'cancelled') {
+          job.status = err?.message === 'ABORTED' ? 'cancelled' : 'failed';
+          job.error = err?.message === 'ABORTED' ? '已取消导入' : redactKeyFromText(err?.message || String(err), apiKey);
+          job.finishedAt = Date.now();
+        }
+      } finally {
+        activeByVersionId.delete(cleanVerId);
+        activeByTargetPath.delete(finalCanon);
+        abortById.delete(jobId);
+      }
+    })();
+
+      return sanitizeJob(job);
+    })();
+
+    pendingVersionStarts.set(cleanVerId, startTaskPromise);
+    try {
+      return await startTaskPromise;
+    } finally {
+      if (pendingVersionStarts.get(cleanVerId) === startTaskPromise) {
+        pendingVersionStarts.delete(cleanVerId);
+      }
+    }
+  }
+
+  function hasActiveImports() {
+    return activeByVersionId.size > 0 || pendingVersionStarts.size > 0;
+  }
+
+  return {
+    searchModels,
+    startImport,
+    listImports,
+    cancelImport,
+    hasActiveImports,
+  };
+}

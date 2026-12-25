@@ -1,0 +1,24 @@
+.bot-inspector{position:fixed;right:0;top:0;bottom:0;width:440px;max-width:100vw;z-index:35;background:var(--bg,#f4f6f9);color:var(--text,#26344e);border-left:1px solid #929cad55;display:flex;flex-direction:column;box-shadow:-8px 0 30px #18233015}
+.bot-inspector>header{display:flex;align-items:center;gap:8px;padding:16px;border-bottom:1px solid #929cad44}.bot-inspector h2{font-size:17px;margin:0;flex:1;overflow-wrap:anywhere}.bot-inspector button{cursor:pointer}.bot-inspector nav{display:flex;gap:6px;padding:12px;flex-wrap:wrap}.bot-inspector nav .active{background:var(--accent,#485a9d);color:white}.bot-inspector-content{padding:0 16px 18px;overflow:auto;min-height:0;flex:1}.bot-inspector article{padding:12px;border:1px solid #929cad44;border-radius:10px;margin:10px 0;overflow-wrap:anywhere}.bot-inspector article p,.bot-inspector pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}.bot-inspector small{color:var(--muted,#78869d)}.bot-inspector input,.bot-inspector select{width:100%;margin:8px 0}.bot-inspector svg{width:100%;height:320px;border-radius:12px;background:#101b35}.bot-inspector svg text{fill:#dce8ff;font-size:11px}.bot-inspector svg circle{cursor:pointer;fill:#80baff;stroke:#d7eaff;stroke-width:2}.bot-inspector svg circle:focus{stroke:#ffc76b;stroke-width:4}.bot-inspector svg line{stroke:#7d9ed3;opacity:.25}.bot-inspector .inspector-detail{white-space:pre-wrap;overflow-wrap:anywhere}.bot-data-open .app{width:calc(100% - 440px);max-width:calc(100% - 440px);margin-left:0;margin-right:440px}.bot-inspector-window .bot-inspector{width:100%;border:0}.apibot-item-avatar{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:#929cad22;flex-shrink:0;overflow:hidden}.apibot-item-avatar img{width:100%;height:100%;object-fit:cover}
+@media(max-width:1100px){.bot-data-open .app{width:100%;max-width:100%;margin-right:0}.bot-inspector{width:min(440px,100vw)}}
+.apibot-head{flex-wrap:wrap;gap:10px}.apibot-head-main{min-width:0;flex:1 1 260px}.apibot-head-main>div:last-child{min-width:0}.apibot-head-main p{overflow-wrap:anywhere;white-space:normal}.apibot-head-actions{flex-wrap:wrap}
+#chat.api-contact-chat{display:flex;flex-direction:column;gap:10px;overflow:hidden}#chat.api-contact-chat .apibot-chat-log{flex:1;min-height:0;height:auto;margin:0}#chat.api-contact-chat .apibot-chat-form{flex-shrink:0;flex-wrap:wrap}#chat.api-contact-chat .apibot-chat-form textarea{min-width:120px}
+
+/* 详情侧栏与独立窗口使用同一球形网络；按侧栏宽度布局。 */
+.bot-inspector .brain-explorer{width:100%;min-width:0}
+.bot-inspector .brain-heading{flex-wrap:wrap;gap:12px;margin:6px 0 14px}
+.bot-inspector .brain-heading h3{font-size:18px}
+.bot-inspector .brain-totals{gap:18px}
+.bot-inspector .brain-totals b{font-size:18px}
+.bot-inspector .brain-totals span:last-child{display:block}
+.bot-inspector .brain-toolbar{flex-wrap:wrap;gap:8px}
+.bot-inspector .brain-search{max-width:none;flex-basis:100%}
+.bot-inspector .brain-search input{margin:0}
+.bot-inspector .brain-modes{width:100%}
+.bot-inspector .brain-modes button{flex:1}
+.bot-inspector .brain-workspace{grid-template-columns:minmax(0,1fr)}
+.bot-inspector .brain-viewport{height:400px}
+.bot-inspector .brain-rail{display:grid;grid-template-columns:minmax(0,1fr)}
+.bot-inspector .brain-result-list{max-height:330px;overflow:auto}
+.bot-inspector .brain-detail{min-height:0}
+.bot-inspector .brain-detail-content{max-height:200px}

@@ -1,0 +1,13 @@
+{
+  "name": "樱花",
+  "mode": "light",
+  "accent": "#d9698f",
+  "note": "浅粉，软一点",
+  "vars": {
+    "--accent": "#d9698f",
+    "--accent-soft": "#fdeef4",
+    "--line": "#f2dde6",
+    "--panel": "#fff8fb"
+  },
+  "css": ".bubble{border-radius:6px 16px 16px 16px}"
+}

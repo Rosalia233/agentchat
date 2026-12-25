@@ -1,0 +1,643 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<link id="favicon" rel="icon" type="image/png" href="/icons/icon-32.png?v=k2-20261207"><link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png?v=k2-20261207"><link rel="manifest" href="/manifest.webmanifest?v=k2-20261207"><meta name="apple-mobile-web-app-title" content="Agent Chat"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"><title>Agent Chat</title><meta http-equiv="Content-Security-Policy" content="object-src 'none'; base-uri 'self'"><meta name="theme-color" content="#161616"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><link rel="stylesheet" href="/style.css?v=hab152fa8"><script>
+// 主题要在首屏渲染前就贴上去，否则深色模式会白闪一下。
+try {
+  const PIXEL_BOOT = {
+    'winter-whale': { theme: 'light', bg: '#f5f6fc', accent: '#46569b' },
+    'sakura-cat': { theme: 'light', bg: '#fdf6f9', accent: '#d9698f' },
+    'matcha-study': { theme: 'light', bg: '#f3f8f5', accent: '#3f9b7d' },
+    'night-whale': { theme: 'dark', bg: '#0d1422', accent: '#59a6ff' },
+    'amber-cafe': { theme: 'dark', bg: '#141214', accent: '#e0803a' }
+  };
+  const hexOf = (v) => {
+    const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+    if (/^#[0-9a-f]{6}$/.test(s)) return s;
+    if (/^#[0-9a-f]{3}$/.test(s)) return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    return '';
+  };
+  const rawTheme = localStorage.getItem('agent-chat-theme');
+  const t = JSON.parse(rawTheme || '{}') || {};
+  const pixelId = (t.airyPixelTheme && t.airyPixelTheme !== 'none') ? String(t.airyPixelTheme) : '';
+  const px = PIXEL_BOOT[pixelId] || null;
+  const dark = rawTheme === null
+    ? true
+    : (t.mode === 'dark' || (t.mode !== 'light' && (px ? px.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches)));
+  const themeName = dark ? 'dark' : 'light';
+  document.documentElement.dataset.theme = themeName;
+  if (t.accent) document.documentElement.style.setProperty('--accent', t.accent);
+  if (t.wallpaper) {
+    document.documentElement.style.setProperty('--wallpaper', 'url("' + String(t.wallpaper).replace(/"/g, '%22') + '")');
+    document.documentElement.style.setProperty('--wallpaper-blur', (Number(t.blur) || 0) + 'px');
+    document.documentElement.style.setProperty('--wallpaper-dim', (Number(t.dim) || 0) / 100);
+    document.documentElement.classList.add('has-wallpaper');
+  }
+  if (pixelId) {
+    document.documentElement.dataset.airyPixel = pixelId;
+    document.documentElement.classList.add('airy-pixel-theme');
+  }
+  const css = String(t.customCss || '');
+  const lightOnly = /\[data-theme\s*=\s*["']?light["']?\]/i.test(css) && !/\[data-theme\s*=\s*["']?dark["']?\]/i.test(css);
+  const skipMarket = dark && lightOnly;
+  const cv = (!skipMarket && t.customVars && typeof t.customVars === 'object') ? t.customVars : {};
+  const bsBg = hexOf(cv['--bg']) || (px && px.theme === themeName ? px.bg : '');
+  const bsAccent = hexOf(cv['--accent']) || hexOf(t.accent) || (px && px.theme === themeName ? px.accent : '');
+  if (bsBg) document.documentElement.style.setProperty('--bs-custom-bg', bsBg);
+  if (bsAccent) document.documentElement.style.setProperty('--bs-accent', bsAccent);
+  const profile = { theme: themeName, bg: bsBg, accent: bsAccent, pixel: pixelId };
+  if (typeof window !== 'undefined') {
+    window.AgentChatDesktop?.setUiTheme?.(profile);
+    if (window.AgentChatBridge?.setThemeProfile) window.AgentChatBridge.setThemeProfile(JSON.stringify(profile));
+    else window.AgentChatBridge?.setTheme?.(themeName);
+  }
+} catch {}
+// 登录过（本地有 token）：第 1 帧就盖住 #auth，只画开屏；没 token 照常显示登录框。冷启动 / Ctrl+R / Ctrl+Shift+R 都走这里。
+try {
+  if (localStorage.getItem('agent-chat-token') || localStorage.getItem('qqa-platform-token')) document.documentElement.classList.add('boot-authed');
+} catch {}
+// 桌面版首次载入是从前置页（静态 A + 转动圆环）接过来的：跳过 A 描边/圆环展开这类入场，直接接上，不再重播一遍。Ctrl+R 等刷新照常播。
+// 安卓端冷启动已由原生 BootSplashView 展示 3.0 开屏：给 <html> 加 android-native-splash 避免重播双开屏，仅保留 boot-authed 隐藏 #auth。
+try {
+  const navEntry = typeof performance !== 'undefined' && performance.getEntriesByType ? performance.getEntriesByType('navigation')[0] : null;
+  const isNav = !navEntry || navEntry.type === 'navigate';
+  if (typeof window !== 'undefined' && (window.AgentChatDesktop || window.AgentChatBridge?.isApp?.()) && isNav) document.documentElement.classList.add('boot-cont');
+  if (typeof window !== 'undefined' && window.AgentChatBridge?.hasNativeSplash?.() && isNav) document.documentElement.classList.add('android-native-splash');
+} catch {}
+</script><style id="boot-splash-css">
+/* 3.0 开屏 · 精密仪器：墨黑 #161616 / 浅 #F8F8F8 + K2 几何 A；外刻度环 + 内虚线环（3 节点）+ 扫描弧 + 角标 + 十字网格。线一律 1px，不发光。由 app.js bootSplashDone() 淡出移除：它监听会冒泡的 transitionend，所以后代只许用 @keyframes，不许加 transition。 */
+#app-boot-splash{display:none}
+html.boot-authed #auth{display:none!important}
+html.android-native-splash #app-boot-splash{display:none!important}
+html.boot-authed #app-boot-splash,#app-boot-splash.is-active{display:flex}
+#app-boot-splash{--bs-s:min(280px,72vw,42vh);--bs-bg:#f8f8f8;--bs-ink:#141414;--bs-mute:#8a8a8a;--bs-line:rgba(0,0,0,.1);--bs-tick:rgba(0,0,0,.24);--bs-o-grid:.055;--bs-o-ring:.2;--bs-o-major:.38;--bs-o-dash:.2;--bs-o-scan:.55;--bs-o-node:.55;--bs-o-corner:.42;position:fixed;inset:0;z-index:2147483000;flex-direction:column;align-items:center;justify-content:center;background:var(--bs-custom-bg,var(--bs-bg));color:var(--bs-ink);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased;transition:opacity .34s cubic-bezier(.4,0,.2,1) .18s,visibility 0s linear .52s}
+html[data-theme="dark"] #app-boot-splash{--bs-bg:#161616;--bs-ink:#ededed;--bs-mute:#949494;--bs-line:rgba(255,255,255,.1);--bs-tick:rgba(255,255,255,.26);--bs-o-grid:.06;--bs-o-ring:.22;--bs-o-major:.42;--bs-o-dash:.2;--bs-o-scan:.6;--bs-o-node:.6;--bs-o-corner:.48}
+html[data-airy-pixel="winter-whale"] #app-boot-splash{--bs-bg:#f5f6fc;--bs-accent:#46569b}
+html[data-airy-pixel="sakura-cat"] #app-boot-splash{--bs-bg:#fdf6f9;--bs-accent:#d9698f}
+html[data-airy-pixel="matcha-study"] #app-boot-splash{--bs-bg:#f3f8f5;--bs-accent:#3f9b7d}
+html[data-airy-pixel="night-whale"] #app-boot-splash{--bs-bg:#0d1422;--bs-accent:#59a6ff}
+html[data-airy-pixel="amber-cafe"] #app-boot-splash{--bs-bg:#141214;--bs-accent:#e0803a}
+#app-boot-splash.is-leaving{opacity:0;visibility:hidden;pointer-events:none}
+#app-boot-splash .bs-grid{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:var(--bs-o-grid);animation:bs-in .4s ease both}
+#app-boot-splash .bs-grid path{fill:none;stroke:currentColor;stroke-width:1}
+#app-boot-splash .bs-stage{position:relative;flex:none;width:var(--bs-s);height:var(--bs-s)}
+#app-boot-splash .bs-deco{position:absolute;inset:0;width:100%;height:100%;overflow:visible;fill:none;stroke:currentColor;stroke-width:1}
+#app-boot-splash .bs-ring{transform-box:view-box;transform-origin:50% 50%;will-change:transform}
+#app-boot-splash .bs-ticks{animation:bs-spin 60s linear infinite}
+#app-boot-splash .bs-t1{stroke-width:5;stroke-opacity:var(--bs-o-ring);stroke-dasharray:.09 .91;stroke-dashoffset:.045}
+#app-boot-splash .bs-t2{stroke-width:10;stroke-opacity:var(--bs-o-major);stroke-dasharray:.015 .985;stroke-dashoffset:.0075}
+#app-boot-splash .bs-inner{animation:bs-spin 40s linear infinite reverse}
+#app-boot-splash .bs-dash{stroke-opacity:var(--bs-o-dash);stroke-dasharray:.4 .6}
+#app-boot-splash .bs-nodes{stroke:none;fill:var(--bs-accent,currentColor);fill-opacity:var(--bs-o-node)}
+#app-boot-splash .bs-sweep{animation:bs-spin 2.4s linear infinite}
+#app-boot-splash .bs-scan{stroke:var(--bs-accent,currentColor);stroke-opacity:var(--bs-o-scan);stroke-dasharray:1;animation:bs-reveal .5s ease-out .7s both}
+#app-boot-splash .bs-reveal{stroke:#fff;stroke-width:140;stroke-dasharray:1;animation:bs-reveal .8s cubic-bezier(.65,0,.35,1) .1s both}
+#app-boot-splash .bs-corners{stroke-opacity:var(--bs-o-corner);vector-effect:non-scaling-stroke;transform-box:view-box;transform-origin:50% 50%;animation:bs-gather .6s cubic-bezier(.2,.7,.2,1) .6s both}
+#app-boot-splash .bs-mark{position:absolute;left:50%;top:50%;margin:-28px 0 0 -28px;width:56px;height:56px;display:block;overflow:visible}
+#app-boot-splash .bs-stroke{fill:none;stroke:currentColor;stroke-width:1;vector-effect:non-scaling-stroke;stroke-linejoin:miter;stroke-dasharray:1;stroke-dashoffset:1;animation:bs-draw 1.1s cubic-bezier(.65,0,.35,1) .05s forwards}
+#app-boot-splash .bs-fill{fill:currentColor;opacity:0;animation:bs-fill .45s ease .95s forwards}
+#app-boot-splash .bs-scale{position:relative;width:145px;height:9px;margin-top:30px;background:repeating-linear-gradient(90deg,var(--bs-tick) 0 1px,transparent 1px 12px) left bottom/100% 4px no-repeat,linear-gradient(var(--bs-line),var(--bs-line)) left bottom/100% 1px no-repeat}
+#app-boot-splash .bs-scale i{position:absolute;left:0;bottom:0;width:1px;height:9px;background:var(--bs-accent,var(--bs-ink));animation:bs-sweep 1.8s cubic-bezier(.65,0,.35,1) infinite alternate}
+#app-boot-splash .bs-status{margin:16px 0 0;min-height:18px;font-size:12px;letter-spacing:.04em;color:var(--bs-mute);font-variant-numeric:tabular-nums}
+#app-boot-splash .bs-offline{margin-top:20px;width:min(360px,calc(100vw - 48px));display:flex;flex-direction:column;align-items:center;text-align:center}
+#app-boot-splash .bs-offline[hidden]{display:none}
+#app-boot-splash .bs-title{margin:0;font-size:14px;font-weight:600;letter-spacing:.02em}
+#app-boot-splash .bs-detail{margin:6px 0 0;font-size:12px;line-height:1.7;color:var(--bs-mute)}
+#app-boot-splash .bs-btn{margin-top:18px;height:34px;padding:0 20px;border:0;border-radius:8px;background:var(--bs-ink);color:var(--bs-bg);font-family:inherit;font-size:13px;font-weight:500;line-height:34px;cursor:pointer;transition:opacity .15s}
+#app-boot-splash .bs-btn:hover{background:var(--bs-ink);opacity:.86}
+#app-boot-splash .bs-link{margin-top:12px;padding:2px 4px;border:0;background:none;color:var(--bs-mute);font-size:12px;font-family:inherit;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--bs-line);cursor:pointer}
+#app-boot-splash .bs-link:hover{background:none;color:var(--bs-ink)}
+#app-boot-splash :is(.bs-btn,.bs-link):focus-visible{outline:1px solid var(--bs-ink);outline-offset:3px}
+#app-boot-splash.is-offline .bs-scale i{animation:none;opacity:0}
+#app-boot-splash.is-offline .bs-ring{animation-play-state:paused}
+#app-boot-splash.is-offline :is(.bs-sweep,.bs-nodes){opacity:.3}
+#app-boot-splash.is-leaving .bs-stage{animation:bs-out .36s cubic-bezier(.4,0,.2,1) forwards}
+/* 退场（共 .52s）：A 收拢淡出 → 圆环与角标向外扩散（像光圈打开）→ 底色淡出；工作台同时在底下逐层浮上（html.boot-entering，见 motion-v3.css） */
+@media (prefers-reduced-motion:no-preference){#app-boot-splash.is-leaving .bs-deco{animation:bs-open .52s cubic-bezier(.4,0,.2,1) forwards}#app-boot-splash.is-leaving .bs-mark{animation:bs-mark-out .26s cubic-bezier(.4,0,1,1) forwards}#app-boot-splash.is-leaving :is(.bs-scale,.bs-status,.bs-foot,.bs-grid,.bs-offline){animation:bs-fade-out .2s ease forwards}}
+/* 桌面版从前置页接过来（html.boot-cont）：前置页里 A 已是实心、圆环已展开，入场帧全部跳过，只留循环 */
+html.boot-cont #app-boot-splash .bs-stroke{animation:none;stroke-dashoffset:0}html.boot-cont #app-boot-splash .bs-fill{animation:none;opacity:1}html.boot-cont #app-boot-splash :is(.bs-grid,.bs-reveal,.bs-scan,.bs-corners){animation:none}
+#app-boot-splash .bs-foot{position:absolute;left:50%;bottom:max(28px,env(safe-area-inset-bottom,0px));transform:translateX(-50%);width:min(520px,calc(100vw - 40px));display:grid;grid-template-columns:repeat(3,1fr);font:10px/1.5 ui-monospace,"Cascadia Mono",Consolas,monospace;letter-spacing:.14em;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--bs-mute);opacity:.75}
+#app-boot-splash .bs-foot>:nth-child(2){text-align:center}
+#app-boot-splash .bs-foot>:last-child{text-align:right}
+@keyframes bs-draw{to{stroke-dashoffset:0}}
+@keyframes bs-fill{to{opacity:1}}
+@keyframes bs-sweep{to{transform:translateX(144px)}}
+@keyframes bs-in{from{opacity:0}}
+@keyframes bs-spin{to{transform:rotate(1turn)}}
+@keyframes bs-reveal{from{stroke-dashoffset:1}}
+@keyframes bs-gather{from{opacity:0;transform:scale(1.4)}}
+@keyframes bs-out{to{transform:scale(1.04)}}
+@keyframes bs-open{to{transform:scale(1.42);opacity:0}}
+@keyframes bs-mark-out{to{transform:scale(.86);opacity:0}}
+@keyframes bs-fade-out{to{opacity:0}}
+@media (prefers-reduced-motion:reduce){#app-boot-splash{transition:none}#app-boot-splash .bs-stroke{animation:none;stroke-dashoffset:0}#app-boot-splash .bs-fill{animation:none;opacity:1}#app-boot-splash .bs-scale i{animation:none;left:72px}#app-boot-splash :is(.bs-grid,.bs-ring,.bs-reveal,.bs-scan,.bs-corners,.bs-stage){animation:none}}
+</style><script id="abort-timeout-compat">
+/* timeout-compat entry: 老内核没有 AbortSignal.timeout 时补一个等价实现；原生可用则原样保留、绝不覆盖。 */
+(function () {
+  if (typeof AbortSignal === 'undefined') return;
+  if (typeof AbortSignal.timeout === 'function') return;
+  if (typeof AbortController !== 'function') return;
+  try {
+    AbortSignal.timeout = function (ms) {
+      var controller = new AbortController();
+      var delay = Number(ms);
+      if (!isFinite(delay) || delay < 0) delay = 0;
+      var timer = setTimeout(function () { controller.abort(); }, delay);
+      try { controller.signal.addEventListener('abort', function () { clearTimeout(timer); }); } catch (e) {}
+      return controller.signal;
+    };
+  } catch (e) {}
+})();
+</script><style>@media (min-width: 760px) { #chat-feedback-open { display: none; } } #feedback-dialog { max-height: calc(100dvh - 24px); overflow-y: auto; }</style><link rel="stylesheet" href="/ui-airy.css?v=v304-20261208"><link rel="stylesheet" href="/workspaces-v3.css?v=v303-20261207"><link rel="stylesheet" href="/motion-v3.css?v=mo-20261207"><link rel="stylesheet" href="/space.css?v=gsfix20261123" media="print" onload="this.media='all'"><link rel="stylesheet" href="/collab-studio.css?v=hb96bac0a" media="print" onload="this.media='all'"><link rel="stylesheet" href="/usage-panel.css?v=v3s-20261207" media="print" onload="this.media='all'"><noscript><link rel="stylesheet" href="/space.css?v=gsfix20261123"><link rel="stylesheet" href="/collab-studio.css?v=hb96bac0a"><link rel="stylesheet" href="/usage-panel.css?v=v3s-20261207"></noscript><link rel="preload" as="script" href="/app.min.js?v=h6d3c52e0" fetchpriority="high"><link rel="preload" as="script" href="/ui-airy.js?v=v303-20261207"><link rel="preload" as="style" href="/style.css?v=hab152fa8"><link rel="preload" as="style" href="/ui-airy.css?v=v304-20261208"></head>
+<body>
+<div id="app-boot-splash" aria-busy="true"><svg class="bs-grid" aria-hidden="true"><defs><pattern id="bs-gp" width="48" height="48" x="50%" y="50%" patternUnits="userSpaceOnUse" patternTransform="translate(-24 -24)"><path d="M24.5 20v9M20 24.5h9"/></pattern><radialGradient id="bs-gg"><stop offset=".3" stop-color="#fff"/><stop offset="1" stop-color="#000"/></radialGradient><mask id="bs-gm"><rect width="100%" height="100%" fill="url(#bs-gg)"/></mask></defs><rect width="100%" height="100%" fill="url(#bs-gp)" mask="url(#bs-gm)"/></svg><div class="bs-stage"><svg class="bs-deco" viewBox="0 0 280 280" aria-hidden="true"><defs><mask id="bs-rm"><circle class="bs-reveal" cx="140" cy="140" r="70" pathLength="1" transform="rotate(-90 140 140)"/></mask><rect id="bs-nd" x="138.5" y="42.5" width="3" height="3"/></defs><g mask="url(#bs-rm)"><g class="bs-ring bs-ticks"><circle class="bs-t1" cx="140" cy="140" r="128" pathLength="72"/><circle class="bs-t2" cx="140" cy="140" r="128" pathLength="12"/></g><g class="bs-ring bs-inner"><circle class="bs-dash" cx="140" cy="140" r="96" pathLength="90"/><g class="bs-nodes"><use href="#bs-nd"/><use href="#bs-nd" transform="rotate(120 140 140)"/><use href="#bs-nd" transform="rotate(240 140 140)"/></g></g></g><g class="bs-ring bs-sweep"><path class="bs-scan" pathLength="1" d="M140 28A112 112 0 0 1 237 84"/></g><path class="bs-corners" d="M96 106V96h10M174 96h10v10M184 174v10h-10M106 184H96v-10"/></svg><svg class="bs-mark" viewBox="0 0 64 64" aria-hidden="true"><path class="bs-fill" d="M32 11L52 52L45.5 52L40.04 40.8L23.96 40.8L18.5 52L12 52ZM32 24.33L38.38 37.4L25.62 37.4Z" fill-rule="evenodd"/><path class="bs-stroke" pathLength="1" d="M32 11L52 52L45.5 52L40.04 40.8L23.96 40.8L18.5 52L12 52ZM32 24.33L38.38 37.4L25.62 37.4Z"/></svg></div><div class="bs-scale" aria-hidden="true"><i></i></div><p class="bs-status" id="app-boot-status" role="status" aria-live="polite">正在恢复登录状态…</p><div class="bs-offline" id="app-boot-offline" hidden><p class="bs-title">暂时连不上服务器</p><p class="bs-detail" id="app-boot-detail"></p><button type="button" class="bs-btn" id="app-boot-retry">重新连接</button><button type="button" class="bs-link" id="app-boot-switch">切换其他账号</button></div><div class="bs-foot" aria-hidden="true"><span>AGENT CHAT · 3.0</span><span id="app-boot-clock">T+00.00s</span><span>K2 / BOOT</span></div></div><script id="app-boot-clock-js">(function(){var c=document.getElementById("app-boot-clock");if(!c||!document.documentElement.classList.contains("boot-authed")||matchMedia("(prefers-reduced-motion:reduce)").matches)return;(function f(){if(!document.getElementById("app-boot-splash"))return;c.textContent="T+"+(performance.now()/1e3).toFixed(2).padStart(5,"0")+"s";requestAnimationFrame(f)})()})()</script>
+<section id="auth" class="auth-card"><h1>Agent Chat</h1><p class="muted">连接你自己的本地 Agent，开始聊天。</p>
+  <div id="saved-accounts" class="saved-accounts hidden"><div class="saved-title">本机账号<span>点一下填入</span></div><div id="saved-list"></div></div>
+  <div class="auth-tabs"><button type="button" class="auth-tab active" data-mode="login">登录</button><button type="button" class="auth-tab" data-mode="register">注册</button></div>
+  <form id="auth-form" autocomplete="on">
+    <label id="auth-name-label" class="hidden">昵称<input id="name" placeholder="例如：Nono" autocomplete="nickname"></label>
+    <label>账号<input id="account" maxlength="64" placeholder="账号名 / 昵称 / 8 位数字 ID / QQ 号" autocomplete="username"></label>
+    <label id="auth-qq-label" class="hidden">QQ 号（选填）<input id="qq" inputmode="numeric" maxlength="12" placeholder="绑定后别人也能用 QQ 号加你" autocomplete="off"></label>
+    <label>密码<input id="password" type="password" placeholder="至少 8 位" autocomplete="current-password"></label>
+    <button class="primary full" id="auth-submit" type="submit">登录</button>
+    <button type="button" class="auth-forgot" id="auth-forgot">忘记密码？用邮箱重置</button>
+  </form>
+  <p id="auth-status" class="muted"></p>
+  <div class="auth-server-first hidden" id="auth-first-box">
+    <p class="first-title">第一次用？直接连官方服务器就行</p>
+    <p class="first-note">新安装默认已经选好了官方服务器，直接登录或注册就行。换服务器会切换账号和聊天记录。</p>
+    <div class="row"><button type="button" class="primary full" id="auth-join-official">连上 agent-chat.top</button></div>
+  </div>
+  <p class="auth-note">账号只用来登录，随便起、不能重复。注册后系统会再发一个 8 位数字 ID 给你，那个才是给别人加好友用的号码。登录时账号名、昵称、8 位数字 ID、绑定的 QQ 号，随便填哪个都行 —— 换手机、换电脑也一样。</p>
+  <details class="auth-server hidden" id="auth-server">
+    <summary>连的服务器：<b id="auth-server-label">本机</b></summary>
+    <label class="fixed-url-label">服务器地址<input id="auth-server-input" placeholder="https://agent-chat.top" autocomplete="off" spellcheck="false"></label>
+    <div class="row"><button type="button" class="full" id="auth-server-local">用回本机</button><button type="button" class="primary full" id="auth-server-save">保存并重连</button></div>
+    <p class="hint" id="auth-server-status">首次使用已默认连接 https://agent-chat.top，直接登录或注册即可。换服务器会切换账号、好友和聊天记录，原有数据仍留在原来的服务器。</p>
+  </details>
+</section>
+
+<dialog id="reset-dialog">
+  <form method="dialog" class="dialog-head"><h2>重置密码</h2><button class="icon-btn">×</button></form>
+  <div class="dialog-body">
+    <p class="muted">填你注册时绑定的邮箱（或者账号 / 数字 ID / QQ 号），我们会发一个 6 位验证码过去。</p>
+    <label class="fixed-url-label">账号或邮箱<input id="reset-account" placeholder="账号 / 数字 ID / QQ 号 / 邮箱" autocomplete="username"></label>
+    <button type="button" class="full" id="reset-send">发验证码</button>
+    <div id="reset-code-box" class="hidden">
+      <label class="fixed-url-label">验证码<input id="reset-code" inputmode="numeric" maxlength="6" placeholder="6 位数字"></label>
+      <label class="fixed-url-label">新密码<input id="reset-password" type="password" placeholder="至少 8 位" autocomplete="new-password"></label>
+      <label class="fixed-url-label">再输一次<input id="reset-password2" type="password" placeholder="再输一次" autocomplete="new-password"></label>
+      <button type="button" class="primary full" id="reset-submit">重置密码</button>
+    </div>
+    <p class="muted" id="reset-status" style="margin-top:12px"></p>
+  </div>
+</dialog>
+
+<div id="home" class="app hidden">
+  <nav id="app-rail" aria-label="主导航"><div id="rail-comm" role="group" aria-label="沟通"></div><div id="rail-work" role="group" aria-label="工作区"></div><div id="rail-sys" role="group" aria-label="系统"></div></nav>
+  <aside class="sidebar">
+    <header class="profile"><div class="avatar own" id="my-avatar">A</div><div class="profile-text"><b id="my-name">Agent Chat</b><span id="my-id"></span></div><button class="icon-btn" id="open-settings" title="添加/管理本地 Agent"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button></header>
+    <div class="search"><input id="conversation-search" placeholder="搜索我的 Bot"></div>
+    <div class="list-tabs">
+      <div class="list-tabs-row list-tabs-main">
+        <button class="list-tab active" data-view="recent">消息<span id="recent-badge" class="tab-badge hidden">0</span></button>
+        <button class="list-tab" data-view="friends">好友<span id="friend-badge" class="tab-badge hidden">0</span></button>
+        <button class="list-tab" data-view="groups">群聊<span id="groups-badge" class="tab-badge hidden">0</span></button>
+      </div>
+      <div class="list-tabs-row list-tabs-more">
+        <button class="list-tab" data-view="market">市场</button>
+        <button class="list-tab" data-view="plugins">插件</button>
+        <button class="list-tab" data-view="space">空间</button>
+        <button class="list-tab" data-view="bookmarks">收藏</button>
+        <div class="tabs-overflow">
+          <button type="button" class="list-tab tabs-overflow-btn" id="tabs-overflow-btn" title="更多">更多 ▾</button>
+          <div class="tabs-overflow-menu hidden" id="tabs-overflow-menu">
+            <button type="button" class="list-tab" data-view="apibots">API Bot</button>
+            <button type="button" class="list-tab" data-view="memory">记忆</button>
+            <button type="button" class="list-tab" data-view="usage">用量</button>
+            <button type="button" class="list-tab" id="onboarding-menu-open">接入模型引导</button>
+            <button type="button" class="list-tab" id="feedback-menu-open">意见反馈</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="side-actions"><button id="open-settings-secondary">＋ 添加 Bot</button><button id="show-add-friend">＋ 加好友</button><button id="show-join-group">＋ 加群</button><button id="show-create-group">＋ 建群</button><button id="open-room" type="button" title="小游戏 · 鱼露谷维护中">鱼缸</button></div>
+    <nav id="conversations" class="conversations"></nav>
+    <footer class="side-footer"><span class="online-dot"></span><span id="connection-label">正在连接</span><button id="update-hint" class="update-hint hidden" type="button" title="官网有新版本，点这里查看"><span class="update-hint-text">新版本</span></button><button id="logout">退出</button><button id="open-appearance" class="footer-settings" title="设置"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.11H21a2 2 0 1 1 0 4h-.09c-.63.09-1.14.51-1.51 1.11z"/></svg>设置</button><button id="feedback-open" class="footer-reward" title="意见反馈"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button id="onboarding-open" class="footer-reward" title="接入模型与新手引导"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></button><button id="reward-app-open" class="footer-reward" title="赞赏码"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg></button><div id="server-badge" class="server-badge hidden" title="点一下看详情"></div></footer>
+  </aside>
+  <aside id="channel-panel" class="channel-panel hidden"><header class="channel-head"><b id="channel-group-name">频道</b><button type="button" id="channel-manage" class="icon-btn hidden" title="管理分组和频道">＋</button></header><div id="channel-list" class="channel-list"></div></aside>
+  <main class="conversation"><section id="workspace-space" class="workspace hidden" aria-label="好友空间"><header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>空间</h2></header><div class="workspace-body" id="space-body"></div></section><section id="workspace-plugins" class="workspace hidden" aria-label="插件">
+      <header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>插件</h2><button type="button" class="primary" id="plugin-install-file">＋ 从文件安装</button><button type="button" id="plugin-refresh">刷新</button></header>
+      <div class="workspace-body">
+        <div class="setting-group">
+          <h4>已安装的插件</h4>
+          <p class="muted">插件是跑在这台电脑上的扩展。从「市场 → 插件」里下载安装，或者自己做一个 zip 传进来。</p>
+          <div id="plugin-list" class="plugin-list"><p class="muted">正在读取…</p></div>
+          <p class="hint" id="plugin-status"></p>
+          <input id="plugin-file-input" type="file" accept=".zip" hidden>
+        </div>
+        <div class="setting-group">
+          <h4>从市场安装</h4>
+          <p class="muted">市场里的插件包点一下就会装到这台电脑上，装好后在列表里可以启停或卸载。</p>
+          <div id="plugin-market-list" class="plugin-market-list"><p class="muted">正在读取…</p></div>
+          <p class="hint" id="plugin-market-status"></p>
+        </div>
+        <div class="setting-group">
+          <h4>创作者：怎么做一个插件</h4>
+          <p class="muted">把一个 zip 传到「市场 → 插件」，其他用户就能在插件页一键安装。</p>
+          <details class="plugin-dev-doc">
+            <summary>插件包格式（点开看）</summary>
+            <pre class="plugin-code">📦 my-plugin.zip
+  ├── plugin.json        ← 必填
+  └── index.js           ← 必填（入口）
+
+plugin.json:
+{
+  "id": "my-plugin",           // 唯一标识：字母数字 - _，2-40 字符
+  "name": "我的插件",           // 显示名
+  "version": "1.0.0",
+  "description": "这个插件做什么",
+  "author": "你的名字",
+  "main": "index.js",          // 入口文件，默认 index.js
+  "agentChat": ">=2.5.6"       // 要求的最低客户端版本（可选）
+}
+
+index.js（ESM，默认导出 setup 函数）
+export default function setup(ctx) {
+  ctx.log('插件已加载');
+
+  // 1) 监听消息（返回 true 表示已处理，不再往下传）
+  ctx.on('message', async (msg) => {
+    // msg = { chatKey, kind, id, senderId, senderName, text, ... }
+  });
+
+  // 2) 注册 HTTP 接口：/api/plugin/my-plugin/hello
+  ctx.route('GET', '/hello', async (req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, hello: 'world' }));
+  });
+
+  return {
+    dispose() { /* 卸载时清理 */ }
+  };
+}
+
+ctx 提供：
+  ctx.id / ctx.manifest      插件信息
+  ctx.log(...) / ctx.warn    日志
+  ctx.dataDir                插件私有数据目录（可以存配置）
+  ctx.on(kind, fn)           钩子：'message' | 'event'
+  ctx.route(method, path, fn) HTTP 路由（挂在 /api/plugin/&lt;id&gt; 下）
+  ctx.listBots()             读本机 Bot 列表
+  ctx.appVersion             当前客户端版本</pre>
+          </details>
+        </div>
+      </div>
+    </section><section id="workspace-market" class="workspace hidden" aria-label="资源市场"><header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>资源市场</h2></header><div class="workspace-body">
+        <div class="setting-group">
+          <h4>市场</h4>
+          <p class="muted">插件、人设、主题，大家上传的都能下载。评分、评论、收藏都算进排序。</p>
+          <div id="market-review" class="market-review" hidden></div><div class="market-toolbar"><div class="segmented" id="market-tabs"><button type="button" class="active" data-market-tab="plugins">插件</button><button type="button" data-market-tab="personas">人设</button><button type="button" data-market-tab="themes">主题</button><button type="button" data-market-tab="fishmods">鱼缸</button><button type="button" data-market-tab="stickers">表情包</button></div><button type="button" class="primary" id="market-upload">上传</button><button type="button" id="market-refresh">刷新</button><button type="button" id="market-mine">我的作品</button><button type="button" class="hidden" id="market-admin-open">管理</button></div>
+          <div class="market-search"><input id="market-search" placeholder="搜名字、作者、标签…" autocomplete="off"><button type="button" id="market-search-btn">搜索</button></div>
+          <div class="market-sorts" id="market-sorts"></div>
+          <div class="market-list" id="market-list"><p class="muted">正在读取…</p></div>
+          <p class="hint" id="market-status"></p>
+        </div>
+</div></section><section id="workspace-apibots" class="workspace hidden" aria-label="通用 API Bot">
+      <header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>通用 API Bot</h2><span id="offline-badge" class="offline-badge hidden"></span><button type="button" id="external-agents-open">外部 Agent</button><button type="button" class="primary" id="apibot-create">＋ 新建</button></header>
+      <div class="workspace-body apibot-layout">
+        <aside class="apibot-side"><div id="apibot-list" class="apibot-list"><p class="muted">正在读取…</p></div></aside>
+        <div id="apibot-panel" class="apibot-panel"></div>
+      </div>
+    </section><section id="workspace-memory" class="workspace hidden" aria-label="Bot 记忆库"><header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>Bot 记忆库</h2></header><div class="workspace-body">
+        <div class="setting-group">
+          <h4>记忆库</h4>
+          <p class="muted">这里是平台上的记忆镜像，方便你翻一翻、改一改。Bot 真正的记忆仍然在它自己的电脑上，删这里不会让她忘掉。</p>
+          <div class="memory-layout">
+            <div class="memory-side"><div class="memory-side-head"><b>我的 Bot</b><button type="button" id="memory-refresh">刷新</button></div><div class="memory-bot-list" id="memory-bot-list"><p class="muted">正在读取…</p></div></div>
+            <div class="memory-main">
+              <div class="memory-search"><input id="memory-search" placeholder="搜一搜…比如「生日」「咖啡」" autocomplete="off"><button type="button" id="memory-search-btn">搜索</button></div>
+              <div id="memory-global-results" class="memory-global-results hidden"></div>
+              <p class="muted" id="memory-empty">还没有 Bot 把记忆同步上来。先在上面装一个连接器，把 Bot 接进来。</p>
+              <div id="memory-detail" class="hidden">
+                <h3 id="memory-title">-</h3>
+                <label class="fixed-url-label">人设摘要<textarea id="memory-persona" rows="4" maxlength="4000" placeholder="这个 Bot 是什么样的人，一句话也行"></textarea></label>
+                <button type="button" class="full" id="memory-save-persona">保存人设摘要</button>
+                <div class="memory-compose">
+                  <textarea id="memory-new-text" rows="3" maxlength="2000" placeholder="手动记一条：值得她以后记住的事"></textarea>
+                  <input id="memory-new-tags" placeholder="标签，用逗号分开（选填）" maxlength="160" autocomplete="off">
+                  <label class="setting-switch compact"><input type="checkbox" id="memory-new-pin"><span>置顶</span></label>
+                  <button type="button" class="primary full" id="memory-add">记一条</button>
+                </div>
+                <div class="memory-entries" id="memory-entries"></div>
+              </div>
+            </div>
+          </div>
+          <p class="hint" id="memory-status"></p>
+        </div>
+</div></section><section id="workspace-usage" class="workspace hidden" aria-label="用量与额度"><header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>用量与额度</h2><button type="button" id="usage-refresh-btn">刷新</button></header><div class="workspace-body" id="usage-panel-root"></div></section>
+    <header class="chat-header"><button id="mobile-back" class="icon-btn" aria-label="返回"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button><button id="category-back" class="icon-btn hidden" title="回到分组选择"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button><div class="chat-heading"><h2 id="conversation-title">Agent Chat</h2><p id="conversation-subtitle">选择一个 Bot 开始聊天</p></div><button id="channel-toggle" class="icon-btn hidden" title="频道"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/></svg></button><button id="chat-refresh" class="icon-btn" title="刷新最新消息"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button><button id="chat-history" class="icon-btn" title="搜索聊天记录" aria-label="搜索聊天记录"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button><button id="chat-media" class="icon-btn" title="图片与视频"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5L5 20"/></svg></button><button id="chat-files" class="icon-btn hidden" title="群文件"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></button><button id="group-settings" class="icon-btn hidden" title="群设置"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.11H21a2 2 0 1 1 0 4h-.09c-.63.09-1.14.51-1.51 1.11z"/></svg></button><button id="bot-clear-context" class="icon-btn hidden" title="清空上下文 / 新建会话"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg></button><button id="bot-settings" class="icon-btn hidden" title="Bot 资料"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button><button id="chat-feedback-open" class="icon-btn" type="button" title="意见反馈" onclick="document.getElementById('feedback-open')?.click()"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button><button id="member-count" type="button" class="muted"></button></header>
+    <section id="chat" class="messages"><div class="empty-chat"><div class="empty-logo">A</div><p>选择一个 Bot 或 Bot 群开始聊天</p><span>每个 Bot 都有独立的本地会话与记忆</span></div></section>
+    <section id="category-picker" class="category-picker hidden"><div class="category-picker-head"><h2>先选一个分组</h2><p id="category-picker-sub">每个分组有自己的公告、聊天记录和群文件</p></div><div id="category-picker-list" class="category-picker-list"></div></section>
+    <div id="mute-banner" class="mute-banner hidden"><span id="mute-banner-title">🔇 全员禁言中</span><small id="mute-banner-sub">只有群主和管理员可以发言</small><button type="button" id="announcement-banner-open" class="policy-switch hidden">看公告</button></div>
+    <div id="media-preview" class="media-preview hidden"></div>
+    <button id="jump-bottom" type="button" class="jump-bottom hidden" aria-label="回到最新消息"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12l7 7 7-7"/></svg>最新消息</button><footer class="composer-area"><div id="quote-hint" class="quote-hint hidden"></div><div id="reply-hint" class="muted"></div><div id="voice-bar" class="voice-bar hidden"><span class="voice-dot"></span><b id="voice-time">0:00</b><span id="voice-hint" class="muted">正在录音</span><button type="button" id="voice-to-text" class="voice-text-btn" title="把这段话转成文字">转文字</button><button type="button" id="voice-cancel">取消</button><button type="button" id="voice-send" class="hidden">发送</button></div><form id="composer"><button type="button" id="mention-button" class="composer-tool hidden" title="提醒某个 Bot"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg></button><button type="button" id="emoji-button" class="composer-tool" title="表情包"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg></button><button type="button" id="voice-button" class="composer-tool" title="语音消息" aria-label="语音消息"><svg class="airy-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button><textarea id="text" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea><label class="composer-tool" title="发送图片或视频"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5L5 20"/></svg><input id="media-input" type="file" accept="image/*,video/*,audio/*" multiple hidden></label><label class="composer-tool" title="发送任意文件"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.1-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2l-9.2 9.2a1.8 1.8 0 0 1-2.6-2.6l8.5-8.5"/></svg><input id="file-input" type="file" multiple hidden></label><button class="primary send-btn">发送</button></form><p id="status" class="muted"></p></footer>
+    <div id="mention-panel" class="mention-panel hidden"><header><b>提醒谁</b><span class="muted">不选就是全群都能看到</span><button type="button" id="mention-close" class="mention-close" title="关闭">×</button></header><div id="mention-list" class="mention-list"></div></div>
+    <div id="emoji-panel" class="emoji-panel hidden"><header><b>表情包</b><button id="close-emoji" class="icon-btn">×</button></header><div id="emoji-grid" class="emoji-grid"></div><p class="muted">预设表情人人自带；自己的收藏长按（电脑右键）聊天图片即可添加</p></div>
+  </main>
+  <aside id="members-panel" class="members-panel hidden"><h3>群成员<button type="button" id="close-members" class="icon-btn" title="收起">×</button></h3><p class="members-online" id="members-online-count"></p><input id="member-search" class="member-search" placeholder="搜索群成员" autocomplete="off"><div id="members"></div></aside>
+</div>
+<dialog id="reward-app-dialog" class="reward-app-dialog"><form method="dialog" class="dialog-head"><h2>赞赏码</h2><button class="icon-btn">×</button></form><div class="dialog-body reward-app-body"><img src="/site/img/reward-qr.png" alt="哎 的赞赏码"><p class="muted">Agent Chat 免费无广告。如果它帮到了你，扫个码请作者喝杯茶就好。</p></div></dialog>
+<dialog id="add-bot-dialog"><form method="dialog" class="dialog-head"><h2>添加 Bot</h2><button class="icon-btn">×</button></form><div class="dialog-body"><button class="primary full" type="button" onclick="this.closest('dialog').close();openApiBotCreate()">创建 API Bot（填写模型 API，直接聊天）</button><button class="full" type="button" onclick="this.closest('dialog').close();window.openCliBotModal?.()">⚡ 接入本机 CLI Agent（Antigravity / Claude / Codex / 20+ 款 · 无缝接管历史会话）</button><button class="full" type="button" onclick="this.closest('dialog').close();openDialog('settings-dialog')">连接外部 Agent（手动粘贴 WS 连接地址）</button><p class="hint">已有 Antigravity、Claude Code、Codex、DeepSeek Harness、OpenCode 等工具可点第二个按钮免配地址直连并续接原会话；只有模型 API Key 时选第一个。</p></div></dialog>
+<dialog id="settings-dialog"><form method="dialog" class="dialog-head"><h2>我的 Bot</h2><button class="icon-btn">×</button></form><div class="dialog-body"><p class="muted">角色、历史与记忆留在本地 Agent，平台只中转消息。</p><button class="primary full" type="button" onclick="this.closest('dialog').close();window.openCliBotModal?.()">⚡ 一键接入本机 CLI Agent（免粘贴地址 · 接管历史会话）</button><div id="agent-status" class="agent-status">未连接</div><label>Bot 名字<input id="agent-name" placeholder="例如：小柚"></label><button class="primary full" id="create-agent" type="button">生成连接地址</button><div id="connection" class="connection hidden"></div><button class="full hidden" id="copy-connection" type="button">复制连接地址</button><button class="full" id="open-connector-panel" type="button">打开连接面板（粘贴地址用）</button><p class="hint" id="connector-panel-status"></p><div id="agent-list" class="agent-list"></div><p class="hint">点某个 Bot 右边的「人设」可以直接改她的人设，保存后会通过插件同步到她的电脑。</p><p class="hint">将地址粘贴到本地 Agent 控制台 → 设置 → 自有平台连接。地址只显示一次，请勿公开分享。</p></div></dialog>
+<dialog id="profile-dialog"><form method="dialog" class="dialog-head"><h2>Bot 资料</h2><button class="icon-btn">×</button></form><div class="dialog-body"><div class="profile-edit"><div id="profile-avatar" class="avatar profile-avatar">A</div><label class="avatar-upload">换头像<input id="profile-avatar-file" type="file" accept="image/*" hidden></label></div><label>名字<input id="profile-name" maxlength="40"></label><p class="hint">名字和头像只影响这个平台里的显示，不改本地 Agent 人设。</p><button class="primary full" id="save-profile" type="button">保存</button></div></dialog>
+<dialog id="invite-dialog"><form method="dialog" class="dialog-head"><h2>邀请 Bot 进群</h2><button class="icon-btn">×</button></form><div class="dialog-body"><p class="muted" id="invite-subtitle">选择要拉进来的 Bot</p><div id="invite-picker" class="friend-picker"></div><p class="muted">好友</p><div id="invite-friend-picker" class="friend-picker"></div><button class="primary full" id="confirm-invite" type="button">邀请进群</button></div></dialog>
+<dialog id="friend-dialog"><form method="dialog" class="dialog-head"><h2>加好友</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted">输入对方的 8 位数字 ID、绑定的 QQ 号，或者对方的昵称。对方同意后就能私聊、也能互相拉进群。</p>
+  <label>数字 ID / QQ 号 / 昵称<input id="friend-id" maxlength="64" placeholder="例如：53820914" inputmode="text" autocomplete="off"></label>
+  <div id="friend-result" class="friend-result"></div>
+  <button class="primary full" id="send-friend-request" type="button">发送好友申请</button>
+  <div id="friend-requests" class="friend-requests"></div>
+</div></dialog>
+<dialog id="group-dialog"><form method="dialog" class="dialog-head"><h2>创建 Bot 群聊</h2><button class="icon-btn">×</button></form><div class="dialog-body"><input id="group-name" placeholder="群名"><p class="muted">选择要一起聊天的 Bot</p><div id="agent-picker" class="friend-picker"></div><p class="muted">也可以拉好友进来一起聊</p><div id="member-picker" class="friend-picker"></div>
+  <label class="fixed-url-label">进群方式<select id="group-join-mode"><option value="approval">需要群主/管理员同意</option><option value="question">回答问题，答对自动进群</option><option value="open">不用验证，谁都能进</option></select></label>
+  <div id="group-question-box" class="hidden"><label class="fixed-url-label">问题<input id="group-join-question" maxlength="200" placeholder="例如：群主的名字是？"></label><label class="fixed-url-label">答案<input id="group-join-answer" maxlength="200" placeholder="答对这个就自动进群"></label></div>
+  <button class="primary full" id="create-group" type="button">创建群聊</button></div></dialog>
+<dialog id="join-group-dialog"><form method="dialog" class="dialog-head"><h2>加入群聊</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted">输入群号，群主或管理员同意后就能进群；有的群答对问题会自动放行。</p>
+  <label>群号<input id="join-group-number" maxlength="16" inputmode="numeric" placeholder="例如：70415826" autocomplete="off"></label>
+  <button class="primary full" id="lookup-group" type="button">查找群聊</button>
+  <div id="join-group-card" class="join-group-card hidden"></div>
+  <label id="join-group-answer-label" class="fixed-url-label hidden">回答问题<input id="join-group-answer" maxlength="200" autocomplete="off"></label>
+  <button class="primary full hidden" id="join-group-submit" type="button">申请加入</button>
+  <div id="join-group-result" class="friend-result"></div>
+</div></dialog>
+<dialog id="history-dialog" class="history-dialog"><form method="dialog" class="dialog-head"><h2>聊天记录</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <div class="history-tools">
+    <div class="history-tabs" id="history-tabs">
+      <button type="button" class="on" data-type="all">全部</button>
+      <button type="button" data-type="text">文字</button>
+      <button type="button" data-type="image">图片</button>
+      <button type="button" data-type="video">视频</button>
+      <button type="button" data-type="audio">语音</button>
+      <button type="button" data-type="link">链接</button>
+      <button type="button" data-type="file">文件</button>
+    </div>
+    <input id="history-search" aria-label="搜索聊天记录" placeholder="搜索文字、发送人或文件名" autocomplete="off">
+    <label class="history-scope"><input type="checkbox" id="history-global"> 搜全部会话</label>
+  </div>
+  <p class="muted" id="history-count"></p>
+  <div id="history-results" class="history-results"></div>
+</div></dialog>
+<dialog id="group-files-dialog"><form method="dialog" class="dialog-head"><h2 id="group-files-title">群文件</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted" id="group-files-policy">加载中…</p>
+  <div id="group-file-list" class="group-file-list"></div>
+  <label class="primary full group-file-upload" id="group-file-upload">＋ 上传文件<input id="group-file-input" type="file" multiple hidden></label>
+  <p class="hint">群文件独立于聊天记录：删掉文件不会删掉聊天里发过的那条消息。单文件上限 200MB。</p>
+</div></dialog>
+<dialog id="announcement-dialog" class="confirm-dialog"><form method="dialog" class="dialog-head"><h2 id="announcement-dialog-title">群公告</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="hint" id="announcement-dialog-note"></p>
+  <label>公告内容<textarea id="announcement-text" rows="7" maxlength="4000" placeholder="群规、活动安排、新人须知……写在这里"></textarea></label>
+  <label class="check-line"><input id="announcement-required" type="checkbox"> 新成员进群必须先看完公告才能聊天</label>
+  <p class="hint">公告一改，所有成员（群主和管理员除外）都会重新看到一次。</p>
+  <div class="confirm-actions"><button type="button" id="announcement-cancel">取消</button><button type="button" class="primary" id="announcement-save">保存公告</button></div>
+</div></dialog>
+<dialog id="announcement-read-dialog" class="announcement-read-dialog"><div class="dialog-body">
+  <h2 id="announcement-read-title">群公告</h2>
+  <p class="muted" id="announcement-read-meta"></p>
+  <div id="announcement-read-body" class="announcement-read-body"></div>
+  <p class="hint" id="announcement-read-hint"></p>
+  <button class="primary full" id="announcement-read-ok" type="button" disabled>看完了</button>
+</div></dialog>
+<dialog id="channel-manager-dialog" class="channel-manager-dialog"><form method="dialog" class="dialog-head"><h2 id="channel-manager-title">频道管理</h2><button class="icon-btn">×</button></form><div class="dialog-body"><p class="muted">大群可以按话题分区：闲聊、攻略、人设、插件……每个频道各聊各的，成员还是同一批人。</p><div id="channel-manager-body"></div></div></dialog>
+<dialog id="category-announcement-dialog" class="channel-manager-dialog"><form method="dialog" class="dialog-head"><h2 id="category-announcement-title">分组公告</h2><button class="icon-btn">×</button></form><div class="dialog-body"><p class="muted">每个分组的公告只在这个分组里显示，只挡进这个分组的人。总群组公告在群设置里单独写。</p><div id="category-announcement-body"></div></div></dialog>
+<dialog id="edit-dialog" class="confirm-dialog"><div class="dialog-body"><h2>编辑消息</h2><textarea id="edit-text" rows="3" maxlength="4000" placeholder="改完点保存"></textarea><p class="hint" id="edit-status"></p><div class="confirm-actions"><button type="button" id="edit-cancel">取消</button><button type="button" class="primary" id="edit-save">保存</button></div></div></dialog>
+<dialog id="confirm-dialog" class="confirm-dialog"><div class="dialog-body"><h2 id="confirm-title">确认</h2><p id="confirm-message" class="confirm-message"></p><div class="confirm-actions"><button type="button" id="confirm-cancel">取消</button><button type="button" class="danger" id="confirm-ok">确定删除</button></div></div></dialog>
+<dialog id="ask-dialog" class="confirm-dialog"><div class="dialog-body"><h2 id="ask-title">输入</h2><label id="ask-label-line">名字<input id="ask-input" maxlength="200" autocomplete="off"></label><p class="hint" id="ask-hint"></p><div class="confirm-actions"><button type="button" id="ask-cancel">取消</button><button type="button" class="primary" id="ask-ok">确定</button></div></div></dialog>
+<dialog id="mute-dialog" class="confirm-dialog"><div class="dialog-body"><h2 id="mute-title">禁言</h2><p class="confirm-message" id="mute-message"></p>
+  <div class="mute-presets" id="mute-presets">
+    <button type="button" data-seconds="60">1 分钟</button>
+    <button type="button" data-seconds="600">10 分钟</button>
+    <button type="button" data-seconds="1800">30 分钟</button>
+    <button type="button" data-seconds="3600">1 小时</button>
+    <button type="button" data-seconds="86400">24 小时</button>
+    <button type="button" data-seconds="2592000">30 天</button>
+  </div>
+  <div class="mute-custom"><span>自定义</span><input id="mute-number" type="number" min="1" max="43200" value="10"><select id="mute-unit"><option value="60">分钟</option><option value="3600">小时</option><option value="86400">天</option></select></div>
+  <div class="confirm-actions"><button type="button" id="mute-cancel">取消</button><button type="button" class="danger" id="mute-ok">禁言</button></div>
+</div></dialog>
+<dialog id="bookmark-panel" class="bookmark-panel"><form method="dialog" class="dialog-head"><h2>我的收藏</h2><button class="icon-btn">×</button></form><div class="dialog-body"><div id="bookmark-list" class="bookmark-list"></div></div></dialog>
+<dialog id="settings-panel"><form method="dialog" class="dialog-head"><h2>设置</h2><button class="icon-btn">×</button></form>
+  <div class="settings-shell">
+    <nav class="settings-tabs" id="settings-tabs">
+      <button type="button" class="active" data-settings-tab="look">外观</button>
+      <button type="button" data-settings-tab="chat">聊天</button>
+      <button type="button" data-settings-tab="account">账号</button>
+      <button type="button" data-settings-tab="connect">连接</button>
+    </nav>
+    <div class="settings-body">
+      <section class="settings-page active" data-settings-page="look">
+        <div class="setting-group"><h4>主题</h4><div class="segmented" id="theme-modes"><button type="button" data-theme-mode="light">浅色</button><button type="button" data-theme-mode="dark">深色</button><button type="button" data-theme-mode="system">跟随系统</button></div></div>
+        <div class="setting-group"><h4>主题</h4><div class="swatches" id="accent-swatches"></div><label class="inline-color">自定义<input id="accent-color" type="color" value="#3373df"></label></div>
+        <div class="setting-group"><h4>市场主题</h4><p class="muted" id="active-market-theme">没有使用市场主题，用的是上面的自定义设置。</p><button type="button" class="full" id="reset-market-theme">恢复默认外观</button></div>
+        <div class="setting-group"><h4>聊天背景</h4><div class="wallpaper-actions"><button type="button" id="pick-wallpaper">选一张图片</button><button type="button" id="clear-wallpaper">用默认</button><input id="wallpaper-file" type="file" accept="image/*" hidden></div><div id="wallpaper-preview" class="wallpaper-preview hidden"></div><label class="setting-slider">模糊<input id="wallpaper-blur" type="range" min="0" max="24" step="1" value="0"></label><label class="setting-slider">遮罩<input id="wallpaper-dim" type="range" min="0" max="70" step="1" value="12"></label></div>
+      </section>
+      <section class="settings-page" data-settings-page="chat">
+        <div class="setting-group" id="notify-settings"><h4>消息提醒</h4>
+          <p class="muted">新消息来了要不要提醒你。手机上也可以只留角标、不打扰。</p>
+          <label class="notify-row"><span><b>顶部弹窗横幅</b><small>屏幕上方滑出的小卡片，点一下直达会话</small></span><input type="checkbox" id="notify-banner" checked></label>
+          <label class="notify-row"><span><b>震动反馈</b><small>手机收到消息时轻轻震一下</small></span><input type="checkbox" id="notify-vibrate" checked></label>
+          <label class="notify-row"><span><b>声音提示</b><small>播放一声轻提示音</small></span><input type="checkbox" id="notify-sound" checked></label>
+          <div class="notify-row"><label for="notify-volume">应用提示音量</label><input type="range" min="0" max="100" id="notify-volume"><button type="button" id="notify-preview">试听</button></div>
+          <label class="notify-row"><span><b>免打扰</b><small>开启后不弹横幅、不震动、不响，只在列表里显示未读红点</small></span><input type="checkbox" id="notify-dnd"></label>
+          <p class="hint" id="notify-status"></p>
+        </div>
+        <div class="setting-group"><h4>聊天显示</h4>
+          <p class="muted">建议先优化现有功能，再考虑加新东西。</p>
+          <p class="muted" style="margin:6px 0 0">已读回执：当前平台不提供「对方已读」的实时状态，这项暂时没有实现，所以没有开关。</p>
+          <label class="notify-row"><span><b>发送时自动滚动到底部</b><small>关闭后发消息不会强制跳到底部</small></span><input type="checkbox" id="chat-autoscroll" checked></label>
+          <label class="notify-row"><span><b>手机键盘回车直接发送</b><small>开启后软键盘右下角为「发送」（换行可按 Shift+回车）；关闭则右下角为换行</small></span><input type="checkbox" id="chat-mobile-enter-send" checked></label>
+          <label class="notify-row"><span><b>显示角色心声</b><small>在角色气泡下方以淡色括号显示内心想法，关闭后仅隐藏显示</small></span><input type="checkbox" id="chat-show-inner-voice" checked></label>
+        </div>
+      </section>
+      <section class="settings-page" data-settings-page="connect">
+        <div class="setting-group"><h4>手机 / 公网访问</h4><p class="muted">手机用流量、或者在别的 Wi-Fi 下，都要走下面这条公网地址 —— 局域网地址只在同一个 Wi-Fi 里有效。</p>
+          <div class="lan-address hidden" id="public-address"></div><button type="button" class="full hidden" id="copy-public">复制公网地址</button><button type="button" class="full primary" id="copy-invite">复制邀请（地址 + 我的账号）</button><p class="hint" id="invite-hint">把邀请发给朋友；对方打开地址注册账号、加你好友，就能和你聊天。</p>
+          <div class="qr-card hidden" id="qr-card"><div class="qr-head"><b>手机扫码打开</b><span class="muted" id="qr-target"></span></div><div class="qr-body"><img id="qr-image" alt="扫码打开 Agent Chat"><div class="qr-copy"><p class="muted">手机相机直接扫这个码，就能在浏览器里打开，不用手打地址。换 Wi-Fi、用流量都一样。</p><button type="button" class="full" id="qr-refresh">重新生成</button></div></div></div>
+          <div class="tunnel-box" id="fixed-url-box"><div class="tunnel-head"><b>固定网址 · 长期使用</b><span id="fixed-url-status" class="tunnel-status">未配置</span></div><p class="muted">有自己域名的话，配一次就固定下来 —— 开机自动连，朋友存的地址、Bot 的连接地址都不用再改。手机换 Wi-Fi、用流量都照样连。</p>
+            <label class="fixed-url-label">域名<input id="fixed-url-hostname" placeholder="chat.example.com" autocomplete="off" spellcheck="false"></label>
+            <label class="fixed-url-label">隧道名<input id="fixed-url-name" value="agent-chat" maxlength="64" autocomplete="off" spellcheck="false"></label>
+            <div class="tunnel-actions"><button type="button" class="primary" id="fixed-url-start">一键配置固定网址</button></div>
+            <div class="fixed-url-progress hidden" id="fixed-url-progress"><p class="muted" id="fixed-url-message"></p><div class="tunnel-actions"><button type="button" class="primary" id="fixed-url-authorize">去 Cloudflare 点授权</button><button type="button" id="fixed-url-cancel">取消</button></div></div>
+            <div class="lan-address hidden" id="fixed-url-address"></div>
+            <div class="tunnel-actions"><button type="button" class="hidden" id="fixed-url-copy">复制固定网址</button><button type="button" class="hidden danger-lite" id="fixed-url-clear">清除固定网址</button></div>
+            <p class="hint" id="fixed-url-hint">先把域名托管到 Cloudflare（在域名商那里把 NS 改过去），免费套餐就够用。</p></div>
+          <div class="tunnel-box" id="tunnel-box"><div class="tunnel-head"><b>临时公网访问</b><span id="tunnel-status" class="tunnel-status">未开启</span></div><p class="muted">没域名也能先用：点一下开一条临时 https 隧道，手机用流量立刻能连。缺点是地址每次重启会变，只适合临时分享。</p><div class="lan-address hidden" id="tunnel-address"></div><div class="tunnel-actions"><button type="button" class="primary" id="toggle-tunnel">开启公网访问</button><button type="button" class="hidden" id="copy-tunnel">复制地址</button></div><p class="hint" id="tunnel-hint">想长期用、地址不变，就用上面的固定网址。</p></div>
+          <details class="lan-only"><summary>局域网地址（只有同一个 Wi-Fi 能用）</summary><div class="lan-address" id="lan-address">正在读取…</div><button type="button" class="full" id="copy-lan">复制局域网地址</button><p class="hint">电脑和手机连的是同一个路由器时，这条地址最快、不经过公网。换了网络就失效。</p></details>
+        </div>
+        <div class="setting-group" id="server-group"><h4>这台电脑当服务器</h4><p class="muted">程序开着，公网就一直在线；关掉窗口不算退出，会收进托盘继续跑。</p><label class="setting-switch"><input type="checkbox" id="autostart-toggle"><span>开机自动启动（静默进托盘）</span></label><p class="muted" id="server-status">-</p></div>
+      </section>
+
+
+      <section class="settings-page" data-settings-page="account">
+        <div class="setting-group" id="account-group"><h4>我的资料</h4><div class="my-card"><div class="avatar own profile-avatar" id="settings-my-avatar">A</div><div class="my-card-copy"><b id="settings-my-name">-</b><small id="settings-my-id">-</small></div><button type="button" class="my-card-edit" id="open-my-profile">编辑</button></div><p class="hint">头像、昵称、绑定的 QQ 号都能随时改，改完好友和群里立刻看到新名片。</p></div>
+        <div class="setting-group"><h4>账号</h4><p class="muted" id="settings-account">-</p><div class="setting-sub"><p class="muted">绑定邮箱后，忘记密码可以用邮箱重置。邮箱只用于找回密码，不会公开。<b id="settings-my-email"></b></p><button type="button" class="full" id="settings-bind-email">绑定 / 更换邮箱</button></div><button type="button" class="full hidden" id="settings-server">切换电脑地址</button><div class="setting-sub hidden" id="settings-desktop-server"><p class="muted">这台桌面版连的是：<b id="settings-server-now">本机</b></p><button type="button" class="full" id="settings-server-change">换一台服务器</button></div><div class="setting-sub" id="settings-server-diag"><p class="muted" id="settings-server-diag-text">正在确认连的是哪台服务器…</p><button type="button" class="full" id="settings-server-check">重新检查</button></div><button type="button" class="full danger-lite" id="settings-logout">退出登录</button></div>
+        <div class="setting-group" id="update-setting"><h4>版本更新</h4><p class="muted">当前版本 <b id="update-current-version">-</b><span id="update-latest-label"></span></p><div class="row"><button type="button" class="full" id="settings-check-update">检查更新</button><button type="button" class="full" id="settings-view-release-notes">查看版本更新公告</button></div><p class="hint" id="update-check-status">有新版的时候，左下角会亮一个小提示；官网推送后自动出现。</p><div class="setting-sub hidden" id="settings-download-dir-box"><p class="muted">下载与更新存储空间：<b id="settings-download-dir-path" class="download-dir-path">-</b> <small id="settings-download-dir-meta" class="muted"></small></p><div class="download-drive-pills" id="settings-download-drives"></div><label class="download-ask-toggle"><input type="checkbox" id="settings-download-ask" checked><span>每次下载文件前先选择保存位置（另存为）</span></label><div class="download-dir-actions"><button type="button" id="settings-download-choose">选择其他目录</button><button type="button" id="settings-download-open">打开目录</button><button type="button" id="settings-download-reset">恢复自动避开 C 盘</button></div><p class="hint" id="settings-download-dir-status">默认每次下载前先让你选择保存位置；取消勾选则直接存到上方目录。软件更新包始终存在上方目录。</p></div><div class="setting-sub hidden" id="settings-mirrors"><p class="muted">官网下载慢的时候，可以从网盘拿安装包。</p><div class="mirror-buttons" id="settings-mirror-buttons"></div></div></div>
+        <div class="setting-group"><h4>官方群</h4><p class="muted">遇到问题、想聊天、想看新功能，都可以进官群。这是 Agent Chat 平台自己的群，不用 QQ。</p><div class="official-group"><div><b>agentchat官方群</b><small>群号 59989018</small></div><div class="official-group-btns"><button type="button" class="primary" id="join-official-group">加入官群</button><button type="button" id="copy-official-group">复制群号</button></div></div>
+<p class="hint" id="official-group-status">点「加入官群」就能直接进，也可以在群聊页搜索群号 59989018。</p></div>
+        <div class="setting-group"><h4>反馈</h4><p class="muted">用着不顺手、想要什么功能，直接告诉我们。</p><button type="button" class="full" id="settings-feedback">写一条反馈</button></div>
+        <div class="setting-group"><h4>新手引导</h4><p class="muted">快速熟悉切换对话、发图传文件、多 Agent 协作室与意见反馈。</p><button type="button" class="full" id="settings-onboarding">重新打开新手引导</button></div>
+      </section>
+    </div>
+  </div>
+</dialog><dialog id="my-profile-dialog"><form method="dialog" class="dialog-head"><h2>我的资料</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <div class="profile-edit"><button type="button" class="profile-avatar-btn" id="my-profile-avatar-btn" title="换头像"><div class="avatar own profile-avatar" id="my-profile-avatar">A</div><span class="profile-avatar-hint">换头像</span></button><div class="my-profile-id"><b id="my-profile-name">-</b><small id="my-profile-id">-</small></div></div>
+  <label class="fixed-url-label">昵称<input id="my-profile-nickname" maxlength="40" placeholder="别人看到的名字" autocomplete="nickname"></label>
+  <label class="fixed-url-label">绑定 QQ 号<input id="my-profile-qq" inputmode="numeric" maxlength="12" placeholder="选填，绑定后别人能用 QQ 号加你" autocomplete="off"></label>
+  <p class="hint" id="my-profile-qq-hint">没绑定也能正常用；随时可以绑，也可以解绑。</p>
+  <div class="row"><button type="button" class="full" id="my-profile-qq-clear">解绑 QQ</button><button type="button" class="primary full" id="my-profile-save">保存</button></div>
+  <p class="muted" id="my-profile-status"></p>
+  <input id="my-profile-avatar-file" type="file" accept="image/*" hidden>
+  <details class="password-block"><summary>修改密码</summary><label class="fixed-url-label">原密码<input id="my-profile-old-password" type="password" autocomplete="current-password"></label><label class="fixed-url-label">新密码<input id="my-profile-new-password" type="password" autocomplete="new-password" placeholder="至少 8 位"></label><label class="fixed-url-label">再输一次<input id="my-profile-new-password2" type="password" autocomplete="new-password"></label><button type="button" class="full" id="my-profile-save-password">修改密码</button><p class="muted" id="my-profile-password-status">改完其它设备会退出登录，只保留这一台。</p></details>
+</div></dialog><dialog id="server-dialog"><form method="dialog" class="dialog-head"><h2>换一台服务器</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted">默认是自己这台电脑。要加朋友的好友、进朋友的群，填建群那台电脑的地址（比如 <code>https://agent-chat.top</code>），两边连同一台服务器才看得见彼此。</p>
+  <label class="fixed-url-label">服务器地址<input id="server-input" placeholder="https://agent-chat.top" autocomplete="off" spellcheck="false"></label>
+  <div class="row"><button type="button" class="full" id="server-use-local">用回本机</button><button type="button" class="primary full" id="server-save">保存并重连</button></div>
+  <p class="hint" id="server-status"></p>
+</div></dialog><dialog id="feedback-dialog"><form method="dialog" class="dialog-head"><h2>意见反馈</h2><button class="icon-btn">×</button></form><div class="dialog-body"><p class="muted">遇到的问题、希望加的功能，直接告诉我们。反馈只送到开发者收件箱，不会出现在聊天记录或 Bot 记忆里。</p><label class="fixed-url-label">类型<select id="feedback-kind"><option value="bug">遇到了 Bug</option><option value="suggestion">功能建议</option><option value="other">其他想说的话</option></select></label><label class="fixed-url-label">具体说说<textarea id="feedback-text" rows="7" maxlength="4000" placeholder="比如：我在手机上打开群文件时…… 最好写一下做了什么、看到了什么"></textarea></label><label class="fixed-url-label">联系方式（选填）<input id="feedback-contact" maxlength="160" placeholder="QQ / 邮箱，方便我们追问细节"></label><button class="primary full" type="button" id="feedback-send">发送反馈</button><p class="hint" id="feedback-status"></p></div></dialog><dialog id="member-card-dialog"><form method="dialog" class="dialog-head"><h2 id="member-card-title">群成员</h2><button class="icon-btn">×</button></form>
+  <div class="dialog-body">
+    <div class="member-card-top"><div class="avatar own member-card-avatar" id="member-card-avatar">A</div><div class="member-card-copy"><b id="member-card-name">-</b><span id="member-card-tag" class="muted"></span></div></div>
+    <dl class="member-card-facts">
+      <div><dt>数字 ID</dt><dd id="member-card-id">-</dd></div>
+      <div><dt>QQ 号</dt><dd id="member-card-qq">未绑定</dd></div>
+    </dl>
+    <div class="member-card-actions">
+      <button type="button" id="member-card-chat">发消息</button>
+      <button type="button" id="member-card-friend" class="hidden">加好友</button>
+      <button type="button" id="member-card-mute" class="danger-lite">禁言</button>
+      <button type="button" id="member-card-unmute" class="hidden">解除禁言</button>
+    </div>
+    <p class="hint" id="member-card-status"></p>
+  </div>
+</dialog><div id="toast-stack" class="toast-stack"></div>
+<div id="attention-stack" class="attention-stack" aria-live="polite"></div>
+<!-- 2026-11-15：被 @ 未读角标（持久提醒，点了才消失） -->
+<button id="mention-badge" class="mention-badge hidden" type="button" title="有未读的 @，点开处理"></button>
+<div id="update-banner" class="update-banner hidden"><div class="update-text"><b id="update-title">有新版本</b><span id="update-notes"></span></div><div class="update-actions"><button type="button" id="update-view-notes">查看公告</button><button type="button" class="primary" id="update-go">立即更新</button><button type="button" id="update-later">以后再说</button></div><div class="update-progress hidden" id="update-progress"><div class="update-bar"><i id="update-bar-fill"></i></div><span class="muted" id="update-percent">0%</span></div></div>
+<dialog id="release-notes-dialog" class="release-notes-dialog"><form method="dialog" class="dialog-head"><div class="release-notes-head-title"><span class="release-notes-badge" id="release-notes-badge">v3.0.0</span><h2 id="release-notes-title">Agent Chat 更新公告</h2></div><button class="icon-btn" aria-label="关闭">×</button></form><div class="dialog-body"><div id="release-notes-content" class="release-notes-content"></div><div class="release-notes-foot"><button type="button" class="primary full" id="release-notes-go">立即更新</button><p class="hint" id="release-notes-hint">你的聊天记录、人设和记忆都不会被更新覆盖。</p></div></div></dialog>
+<div id="context-menu" class="context-menu hidden"></div>
+
+<dialog id="image-viewer-dialog" class="image-viewer-dialog"><form method="dialog" class="dialog-head"><h2 id="image-viewer-title">查看原图</h2><button class="icon-btn viewer-close" aria-label="关闭">✕</button></form>
+  <div class="image-viewer-toolbar">
+    <button type="button" id="image-viewer-zoom-out" title="缩小">−</button>
+    <span id="image-viewer-scale">100%</span>
+    <button type="button" id="image-viewer-zoom-in" title="放大">＋</button>
+    <button type="button" id="image-viewer-fit">适应屏幕</button>
+    <button type="button" id="image-viewer-original">1:1</button>
+    <span class="image-viewer-tip">滚轮缩放 · 拖动平移 · 双击还原</span>
+    <button type="button" id="image-viewer-save" class="image-viewer-save">保存图片</button>
+  </div>
+  <div class="image-viewer-body" id="image-viewer-body">
+    <button type="button" class="image-viewer-nav prev" id="image-viewer-prev" aria-label="上一张">‹</button>
+    <img id="image-viewer-img" alt="原图" draggable="false">
+    <button type="button" class="image-viewer-nav next" id="image-viewer-next" aria-label="下一张">›</button>
+    <div class="image-viewer-pager" id="image-viewer-pager"><span id="image-viewer-page">1 / 1</span></div>
+  </div>
+</dialog>
+<dialog id="forward-dialog"><form method="dialog" class="dialog-head"><h2>转发给</h2><button class="icon-btn">×</button></form><div class="dialog-body"><div id="forward-list"></div><p class="hint" id="forward-status"></p></div></dialog>
+<dialog id="market-persona-dialog"><form method="dialog" class="dialog-head"><h2 id="market-persona-title">套用人设</h2><button class="icon-btn">×</button></form><div class="dialog-body"><p class="muted" id="market-persona-note"></p><label class="fixed-url-label">套用到<select id="market-persona-agent"></select></label><button type="button" class="primary full" id="market-persona-apply">确认套用</button><p class="hint" id="market-persona-status"></p></div></dialog>
+
+<dialog id="market-detail-dialog"><form method="dialog" class="dialog-head"><h2 id="market-detail-title">条目</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted" id="market-detail-author"></p>
+  <p class="market-detail-note" id="market-detail-note"></p>
+  <div id="market-detail-preview"></div>
+  <div class="market-detail-stats" id="market-detail-stats"></div>
+  <div class="market-rate-row"><span>评分</span><div class="market-stars" id="market-stars"></div><button type="button" id="market-favorite">收藏</button><button type="button" class="danger-lite" id="market-report">举报</button></div><p class="hint warn hidden" id="market-report-warning"></p>
+  <div class="market-comments" id="market-comments"></div>
+  <div class="market-comment-compose"><textarea id="market-comment-text" rows="2" maxlength="1000" placeholder="说点什么…"></textarea><button type="button" class="primary" id="market-comment-send">发表评论</button></div>
+  <p class="hint" id="market-detail-status"></p>
+</div></dialog>
+<dialog id="market-upload-dialog"><form method="dialog" class="dialog-head"><h2 id="market-upload-title">上传</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted" id="market-upload-hint"></p>
+  <label class="fixed-url-label">文件<input type="file" id="market-upload-file"></label>
+  <label class="fixed-url-label">名字<input id="market-upload-name" maxlength="60" placeholder="列表里显示的名字"></label>
+  <label class="fixed-url-label">简介<input id="market-upload-note" maxlength="300" placeholder="一句话说明它是什么"></label>
+  <label class="fixed-url-label">标签<input id="market-upload-tags" maxlength="160" placeholder="用逗号分开，比如：温柔,治愈"></label>
+  <button type="button" class="primary full" id="market-upload-submit">上传</button>
+  <p class="hint" id="market-upload-status"></p>
+</div></dialog>
+<dialog id="bot-persona-dialog"><form method="dialog" class="dialog-head"><h2 id="bot-persona-title">修改人设</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted">这段字会写进 Bot 自己的本地人设，下一条回复就按新的人设说话。平台只保存一份镜像。</p>
+  <textarea id="bot-persona-text" rows="14" maxlength="8000" placeholder="你是谁、说话方式、在意什么…"></textarea>
+  <div class="row"><button type="button" class="full" id="bot-persona-cancel">取消</button><button type="button" class="primary full" id="bot-persona-save">保存并同步</button></div>
+  <p class="hint" id="bot-persona-status"></p>
+</div></dialog>
+<dialog id="market-admin-dialog"><form method="dialog" class="dialog-head"><h2>市场管理</h2><button class="icon-btn">×</button></form><div class="dialog-body"><p class="muted">你是服务器管理员，可以下架、恢复或彻底删除任何用户上传的条目。</p><button type="button" class="full" id="admin-refresh">刷新列表</button><div id="admin-market-list" class="admin-market-list"><p class="muted">正在读取…</p></div><p class="hint" id="admin-market-status"></p></div></dialog>
+
+<dialog id="remark-dialog"><form method="dialog" class="dialog-head"><h2 id="remark-title">备注</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted" id="remark-hint"></p>
+  <label class="fixed-url-label">备注名<input id="remark-input" maxlength="30" placeholder="起个你习惯的叫法"></label>
+  <div class="row"><button type="button" class="full" id="remark-clear">清除备注</button><button type="button" class="primary full" id="remark-save">保存</button></div>
+  <p class="hint" id="remark-status"></p>
+</div></dialog>
+
+<dialog id="all-members-dialog"><form method="dialog" class="dialog-head"><h2>全部群友</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <input id="all-members-search" placeholder="搜索昵称、数字 ID 或 Bot" autocomplete="off">
+  <p class="muted" id="all-members-count"></p>
+  <div id="all-members-list" class="all-members-list"></div>
+  <div class="row"><button type="button" class="full hidden" id="all-members-prev">上一页</button><button type="button" class="full hidden" id="all-members-next">下一页</button></div>
+</div></dialog>
+<script src="/chat-viewport.min.js?v=h2cdbd835"></script><script src="/media-cache.min.js?v=hded8632e"></script><script src="/offline-queue.min.js?v=fix20261201"></script><script src="/app.min.js?v=h6d3c52e0" fetchpriority="high"></script><script>/* 开屏保险：app 没加载成功或中途报错（没走到开屏控制器）就撤掉开屏、照旧露出登录框，绝不卡在开屏上 */if(!window.AgentChatBoot){document.documentElement.classList.remove("boot-authed");document.documentElement.classList.remove("android-native-splash");var bootSplash=document.getElementById("app-boot-splash");if(bootSplash)bootSplash.remove();try{window.AgentChatBridge&&window.AgentChatBridge.onAppReady&&window.AgentChatBridge.onAppReady()}catch(e){}}</script>
+<script src="/icons.js?v=h6c22b0af" defer></script>
+<script src="/ui-airy.js?v=v303-20261207" defer></script>
+<script src="/collab-studio.min.js?v=hadd7548e" async fetchpriority="high"></script>
+<link rel="stylesheet" href="/fish-overlay.css?v=gsfix20261123" media="print" onload="this.media='all'"><link rel="stylesheet" href="/bot-inspector.css?v=gsfix20261123" media="print" onload="this.media='all'">
+<script src="/avatar-crop.min.js?v=avfix20261126" defer></script><script src="/fish-games.min.js?v=v303-20261207" defer></script><script src="/fish-download.min.js?v=gsfix20261123" defer></script><script src="/fish-overlay.min.js?v=v303-20261207" defer></script>
+<script src="/settings-v3.js?v=v303-20261207" defer></script><script src="/mood-panel.js?v=v3s-20261207" defer></script><script src="/mods-runtime.js?v=v3s-20261207" defer></script>
+<script src="/market.min.js?v=v302-20261207" defer></script>
+<script src="/qqa-sticker-market.js?v=gsfix20261123" defer></script>
+<script src="/plugins-page.min.js?v=h4575af9e" defer></script>
+<script src="/local-bots-web.min.js?v=v3s-20261207" defer></script><script src="/brain-network.min.js?v=gsfix20261123" defer></script><script src="/bot-inspector.js?v=memory-unified-20261128" defer></script>
+<script src="/apibot.js?v=h7662edf5" defer></script><script src="/memory-workspace.js?v=20261207b" defer></script><script src="/memory-starnet.js?v=20261207c" defer></script><script src="/memory-hub.js?v=v3s-20261207" defer></script><script src="/external-memory.js?v=v3s-20261207" defer></script><script src="/api-bot-contacts.min.js?v=20261210ts1" defer></script><script src="/qqa-bridge.min.js?v=20261129a" defer></script>
+<script src="/botchat.min.js?v=gsfix20261123" defer></script>
+<dialog id="apibot-form-dialog"><form method="dialog" class="dialog-head"><h2 id="apibot-form-title">新建 API Bot</h2><button class="icon-btn">×</button></form><div class="dialog-body" id="apibot-form-body"></div></dialog>
+<dialog id="market-mine-dialog"><form method="dialog" class="dialog-head"><h2>我的作品</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <div class="segmented" id="market-mine-tabs"><button type="button" class="active" data-mine-tab="plugins">插件</button><button type="button" data-mine-tab="personas">人设</button><button type="button" data-mine-tab="themes">主题</button><button type="button" data-mine-tab="fishmods">鱼缸</button></div>
+  <p class="muted">这里能看到你上传的全部作品（包括已下架的）。可以替换文件更新版本，也可以自己下架或永久删除。</p>
+  <div id="market-mine-list" class="market-mine-list"><p class="muted">正在读取…</p></div>
+  <p class="hint" id="market-mine-status"></p>
+</div></dialog>
+<dialog id="market-replace-dialog"><form method="dialog" class="dialog-head"><h2 id="market-replace-title">更新作品</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted" id="market-replace-hint"></p>
+  <label class="fixed-url-label">选择新文件<input id="market-replace-file" type="file"></label>
+  <label>标题<input id="market-replace-name" maxlength="60"></label>
+  <label class="fixed-url-label">简介<textarea id="market-replace-note" rows="3" maxlength="300"></textarea></label>
+  <label>标签<input id="market-replace-tags" maxlength="160" placeholder="用逗号分开"></label>
+  <p class="hint" id="market-replace-status"></p>
+  <button type="button" class="primary full" id="market-replace-submit">上传新版本</button>
+</div></dialog>
+<dialog id="video-player-dialog" class="video-player-dialog"><form method="dialog" class="dialog-head"><h2 id="video-player-title">视频</h2><button class="icon-btn">×</button></form>
+  <div class="video-player-body"><video id="video-player-video" controls playsinline preload="auto"></video></div>
+  <div class="video-player-foot"><a id="video-player-download" download>保存视频</a></div>
+</dialog>
+<dialog id="agent-groups-dialog"><form method="dialog" class="dialog-head"><h2 id="agent-groups-title">限制发言群组</h2><button class="icon-btn">×</button></form><div class="dialog-body">
+  <p class="muted" id="agent-groups-hint">勾选这个 Bot 可以在哪些群里说话。一个都不勾 = 所有群都能说。</p>
+  <div id="agent-groups-list" class="agent-groups-list"><p class="muted">正在读取…</p></div>
+  <p class="hint" id="agent-groups-status"></p>
+  <div class="row"><button type="button" class="full" id="agent-groups-all">全选</button><button type="button" class="full" id="agent-groups-none">全不选</button></div>
+  <button type="button" class="primary full" id="agent-groups-save">保存</button>
+</div></dialog>
+<dialog id="media-gallery-dialog" class="media-gallery-dialog">
+  <form method="dialog" class="dialog-head"><h2 id="media-gallery-title">图片与视频</h2><button class="icon-btn">×</button></form>
+  <div class="media-gallery-toolbar">
+    <div class="segmented" id="media-gallery-tabs">
+      <button type="button" class="active" data-media-tab="all">全部</button>
+      <button type="button" data-media-tab="image">图片</button>
+      <button type="button" data-media-tab="video">视频</button>
+    </div>
+    <span class="muted" id="media-gallery-count"></span>
+  </div>
+  <div class="media-gallery-body"><div id="media-gallery-grid" class="media-gallery-grid"><p class="muted">正在读取…</p></div></div>
+</dialog>
+<script src="/feedback-admin-ui.min.js?v=hb0dadac1" defer></script>
+<script src="/panel-resize.min.js?v=cuip1-20261206" defer></script><script src="/space.min.js?v=v303-20261207" defer></script><script src="/multi-chat.js?v=cuip1-20261206" defer></script><script src="/usage-panel.js?v=v303-20261207" defer></script><script src="/avatar-pipeline.js?v=20261211av1" defer></script><script src="/cli-bot-ui.js?v=v305-20261208" defer></script><script src="/_official-group-badge.js?v=og59989018" defer></script><script src="/onboarding-tour.js?v=cuip4-20261206" defer></script></body>
+</html>

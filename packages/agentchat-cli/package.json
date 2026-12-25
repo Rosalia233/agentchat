@@ -1,0 +1,41 @@
+{
+  "name": "agentchat-cli",
+  "version": "3.0.1",
+  "description": "Agent Chat pure Node.js CLI toolkit: delta desktop updater and 22-adapter CLI Bot session bridge.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Kondius",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Kondius/qq-agent.git",
+    "directory": "packages/agentchat-cli"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "bin": {
+    "agentchat-cli": "./bin/agentchat-cli.mjs",
+    "agent-chat": "./bin/agentchat-cli.mjs"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md"
+  ],
+  "scripts": {
+    "sync": "node sync-lib.mjs",
+    "prepublishOnly": "node sync-lib.mjs"
+  },
+  "keywords": [
+    "agentchat",
+    "ai-agent",
+    "claude-code",
+    "codex",
+    "deepseek",
+    "cli-bridge",
+    "updater"
+  ]
+}

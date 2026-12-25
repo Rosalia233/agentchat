@@ -1,0 +1,82 @@
+# Dependencies & build outputs
+node_modules/
+**/node_modules/
+dist/
+build/
+out/
+*.delta
+*.asar
+*.exe
+*.dmg
+*.AppImage
+
+# Internal handoff docs & private snapshots
+docs/HANDOFF-*.md
+**/*.before-*
+platform-ui/fish/fish-v72-*/
+platform-ui/fish/*.png
+platform-ui/fish/**/*.png
+
+# Local runtime data, databases, uploads & evidence
+data/
+data-platform/
+uploads/
+logs/
+evidence/
+.collab-attachments/
+.collab-scratch/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.token
+.web-bot-token
+credentials.json
+secrets.json
+
+# Local databases & local overrides
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.local.json
+*.local.yaml
+*.local.yml
+*.dump
+*.dmp
+*.stackdump
+*.old
+*.swp
+*~
+
+# Backups, temporary & diagnostic scratch files
+.backup-*
+_backup_*
+**/backups/
+**/*.bak
+**/*.bak-*
+**/*.orig
+**/*.tmp
+.diag*.mjs
+.patch-*.mjs
+.tmp-*
+.check-eol.mjs
+verify-layered-chat-shadow.mjs
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
+npm-debug.log*

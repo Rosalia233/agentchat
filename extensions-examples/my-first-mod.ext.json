@@ -1,0 +1,32 @@
+{
+  "manifestVersion": 1,
+  "id": "my-first-mod",
+  "name": "我的第一个魔改包",
+  "version": "1.0.0",
+  "author": "Community",
+  "description": "官方 30 行入门魔改模板：一键注入常用画质/光影提词宏，以及 Alt+1 快捷指令。将此文件放入 Agent Chat 数据目录的 extensions/ 文件夹即可热加载！",
+  "promptMacros": [
+    {
+      "id": "cinematic-light",
+      "label": "电影光影补词",
+      "mode": "append",
+      "positive": "cinematic lighting, soft rim light, volumetric light, crisp focus, masterpiece",
+      "negative": "flat lighting, muddy colors, washed out"
+    },
+    {
+      "id": "clean-portrait",
+      "label": "干净特写起手",
+      "mode": "prepend",
+      "positive": "best quality, newest, highres, detailed eyes, clean lineart",
+      "negative": "worst quality, low quality, blurry, jpeg artifacts"
+    }
+  ],
+  "quickCommands": [
+    {
+      "id": "insert-quality-tags",
+      "label": "插入高质量通用起手词",
+      "action": "insert_prompt",
+      "text": "masterpiece, best quality, newest, highres, sharp focus"
+    }
+  ]
+}

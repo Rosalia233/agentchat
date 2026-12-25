@@ -1,0 +1,23 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {executeCollabTool} from './platform-collab-tools.js';
+for(const reason of ['timeout','abort'])test('Windows command tree '+reason,{skip:process.platform!=='win32'},async t=>{
+ const workspaceDir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-tree-'));
+ const ctrl=new AbortController();
+ const file=path.join(workspaceDir,'pid');
+ fs.writeFileSync(path.join(workspaceDir,'hold.cjs'),"require('fs').writeFileSync('pid',String(process.pid));setInterval(()=>{},1000)");
+ let event;
+ const task=executeCollabTool('run_command',{command:'node hold.cjs',timeoutSec:reason==='timeout'?5:15},{workspaceDir,signal:ctrl.signal,onCommandResult:e=>event=e});
+ for(let i=0;i<80&&!fs.existsSync(file);i++)await new Promise(r=>setTimeout(r,50));
+ if(reason==='abort')ctrl.abort();
+ const out=await task;
+ assert.ok(fs.existsSync(file),out);
+ assert.equal(event[reason==='abort'?'aborted':'timedOut'],true,out);
+ assert.equal(event.blocked,false);
+ await new Promise(r=>setTimeout(r,300));
+ assert.throws(()=>process.kill(Number(fs.readFileSync(file,'utf8')),0),{code:'ESRCH'});
+ fs.rmSync(workspaceDir,{recursive:true,force:true});
+});

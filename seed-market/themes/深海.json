@@ -1,0 +1,13 @@
+{
+  "name": "深海",
+  "mode": "dark",
+  "accent": "#4d8dff",
+  "note": "深色底、冷蓝，安静不刺眼",
+  "vars": {
+    "--accent": "#4d8dff",
+    "--accent-soft": "#1d2a40",
+    "--line": "#242c38",
+    "--panel": "#141920"
+  },
+  "css": ""
+}

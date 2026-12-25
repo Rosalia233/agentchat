@@ -1,0 +1,29 @@
+name: CI Syntax & Unit Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check core backend & frontend files
+        run: |
+          node --check src/platform-server.js
+          node --check src/collab-standalone-server.js
+          node --check src/comfy-studio/studio-extensions.js
+          node --check src/comfy-studio/system-monitor.js
+          node --check src/comfy-studio/user-extensions.js
+          node --check electron/platform-main.js
+          node --check platform-ui/ui-airy.js
+          node --check platform-ui/comfy-studio.js
+          node --check platform-ui/collab-studio.js
+          node --check platform-ui/apibot.js
+          node --check platform-ui/cli-bot-ui.js

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b101b"/>
+      <stop offset="55%" stop-color="#0f1728"/>
+      <stop offset="100%" stop-color="#0b1220"/>
+    </linearGradient>
+    <radialGradient id="g1" cx="18%" cy="18%" r="55%">
+      <stop offset="0%" stop-color="#275fe0" stop-opacity="0.42"/>
+      <stop offset="65%" stop-color="#193d94" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#193d94" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="84%" cy="80%" r="54%">
+      <stop offset="0%" stop-color="#1d859c" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#134e66" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#134e66" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g3" cx="68%" cy="22%" r="44%">
+      <stop offset="0%" stop-color="#6e42c1" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#6e42c1" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="pat" width="260" height="260" patternUnits="userSpaceOnUse">
+      <g fill="none" stroke="#8cb8ff" stroke-opacity="0.11" stroke-width="1.15" stroke-linecap="round">
+        <!-- Memory starweb constellation lines & nodes -->
+        <path d="M40 52 L112 86 L188 44"/>
+        <path d="M112 86 L86 168 L178 196"/>
+        <circle cx="40" cy="52" r="2.6" fill="#9bc5ff" fill-opacity="0.16"/>
+        <circle cx="112" cy="86" r="3.4" fill="#9bc5ff" fill-opacity="0.2"/>
+        <circle cx="188" cy="44" r="2.2" fill="#9bc5ff" fill-opacity="0.15"/>
+        <circle cx="86" cy="168" r="2.5" fill="#9bc5ff" fill-opacity="0.15"/>
+        <circle cx="178" cy="196" r="3" fill="#9bc5ff" fill-opacity="0.18"/>
+        <path d="M214 134l2.5-7 2.5 7 7 2.5-7 2.5-2.5 7-2.5-7-7-2.5z"/>
+      </g>
+    </pattern>
+  </defs>
+  <rect width="1600" height="1000" fill="url(#bg)"/>
+  <rect width="1600" height="1000" fill="url(#g1)"/>
+  <rect width="1600" height="1000" fill="url(#g2)"/>
+  <rect width="1600" height="1000" fill="url(#g3)"/>
+  <path d="M-80 680 Q 420 510 920 670 T 1680 550" fill="none" stroke="#7ab3ff" stroke-opacity="0.10" stroke-width="2"/>
+  <rect width="1600" height="1000" fill="url(#pat)"/>
+</svg>

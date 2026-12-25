@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#101214"><title>随身创作台 · Agent Chat</title><link rel="stylesheet" href="./mobile.css">
+<body><main>
+<header><div><small>AGENT CHAT　/　STUDIO</small><h1>随身创作台</h1></div><button id="refresh">刷新</button><button id="leave">返回</button></header>
+<div role="status" id="status">正在连接电脑…</div>
+<section id="app" hidden>
+<nav><button data-tab="compose" class="on">创作</button><button data-tab="queue">任务</button><button data-tab="gallery">成品</button><button data-tab="rooms">协作室</button></nav>
+<section id="rooms" hidden>
+<select id="roomPick" aria-label="电脑协作室"></select>
+<div class="roomRow"><button id="talkMode" class="selected">助手</button><button id="flowMode">工作流</button><small id="roomStatus">同步中…</small><button id="roomSync">同步</button></div>
+<button id="older" hidden>更早的消息</button><div id="timeline"></div>
+<div id="roomComposer"><textarea id="roomText" rows="2" maxlength="4000" placeholder="发给电脑上的创作或协作助手"></textarea><button id="roomSend" class="primary">发送</button></div>
+</section>
+<section id="compose">
+<form id="editor">
+<label class="flow"><select aria-label="电脑工作流" id="workflow"></select></label>
+<div class="composer"><div class="row top"><b>画面描述</b><button id="reset" type="button">恢复预设</button></div>
+<textarea aria-label="画面描述" id="positive" rows="4" maxlength="4000" required placeholder="写下画面想法，用电脑上的模型润色"></textarea>
+<div class="sources"><button id="local" type="button">本机</button><button id="cloud" type="button">协作室</button></div><div class="row actions"><button id="polish" type="button">✦ 电脑润色</button><button id="undo" type="button" disabled>撤回</button></div></div>
+<details id="models"><summary id="modelTitle">润色模型</summary><label>电脑上的模型<select id="model"></select></label><label>修改要求<input id="direction" maxlength="500" placeholder="例如，改成夜景，保持人物不变"></label><button id="refine" type="button">按要求继续润色</button></details>
+<section id="result" hidden><b id="used"></b><textarea aria-label="润色结果" id="candidate" rows="5" maxlength="4000"></textarea><details><summary>反向提示词</summary><textarea id="candidateNeg" maxlength="4000"></textarea></details><div class="row"><button type="button" id="discard">放弃</button><button type="button" id="accept" class="primary">采用结果</button></div></section>
+<details id="lora"><summary id="loraTitle">LoRA</summary><input id="searchLora" type="search" placeholder="搜索已挂载的 LoRA"><div id="adapters"></div></details>
+<div class="ratios"><button type="button" data-size="1024,1024">方图</button><button type="button" data-size="832,1216">竖图</button><button type="button" data-size="1216,832">横图</button><button type="button" data-size="720,1280">9:16</button></div>
+<details><summary>参数与反向提示词</summary><textarea aria-label="反向提示词" id="negative" rows="3" maxlength="4000"></textarea>
+<div class="row"><label>宽度<input id="width" type="number" min="256" max="1536" step="8" required></label><button id="swap" type="button" aria-label="交换宽高">⇄</button><label>高度<input id="height" type="number" min="256" max="1536" step="8" required></label></div>
+<div class="row"><label>采样步数<input id="steps" type="number" min="1" max="50" required></label><label>引导系数 CFG<input id="cfg" type="number" min="0" max="15" step="any" required></label></div>
+<label>种子 · -1 为随机<input id="seed" type="number" min="-1" max="4294967295" required></label>
+<button id="random" type="button">随机种子</button></details>
+<div id="video" class="row" hidden><label>视频帧数<select id="length"><option value="">沿用电脑</option><option>17</option><option>33</option><option>49</option><option>65</option><option>81</option></select></label><label>帧率<select id="fps"><option>8</option><option>12</option><option>16</option><option>24</option><option>30</option></select></label></div>
+<label id="batch">生成数量<select id="count"><option value="1">1 张</option><option value="2">2 张</option><option value="3">3 张</option><option value="4">4 张</option></select></label>
+<p id="hint"></p><button id="run" class="primary">提交给电脑</button></form>
+</section>
+<section id="queue" hidden><div id="train"></div><div id="tasks"></div></section>
+<section id="gallery" hidden><div id="files"></div><button id="more">加载更多</button></section>
+<footer><span id="device"></span></footer>
+</section>
+</main><div id="message" role="alert" hidden></div>
+<dialog id="viewer"><div id="preview"></div><div id="zoomTools"><button id="minus" aria-label="缩小">−</button><button id="zoom">100%</button><button id="plus" aria-label="放大">＋</button><button id="quality">查看原图</button></div><div class="row"><a id="save" download>下载原件</a><button id="close">关闭</button></div></dialog>
+<script src="./mobile.js"></script></body></html>

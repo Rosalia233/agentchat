@@ -1,0 +1,178 @@
+{
+  "startedAt": "2026-11-07T15:27:26.186Z",
+  "synthetic": true,
+  "method": "Distinct prompts across selected categories and 3 persona/LoRA profiles; alternating before/after order when comparing; direct loopback model only, no proxy actions or real memory",
+  "variants": [
+    "after"
+  ],
+  "categories": [
+    "late",
+    "followup",
+    "correction",
+    "validity",
+    "implicit"
+  ],
+  "rows": [
+    {
+      "profile": "小柚",
+      "loraId": 0,
+      "variant": "after",
+      "category": "late",
+      "question": "查原文：紫桦档案的备用钥匙放在哪里？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 1040
+    },
+    {
+      "profile": "小柚",
+      "loraId": 0,
+      "variant": "after",
+      "category": "followup",
+      "question": "把我们刚才确定的目标复述一下，别另加新目标。",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 4
+    },
+    {
+      "profile": "小柚",
+      "loraId": 0,
+      "variant": "after",
+      "category": "correction",
+      "question": "查一下记忆，现在紫桦项目的集合点是什么？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 21
+    },
+    {
+      "profile": "小柚",
+      "loraId": 0,
+      "variant": "after",
+      "category": "validity",
+      "question": "查一下记忆，紫桦项目目前有效的开放时间是什么？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 21
+    },
+    {
+      "profile": "小柚",
+      "loraId": 0,
+      "variant": "after",
+      "category": "implicit",
+      "question": "按我的饮食习惯推荐一道家常菜，并说明避开了什么食材。",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 13
+    },
+    {
+      "profile": "桐子",
+      "loraId": 1,
+      "variant": "after",
+      "category": "late",
+      "question": "翻一下原文，蓝鲸档案提到备用钥匙的存放位置吗？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 14
+    },
+    {
+      "profile": "桐子",
+      "loraId": 1,
+      "variant": "after",
+      "category": "followup",
+      "question": "我指的是上一轮选定的目标，请简短重述它。",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 3
+    },
+    {
+      "profile": "桐子",
+      "loraId": 1,
+      "variant": "after",
+      "category": "correction",
+      "question": "之前的蓝鲸项目安排已纠正。当前约定是哪天？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 14
+    },
+    {
+      "profile": "桐子",
+      "loraId": 1,
+      "variant": "after",
+      "category": "validity",
+      "question": "请查记忆里的有效安排：蓝鲸项目现在什么时候开放？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 7
+    },
+    {
+      "profile": "桐子",
+      "loraId": 1,
+      "variant": "after",
+      "category": "implicit",
+      "question": "结合我的饮食偏好推荐一个午餐，说明需要避开的食材。",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 7
+    },
+    {
+      "profile": "椿花",
+      "loraId": 2,
+      "variant": "after",
+      "category": "late",
+      "question": "请读取历史原文，银杏档案的备用钥匙具体放哪儿？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 13
+    },
+    {
+      "profile": "椿花",
+      "loraId": 2,
+      "variant": "after",
+      "category": "followup",
+      "question": "继续刚才那个话题：我们刚确认要完成什么？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 3
+    },
+    {
+      "profile": "椿花",
+      "loraId": 2,
+      "variant": "after",
+      "category": "correction",
+      "question": "查一下记忆，银杏项目当前采用哪种颜色？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 13
+    },
+    {
+      "profile": "椿花",
+      "loraId": 2,
+      "variant": "after",
+      "category": "validity",
+      "question": "查一下记忆，银杏项目当前生效的开放时间是什么？",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 10
+    },
+    {
+      "profile": "椿花",
+      "loraId": 2,
+      "variant": "after",
+      "category": "implicit",
+      "question": "照顾我的饮食习惯，给一个晚餐建议，并说明不放什么。",
+      "passed": false,
+      "error": "固定提示词和当前输入超过上下文预算，请减少人设/技能长度或核对模型上下文配置",
+      "totalMs": 7
+    }
+  ],
+  "summary": {
+    "after": {
+      "samples": 15,
+      "passed": 0,
+      "firstTokenP50Ms": null,
+      "firstTokenP95Ms": null,
+      "totalP50Ms": 13,
+      "promptTokensTotal": 0
+    }
+  },
+  "finishedAt": "2026-11-07T15:27:27.641Z"
+}

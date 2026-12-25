@@ -1,0 +1,227 @@
+[
+  {
+    "id": "winter-whale",
+    "name": "雪绒鲸帽 · 冬日茶会",
+    "mode": "light",
+    "accent": "#46569b",
+    "tag": "浅色 · 原画扩展",
+    "tagline": "冬日茶会 · 慢慢聊",
+    "palette": {
+      "sidebarBg": "rgba(239, 240, 251, 0.90)",
+      "canvasBg": "#f5f6fc",
+      "profileBg": "#e8ebfa",
+      "profileEnd": "#fff8fc",
+      "scallop": "#f4f6fd",
+      "border": "#cdd6ee",
+      "bubbleIn": "rgba(255, 255, 255, 0.90)",
+      "bubbleOut": "linear-gradient(145deg, #5768b3, #46569b)",
+      "frame": {
+        "outer": "#6d83c6",
+        "mid": "#a5b7e5",
+        "inner": "#f3f5fc",
+        "dot": "#869ce0",
+        "star": "#e8b954"
+      },
+      "trim": {
+        "line": "#8ea2d8",
+        "bow": "#758fd0",
+        "bowHi": "#b4c5f2",
+        "pearl": "#fffdf7",
+        "star": "#e8b954"
+      },
+      "pattern": {
+        "speck": "#9eb2e2",
+        "star": "#e8b954",
+        "opacity": 0.34
+      }
+    },
+    "assets": {
+      "frame": "/themes/pixel/frame-winter-whale.svg",
+      "trim": "/themes/pixel/trim-winter-whale.svg",
+      "pattern": "/themes/pixel/pattern-winter-whale.svg",
+      "pet": "/themes/pixel/pet-winter-whale.svg",
+      "stage": "/themes/art/stage-winter-whale.webp",
+      "wall": "/themes/art/wall-winter-whale.webp"
+    }
+  },
+  {
+    "id": "night-whale",
+    "name": "蓝鲸夜航 · 深海星夜",
+    "mode": "dark",
+    "accent": "#59a6ff",
+    "tag": "深色 · 原画扩展",
+    "tagline": "蓝鲸夜航 · 静静陪着你",
+    "palette": {
+      "sidebarBg": "rgba(15, 22, 36, 0.92)",
+      "canvasBg": "#0d1422",
+      "profileBg": "#121d33",
+      "profileEnd": "#0f1829",
+      "scallop": "#111a2d",
+      "border": "#243554",
+      "bubbleIn": "rgba(22, 32, 50, 0.88)",
+      "bubbleOut": "linear-gradient(145deg, #2d558a, #21406b)",
+      "frame": {
+        "outer": "#4b73b5",
+        "mid": "#2f4e84",
+        "inner": "#111a2d",
+        "dot": "#74a8f2",
+        "star": "#f0c56e"
+      },
+      "trim": {
+        "line": "#4d73b2",
+        "bow": "#5984cc",
+        "bowHi": "#90b9f7",
+        "pearl": "#e7f1ff",
+        "star": "#f0c56e"
+      },
+      "pattern": {
+        "speck": "#7ca7ea",
+        "star": "#f0c56e",
+        "opacity": 0.3
+      }
+    },
+    "assets": {
+      "frame": "/themes/pixel/frame-night-whale.svg",
+      "trim": "/themes/pixel/trim-night-whale.svg",
+      "pattern": "/themes/pixel/pattern-night-whale.svg",
+      "pet": "/themes/pixel/pet-night-whale.svg",
+      "stage": "/themes/art/stage-night-whale.webp",
+      "wall": "/themes/art/wall-night-whale.webp"
+    }
+  },
+  {
+    "id": "sakura-cat",
+    "name": "樱茶猫窝 · 小柚茶会",
+    "mode": "light",
+    "accent": "#d9698f",
+    "tag": "浅色 · 小柚同款",
+    "tagline": "樱茶猫窝 · 等你回来",
+    "palette": {
+      "sidebarBg": "rgba(253, 244, 248, 0.90)",
+      "canvasBg": "#fdf6f9",
+      "profileBg": "#fbeaf1",
+      "profileEnd": "#fffafd",
+      "scallop": "#fdf5f9",
+      "border": "#efc8d7",
+      "bubbleIn": "rgba(255, 255, 255, 0.90)",
+      "bubbleOut": "linear-gradient(145deg, #e57da0, #d9698f)",
+      "frame": {
+        "outer": "#d67e9d",
+        "mid": "#f2b8cd",
+        "inner": "#fef6f9",
+        "dot": "#e993b2",
+        "star": "#f2c36b"
+      },
+      "trim": {
+        "line": "#e398b3",
+        "bow": "#d9698f",
+        "bowHi": "#f8c3d6",
+        "pearl": "#fffafd",
+        "star": "#f2c36b"
+      },
+      "pattern": {
+        "speck": "#ebb4c8",
+        "star": "#f2c36b",
+        "opacity": 0.36
+      }
+    },
+    "assets": {
+      "frame": "/themes/pixel/frame-sakura-cat.svg",
+      "trim": "/themes/pixel/trim-sakura-cat.svg",
+      "pattern": "/themes/pixel/pattern-sakura-cat.svg",
+      "pet": "/themes/pixel/pet-sakura-cat.svg",
+      "stage": "/themes/pixel/stage-sakura-cat.svg",
+      "wall": "/themes/art/sakura-teatime-corner.jpg"
+    }
+  },
+  {
+    "id": "matcha-study",
+    "name": "抹茶书房 · 午后晴窗",
+    "mode": "light",
+    "accent": "#3f9b7d",
+    "tag": "浅色 · 清新书桌",
+    "tagline": "抹茶书房 · 午后慢慢聊",
+    "palette": {
+      "sidebarBg": "rgba(241, 248, 244, 0.90)",
+      "canvasBg": "#f3f8f5",
+      "profileBg": "#e4f2ea",
+      "profileEnd": "#fafdfb",
+      "scallop": "#f2f8f4",
+      "border": "#bfe0cd",
+      "bubbleIn": "rgba(255, 255, 255, 0.90)",
+      "bubbleOut": "linear-gradient(145deg, #4cb08f, #3f9b7d)",
+      "frame": {
+        "outer": "#5aa987",
+        "mid": "#a8dac2",
+        "inner": "#f4faf6",
+        "dot": "#73be9e",
+        "star": "#e8b954"
+      },
+      "trim": {
+        "line": "#74bc9d",
+        "bow": "#4a9e7b",
+        "bowHi": "#9ad8bc",
+        "pearl": "#fffdf7",
+        "star": "#e8b954"
+      },
+      "pattern": {
+        "speck": "#9cd2b9",
+        "star": "#e8b954",
+        "opacity": 0.34
+      }
+    },
+    "assets": {
+      "frame": "/themes/pixel/frame-matcha-study.svg",
+      "trim": "/themes/pixel/trim-matcha-study.svg",
+      "pattern": "/themes/pixel/pattern-matcha-study.svg",
+      "pet": "/themes/pixel/pet-matcha-study.svg",
+      "stage": "/themes/pixel/stage-matcha-study.svg",
+      "wall": "/themes/art/matcha-study-corner.jpg"
+    }
+  },
+  {
+    "id": "amber-cafe",
+    "name": "暖灯夜读 · 深夜咖啡",
+    "mode": "dark",
+    "accent": "#e0803a",
+    "tag": "深色 · 暖夜咖啡",
+    "tagline": "深夜咖啡 · 暖灯微亮",
+    "palette": {
+      "sidebarBg": "rgba(22, 19, 19, 0.92)",
+      "canvasBg": "#141214",
+      "profileBg": "#211b19",
+      "profileEnd": "#191516",
+      "scallop": "#171415",
+      "border": "#3c2e28",
+      "bubbleIn": "rgba(30, 26, 26, 0.90)",
+      "bubbleOut": "linear-gradient(145deg, #a65c29, #7d431d)",
+      "frame": {
+        "outer": "#a8693d",
+        "mid": "#63412b",
+        "inner": "#171415",
+        "dot": "#d98a4e",
+        "star": "#f4c675"
+      },
+      "trim": {
+        "line": "#9c6239",
+        "bow": "#c97a40",
+        "bowHi": "#f0b17c",
+        "pearl": "#ffe8d0",
+        "star": "#f4c675"
+      },
+      "pattern": {
+        "speck": "#b97b4c",
+        "star": "#f4c675",
+        "opacity": 0.28
+      }
+    },
+    "assets": {
+      "frame": "/themes/pixel/frame-amber-cafe.svg",
+      "trim": "/themes/pixel/trim-amber-cafe.svg",
+      "pattern": "/themes/pixel/pattern-amber-cafe.svg",
+      "pet": "/themes/pixel/pet-amber-cafe.svg",
+      "stage": "/themes/pixel/stage-amber-cafe.svg",
+      "wall": "/themes/art/amber-cafe-corner.jpg"
+    }
+  }
+]

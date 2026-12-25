@@ -1,0 +1,13 @@
+{
+  "name": "暖阳",
+  "mode": "light",
+  "accent": "#e0803a",
+  "note": "浅色配暖橙，白天舒服",
+  "vars": {
+    "--accent": "#e0803a",
+    "--accent-soft": "#fdf1e6",
+    "--line": "#efe3d6",
+    "--panel": "#fffaf5"
+  },
+  "css": ""
+}

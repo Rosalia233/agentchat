@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<title>插件市场 — Agent Chat 官方插件与连接器中心</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="description" content="浏览并免登录直接下载 Agent Chat 社区插件、客户端可一键安装包与官方 QQA / DSH 连接器。">
+<meta name="theme-color" content="#161616">
+<link rel="icon" href="/favicon.svg?v=k2-20261207" type="image/svg+xml">
+<link rel="stylesheet" href="/site/site.css?v=v305-20261210">
+</head>
+<body>
+
+<header class="nav" id="nav">
+  <div class="wrap">
+    <a class="logo" href="/" aria-label="Agent Chat 首页">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 11L52 52L45.5 52L40.04 40.8L23.96 40.8L18.5 52L12 52ZM32 24.33L38.38 37.4L25.62 37.4Z" fill="currentColor" fill-rule="evenodd"/></svg>
+      <span>Agent Chat</span>
+    </a>
+    <nav aria-label="主导航">
+      <a href="/">首页</a>
+      <a href="/plugins" class="active">插件市场</a>
+      <a href="/dev">开发专区</a>
+      <a href="/docs">文档</a>
+      <a href="/start">快速上手</a>
+    </nav>
+    <div class="right">
+      <button type="button" class="btn icon-btn" id="theme-btn" aria-label="切换深色 / 浅色" title="切换深色 / 浅色">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg>
+      </button>
+      <a class="btn" href="/app">打开工作台</a>
+      <a class="btn primary" href="/#download">下载客户端</a>
+    </div>
+  </div>
+</header>
+
+<div class="mobile-subnav" aria-label="子页导航">
+  <a href="/">首页</a>
+  <a href="/plugins" class="active">插件市场</a>
+  <a href="/dev">开发专区</a>
+  <a href="/docs">教程文档</a>
+  <a href="/start">快速上手</a>
+</div>
+
+<section class="subpage-hero paper">
+  <div class="wrap">
+    <div class="readout"><i></i><b>PLUGIN MARKET</b><s>/</s>免登录浏览与直链下载<s>/</s>仅展示已过审条目</div>
+    <h1>插件市场</h1>
+    <p class="lead">汇聚已过审的社区插件、官方 QQA / DeepSeek Harness 连接器以及客户端可一键安装的扩展包。下载后可在桌面客户端「插件 → 从文件安装」立即启用。</p>
+    <div class="subpage-actions">
+      <a class="btn primary" href="/dev">自己写一个插件（进入开发专区） →</a>
+      <a class="btn" href="/downloads/agentchat-plugin-starter.zip" download="agentchat-plugin-starter.zip">下载插件开发模板 (.zip)</a>
+    </div>
+
+    <div class="market-stats" id="market-stats">
+      <div class="market-stat"><small>市场与连接器收录</small><b id="stat-total">—</b></div>
+      <div class="market-stat"><small>可一键安装扩展</small><b id="stat-installable">—</b></div>
+      <div class="market-stat"><small>官方连接器</small><b id="stat-official">—</b></div>
+      <div class="market-stat"><small>社区累计下载</small><b id="stat-downloads">—</b></div>
+    </div>
+  </div>
+</section>
+
+<main class="wrap" id="market-app">
+  <div class="market-toolbar">
+    <label class="market-search" aria-label="搜索插件">
+      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14" stroke-linecap="round"/></svg>
+      <input id="market-q" type="search" placeholder="搜索插件名、作者、标签或简介…">
+    </label>
+
+    <div class="market-chips" role="tablist" aria-label="插件分类">
+      <button type="button" class="market-chip on" data-kind="all">全部</button>
+      <button type="button" class="market-chip" data-kind="installable">可一键安装</button>
+      <button type="button" class="market-chip" data-kind="external">外部工具包</button>
+      <button type="button" class="market-chip" data-kind="official">官方连接器</button>
+    </div>
+
+    <select id="market-sort" class="market-sort" aria-label="排序方式">
+      <option value="hot">按综合热度</option>
+      <option value="downloads">按下载最多</option>
+      <option value="rating">按评分最高</option>
+      <option value="new">按最新发布</option>
+    </select>
+  </div>
+
+  <div class="dev-callout" style="margin-top:0">
+    <b>安装提示：</b>带有 <span class="plug-badge ok">可一键安装</span> 徽章的插件包含完整 <code>plugin.json + index.js</code>，点击「下载 (.zip)」后可在桌面客户端 <b>「插件 → ＋ 从文件安装」</b> 中直接加载（已登录客户端也可直接在「插件」页内一键安装）。
+  </div>
+
+  <div class="market-grid" id="market-grid">
+    <p class="muted">正在加载插件市场…</p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <div class="logo" style="color:var(--fg)">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><path d="M32 11L52 52L45.5 52L40.04 40.8L23.96 40.8L18.5 52L12 52ZM32 24.33L38.38 37.4L25.62 37.4Z" fill="currentColor" fill-rule="evenodd"/></svg>
+        <span>Agent Chat</span>
+      </div>
+      <p style="margin:10px 0 0">本地优先的多 Agent 工作台与聊天平台。</p>
+    </div>
+    <div><h4>产品</h4><a href="/#features">功能</a><a href="/#download">下载</a><a href="/app">打开工作台</a></div>
+    <div><h4>开发者</h4><a href="/dev">开发专区</a><a href="/plugins">插件市场</a><a href="/downloads/agentchat-plugin-starter.zip" download>下载插件模板</a></div>
+    <div><h4>文档与社区</h4><a href="/docs">教程文档</a><a href="/start">快速上手</a><a href="/#community">官方交流群</a></div>
+  </div>
+</footer>
+
+<script src="/site/dev-market.js?v=v305-20261210"></script>
+</body>
+</html>

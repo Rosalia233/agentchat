@@ -1,0 +1,11 @@
+{"ts":1794327486777,"who":"工具测试","tool":"open_url","outcome":"ok","url":"https://www.bilibili.com"}
+{"ts":1794327521345,"who":"工具测试","tool":"open_url","outcome":"ok","url":"https://www.bilibili.com"}
+{"ts":1794328291045,"who":"小柚","tool":"open_url","outcome":"ok","url":"https://www.bilibili.com"}
+{"ts":1795144311211,"who":"小柚","tool":"list_dir","outcome":"error","path":"sisters/桐子"}
+{"ts":1795144313057,"who":"小柚","tool":"list_dir","outcome":"ok","path":"D:\\AgentChat-LocalBots\\agentchat-app\\sisters\\xiaoyou"}
+{"ts":1795144313642,"who":"小柚","tool":"list_dir","outcome":"ok","path":"D:\\AgentChat-LocalBots\\agentchat-app\\sisters\\xiaoyou"}
+{"ts":1795271360012,"who":"小柚","tool":"call_out","outcome":"ok","message":"小柚去找好玩的文字游戏啦~","seconds":8}
+{"ts":1795271752066,"who":"小柚","tool":"call_out","outcome":"ok","message":"小柚去搜文字游戏啦，哥哥等一下下～","seconds":8}
+{"ts":1795272021006,"who":"小柚","tool":"call_out","outcome":"ok","message":"我去搜海龟汤题目啦，等一下哦～","seconds":6}
+{"ts":1795272022374,"who":"小柚","tool":"open_url","outcome":"ok","url":"https://www.bilibili.com/search?q=海龟汤%20经典%20题目"}
+{"ts":1795357044880,"who":"小柚","tool":"open_url","outcome":"ok","url":"https://www.bilibili.com/search?word=%E7%85%A4%E9%BE%99%E5%A5%BD%E7%8E%A9"}

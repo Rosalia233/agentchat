@@ -1,0 +1,31 @@
+{
+  "version": "runtime-20261105-embed1",
+  "files": {
+    "animation-frames.js": "feea2d681243c73dbe97a59d6677a2868fb4ea79cd360f0f419636ef599d3bbe",
+    "commerce-model.js": "8c85cd1c84ca719665ca5e61d386f25f09db74440ec5ff9ce5e6e6d8a0a88836",
+    "farm-world.js": "8ef7f8bbf312c4409e770e076695bfe9df5143646e8c3db33b08484431b85c3d",
+    "garden-model.js": "b7cd83fa78e996f8a2f43f426e94f4559ab6cdae9042527f56b93a68f42b4ed0",
+    "pixel-world-view.js": "605ae8df20a822c3420c4718446ebf8d40b267d3d643062ab12be54a02bd9325",
+    "room-animations.js": "2786d49373211f79e8099d3f6c69944e2a1e6d3984bc825e805bdfcbd43ab6d8",
+    "room-audio.js": "8dce6dd7617439adf94ff3621dd7d41e91a6f1f396f8b501ec6ca2b1215fc4c4",
+    "room-bed.js": "a2c9a585de49a26f12b51146fd7bcf7fe89ac35922ff6a42b4d64bbd47dcb613",
+    "room-content.js": "52207260a6e75a26e7b1853671e69099e8c64d4de7410904b925b2f470c0bb21",
+    "room-drag.js": "d87e9db49a99574436d4f2de0b349f3ca69090f19222609fb78708fc2e2e5bc9",
+    "room-forest.js": "cf74a0b01fd87744c2926a48472704634b6d2b33da4c7bfef6ddb50a7dcd3a83",
+    "room-game-ui.js": "c77067422e46f31bfdacc8ee7a4966ed928daff6c8e711e6c094696e3b93da74",
+    "room-garden.js": "fdaa7291c406fb2e111424096fde3246a37dc7de37614f8787917493925d26fc",
+    "room-life.js": "03b28c86e87ac549be41e982f7b15001469836adb778f9776d4532c189701133",
+    "room-navigation.js": "4ca39dba317c959c1a7b9bed7cf289f9b42e11b5056534a68a1252bead18b455",
+    "room-park.js": "e7d4cb0d7ce403a7f91fa1a166c25d8cdaac95135facfbf1d9c768783763f681",
+    "room-quarry.js": "228e57abaea97c2e12531225e48c30ee21d4a72e250ce4314b76dff3d644750c",
+    "room-scene.js": "b4af733b4110a99497fb64ec9d8411fc769c0019d232be842a403102a383ef7d",
+    "room-shop-interior.js": "edd8fcd46c457d830fbdd0463c5a247919734e904e02a37883ddfef00b2a2571",
+    "room-street.js": "8f6cf7e0cee959a95894591c38fb976129851d0b37be2228527b0c543a1af55f",
+    "room-wardrobe.js": "7f6d65d118d9ae6fd328cc2a54ce65bc4f667cb37422bf002946845e6e9cf559",
+    "village-renderer.js": "aea414f63967f8b61b4de63c65b0d7c0654b5e234b040b3778c90c14e267ccaa",
+    "wardrobe-frames.js": "03d31aad0351f8266a5c584a081b5955140083d60a79fdb7769072f7ab858c18",
+    "world-art-v4.js": "82fcc5080ef8181d6b804f06ea3279f5b4f86e487690c64a08280754b27d8ee4",
+    "world-art.js": "0a64e608792ab32fb7b133f2e17d32f142c1276aa43fb0abe7fbbbd9cd1e7997",
+    "world-navigation.js": "4b9c01c63a8cf7776be8a4b4aae2b951c0a527209874d7c27b3bdb2d4160a42b"
+  }
+}

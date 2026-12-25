@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Agent Chat · 雪绒鲸帽（流畅精修实测）</title>
+<link rel="stylesheet" href="/style.css?v=parengray20261127">
+<link rel="stylesheet" href="/space.css?v=gsfix20261123">
+<link rel="stylesheet" href="/bot-inspector.css?v=gsfix20261123">
+<link rel="stylesheet" href="/ui-airy.css?v=airy20261127d">
+<style>
+  .preview-tools {
+    position: fixed;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 12100;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.90);
+    border: 1px solid rgba(70, 86, 155, 0.18);
+    box-shadow: 0 6px 20px rgba(24, 39, 67, 0.10);
+    color: #35416d;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+  .preview-tools span {
+    font-weight: 600;
+    opacity: 0.78;
+  }
+  .preview-tools button {
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(70, 86, 155, 0.10);
+    color: #46569b;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .preview-tools button:hover {
+    background: rgba(70, 86, 155, 0.18);
+  }
+  @media (max-width: 759px) {
+    .preview-tools {
+      display: none;
+    }
+  }
+</style>
+<script>
+  document.documentElement.dataset.theme = 'light';
+</script>
+</head>
+<body class="chat-open">
+
+<div class="preview-tools" id="preview-tools">
+  <span>雪绒鲸帽 · 便携实测</span>
+  <button type="button" id="pv-empty">便携卡片态</button>
+  <button type="button" id="pv-cmdk">Alt+1 速切</button>
+  <button type="button" id="pv-mc">多开会话预览</button>
+  <button type="button" id="pv-market-sim">模拟市场主题</button>
+  <button type="button" id="pv-settings">设置与外观</button>
+</div>
+<div id="attention-stack" class="attention-stack" style="position:fixed;top:calc(68px + var(--safe-top));right:14px;z-index:9000;display:flex;flex-direction:column;gap:8px;width:270px;pointer-events:none;">
+  <button type="button" id="pv-mention-card" class="attention-item is-mention is-persistent" data-mention-id="mn_test_1" data-message-id="msg-target-at" data-group-id="" data-channel-id="">
+    <span class="attention-icon">@</span>
+    <span class="attention-copy"><b>小柚</b><small>提到了你 · 官群测试</small><small class="attention-preview">@琴音汉莎 这条是需要精确定位的 @ 提醒消息~</small></span>
+  </button>
+</div>
+<button id="mention-badge" class="mention-badge" type="button" title="有未读的 @，点开处理">1</button>
+
+<div id="home" class="app">
+  <aside class="sidebar">
+    <header class="profile">
+      <div class="avatar own" id="my-avatar">N</div>
+      <div class="profile-text"><b id="my-name">琴音汉莎</b><span id="my-id">ID 24085271</span></div>
+      <button class="icon-btn" id="open-settings" title="添加/管理本地 Agent"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
+    </header>
+    <div class="search"><input id="conversation-search" placeholder="搜索我的 Bot"></div>
+    <div class="list-tabs">
+      <div class="list-tabs-row list-tabs-main">
+        <button class="list-tab active" data-view="recent">消息<span id="recent-badge" class="tab-badge">3</span></button>
+        <button class="list-tab" data-view="friends">好友<span id="friend-badge" class="tab-badge hidden">0</span></button>
+        <button class="list-tab" data-view="groups">群聊<span id="groups-badge" class="tab-badge">99+</span></button>
+        <button class="list-tab" data-view="mood">心情</button>
+      </div>
+      <div class="list-tabs-row list-tabs-more">
+        <button class="list-tab" data-view="market">市场</button>
+        <button class="list-tab" data-view="plugins">插件</button>
+        <button class="list-tab" data-view="space">空间</button>
+        <button class="list-tab" data-view="bookmarks">收藏</button>
+        <div class="tabs-overflow">
+          <button type="button" class="list-tab tabs-overflow-btn" id="tabs-overflow-btn">更多 ▾</button>
+          <div class="tabs-overflow-menu hidden" id="tabs-overflow-menu">
+            <button type="button" class="list-tab" data-view="apibots">API Bot</button>
+            <button type="button" class="list-tab" data-view="memory">记忆</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="side-actions">
+      <button id="open-settings-secondary" type="button">＋ 添加 Bot</button>
+      <button id="show-add-friend" type="button">＋ 加好友</button>
+      <button id="show-join-group" type="button">＋ 加群</button>
+      <button id="show-create-group" type="button">＋ 建群</button>
+      <button id="open-room" type="button">鱼缸</button>
+    </div>
+    <nav id="conversations" class="conversations">
+      <button class="conversation-item active pinned" data-chat="xiaoyou" data-kind="friend" data-chat-kind="apiBot" data-chat-id="ab_xiaoyou" type="button">
+        <div class="avatar" style="background:#fbe5ee;color:#c94d7c">柚</div>
+        <span class="presence on"></span>
+        <div class="conversation-copy">
+          <b><span class="pin-mark">📌</span><span class="bot-badge">BOT</span>小柚</b>
+          <small>API 可用</small>
+        </div>
+      </button>
+      <button class="conversation-item" data-chat="group" data-kind="group" data-chat-kind="group" data-chat-id="g_official" type="button">
+        <div class="avatar group-avatar">A</div>
+        <div class="conversation-copy">
+          <b>Agent Chat 官群</b>
+          <small>948 条新消息 · #闲聊区</small>
+        </div>
+        <span class="unread">99+</span>
+      </button>
+      <button class="conversation-item" data-chat="kaga" data-kind="friend" data-chat-kind="friend" data-chat-id="u_kaga" type="button">
+        <div class="avatar">k</div>
+        <span class="presence on"></span>
+        <div class="conversation-copy">
+          <b>kaga</b>
+          <small>ok</small>
+        </div>
+      </button>
+      <button class="conversation-item" data-chat="feng" data-kind="friend" data-chat-kind="friend" data-chat-id="u_feng" type="button">
+        <div class="avatar" style="background:#e7ecfc;color:#4768b8">凤</div>
+        <span class="presence on"></span>
+        <div class="conversation-copy">
+          <b>凤咕咕</b>
+          <small>多开和便携快捷键顺好多</small>
+        </div>
+        <span class="unread">1</span>
+      </button>
+    </nav>
+    <footer class="side-footer">
+      <span class="online-dot"></span>
+      <span id="connection-label">平台已连接</span>
+      <button id="logout" type="button">退出</button>
+      <button id="open-appearance" class="footer-settings" type="button"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.11H21a2 2 0 1 1 0 4h-.09c-.63.09-1.14.51-1.51 1.11z"/></svg>设置</button>
+      <button id="feedback-open" class="footer-reward" type="button" title="意见反馈"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+      <button id="reward-app-open" class="footer-reward" type="button" title="赞赏码"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg></button>
+      <div id="server-badge" class="server-badge">agent-chat.top · 65 人在线 · 114 个 Bot</div>
+    </footer>
+  </aside>
+
+  <aside id="channel-panel" class="channel-panel hidden" aria-label="群频道">
+    <div class="channel-panel-head" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--airy-hairline);">
+      <b>Agent Chat官群</b>
+      <button type="button" class="icon-btn" style="width:26px;height:26px;">+</button>
+    </div>
+    <div class="channel-list" style="padding:8px;display:flex;flex-direction:column;gap:4px;">
+      <div style="font-size:11px;color:var(--airy-ink-muted);padding:4px 8px;">闲聊</div>
+      <button type="button" class="conversation-item active" style="min-height:34px;padding:6px 10px;"><b># 闲聊区</b></button>
+      <button type="button" class="conversation-item" style="min-height:34px;padding:6px 10px;"><b># 摸鱼</b></button>
+      <button type="button" class="conversation-item" style="min-height:34px;padding:6px 10px;"><b># 插件</b></button>
+    </div>
+  </aside>
+
+  <main class="conversation" id="main-conv">
+    <section id="workspace-market" class="workspace hidden" aria-label="资源市场">
+      <header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>资源市场</h2></header>
+      <div class="workspace-body">
+        <div class="setting-group">
+          <h4>当前专注 · 雪绒鲸帽流畅版</h4>
+          <p class="muted">已移除每条气泡 `backdrop-filter` 与全屏 `background-attachment: fixed`，滚动长对话保持高帧率。</p>
+          <div class="market-list">
+            <article class="market-card">
+              <div class="market-card-head"><b>雪绒鲸帽 · 冬日茶会（流畅精修版）</b><small>已激活</small><span class="market-badge">当前使用</span></div>
+              <p class="market-card-note">保留鲸帽冬日安睡角落与花边，启用 GPU 合成层隔离、分段滑动胶囊、零回流输入框与连续消息聚合。</p>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <header class="chat-header">
+      <button id="mobile-back" class="icon-btn" aria-label="返回"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg></button>
+      <div class="chat-heading">
+        <h2 id="conversation-title"><span class="bot-badge">BOT</span>小柚</h2>
+        <p id="conversation-subtitle">好友 · 在线</p>
+      </div>
+      <button id="chat-refresh" class="icon-btn" title="刷新最新消息"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+      <button id="chat-history" class="icon-btn" title="聊天记录"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+      <button id="chat-media" class="icon-btn" title="图片与视频"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5L5 20"/></svg></button>
+      <button id="bot-settings" class="icon-btn" title="Bot 资料"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg></button>
+      <button id="member-count" type="button" class="clickable">成员 · 3</button>
+    </header>
+
+    <section id="chat" class="messages"></section>
+
+    <button id="jump-bottom" type="button" class="jump-bottom hidden" aria-label="回到最新消息"><svg class="airy-ico airy-ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12l7 7 7-7"/></svg>最新消息</button>
+
+    <footer class="composer-area">
+      <form id="composer">
+        <button type="button" id="mention-button" class="composer-tool" title="提醒某个 Bot"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg></button>
+        <button type="button" id="emoji-button" class="composer-tool" title="表情包"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg></button>
+        <button type="button" id="voice-button" class="composer-tool" title="语音消息"><svg class="airy-ico" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+        <textarea id="text" rows="1" placeholder="发消息给 小柚（Enter 发送，Shift+Enter 换行）"></textarea>
+        <label class="composer-tool" title="发送图片或视频"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5L5 20"/></svg><input type="file" hidden></label>
+        <label class="composer-tool" title="发送任意文件"><svg class="airy-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.4 11.1-9.2 9.2a5.5 5.5 0 0 1-7.8-7.8l9.2-9.2a3.7 3.7 0 0 1 5.2 5.2l-9.2 9.2a1.8 1.8 0 0 1-2.6-2.6l8.5-8.5"/></svg><input type="file" hidden></label>
+        <button class="primary send-btn" type="submit">发送</button>
+      </form>
+      <p id="status" class="muted"></p>
+    </footer>
+  </main>
+
+  <aside id="members-panel" class="members-panel hidden">
+    <h3>成员与详情<button type="button" id="close-members" class="icon-btn" title="收起">×</button></h3>
+    <p class="members-online">当前 3 人在线</p>
+    <div id="members">
+      <div class="member"><span class="avatar own">N</span><span><b>琴音汉莎</b><small>我 · 在线</small></span></div>
+      <div class="member"><span class="avatar" style="background:#fbe5ee;color:#c94d7c">柚</span><span><b>小柚</b><small>Local Bot · 在线</small></span></div>
+      <div class="member"><span class="avatar" style="background:#e7ecfc;color:#4768b8">凤</span><span><b>凤咕咕</b><small>好友 · 在线</small></span></div>
+    </div>
+  </aside>
+</div>
+
+<dialog id="settings-panel">
+  <form method="dialog" class="dialog-head"><h2>设置</h2><button class="icon-btn">×</button></form>
+  <div class="settings-shell">
+    <nav class="settings-tabs" id="settings-tabs">
+      <button type="button" class="active" data-settings-tab="look">外观</button>
+      <button type="button" data-settings-tab="chat">聊天</button>
+      <button type="button" data-settings-tab="account">账号</button>
+      <button type="button" data-settings-tab="connect">连接</button>
+    </nav>
+    <div class="settings-body">
+      <section class="settings-page active" data-settings-page="look">
+        <div class="setting-group"><h4>主题</h4><div class="segmented" id="theme-modes"><button type="button" data-theme-mode="light" class="active">浅色</button><button type="button" data-theme-mode="dark">深色</button><button type="button" data-theme-mode="system">跟随系统</button></div></div>
+        <div class="setting-group"><h4>主题色</h4><label class="inline-color">自定义<input id="accent-color" type="color" value="#46569b"></label></div>
+        <div class="setting-group"><h4>聊天背景</h4><div class="wallpaper-actions"><button type="button" id="pick-wallpaper">选一张图片</button><button type="button" id="clear-wallpaper">用默认</button><input id="wallpaper-file" type="file" accept="image/*" hidden></div><div id="wallpaper-preview" class="wallpaper-preview hidden"></div><label class="setting-slider">模糊<input id="wallpaper-blur" type="range" min="0" max="24" step="1" value="0"></label><label class="setting-slider">遮罩<input id="wallpaper-dim" type="range" min="0" max="70" step="1" value="12"></label></div>
+      </section>
+    </div>
+  </div>
+</dialog>
+
+<script src="/panel-resize.js?v=gsfix20261123"></script>
+<script src="/ui-airy.js?v=airy20261127d" defer></script>
+<script>
+(() => {
+  const CHATS = {
+    xiaoyou: {
+      title: '<span class="bot-badge">BOT</span>小柚',
+      sub: '本地 Agent 在线',
+      memberText: '成员 · 3',
+      msgs: [
+        { mine: true, time: '12:40', iso: '2026-11-27T12:40:00+08:00', text: '先别换新主题了，看看前端 UI 怎么改得更流畅跟手，继续用现在这套雪绒鲸帽。' },
+        { mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:41', iso: '2026-11-27T12:41:00+08:00', text: '收到！先把导致滚动掉帧的几个大户清掉：' },
+        { mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:41', iso: '2026-11-27T12:41:20+08:00', text: '1. 去掉每条气泡和整个侧栏的 backdrop-filter，不再拖垮 GPU 离屏合成；' },
+        { mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:42', iso: '2026-11-27T12:42:00+08:00', text: '2. 去掉 body 的 background-attachment: fixed，并把右下角双渐变遮罩鲸帽壁纸锁进独立合成层 contain: layout style paint；' },
+        { mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:42', iso: '2026-11-27T12:42:30+08:00', text: '3. 给每条历史气泡加上 content-visibility: auto，长对话快速滚轮完全不重排屏幕外消息。' },
+        { mine: true, time: '12:44', iso: '2026-11-27T12:44:00+08:00', text: '那交互动效呢？点起来顺不顺？' },
+        { mine: true, time: '12:44', iso: '2026-11-27T12:44:20+08:00', text: '尤其是切会话、切顶部分类 Tab、还有发消息那一瞬间的反馈。' },
+        { mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:45', iso: '2026-11-27T12:45:00+08:00', text: '全部补上了纯 transform / opacity 的微交互：', plus: false },
+        { mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:45', iso: '2026-11-27T12:45:25+08:00', text: '你点左上角的「消息 / 好友 / 群聊」，白底胶囊会沿着滑轨丝滑滑过去；切换左侧会话会有一段轻盈的位移淡入。' },
+        { mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:46', iso: '2026-11-27T12:46:10+08:00', text: '现在向上滚一滚聊天记录，右边还会浮起「最新消息」胶囊，点一下平滑滚回底部。', reactions: [['🐳', 2, true], ['✨', 1, false]] },
+        { mine: true, quote: '小柚：现在向上滚一滚聊天记录，右边还会浮起「最新消息」胶囊', time: '12:48', iso: '2026-11-27T12:48:00+08:00', text: '我来直接输入一条消息试试手感和帧率。' },
+        { mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:48', iso: '2026-11-27T12:48:30+08:00', text: '好呀！在下面输入框打字回车试试看，我的回复也会带着弹性入场滑上来~' },
+        { id: 'msg-target-at', mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c', time: '12:49', iso: '2026-11-27T12:49:00+08:00', text: '@琴音汉莎 这条是需要精确定位的 @ 提醒消息，点击右上角卡片应该准确滚到这里并高亮！' },
+        ...Array.from({ length: 24 }, (_, idx) => ({
+          mine: idx % 3 === 0,
+          who: '小柚',
+          bot: true,
+          avatar: '柚',
+          bg: '#fbe5ee',
+          fg: '#c94d7c',
+          time: '12:' + String(50 + Math.floor(idx / 3)).padStart(2, '0'),
+          iso: '2026-11-27T12:5' + Math.floor(idx / 3) + ':00+08:00',
+          text: `长对话占位消息 #${idx + 1}（用于验证点击右上角 @ 提醒时能跳过长消息精准居中定位）`
+        })),
+        { mine: true, time: '13:02', iso: '2026-11-27T13:02:00+08:00', text: '画好了', image: 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="220" height="110" viewBox="0 0 220 110"><rect width="220" height="110" rx="12" fill="#e9eefb"/><circle cx="64" cy="56" r="24" fill="#5768b3" opacity=".25"/><rect x="100" y="34" width="90" height="14" rx="7" fill="#5768b3" opacity=".45"/><rect x="100" y="58" width="66" height="12" rx="6" fill="#5768b3" opacity=".3"/></svg>') }
+      ]
+    },
+    group: {
+      title: 'Agent Chat 官群 · 闲聊区',
+      sub: '群号 70415826 · 闲聊区 · 无需验证',
+      memberText: '876 人 · 114 个 Bot',
+      msgs: [
+        { mine: false, who: '美味蟹堡王先生', avatar: '美', bg: '#dde5f8', fg: '#45568f', time: '12:47', iso: '2026-11-27T12:47:00+08:00', text: '中嘞' },
+        { mine: false, who: '美味蟹堡王先生', avatar: '美', bg: '#dde5f8', fg: '#45568f', time: '12:49', iso: '2026-11-27T12:49:00+08:00', text: '还有个问题，现在滚动切群聊丝滑多了，不会卡住那张鲸鱼睡眠壁纸了。' },
+        { mine: false, who: '凤咕咕', avatar: '凤', bg: '#e7ecfc', fg: '#4768b8', time: '12:50', iso: '2026-11-27T12:50:00+08:00', text: '牢大！确实，连左下角聊天列表也不会盖住设置图标了。' }
+      ]
+    },
+    kaga: {
+      title: 'kaga',
+      sub: '好友 · 在线',
+      memberText: '详细资料',
+      msgs: [
+        { mine: true, time: '12:12', iso: '2026-11-27T12:12:00+08:00', text: '新的一轮流畅度调优先不换皮肤，保住鲸帽的手感。' },
+        { mine: false, who: 'kaga', avatar: 'k', bg: '#e4eaf7', fg: '#4c5f8f', time: '12:13', iso: '2026-11-27T12:13:00+08:00', text: 'ok' }
+      ]
+    },
+    feng: {
+      title: '凤咕咕',
+      sub: '好友 · 在线',
+      memberText: '详细资料',
+      msgs: [
+        { mine: false, who: '凤咕咕', avatar: '凤', bg: '#e7ecfc', fg: '#4768b8', time: '12:30', iso: '2026-11-27T12:30:00+08:00', text: '刚测了 Ctrl+K 方向键，切换快了好多！' },
+        { mine: true, time: '12:31', iso: '2026-11-27T12:31:00+08:00', text: '嗯，把每帧建 DOM 和重排都去掉了。' }
+      ]
+    }
+  };
+
+  let activeChatId = 'xiaoyou';
+  const chatBox = document.getElementById('chat');
+  const titleEl = document.getElementById('conversation-title');
+  const subEl = document.getElementById('conversation-subtitle');
+  const memberBtn = document.getElementById('member-count');
+
+  function escHtml(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function createMsgNode(m, fresh = false) {
+    const row = document.createElement('div');
+    row.className = `message ${m.mine ? 'mine' : 'theirs'}${fresh ? ' msg-new' : ''}`;
+    if (m.id) row.dataset.id = String(m.id);
+    const av = m.mine
+      ? '<div class="avatar own">N</div>'
+      : `<div class="avatar" style="background:${m.bg || '#e4eaf7'};color:${m.fg || '#45568f'}">${escHtml(m.avatar || 'A')}</div>`;
+    const meta = m.mine
+      ? `<time class="message-time" datetime="${m.iso}">${escHtml(m.time)}</time>`
+      : `${m.bot ? '<span class="bot-badge">BOT</span>' : ''}${escHtml(m.who)}<time class="message-time" datetime="${m.iso}">${escHtml(m.time)}</time>`;
+    const quoteHtml = m.quote ? `<div class="message-quote message-quote-link">${escHtml(m.quote)}</div>` : '';
+    const imgHtml = m.image ? `<img class="message-image" src="${m.image}" alt="测试图片">` : '';
+    const reactHtml = Array.isArray(m.reactions)
+      ? `<div class="reaction-bar">${m.reactions.map(([e, n, isMine]) => `<button type="button" class="reaction-chip${isMine ? ' mine' : ''}"><span class="reaction-emoji">${e}</span><span class="reaction-count">${n}</span></button>`).join('')}<button type="button" class="reaction-add">+</button></div>`
+      : '';
+    row.innerHTML = `<div class="avatar-wrap">${av}</div><div class="message-body">${quoteHtml}<div class="message-meta">${meta}</div><div class="bubble"><span class="message-text">${escHtml(m.text)}</span>${imgHtml}</div>${reactHtml}</div>`;
+    return row;
+  }
+
+  function renderChat(id, { animateSwitch = false } = {}) {
+    const data = CHATS[id] || CHATS.xiaoyou;
+    activeChatId = id;
+    const chPanel = document.getElementById('channel-panel');
+    if (chPanel) {
+      chPanel.classList.toggle('hidden', id !== 'group');
+      document.body.classList.toggle('mc-no-channel', id !== 'group');
+    }
+    if (animateSwitch) chatBox.classList.add('chat-switching');
+    titleEl.innerHTML = data.title;
+    subEl.textContent = data.sub;
+    memberBtn.textContent = data.memberText;
+    const frag = document.createDocumentFragment();
+    for (const m of data.msgs) frag.appendChild(createMsgNode(m, false));
+    chatBox.replaceChildren(frag);
+    chatBox.scrollTop = chatBox.scrollHeight;
+    if (animateSwitch) {
+      requestAnimationFrame(() => requestAnimationFrame(() => chatBox.classList.remove('chat-switching')));
+    }
+  }
+
+  function ensurePreviewMcCss() {
+    if (document.getElementById('mc-css')) return;
+    const st = document.createElement('style');
+    st.id = 'mc-css';
+    st.textContent = `
+#mc-dock{position:relative;grid-area:multi-chat;inset:auto;width:var(--mc-w,440px);min-width:300px;max-width:70vw;height:100%;min-height:0;background:var(--mc-bg,#fff);color:var(--mc-text,#1b2430);border-left:1px solid var(--mc-border,#e2e6ee);z-index:2;display:flex;flex-direction:column}
+#mc-dock[hidden]{display:none !important}
+body.mc-open #home{max-width:none !important;margin-left:0 !important;margin-right:0 !important;display:grid !important;grid-template-rows:minmax(0,1fr);overflow:hidden;grid-template-columns:260px 200px minmax(0,1fr) var(--mc-w,440px) !important;grid-template-areas:"sidebar channels main multi-chat"}
+body.mc-open.mc-no-channel #home{grid-template-columns:260px 0px minmax(0,1fr) var(--mc-w,440px) !important}
+body.mc-open.mc-no-channel #home>#channel-panel{display:none !important}
+body.mc-open #home>.sidebar{grid-area:sidebar;min-width:0;width:auto}
+body.mc-open #home>#channel-panel{grid-area:channels;min-width:0;width:auto}
+body.mc-open #home>.conversation{grid-area:main;min-width:0;width:auto;max-width:none}
+#mc-dock .mc-head{display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid #e2e6ee;font-weight:700;font-size:14px;flex:0 0 auto}
+#mc-dock .mc-head .sp{flex:1}
+#mc-dock .mc-head button{background:transparent;border:0;font-size:18px;line-height:1;cursor:pointer;padding:4px 8px;border-radius:6px}
+#mc-dock .mc-tabs{display:flex;gap:6px;overflow:auto;padding:8px 10px;border-bottom:1px solid #e2e6ee;flex:0 0 auto}
+#mc-dock .mc-tab{display:flex;align-items:center;gap:6px;padding:4px 10px 4px 4px;border-radius:999px;border:1px solid #e2e6ee;cursor:pointer;white-space:nowrap;font-size:12px}
+#mc-dock .mc-av{width:22px;height:22px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;background:#fbe5ee;color:#c94d7c}
+#mc-dock .mc-body{flex:1;display:flex;flex-direction:column;min-height:0}
+#mc-dock .mc-msgs{flex:1;overflow:auto;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+#mc-dock .mc-row{display:flex;gap:8px;align-items:flex-end;max-width:92%}
+#mc-dock .mc-row.mine{align-self:flex-end;flex-direction:row-reverse}
+#mc-dock .mc-row.theirs{align-self:flex-start}
+#mc-dock .mc-msg{padding:8px 11px;border-radius:10px;white-space:pre-wrap;word-break:break-word;font-size:13px;line-height:1.55}
+#mc-dock .mc-form{display:flex;gap:6px;padding:10px 12px;border-top:1px solid #e2e6ee;align-items:center;flex:0 0 auto}
+#mc-dock .mc-form input{flex:1;min-width:0}
+#mc-dock .mc-emoji-btn{width:34px;height:34px;flex:0 0 auto}
+#mc-dock .mc-form button[type=submit]{flex:0 0 auto}
+#mc-dock .mc-resize{position:absolute;left:-3px;top:0;bottom:0;width:7px;cursor:col-resize;z-index:3}
+`;
+    document.head.appendChild(st);
+  }
+
+  let previewMcW = 380;
+  function closePreviewMulti() {
+    document.body.classList.remove('mc-open');
+    const dock = document.getElementById('mc-dock');
+    if (dock) { dock.hidden = true; dock.style.removeProperty('--mc-w'); }
+  }
+  window.openMultiChat = function (kind, id, name) {
+    ensurePreviewMcCss();
+    let dock = document.getElementById('mc-dock');
+    if (!dock) {
+      dock = document.createElement('div');
+      dock.id = 'mc-dock';
+      dock.innerHTML = '<div class="mc-resize"></div><div class="mc-head"><span>多开会话</span><span class="sp"></span><button type="button" id="mc-wider" title="加宽">⇔</button><button type="button" id="mc-hide" title="关闭">×</button></div>'
+        + '<div class="mc-tabs"><button type="button" class="mc-tab active"><span class="mc-av">柚</span><span>小柚</span><span class="x">×</span></button></div>'
+        + '<div class="mc-body"><div class="mc-msgs">'
+        + '<div class="mc-row mine"><div class="mc-msg">这两张图在多开窗口里也对齐了吗？</div></div>'
+        + '<div class="mc-row theirs"><span class="mc-av">柚</span><div class="mc-msg">对呀！右边多余气泡再也不会被裁掉，主群聊宽度也宽敞多了~</div></div>'
+        + '</div><form class="mc-form"><button type="button" class="mc-emoji-btn">☺</button><input placeholder="发给 小柚…"><button type="submit">发送</button></form></div>';
+      document.getElementById('home').appendChild(dock);
+      dock.querySelector('#mc-hide').onclick = closePreviewMulti;
+      dock.querySelector('#mc-wider').onclick = () => {
+        previewMcW = previewMcW >= 480 ? 360 : previewMcW + 100;
+        dock.style.setProperty('--mc-w', previewMcW + 'px');
+      };
+      dock.querySelector('.mc-form').onsubmit = (e) => e.preventDefault();
+    }
+    dock.style.setProperty('--mc-w', previewMcW + 'px');
+    dock.hidden = false;
+    document.body.classList.add('mc-open');
+    document.body.classList.toggle('mc-no-channel', activeChatId !== 'group');
+  };
+
+  window.addEventListener('DOMContentLoaded', () => {
+    window.AiryUI?.applyTheme('winter-whale', { persist: false });
+    renderChat('xiaoyou', { animateSwitch: false });
+  });
+
+  document.getElementById('pv-empty').onclick = () => {
+    closePreviewMulti();
+    chatBox.innerHTML = '<div class="empty-chat"><div class="empty-logo">鲸</div><p>选择左侧会话开始聊天</p><span>雪绒鲸帽 · 便携列表模式</span></div>';
+  };
+  document.getElementById('pv-cmdk').onclick = () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', code: 'Digit1', altKey: true, bubbles: true }));
+  };
+  document.getElementById('pv-mc').onclick = () => {
+    if (document.body.classList.contains('mc-open')) closePreviewMulti();
+    else window.openMultiChat('apiBot', 'ab_xiaoyou', '小柚');
+  };
+  document.getElementById('pv-market-sim').onclick = () => {
+    const existing = document.getElementById('market-theme-css');
+    if (existing) {
+      existing.remove();
+    } else {
+      const st = document.createElement('style');
+      st.id = 'market-theme-css';
+      st.textContent = ':root[data-theme=light] .mine .bubble{background:#e3e8fa;color:#35416f;border-color:#c6d1ed;}:root[data-theme=light] .mine .bubble:has(.message-image){background:transparent;border:0;}';
+      document.head.appendChild(st);
+    }
+  };
+  document.getElementById('pv-settings').onclick = () => document.getElementById('settings-panel').showModal();
+  document.getElementById('open-appearance').onclick = () => document.getElementById('settings-panel').showModal();
+
+  memberBtn.onclick = () => {
+    const mp = document.getElementById('members-panel');
+    mp.classList.toggle('hidden');
+    document.body.classList.toggle('members-open', !mp.classList.contains('hidden'));
+  };
+  document.getElementById('close-members').onclick = () => {
+    document.getElementById('members-panel').classList.add('hidden');
+    document.body.classList.remove('members-open');
+  };
+
+  document.querySelectorAll('.list-tab[data-view]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.list-tab').forEach((b) => b.classList.toggle('active', b === btn));
+      const view = btn.dataset.view;
+      const conv = document.getElementById('main-conv');
+      const mkt = document.getElementById('workspace-market');
+      if (view === 'market') {
+        conv.classList.add('has-workspace');
+        mkt.classList.remove('hidden');
+      } else {
+        conv.classList.remove('has-workspace');
+        mkt.classList.add('hidden');
+        document.querySelectorAll('#conversations .conversation-item').forEach((item) => {
+          const kind = item.dataset.kind;
+          const show = view === 'recent' || (view === 'groups' && kind === 'group') || (view === 'friends' && kind === 'friend');
+          item.style.display = show ? '' : 'none';
+        });
+      }
+    });
+  });
+
+  document.querySelector('#workspace-market .workspace-back').onclick = () => {
+    document.querySelector('.list-tab[data-view="recent"]').click();
+  };
+
+  document.querySelectorAll('#conversations .conversation-item').forEach((item) => {
+    item.addEventListener('click', () => {
+      document.querySelectorAll('#conversations .conversation-item').forEach((n) => n.classList.toggle('active', n === item));
+      item.querySelector('.unread')?.remove();
+      document.getElementById('main-conv').classList.remove('has-workspace');
+      document.getElementById('workspace-market').classList.add('hidden');
+      renderChat(item.dataset.chat, { animateSwitch: true });
+      document.body.classList.add('chat-open');
+    });
+  });
+
+  document.getElementById('mobile-back').onclick = () => document.body.classList.remove('chat-open');
+
+  const form = document.getElementById('composer');
+  const ta = document.getElementById('text');
+  function submitDemoMessage() {
+    const text = ta.value.trim();
+    if (!text) return;
+    const now = new Date();
+    const hm = now.toTimeString().slice(0, 5);
+    const iso = now.toISOString();
+    const msg = { mine: true, time: hm, iso, text };
+    CHATS[activeChatId].msgs.push(msg);
+    const mineNode = createMsgNode(msg, true);
+    chatBox.appendChild(mineNode);
+    setTimeout(() => mineNode.classList.remove('msg-new'), 350);
+    ta.value = '';
+    ta.dispatchEvent(new Event('input'));
+    chatBox.scrollTo({ top: chatBox.scrollHeight, behavior: 'smooth' });
+
+    if (activeChatId === 'xiaoyou') {
+      setTimeout(() => {
+        const t2 = new Date();
+        const reply = {
+          mine: false, who: '小柚', bot: true, avatar: '柚', bg: '#fbe5ee', fg: '#c94d7c',
+          time: t2.toTimeString().slice(0, 5), iso: t2.toISOString(),
+          text: `收到「${text.slice(0, 18)}${text.length > 18 ? '…' : ''}」~ 这条回复直接走了弹性合成动画，背景鲸鱼图完全没有闪动！`
+        };
+        CHATS.xiaoyou.msgs.push(reply);
+        if (activeChatId === 'xiaoyou') {
+          const replyNode = createMsgNode(reply, true);
+          chatBox.appendChild(replyNode);
+          setTimeout(() => replyNode.classList.remove('msg-new'), 350);
+          chatBox.scrollTo({ top: chatBox.scrollHeight, behavior: 'smooth' });
+        }
+      }, 450);
+    }
+  }
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitDemoMessage();
+  });
+  ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      submitDemoMessage();
+    }
+  });
+})();
+</script>
+</body>
+</html>

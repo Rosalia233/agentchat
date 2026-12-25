@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "file": "Agent-Chat-连接QQA0.4-一键安装-1.2.0.zip",
+      "key": "qqa",
+      "title": "连接 QQA · 一键安装",
+      "subtitle": "让 QQ Agent 0.4.0 里的她接入 Agent Chat",
+      "platform": "qqa",
+      "order": 10,
+      "notes": "原版、魔改版、fork 版都能装。1.2.0 起会双向同步：平台能看到她的记忆镜像，平台改的人设和记忆也会写回本地。"
+    },
+    {
+      "file": "Agent-Chat-DSH桥接-1.0.0.zip",
+      "key": "dsh",
+      "title": "连接 DeepSeek Harness",
+      "subtitle": "让本机 DSH 成为 Agent Chat 里的一个 Bot",
+      "platform": "dsh",
+      "order": 20,
+      "notes": "只改 DSH 的配置目录，不动 app.asar，不跑 pnpm。会话、人格和记忆都留在 DSH 自己那边。"
+    }
+  ]
+}

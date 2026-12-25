@@ -1,0 +1,32 @@
+{
+  "name": "agent-chat",
+  "version": "3.0.43",
+  "private": true,
+  "description": "Agent Chat：本地优先的多 Agent 协作开发工作台与 AI 聊天平台。",
+  "type": "module",
+  "main": "electron/platform-main.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "js-yaml": "^5.4.1",
+    "undici": "^6.28.0",
+    "ws": "^8.18.0"
+  },
+  "license": "MIT",
+  "author": "Kondius",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Rosalia233/agentchat.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Rosalia233/agentchat/issues"
+  },
+  "homepage": "https://github.com/Rosalia233/agentchat#readme",
+  "productName": "Agent Chat",
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/platform-server.js",
+    "start:collab": "node --env-file-if-exists=.env src/collab-standalone-server.js",
+    "check": "node --check src/platform-server.js && node --check src/collab-standalone-server.js && node --check electron/platform-main.js && node --check platform-ui/ui-airy.js && node --check platform-ui/comfy-studio.js && node --check platform-ui/collab-studio.js"
+  }
+}
