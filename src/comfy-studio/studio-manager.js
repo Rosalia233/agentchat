@@ -1863,7 +1863,7 @@ async function polishForStudio(ownerId,wf,input) {
       {
         method: 'POST',
         path: '/api/collab/comfy/compute/profile',
-        actionType: 'mutate_config',
+        actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
         handler: async ({ req, body, json }) => {
@@ -1876,7 +1876,7 @@ async function polishForStudio(ownerId,wf,input) {
       {
         method: 'POST',
         path: '/api/collab/comfy/compute/release-vram',
-        actionType: 'mutate_config',
+        actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
         handler: async ({ req, body, json }) => {
