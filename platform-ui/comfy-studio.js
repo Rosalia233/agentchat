@@ -50,6 +50,7 @@
     wand: '<path d="m15 4-1 2-2 1 2 1 1 2 1-2 2-1-2-1-1-2z"/><path d="M5 19 14 10"/><path d="m11 7 6 6"/><path d="M3 21 5 19"/>',
     layers: '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
     send: '<line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/>',
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/>',
   };
   const csIcon = (name, size = 14) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CS_SVG[name] || ''}</svg>`;
 
@@ -4380,7 +4381,10 @@
                 <div class="cs-wf-item ${wf && wf.id === item.id ? 'active' : ''}" data-wf-select="${esc(item.id)}">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                     <b style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="双击重命名">${csIcon(item.kind === 'video' ? 'film' : 'image', 13)}<span class="cs-wf-name" data-wf-rename="${esc(item.id)}">${esc(item.name)}</span></b>
-                    <button type="button" class="cs-btn sm icon-only danger cs-wf-del-btn" data-wf-del="${esc(item.id)}" title="删除">${csIcon('x', 12)}</button>
+                    <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+                      <button type="button" class="cs-btn sm icon-only cs-wf-rename-btn" data-wf-rename-btn="${esc(item.id)}" title="重命名工作流">${csIcon('edit', 12)}</button>
+                      <button type="button" class="cs-btn sm icon-only danger cs-wf-del-btn" data-wf-del="${esc(item.id)}" title="删除">${csIcon('x', 12)}</button>
+                    </span>
                   </div>
                   <small>${item.mode === 'raw' ? '外部工作流' : esc(item.presetId || '预设')} · LoRA ${(item.loras || []).filter((l) => l.enabled !== false).length} 个${itemBound ? ' · 已绑协作室' : ''}</small>
                 </div>
@@ -4394,6 +4398,7 @@
             <div style="display:flex;align-items:center;gap:7px;min-width:0;">
               <button type="button" class="cs-btn sm icon-only ${state.leftCollapsed ? '' : 'is-toggled'}" id="cs-toggle-left" title="${state.leftCollapsed ? '展开工作流列表' : '收起工作流列表'}">${csIcon('panelLeft', 13)}</button>
               <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${wf ? esc(wf.name) : `${isVideoMode ? '视频' : '生图'}流程与画布`}</span>
+              ${wf ? `<button type="button" class="cs-btn sm icon-only" id="cs-rename-current-wf" title="重命名当前工作流">${csIcon('edit', 12)}</button>` : ''}
             </div>
             <div style="display:flex;gap:6px;align-items:center;">
               ${wf ? `<div class="cs-views" role="group" aria-label="画布视图">
@@ -4510,6 +4515,19 @@
         openRenameWorkflowModal(nameEl.dataset.wfRename);
       };
     });
+    root.querySelectorAll('[data-wf-rename-btn]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        openRenameWorkflowModal(btn.dataset.wfRenameBtn);
+      };
+    });
+    const renameCurBtn = $('#cs-rename-current-wf', root);
+    if (renameCurBtn && wf) {
+      renameCurBtn.onclick = (e) => {
+        e.stopPropagation();
+        openRenameWorkflowModal(wf.id);
+      };
+    }
 
     if (wf) {
       const inspector = $('.cs-wb-right', root);

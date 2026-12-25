@@ -7657,6 +7657,31 @@ async function polishForStudio(ownerId,wf,input) {
         const wf = findOwnerWorkflow(ownerId, wfId);
         if (!wf) { json(res, 404, { ok: false, error: '工作流不存在' }); return true; }
 
+        // ---- 工作流快照辅助（供 pull-native 覆盖前自动备份 & snapshots 路由共用）----
+        const snapshotsFile = path.join(dataDir, 'comfy-studio', 'workflow-snapshots', safeOwnerSlug(ownerId), `${safeOwnerSlug(wfId)}.json`);
+        const readSnapshots = () => { try { const arr = JSON.parse(fs.readFileSync(snapshotsFile, 'utf8')); return Array.isArray(arr) ? arr : []; } catch { return []; } };
+        const writeSnapshots = (arr) => { fs.mkdirSync(path.dirname(snapshotsFile), { recursive: true }); fs.writeFileSync(snapshotsFile, JSON.stringify(arr, null, 1)); };
+        const createWorkflowSnapshot = (targetOwnerId, targetWfId, { label: rawLabel = '' } = {}) => {
+          const targetWf = findOwnerWorkflow(targetOwnerId, targetWfId) || wf;
+          const label = String(rawLabel || '').trim().slice(0, 80) || `快照 ${new Date().toLocaleString('zh-CN', { hour12: false })}`;
+          const snap = {
+            id: `snap_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+            label,
+            createdAt: Date.now(),
+            name: targetWf.name,
+            mode: targetWf.mode,
+            loaderFamily: targetWf.loaderFamily || '',
+            baseModels: JSON.parse(JSON.stringify(targetWf.baseModels || {})),
+            params: JSON.parse(JSON.stringify(targetWf.params || {})),
+            loras: JSON.parse(JSON.stringify(targetWf.loras || [])),
+            ...(targetWf.rawGraph ? { rawGraph: JSON.parse(JSON.stringify(targetWf.rawGraph)) } : {}),
+          };
+          const arr = readSnapshots();
+          arr.unshift(snap);
+          writeSnapshots(arr.slice(0, 50));
+          return snap;
+        };
+
         if (subAction === 'push-native' && req.method === 'POST') {
           const auth = authorizeComfyAccess({ isLocal, actionType: 'read_status', source: 'http' });
           if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
@@ -7748,11 +7773,6 @@ async function polishForStudio(ownerId,wf,input) {
           return true;
         }
         // ---- 2026-12-22 工作流快照（LoRA 工作流备份 / 回滚）----
-        // 快照只存「LoRA 链 + 参数 + 底模选择」，保存在本地 dataDir/comfy-studio/workflow-snapshots/<owner>/<wfId>.json，
-        // 与工作流本身分开，回滚时走 updateWorkflow 正常校验路径。每个工作流最多保留 50 份。
-        const snapshotsFile = path.join(dataDir, 'comfy-studio', 'workflow-snapshots', safeOwnerSlug(ownerId), `${safeOwnerSlug(wfId)}.json`);
-        const readSnapshots = () => { try { const arr = JSON.parse(fs.readFileSync(snapshotsFile, 'utf8')); return Array.isArray(arr) ? arr : []; } catch { return []; } };
-        const writeSnapshots = (arr) => { fs.mkdirSync(path.dirname(snapshotsFile), { recursive: true }); fs.writeFileSync(snapshotsFile, JSON.stringify(arr, null, 1)); };
         if (subAction === 'snapshots' && req.method === 'GET') {
           const auth = authorizeComfyAccess({ isLocal, actionType: 'mutate_workflow', source: 'http' });
           if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
@@ -7763,15 +7783,7 @@ async function polishForStudio(ownerId,wf,input) {
           const auth = authorizeComfyAccess({ isLocal, actionType: 'mutate_workflow', source: 'http' });
           if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
           const input = await body(req, 64 * 1024).catch(() => ({}));
-          const label = String(input?.label || '').trim().slice(0, 80) || `快照 ${new Date().toLocaleString('zh-CN', { hour12: false })}`;
-          const snap = {
-            id: `snap_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
-            label, createdAt: Date.now(), name: wf.name, mode: wf.mode, loaderFamily: wf.loaderFamily || '',
-            baseModels: JSON.parse(JSON.stringify(wf.baseModels || {})),
-            params: JSON.parse(JSON.stringify(wf.params || {})),
-            loras: JSON.parse(JSON.stringify(wf.loras || [])),
-          };
-          const arr = readSnapshots(); arr.unshift(snap); writeSnapshots(arr.slice(0, 50));
+          const snap = createWorkflowSnapshot(ownerId, wfId, { label: input?.label || '' });
           json(res, 200, { ok: true, snapshot: { id: snap.id, label: snap.label, createdAt: snap.createdAt, loraCount: snap.loras.length } });
           return true;
         }
@@ -7786,6 +7798,7 @@ async function polishForStudio(ownerId,wf,input) {
           if (parts.loras !== false) patch.loras = JSON.parse(JSON.stringify(snap.loras || []));
           if (parts.params !== false) patch.params = JSON.parse(JSON.stringify(snap.params || {}));
           if (parts.baseModels === true) patch.baseModels = JSON.parse(JSON.stringify(snap.baseModels || {}));
+          if (parts.rawGraph !== false && snap.rawGraph) patch.rawGraph = JSON.parse(JSON.stringify(snap.rawGraph));
           const { workflow, validation } = await updateWorkflow(ownerId, wfId, patch, { allowTrustFlagChange: false });
           json(res, 200, { ok: true, workflow: sanitizeWorkflowForViewer(workflow, { isLocal, comfyDir: config.comfyDir }), validation });
           return true;
