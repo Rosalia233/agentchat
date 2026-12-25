@@ -27,6 +27,7 @@
     powerDraftByGpu: {},
     storeExpanded: false,
     storeMode: 'curated', // 'curated' | 'hf'
+    storeSort: 'popular', // 'popular' | 'fit'
     storeCat: 'all',
     storeQuery: '',
     hfSearch: { query: 'abliterated', sort: 'downloads', quant: 'Q4_K_M', loading: false, error: '', results: [] },
@@ -510,6 +511,40 @@
     `;
   }
 
+  function estimateModelSizeGB(nameOrId = '') {
+    const s = String(nameOrId || '');
+    const m = s.match(/(\d+(?:\.\d+)?)\s*b\b/i);
+    if (!m) return 8;
+    const b = Number(m[1]);
+    if (!Number.isFinite(b) || b <= 0) return 8;
+    // Q4_K_M rough footprint ~0.62 GB per billion params + KV cache
+    return Math.round(b * 0.62 * 10) / 10;
+  }
+
+  function scoreModelForDevice(model, hw) {
+    const gpus = Array.isArray(hw?.gpus) ? hw.gpus : [];
+    const totalVramGB = gpus.reduce((s, g) => s + ((Number(g.memTotalMB) || 0) / 1024), 0);
+    const ramGB = Number(hw?.ram?.totalGB) || 16;
+    const reqGB = Number(model?.vramGB) || estimateModelSizeGB(model?.id || model?.repo || model?.name);
+    const isMoe = Boolean(model?.isMoe || /-a\d+b|moe|flash-next|scout/i.test(`${model?.id || ''} ${model?.name || ''}`));
+    const strataReady = Boolean(model?.strataReady || (isMoe && reqGB >= 14));
+
+    if (totalVramGB > 0 && reqGB <= totalVramGB * 0.85) {
+      const bonus = reqGB >= totalVramGB * 0.4 ? 3 : 0;
+      return { score: Math.min(99, 95 + bonus), tier: 'ideal', label: '满血直跑', color: '#46bf72', reqGB, strataReady };
+    }
+    if (totalVramGB > 0 && reqGB <= totalVramGB * 1.05) {
+      return { score: 86, tier: 'tight', label: '显存贴合', color: '#63d28b', reqGB, strataReady };
+    }
+    if (strataReady && totalVramGB >= 8 && (totalVramGB + ramGB * 0.7) >= reqGB * 0.85) {
+      return { score: 82, tier: 'strata', label: '⚡ Strata 三层推荐', color: '#5b9cf6', reqGB, strataReady: true };
+    }
+    if ((totalVramGB + ramGB * 0.55) >= reqGB) {
+      return { score: isMoe ? 76 : 68, tier: 'hybrid', label: isMoe ? 'MoE 混合卸载' : 'GPU+内存混跑', color: '#e5a93c', reqGB, strataReady };
+    }
+    return { score: 42, tier: 'heavy', label: '硬件吃紧', color: '#949494', reqGB, strataReady };
+  }
+
   function renderEnginesTab(ov) {
     const ollama = ov?.engines?.ollama || { online: false, url: 'http://127.0.0.1:11434', openaiUrl: 'http://127.0.0.1:11434/v1', models: [] };
     const llama = ov?.engines?.llama || { online: false, url: 'http://127.0.0.1:8080', openaiUrl: 'http://127.0.0.1:8080/v1', managedRunning: false, activeModel: '' };
@@ -582,12 +617,27 @@
           </div>
         </div>
 
-        ${state.storeExpanded ? `
+        ${state.storeExpanded ? (() => {
+          const hw = ov?.hardware;
+          const gpus = Array.isArray(hw?.gpus) ? hw.gpus : [];
+          const totalVramGB = gpus.reduce((s, g) => s + ((Number(g.memTotalMB) || 0) / 1024), 0);
+          const ramGB = Number(hw?.ram?.totalGB) || 0;
+          const gpuName = gpus[0]?.name ? gpus[0].name.replace(/^NVIDIA\s+GeForce\s+/i, '') : 'CPU 模式';
+          return `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:9px;background:rgba(70,191,114,0.07);border:1px solid rgba(70,191,114,0.24);font-size:12px;">
+          <span>🖥️ 已识别本机算力：<b>${esc(gpuName)} (${totalVramGB.toFixed(1)} GB 显存)</b> + <b>${ramGB.toFixed(0)} GB 内存</b> · 全显存直跑建议 ≤ ${Math.max(4, Math.floor(totalVramGB * 1.15))}B，启用 <b>Strata 三层架构</b> 可跨级运行 35B~125B 大参数 MoE！</span>
+        </div>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
           <div class="ch-tabs">
             <button type="button" class="ch-tab-btn ${state.storeMode === 'curated' ? 'active' : ''}" data-ch-store-mode="curated">🔥 精选魔改 & 热门 (${curated.length})</button>
             <button type="button" class="ch-tab-btn ${state.storeMode === 'hf' ? 'active' : ''}" data-ch-store-mode="hf">🌐 全网实时搜 HuggingFace GGUF (10万+)</button>
           </div>
+          ${state.storeMode === 'curated' ? `
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" class="ch-btn sm ${state.storeSort === 'popular' ? 'primary' : ''}" data-ch-store-sort="popular">🔥 按热门排序</button>
+              <button type="button" class="ch-btn sm ${state.storeSort === 'fit' ? 'primary' : ''}" data-ch-store-sort="fit">⭐ 按本机设备评分推荐</button>
+            </div>
+          ` : ''}
         </div>
 
         ${state.storeMode === 'curated' ? (() => {
@@ -595,6 +645,7 @@
             ['all', `全部 (${curated.length})`],
             ['mod', '🔥 社区魔改/解限'],
             ['rp', '🎭 酒馆 RP/写作'],
+            ['strata', '⚡ Strata 大模推荐'],
             ['general', '全能主力'],
             ['reasoning', '深度推理'],
             ['coding', '代码编程'],
@@ -603,11 +654,20 @@
             ['embed', '向量嵌入'],
           ];
           const q = String(state.storeQuery || '').trim().toLowerCase();
-          const filtered = curated.filter((c) => {
-            if (state.storeCat !== 'all' && c.cat !== state.storeCat) return false;
-            if (q && !`${c.id} ${c.name} ${c.tag} ${c.desc}`.toLowerCase().includes(q)) return false;
-            return true;
-          });
+          const scored = curated
+            .map((c) => ({ ...c, fit: scoreModelForDevice(c, hw) }))
+            .filter((c) => {
+              if (state.storeCat === 'strata' && !c.strataReady) return false;
+              if (state.storeCat !== 'all' && state.storeCat !== 'strata' && c.cat !== state.storeCat) return false;
+              if (q && !`${c.id} ${c.name} ${c.tag} ${c.desc}`.toLowerCase().includes(q)) return false;
+              return true;
+            })
+            .sort((a, b) => {
+              if (state.storeSort === 'fit') {
+                return (b.fit.score - a.fit.score) || ((b.downloads || 0) - (a.downloads || 0));
+              }
+              return ((b.downloads || 0) - (a.downloads || 0)) || (b.fit.score - a.fit.score);
+            });
           return `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:2px;">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -616,14 +676,18 @@
               <input type="text" class="ch-input" id="ch-store-search" style="width:200px;height:28px;" value="${esc(state.storeQuery || '')}" placeholder="筛选模型（如 qwen4 / 魔改）…" />
             </div>
             <div class="ch-store-grid">
-              ${filtered.length ? filtered.map((c) => {
+              ${scored.length ? scored.map((c) => {
                 const has = installedSet.has(c.id);
                 return `
                   <div class="ch-store-card">
                     <div>
                       <div class="ch-engine-head" style="margin-bottom:5px;">
                         <b style="font-size:13px;">${esc(c.name)}</b>
-                        <span class="ch-status-chip">${esc(c.vramHint)} · ${esc(c.tag)}</span>
+                        <span class="ch-status-chip" style="color:${c.fit.color};border-color:${c.fit.color}55;background:${c.fit.color}16;">${c.fit.score}分 · ${esc(c.fit.label)}</span>
+                      </div>
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+                        <span class="ch-proc-tag">${esc(c.vramHint)}</span>
+                        <span class="ch-proc-tag">${esc(c.tag)}</span>
                       </div>
                       <div class="ch-store-desc">${esc(c.desc)}</div>
                     </div>
@@ -673,14 +737,15 @@
               <div class="ch-store-grid">
                 ${hs.results.map((m) => {
                   const pullTag = `hf.co/${m.id}:${hs.quant}`;
+                  const fit = scoreModelForDevice(m, hw);
                   return `
                     <div class="ch-store-card">
                       <div>
                         <div class="ch-engine-head" style="margin-bottom:5px;">
                           <b style="font-size:12.5px;word-break:break-all;">${esc(m.repo)}</b>
-                          <span class="ch-status-chip online">⬇ ${esc(fmtDl(m.downloads))}</span>
+                          <span class="ch-status-chip" style="color:${fit.color};border-color:${fit.color}55;background:${fit.color}16;">${fit.score}分 · ${esc(fit.label)}</span>
                         </div>
-                        <div class="ch-store-desc">作者：<b>${esc(m.author)}</b> · ♥ ${m.likes}${m.tags?.length ? ` · ${esc(m.tags.slice(0, 3).join(', '))}` : ''}</div>
+                        <div class="ch-store-desc">⬇ ${esc(fmtDl(m.downloads))} · 作者 <b>${esc(m.author)}</b> · ♥ ${m.likes}</div>
                       </div>
                       <div class="ch-engine-foot" style="justify-content:space-between;">
                         <a href="${esc(m.hfUrl)}" target="_blank" rel="noopener" class="ch-btn sm" style="text-decoration:none;">HF 主页 ↗</a>
@@ -693,7 +758,8 @@
             ` : '<div class="ch-empty">点上方热门标签或输入关键词，实时搜索 HuggingFace 全网 10 万+ GGUF 魔改模型。</div>'))}
           `;
         })()}
-        ` : ''}
+        `;
+        })() : ''}
       </section>
 
       <section class="ch-card">
@@ -800,22 +866,31 @@
       <section class="ch-card">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
-            <span class="ch-gpu-idx">VOICE / EXTRA</span>
-            <span class="ch-gpu-name">本地语音引擎端点配置（TTS / Whisper）</span>
+            <span class="ch-gpu-idx" style="background:rgba(91,156,246,0.16);border-color:rgba(91,156,246,0.42);color:#7cb3ff;">STRATA 3-TIER</span>
+            <span class="ch-gpu-name">Strata 三层异构推理引擎（VRAM + 内存 + NVMe SSD）</span>
           </div>
+          <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener" class="ch-btn sm" style="text-decoration:none;">GitHub 项目主页 ↗</a>
+        </div>
+        <div class="ch-store-desc" style="font-size:12.5px;line-height:1.6;">
+          <b>为什么 Strata 很强？</b>它把巨型 MoE 模型（如 <b>Qwen4-35B-A3B / Qwen3.8-Flash-Next 125B / Gemma-4-26B-A4B</b>）拆成三层：<b>高频专家 + 注意力 + KV Cache 驻留 GPU 显存</b>、<b>冷门专家放系统内存 RAM</b>、<b>路由/嵌入表放 NVMe SSD</b>，让 12G 消费级显卡也能流畅跑 35B~125B 大参数模型！
         </div>
         <div class="ch-form-grid">
+          <label class="ch-field">
+            <span>Strata OpenAI 兼容服务地址</span>
+            <input type="text" class="ch-input" id="ch-ee-strata" value="${esc(ov?.extraEngines?.strataUrl || 'http://127.0.0.1:8081')}" placeholder="http://127.0.0.1:8081" />
+          </label>
           <label class="ch-field">
             <span>本地 TTS 地址（GPT-SoVITS / Fish Speech）</span>
             <input type="text" class="ch-input" id="ch-ee-tts" value="${esc(ov?.extraEngines?.ttsUrl || 'http://127.0.0.1:9880')}" />
           </label>
-          <label class="ch-field">
+          <label class="ch-field full">
             <span>本地 Whisper ASR 地址</span>
             <input type="text" class="ch-input" id="ch-ee-whisper" value="${esc(ov?.extraEngines?.whisperUrl || 'http://127.0.0.1:8000')}" />
           </label>
         </div>
         <div class="ch-engine-foot">
-          <button type="button" class="ch-btn sm primary" id="ch-ee-save" ${state.busyAction ? 'disabled' : ''}>保存语音端点</button>
+          <button type="button" class="ch-btn sm primary" id="ch-ee-save" ${state.busyAction ? 'disabled' : ''}>保存 Strata / 语音端点</button>
+          <button type="button" class="ch-btn sm" data-ch-inject-bot="${esc((ov?.extraEngines?.strataUrl || 'http://127.0.0.1:8081').replace(/\/$/, '') + '/v1')}" data-ch-inject-model="strata-moe">一键将 Strata 接为聊天 Bot</button>
         </div>
       </section>
     `;
@@ -1291,12 +1366,13 @@
       runAction(() => computeApi('/api/collab/comfy/compute/storage/scan', { method: 'POST', body: '{}' }), '磁盘模型库扫描完成');
     });
     state.root.querySelector('#ch-ee-save')?.addEventListener('click', () => {
+      const strataUrl = state.root.querySelector('#ch-ee-strata')?.value?.trim() || 'http://127.0.0.1:8081';
       const ttsUrl = state.root.querySelector('#ch-ee-tts')?.value?.trim() || 'http://127.0.0.1:9880';
       const whisperUrl = state.root.querySelector('#ch-ee-whisper')?.value?.trim() || 'http://127.0.0.1:8000';
       runAction(() => computeApi('/api/collab/comfy/compute/config', {
         method: 'POST',
-        body: JSON.stringify({ extraEngines: { ttsUrl, whisperUrl } }),
-      }), '本地语音引擎端点已保存');
+        body: JSON.stringify({ extraEngines: { strataUrl, ttsUrl, whisperUrl } }),
+      }), 'Strata 与本地语音引擎端点已保存');
     });
     state.root.querySelectorAll('[data-ch-ledger-range]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1611,6 +1687,12 @@
       btn.addEventListener('click', () => {
         state.hfSearch.query = btn.getAttribute('data-ch-hf-chip') || '';
         runHfSearch();
+      });
+    });
+    state.root.querySelectorAll('[data-ch-store-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.storeSort = btn.getAttribute('data-ch-store-sort') || 'popular';
+        render();
       });
     });
     state.root.querySelectorAll('[data-ch-store-cat]').forEach((btn) => {
