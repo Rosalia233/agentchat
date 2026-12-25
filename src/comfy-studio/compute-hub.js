@@ -50,24 +50,38 @@ export function classifyGpuProcess(rawName = '') {
 }
 
 export const CURATED_OLLAMA_MODELS = Object.freeze([
-  // 全能主力
-  { id: 'qwen4:35b-a3b', name: 'Qwen4 35B-A3B (MoE)', vramHint: '~20 GB', cat: 'general', tag: '最新旗舰', desc: '新一代 Qwen4 MoE 架构，仅激活 3B 参数即可获得旗舰级代码与 Agent 能力' },
-  { id: 'qwen3.8:27b', name: 'Qwen3.8 27B', vramHint: '~17 GB', cat: 'general', tag: '24G 显卡神卡', desc: '256K 超长上下文与极强综合能力，24G 显存本地主力首选' },
-  { id: 'qwen3.5:9b', name: 'Qwen3.5 9B', vramHint: '~6.5 GB', cat: 'general', tag: '12G 甜品级', desc: '新一代高性价比甜品主力，中文对话、工具调用与响应速度极佳' },
-  { id: 'qwen3.5:4b', name: 'Qwen3.5 4B', vramHint: '~3.2 GB', cat: 'fast', tag: '极速轻量', desc: '轻薄本与低显存显卡流畅运行，适合日常快问快答与润色' },
+  // 社区魔改 & 解限热门（千万级下载）
+  { id: 'hf.co/unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M', name: 'Unsloth Qwen4 35B-A3B (UD)', vramHint: '~20 GB', cat: 'mod', tag: '4400万下载', desc: 'Unsloth 动态量化版 Qwen4 MoE，仅激活 3B 参数，全网下载榜第一' },
+  { id: 'hf.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M', name: 'Qwen4 35B-A3B Uncensored', vramHint: '~20 GB', cat: 'mod', tag: '解限魔改', desc: '1890 万下载热门解限魔改版 Qwen4 MoE，保留极强逻辑与创作自由度' },
+  { id: 'hf.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF:Q4_K_M', name: 'Qwen4 35B-A3B Abliterated', vramHint: '~20 GB', cat: 'mod', tag: '去审查 UD', desc: '1120 万下载 SC117 去拒绝微调版 Qwen4，社区口碑极高的全能魔改' },
+  { id: 'hf.co/huihui-ai/Huihui-Qwen4-35B-A3B-abliterated-GGUF:Q4_K_M', name: 'Huihui Qwen4 35B-A3B 魔改', vramHint: '~20 GB', cat: 'mod', tag: 'huihui-ai', desc: '知名魔改作者 huihui-ai 出品 Qwen4 去审查版本，中文响应自然' },
+  { id: 'hf.co/0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF:Q4_K_M', name: 'Qwen3.8 27B Heretic 解限', vramHint: '~17 GB', cat: 'mod', tag: '600万下载', desc: '24G 显存爆火的 Qwen3.8 27B Heretic 去审查解限版，文风与推理兼备' },
+  { id: 'hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M', name: 'Huihui Qwen3.8 27B 魔改', vramHint: '~17 GB', cat: 'mod', tag: 'huihui-ai', desc: '560 万下载 Qwen3.8 27B 去审查稳定版，长上下文不降智' },
+  { id: 'hf.co/unsloth/Qwen3.8-Flash-Next-GGUF:Q4_K_M', name: 'Unsloth Qwen3.8 Flash-Next', vramHint: '~9 GB', cat: 'mod', tag: '960万下载', desc: '超快响应速度的新代 Flash 魔改量化，12G 显存极速体验' },
+  { id: 'hf.co/unsloth/gemma-4-26B-A4B-it-GGUF:Q4_K_M', name: 'Unsloth Gemma 4 26B-A4B', vramHint: '~16 GB', cat: 'mod', tag: '480万下载', desc: 'Google Gemma 4 MoE 激活 4B 架构，Unsloth 量化版速度与文采双绝' },
+  { id: 'hf.co/unsloth/Qwen3.5-9B-GGUF:Q4_K_M', name: 'Unsloth Qwen3.5 9B', vramHint: '~6.5 GB', cat: 'mod', tag: '12G 甜品', desc: '390 万下载 12G 显存甜品主力，Unsloth 精细量化几乎无损' },
+  // 酒馆 RP & 小说写作魔改
+  { id: 'hf.co/bartowski/TheDrummer_Artemis-31B-v1.2-GGUF:Q4_K_M', name: 'TheDrummer Artemis 31B', vramHint: '~19 GB', cat: 'rp', tag: '510万下载', desc: '酒馆圈大神 TheDrummer 爆款 RP/小说创作模型，叙事张力拉满' },
+  { id: 'hf.co/TheDrummer/Cydonia-24B-v4.3-GGUF:Q4_K_M', name: 'TheDrummer Cydonia 24B v4.3', vramHint: '~15 GB', cat: 'rp', tag: '酒馆神卡', desc: 'Cydonia 最新 v4.3 迭代，长对话不 OOC、细节描写极具沉浸感' },
+  { id: 'hf.co/bartowski/TheDrummer_Orion-26B-A4B-v1.1-GGUF:Q4_K_M', name: 'TheDrummer Orion 26B-A4B', vramHint: '~16 GB', cat: 'rp', tag: 'RP MoE', desc: '高速 MoE 架构的角色扮演魔改模型，极速出字不卡顿' },
+  { id: 'hf.co/mradermacher/Qwen3.5-text-9B-NSFW-RP-RolePlay-GGUF:Q4_K_M', name: 'Qwen3.5 9B RolePlay 魔改', vramHint: '~6.5 GB', cat: 'rp', tag: '12G 酒馆', desc: '基于 Qwen3.5 9B 的专项角色扮演微调版，中小显存酒馆首选' },
+  { id: 'hf.co/don0ox1/Qwen3-8B-Roleplay-CN-v7:Q4_K_M', name: 'Qwen3 8B 中文酒馆 v7', vramHint: '~5.8 GB', cat: 'rp', tag: '中文 RP', desc: '专为中文语境与二次元对话微调的轻量角色扮演魔改模型' },
+  // 官方全能主力
+  { id: 'qwen4:35b-a3b', name: 'Qwen4 35B-A3B (官方)', vramHint: '~20 GB', cat: 'general', tag: '最新旗舰', desc: '官方原版 Qwen4 MoE 架构，代码、Agent 与综合能力全拉满' },
+  { id: 'qwen3.8:27b', name: 'Qwen3.8 27B (官方)', vramHint: '~17 GB', cat: 'general', tag: '24G 主力', desc: '256K 超长上下文与极强综合能力，24G 显存本地主力首选' },
+  { id: 'qwen3.5:9b', name: 'Qwen3.5 9B (官方)', vramHint: '~6.5 GB', cat: 'general', tag: '12G 主力', desc: '新一代高性价比甜品主力，中文对话与工具调用极佳' },
+  { id: 'qwen3.5:4b', name: 'Qwen3.5 4B', vramHint: '~3.2 GB', cat: 'fast', tag: '极速轻量', desc: '轻薄本与低显存显卡流畅运行，适合日常快问快答' },
   { id: 'qwen3:14b', name: 'Qwen3 14B', vramHint: '~10 GB', cat: 'general', tag: '经典均衡', desc: '12G~16G 显存口碑主力，思考/非思考双模式切换成熟' },
   { id: 'qwen3:8b', name: 'Qwen3 8B', vramHint: '~5.8 GB', cat: 'general', tag: '入门全能', desc: '体积小、中文强，适合挂在后台随时辅助聊天与协作' },
-  { id: 'llama4:scout', name: 'Llama 4 Scout', vramHint: '~48 GB', cat: 'general', tag: 'Meta 多模态', desc: 'Meta 最新一代原生多模态架构，超长上下文与多卡/大内存工作站首选' },
-  { id: 'gemma4:26b', name: 'Gemma 4 26B', vramHint: '~16 GB', cat: 'general', tag: 'Google 新代', desc: 'Google 最新 Gemma 4 系列，推理、创作与多模态理解大幅跃升' },
+  { id: 'llama4:scout', name: 'Llama 4 Scout', vramHint: '~48 GB', cat: 'general', tag: 'Meta 多模态', desc: 'Meta 最新一代原生多模态架构，多卡/大内存工作站首选' },
+  { id: 'gemma4:26b', name: 'Gemma 4 26B (官方)', vramHint: '~16 GB', cat: 'general', tag: 'Google 新代', desc: 'Google 最新 Gemma 4 系列，推理、创作与多模态理解大幅跃升' },
   { id: 'gemma4:e4b', name: 'Gemma 4 E4B', vramHint: '~3.5 GB', cat: 'fast', tag: '端侧多模态', desc: '轻量高能效版本，极低显存即可流畅运行文本与多模态任务' },
-  { id: 'gemma3:12b', name: 'Gemma 3 12B', vramHint: '~8.5 GB', cat: 'general', tag: '文风细腻', desc: '写作润色、角色扮演与酒馆对话自然流畅' },
-  { id: 'mistral-small3.1:24b', name: 'Mistral Small 3.1 24B', vramHint: '~15 GB', cat: 'general', tag: '欧系全能', desc: '支持视觉与 128K 上下文，指令遵循与多语言表现扎实' },
+  { id: 'gemma3:12b', name: 'Gemma 3 12B', vramHint: '~8.5 GB', cat: 'general', tag: '文风细腻', desc: '写作润色与角色扮演自然流畅' },
   // 深度推理
-  { id: 'deepseek-r1:32b', name: 'DeepSeek-R1 32B', vramHint: '~20 GB', cat: 'reasoning', tag: '强推理旗舰', desc: '24G 显存本地逻辑推理天花板，数学、架构设计与复杂排错首选' },
+  { id: 'deepseek-r1:32b', name: 'DeepSeek-R1 32B', vramHint: '~20 GB', cat: 'reasoning', tag: '强推理旗舰', desc: '24G 显存本地逻辑推理天花板，数学与复杂排错首选' },
   { id: 'deepseek-r1:14b', name: 'DeepSeek-R1 14B', vramHint: '~9.5 GB', cat: 'reasoning', tag: '推理甜品', desc: '12G 显存即可运行的高智商思维链推理模型' },
   { id: 'deepseek-r1:8b', name: 'DeepSeek-R1 8B', vramHint: '~5.5 GB', cat: 'reasoning', tag: '轻量推理', desc: '8G 显存友好，快速思维链分析与逻辑拆解' },
   { id: 'phi4-reasoning:14b', name: 'Phi-4 Reasoning 14B', vramHint: '~9.5 GB', cat: 'reasoning', tag: '微软推理', desc: '微软高密度逻辑与数学专项推理模型，同尺寸越级表现' },
-  { id: 'phi4:14b', name: 'Phi-4 14B', vramHint: '~9.2 GB', cat: 'reasoning', tag: '高密度知识', desc: '高质量合成数据训练，代码与 STEM 问答精准干练' },
   // 代码编程
   { id: 'qwen3-coder:30b-a3b', name: 'Qwen3-Coder 30B-A3B', vramHint: '~19 GB', cat: 'coding', tag: '编程 MoE', desc: '专为 Agent 编程与代码库重构优化的 MoE 模型，速度极快' },
   { id: 'devstral:24b', name: 'Devstral 24B', vramHint: '~15 GB', cat: 'coding', tag: 'Agent 写码', desc: 'Mistral 专为软件工程 Agent 与仓库级修 Bug 打造的编程模型' },
@@ -75,7 +89,6 @@ export const CURATED_OLLAMA_MODELS = Object.freeze([
   // 视觉多模态
   { id: 'qwen2.5vl:7b', name: 'Qwen2.5-VL 7B', vramHint: '~6.5 GB', cat: 'vision', tag: '视觉审图', desc: '原生多模态视觉模型，适合本地识图、OCR 与 ComfyUI 自动审图' },
   { id: 'minicpm-v:8b', name: 'MiniCPM-V 8B', vramHint: '~6.0 GB', cat: 'vision', tag: '端侧看屏', desc: '面壁智能高分开源视觉模型，截图理解与中文 OCR 极强' },
-  { id: 'llava:13b', name: 'LLaVA 13B', vramHint: '~8.5 GB', cat: 'vision', tag: '经典视觉', desc: '通用图像理解与多模态问答基础模型' },
   // 向量嵌入
   { id: 'bge-m3', name: 'BGE-M3', vramHint: '~1.2 GB', cat: 'embed', tag: '中文向量', desc: '多语言文本嵌入模型，最适合本地记忆星网与私密知识库检索' },
   { id: 'nomic-embed-text', name: 'Nomic Embed Text', vramHint: '~0.4 GB', cat: 'embed', tag: '极速向量', desc: '超轻量长上下文文本向量模型，几乎不占显存' },
@@ -1082,9 +1095,9 @@ export function createComputeHub({
   }
 
   async function pullOllamaModel(modelName) {
-    const model = String(modelName || '').trim().slice(0, 96);
+    const model = String(modelName || '').trim().slice(0, 160);
     if (!model || !/^[a-zA-Z0-9._:/-]+$/.test(model)) {
-      throw new Error('模型名称格式无效（示例：qwen3:8b）');
+      throw new Error('模型名称格式无效（示例：qwen4:35b-a3b 或 hf.co/unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M）');
     }
     if (ollamaPullJob?.active) {
       throw new Error(`已有模型正在拉取中：${ollamaPullJob.model} (${ollamaPullJob.pct}%)`);
@@ -1176,6 +1189,42 @@ export function createComputeHub({
     cachedEngines = null;
     pushLog('ollama', `已从本地磁盘删除 Ollama 模型：${model}`);
     return { ok: true, model };
+  }
+
+  async function searchCommunityModels({ query = '', sort = 'downloads', limit = 24 } = {}) {
+    const q = String(query || '').trim().slice(0, 80);
+    const sortKey = ['downloads', 'likes', 'trendingScore'].includes(sort) ? sort : 'downloads';
+    const lim = Math.max(6, Math.min(40, Math.round(Number(limit) || 24)));
+    const params = new URLSearchParams({
+      filter: 'gguf',
+      sort: sortKey,
+      direction: '-1',
+      limit: String(lim),
+    });
+    if (q) params.set('search', q);
+    const resp = await fetchImpl(`https://huggingface.co/api/models?${params.toString()}`, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!resp.ok) {
+      throw new Error(`HuggingFace 模型库搜索失败 (${resp.status})`);
+    }
+    const raw = await resp.json();
+    const list = (Array.isArray(raw) ? raw : []).map((m) => {
+      const id = String(m?.id || '').trim();
+      const [author = '', repo = id] = id.split('/');
+      const tags = Array.isArray(m?.tags) ? m.tags.filter((t) => typeof t === 'string' && !t.startsWith('license:') && !t.startsWith('base_model:') && !t.startsWith('arxiv:') && !t.startsWith('region:')).slice(0, 5) : [];
+      return {
+        id,
+        author,
+        repo,
+        downloads: Number(m?.downloads) || 0,
+        likes: Number(m?.likes) || 0,
+        tags,
+        hfUrl: `https://huggingface.co/${id}`,
+      };
+    }).filter((m) => m.id);
+    return { ok: true, query: q, sort: sortKey, models: list };
   }
 
   async function quickChatTest({ engine = 'ollama', model = '', prompt = '' } = {}) {
@@ -1643,6 +1692,7 @@ export function createComputeHub({
     benchmarkOllamaModel,
     pullOllamaModel,
     deleteOllamaModel,
+    searchCommunityModels,
     quickChatTest,
     startLlamaServer,
     stopLlamaServer,

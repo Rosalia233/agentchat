@@ -2012,6 +2012,20 @@ async function polishForStudio(ownerId,wf,input) {
         },
       },
       {
+        method: 'GET',
+        path: '/api/collab/comfy/compute/models/search',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ url, json }) => {
+          const query = url?.searchParams?.get('q') || '';
+          const sort = url?.searchParams?.get('sort') || 'downloads';
+          const limit = Number(url?.searchParams?.get('limit') || 24);
+          const result = await computeHub.searchCommunityModels({ query, sort, limit });
+          json(200, result);
+        },
+      },
+      {
         method: 'POST',
         path: '/api/collab/comfy/compute/ollama/delete',
         actionType: 'config',

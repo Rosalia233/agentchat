@@ -25,8 +25,11 @@
     bridgeToken: '',
     benchByKey: {},
     powerDraftByGpu: {},
+    storeExpanded: false,
+    storeMode: 'curated', // 'curated' | 'hf'
     storeCat: 'all',
     storeQuery: '',
+    hfSearch: { query: 'abliterated', sort: 'downloads', quant: 'Q4_K_M', loading: false, error: '', results: [] },
     sandbox: { engine: 'ollama', model: '', prompt: '用一句话介绍一下你自己。', lastResult: null },
     ledger: { range: '30d', data: null, chatBots: null, loading: false, error: '' },
     toastTimer: null,
@@ -568,14 +571,30 @@
           }).join('')}</div>`
           : `<div class="ch-empty">${ollama.online ? 'Ollama 已在线，但本机尚未拉取任何模型，可在下方精选商店一键下载。' : `未检测到本机 Ollama（默认 ${esc(ollama.url)}），启动 Ollama 后即可一键拉取和管理模型。`}</div>`}
 
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:4px;">
-          <input type="text" class="ch-input" id="ch-ollama-pull-input" style="flex:1;min-width:220px;" placeholder="输入任意 Ollama 模型标签拉取（如 qwen4:35b-a3b / qwen3.5:9b / hf.co/...）" />
-          <button type="button" class="ch-btn primary" id="ch-ollama-pull-btn" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>⬇ 拉取模型</button>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line,rgba(255,255,255,0.07));">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <b style="font-size:13px;">本地模型商店（精选魔改 ${curated.length} 款 · 支持全网搜 10万+ HuggingFace GGUF）</b>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <input type="text" class="ch-input" id="ch-ollama-pull-input" style="width:240px;height:28px;" placeholder="直接输模型名 / hf.co 拉取…" />
+            <button type="button" class="ch-btn sm primary" id="ch-ollama-pull-btn" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>⬇ 拉取</button>
+            <button type="button" class="ch-btn sm" id="ch-store-toggle">${state.storeExpanded ? '收起商店 ▴' : '展开商店 ▾'}</button>
+          </div>
         </div>
 
-        ${curated.length ? (() => {
+        ${state.storeExpanded ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div class="ch-tabs">
+            <button type="button" class="ch-tab-btn ${state.storeMode === 'curated' ? 'active' : ''}" data-ch-store-mode="curated">🔥 精选魔改 & 热门 (${curated.length})</button>
+            <button type="button" class="ch-tab-btn ${state.storeMode === 'hf' ? 'active' : ''}" data-ch-store-mode="hf">🌐 全网实时搜 HuggingFace GGUF (10万+)</button>
+          </div>
+        </div>
+
+        ${state.storeMode === 'curated' ? (() => {
           const cats = [
             ['all', `全部 (${curated.length})`],
+            ['mod', '🔥 社区魔改/解限'],
+            ['rp', '🎭 酒馆 RP/写作'],
             ['general', '全能主力'],
             ['reasoning', '深度推理'],
             ['coding', '代码编程'],
@@ -590,11 +609,11 @@
             return true;
           });
           return `
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:4px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:2px;">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 ${cats.map(([k, lbl]) => `<button type="button" class="ch-btn sm ${state.storeCat === k ? 'primary' : ''}" data-ch-store-cat="${k}">${esc(lbl)}</button>`).join('')}
               </div>
-              <input type="text" class="ch-input" id="ch-store-search" style="width:200px;height:28px;" value="${esc(state.storeQuery || '')}" placeholder="筛选模型（如 qwen4 / r1）…" />
+              <input type="text" class="ch-input" id="ch-store-search" style="width:200px;height:28px;" value="${esc(state.storeQuery || '')}" placeholder="筛选模型（如 qwen4 / 魔改）…" />
             </div>
             <div class="ch-store-grid">
               ${filtered.length ? filtered.map((c) => {
@@ -609,15 +628,72 @@
                       <div class="ch-store-desc">${esc(c.desc)}</div>
                     </div>
                     <div class="ch-engine-foot" style="justify-content:space-between;">
-                      <code style="font-size:11px;color:var(--muted-text,#949494);">${esc(c.id)}</code>
+                      <code style="font-size:10.5px;color:var(--muted-text,#949494);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px;" title="${esc(c.id)}">${esc(c.id)}</code>
                       <button type="button" class="ch-btn sm ${has ? '' : 'primary'}" data-ch-ollama-pull="${esc(c.id)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>${has ? '已安装 (重拉)' : '⬇ 一键下载'}</button>
                     </div>
                   </div>
                 `;
-              }).join('') : '<div class="ch-empty" style="grid-column:1/-1;">没有匹配的预设模型，可直接在上方输入框填写任意 Ollama 模型名拉取。</div>'}
+              }).join('') : '<div class="ch-empty" style="grid-column:1/-1;">没有匹配的预设模型，切到「🌐 全网实时搜 HuggingFace GGUF」可搜全网 10 万+ 魔改模型！</div>'}
             </div>
           `;
-        })() : ''}
+        })() : (() => {
+          const hs = state.hfSearch;
+          const hotChips = [
+            ['', '全网总榜'],
+            ['abliterated', '去审查魔改'],
+            ['uncensored', '解限版'],
+            ['roleplay', '酒馆 RP'],
+            ['Qwen4', 'Qwen4'],
+            ['Qwen3.8', 'Qwen3.8'],
+            ['gemma-4', 'Gemma 4'],
+            ['TheDrummer', 'TheDrummer'],
+            ['huihui-ai', 'huihui-ai'],
+            ['unsloth', 'Unsloth'],
+            ['DeepSeek', 'DeepSeek'],
+            ['coder', '编程专用'],
+          ];
+          const fmtDl = (n) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
+          return `
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+              <input type="text" class="ch-input" id="ch-hf-q" style="flex:1;min-width:200px;height:32px;" value="${esc(hs.query)}" placeholder="搜索全网 HuggingFace GGUF 模型（作者 / 架构 / 魔改关键词）…" />
+              <select class="ch-select" id="ch-hf-sort" style="height:32px;">
+                <option value="downloads" ${hs.sort === 'downloads' ? 'selected' : ''}>按下载量最高</option>
+                <option value="trendingScore" ${hs.sort === 'trendingScore' ? 'selected' : ''}>按近期最火</option>
+                <option value="likes" ${hs.sort === 'likes' ? 'selected' : ''}>按点赞最多</option>
+              </select>
+              <select class="ch-select" id="ch-hf-quant" style="height:32px;" title="Ollama 拉取 HuggingFace GGUF 时默认选用的量化精度">
+                ${['Q4_K_M', 'Q5_K_M', 'Q6_K', 'Q8_0', 'UD-Q4_K_XL'].map((q) => `<option value="${q}" ${hs.quant === q ? 'selected' : ''}>量化: ${q}</option>`).join('')}
+              </select>
+              <button type="button" class="ch-btn sm primary" id="ch-hf-go" ${hs.loading ? 'disabled' : ''}>${hs.loading ? '搜索中…' : '🔍 实时搜索'}</button>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${hotChips.map(([kw, lbl]) => `<button type="button" class="ch-btn sm ${hs.query === kw ? 'primary' : ''}" data-ch-hf-chip="${esc(kw)}">${esc(lbl)}</button>`).join('')}
+            </div>
+            ${hs.error ? `<div class="ch-empty">${esc(hs.error)}</div>` : (hs.loading ? '<div class="ch-empty">正在实时检索 HuggingFace 全球 GGUF 模型库…</div>' : (hs.results.length ? `
+              <div class="ch-store-grid">
+                ${hs.results.map((m) => {
+                  const pullTag = `hf.co/${m.id}:${hs.quant}`;
+                  return `
+                    <div class="ch-store-card">
+                      <div>
+                        <div class="ch-engine-head" style="margin-bottom:5px;">
+                          <b style="font-size:12.5px;word-break:break-all;">${esc(m.repo)}</b>
+                          <span class="ch-status-chip online">⬇ ${esc(fmtDl(m.downloads))}</span>
+                        </div>
+                        <div class="ch-store-desc">作者：<b>${esc(m.author)}</b> · ♥ ${m.likes}${m.tags?.length ? ` · ${esc(m.tags.slice(0, 3).join(', '))}` : ''}</div>
+                      </div>
+                      <div class="ch-engine-foot" style="justify-content:space-between;">
+                        <a href="${esc(m.hfUrl)}" target="_blank" rel="noopener" class="ch-btn sm" style="text-decoration:none;">HF 主页 ↗</a>
+                        <button type="button" class="ch-btn sm primary" data-ch-ollama-pull="${esc(pullTag)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>⬇ 拉取 (${esc(hs.quant)})</button>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : '<div class="ch-empty">点上方热门标签或输入关键词，实时搜索 HuggingFace 全网 10 万+ GGUF 魔改模型。</div>'))}
+          `;
+        })()}
+        ` : ''}
       </section>
 
       <section class="ch-card">
@@ -1067,6 +1143,8 @@
 
   function render() {
     if (!state.root) return;
+    const prevShell = state.root.querySelector('.ch-shell');
+    const prevScrollTop = prevShell ? prevShell.scrollTop : 0;
     const ov = state.overview;
     const hw = ov?.hardware;
     const health = hw?.health || { level: 'offline', label: state.error ? '未连接本机引擎' : '采集中' };
@@ -1147,6 +1225,10 @@
       </div>
     `;
 
+    const nextShell = state.root.querySelector('.ch-shell');
+    if (nextShell && prevScrollTop > 0) {
+      nextShell.scrollTop = prevScrollTop;
+    }
     bindEvents();
   }
 
@@ -1470,7 +1552,67 @@
       });
     });
 
-    // Store category filter & search
+    // Store mode, category filter, search & live HuggingFace GGUF search
+    const runHfSearch = async () => {
+      state.hfSearch.loading = true;
+      state.hfSearch.error = '';
+      render();
+      try {
+        const qs = new URLSearchParams({
+          q: state.hfSearch.query || '',
+          sort: state.hfSearch.sort || 'downloads',
+          limit: '24',
+        });
+        const res = await computeApi(`/api/collab/comfy/compute/models/search?${qs.toString()}`);
+        state.hfSearch.results = Array.isArray(res?.models) ? res.models : [];
+      } catch (err) {
+        state.hfSearch.error = err?.message || '搜索 HuggingFace 模型库失败（请检查网络/代理）';
+      } finally {
+        state.hfSearch.loading = false;
+        render();
+      }
+    };
+    state.root.querySelector('#ch-store-toggle')?.addEventListener('click', () => {
+      state.storeExpanded = !state.storeExpanded;
+      render();
+    });
+    state.root.querySelectorAll('[data-ch-store-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.getAttribute('data-ch-store-mode') || 'curated';
+        state.storeMode = next;
+        if (next === 'hf' && !state.hfSearch.results.length && !state.hfSearch.loading) {
+          runHfSearch();
+        } else {
+          render();
+        }
+      });
+    });
+    state.root.querySelector('#ch-hf-go')?.addEventListener('click', () => {
+      state.hfSearch.query = state.root.querySelector('#ch-hf-q')?.value?.trim() ?? '';
+      state.hfSearch.sort = state.root.querySelector('#ch-hf-sort')?.value || 'downloads';
+      state.hfSearch.quant = state.root.querySelector('#ch-hf-quant')?.value || 'Q4_K_M';
+      runHfSearch();
+    });
+    state.root.querySelector('#ch-hf-q')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        state.hfSearch.query = e.target.value.trim();
+        runHfSearch();
+      }
+    });
+    state.root.querySelector('#ch-hf-sort')?.addEventListener('change', (e) => {
+      state.hfSearch.sort = e.target.value;
+      runHfSearch();
+    });
+    state.root.querySelector('#ch-hf-quant')?.addEventListener('change', (e) => {
+      state.hfSearch.quant = e.target.value;
+      render();
+    });
+    state.root.querySelectorAll('[data-ch-hf-chip]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.hfSearch.query = btn.getAttribute('data-ch-hf-chip') || '';
+        runHfSearch();
+      });
+    });
     state.root.querySelectorAll('[data-ch-store-cat]').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.storeCat = btn.getAttribute('data-ch-store-cat') || 'all';
