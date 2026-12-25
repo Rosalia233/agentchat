@@ -7665,9 +7665,9 @@ async function polishForStudio(ownerId,wf,input) {
             json(res, 503, { ok: false, error: '本机 ComfyUI 当前离线，请先启动 ComfyUI 再推送工作流' });
             return true;
           }
-          const built = buildWorkflowGraph(wf, { objectInfo: env.objectInfo, inventory: env.inventory, hardware: env.hardware });
-          const uiWf = apiGraphToComfyUiWorkflow(built.graph || wf.graph || wf.rawGraph || {}, env.objectInfo);
-          const safeTitle = String(wf.name || wf.id).replace(/[\\/:*?"<>|]+/g, '_').trim().slice(0, 48) || wf.id;
+          const built = compileWorkflowGraph(wf, { inventory: env.inventory, hardware: env.hardware });
+          const uiWf = apiGraphToComfyUiWorkflow(built?.graph || wf.graph || wf.rawGraph || {}, env.objectInfo);
+          const safeTitle = String(wf.name || wf.id).replace(/[\\/:*?"<>|%]+/g, '_').trim().slice(0, 48) || wf.id;
           const shortId = String(wf.id || '').replace(/[^a-zA-Z0-9_-]+/g, '').slice(-8) || 'wf';
           // Strictly prefixed with AgentChat_ + workflow shortId so neither user's own ComfyUI workflows nor same-named Studio workflows collide
           const pushed = await env.client.saveUserWorkflow(`AgentChat_${safeTitle}_${shortId}.json`, uiWf);

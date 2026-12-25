@@ -1073,17 +1073,54 @@ export function createComfyClient({
   }
 
   async function saveUserWorkflow(filename, uiWorkflowObj) {
-    const clean = String(filename || 'AgentChat_workflow.json').replace(/[\\/:*?"<>|]+/g, '_').trim();
+    const clean = String(filename || 'AgentChat_workflow.json').replace(/[\\/:*?"<>|%]+/g, '_').trim();
     const finalName = clean.endsWith('.json') ? clean : `${clean}.json`;
     const encodedPath = encodeURIComponent(`workflows/${finalName}`);
-    const url = `${origin}/api/userdata/${encodedPath}?overwrite=true&full_info=false`;
-    const resp = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(uiWorkflowObj || {}),
-      redirect: 'error',
-      signal: AbortSignal.timeout(10_000),
-    });
+    const payloadStr = JSON.stringify(uiWorkflowObj || {});
+
+    const postTo = async (apiPrefix, comfyUser = '') => {
+      const url = `${origin}${apiPrefix}/userdata/${encodedPath}?overwrite=true&full_info=false`;
+      const headers = { 'Content-Type': 'application/json' };
+      if (comfyUser) headers['Comfy-User'] = comfyUser;
+      return fetchImpl(url, {
+        method: 'POST',
+        headers,
+        body: payloadStr,
+        redirect: 'error',
+        signal: AbortSignal.timeout(10_000),
+      });
+    };
+
+    let resp = await postTo('/api');
+    // Fallback for older ComfyUI builds without /api prefix
+    if (resp.status === 404 || resp.status === 405) {
+      resp = await postTo('');
+    }
+    // Fallback for ComfyUI --multi-user mode where "default" user does not exist
+    if (!resp.ok && (resp.status === 401 || resp.status === 403 || resp.status === 500)) {
+      try {
+        const usersResp = await fetchImpl(`${origin}/api/users`, {
+          redirect: 'error',
+          signal: AbortSignal.timeout(5_000),
+        });
+        if (usersResp.ok) {
+          const usersData = await usersResp.json().catch(() => null);
+          const userIds = usersData?.users && typeof usersData.users === 'object'
+            ? Object.keys(usersData.users).filter((id) => id && !String(id).startsWith('__'))
+            : [];
+          if (userIds.length > 0) {
+            let savedAny = false;
+            for (const uid of userIds) {
+              const r = await postTo('/api', uid);
+              if (r.ok) savedAny = true;
+            }
+            if (savedAny) {
+              return { ok: true, filename: finalName, multiUserCount: userIds.length };
+            }
+          }
+        }
+      } catch { /* ignore and surface original error */ }
+    }
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
       throw new Error(`推送工作流到原生 ComfyUI 失败 (${resp.status}): ${txt.slice(0, 200)}`);

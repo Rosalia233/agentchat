@@ -8482,7 +8482,7 @@
             </div>
             <p class="cs-muted" style="margin:0;font-size:12.5px;line-height:1.65;">
               1. 打开原生 ComfyUI 后，浏览器会默认停留在你上次打开的旧标签页。<br>
-              2. 请在原生界面左侧栏「工作流 / Workflows」中找到并点击 <b>${esc(fname)}</b>，即可看到当前工作流的可转换节点与连线。<br>
+              2. 请在原生界面左侧栏「工作流 / Workflows」中先点右上角 <b>↻ 刷新</b>（如果原生页面之前就开着），再找到并点击 <b>${esc(fname)}</b>，即可看到当前工作流的可转换节点与连线。<br>
               3. 修改完后在原生界面点一次「运行」，再回到创作台点「↙ 从原生同步」即可安全同步回来。
             </p>
             ${warnHtml}
@@ -8507,7 +8507,22 @@
           });
           return;
         } catch (err) {
-          showToast(`${err.message || '推送失败'}，已直接打开原生 ComfyUI`, 'warn', 3600);
+          showModal('推送到原生 ComfyUI 失败', `
+            <p style="margin:0 0 10px;line-height:1.6;color:#f87171;">未能将当前工作流写入原生 ComfyUI 的工作流列表：</p>
+            <div style="padding:8px 10px;border-radius:8px;background:rgba(248,113,113,0.1);border:1px solid rgba(248,113,113,0.28);font-size:12.5px;word-break:break-all;margin-bottom:10px;">${esc(err?.message || '推送失败')}</div>
+            <p class="cs-muted" style="margin:0;font-size:12.5px;line-height:1.6;">请确认本机 ComfyUI 处于在线状态（当前地址：<code>${esc(fallbackUrl)}</code>），且客户端已更新到最新版本。</p>
+            <div class="cs-modal-foot" style="justify-content:flex-end;gap:8px;margin-top:14px;">
+              <button type="button" class="cs-btn" id="cs-push-err-close">关闭</button>
+              <button type="button" class="cs-btn primary" id="cs-push-err-open">仍然直接打开原生 ComfyUI ↗</button>
+            </div>
+          `, (modal, close) => {
+            $('#cs-push-err-close', modal).onclick = close;
+            $('#cs-push-err-open', modal).onclick = () => {
+              window.open(fallbackUrl, '_blank', 'noopener');
+              close();
+            };
+          });
+          return;
         } finally {
           btn.disabled = false;
         }

@@ -114,6 +114,10 @@ npx esbuild platform-ui/apibot.js --minify --outfile=platform-ui/apibot.min.js
 ```
 
 #### 6. 常见问题排查
+- **原生 ComfyUI 双向同步工作流（含外部导入的 JSON 工作流）**：
+  1. 在创作台打开任意工作流后，点击顶栏 **「原生 ComfyUI ↗」**，Agent Chat 会把该工作流自动写入原生 ComfyUI 的 `userdata/workflows/`，并命名为 `AgentChat_<工作流名>_<短ID>.json`（绝不覆盖你原有的原生工作流）。
+  2. 打开原生 ComfyUI 左侧栏 **「工作流程 / Workflows」**，如果之前就开着页面先点右上角 **↻ 刷新**，即可看到并打开该 `AgentChat_*.json` 进行自由连线编辑。
+  3. 改完后在原生 ComfyUI 点一次 **「运行」**，再回到 Agent Chat 创作台点击 **「↙ 从原生同步」** 即可另存或安全覆盖回创作台。
 - **提示「本机 Bot 授权无效」或「电脑协作引擎暂时离线」**：检查终端 1（`:3323`）是否已启动，以及两个终端是否都加载了 `.env` 且共用同一个 `QQA_PLATFORM_DATA_DIR`。
 - **端口冲突（`EADDRINUSE`）**：在 `.env` 中修改 `QQA_PLATFORM_PORT`（默认 `3320`）或 `QQA_COLLAB_PORT`（默认 `3323`）。
 - **只做轻量魔改不想跑源码**：直接打开客户端「创作台 → 工具 → 扩展与魔改 → 生成入门模板」，修改本地 `extensions/my-first-mod.ext.json` 后点「重新扫描」即可热生效。
