@@ -1,0 +1,34 @@
+name: Bug Report（缺陷反馈）
+description: 反馈可复现的程序错误或异常
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: 问题现象
+      description: 简洁描述发生了什么异常。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开...
+        2. 点击...
+        3. 出现报错...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 客户端版本与系统环境
+      placeholder: 例如 Windows 11 · Agent Chat v3.0.45 · ComfyUI 整合包
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错截图或日志（选填）
+      description: 注意先打码个人 API Key 或私密路径。

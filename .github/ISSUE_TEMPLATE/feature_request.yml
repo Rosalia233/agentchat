@@ -1,0 +1,17 @@
+name: Feature Request / Mod Pack（新功能或魔改包投稿）
+description: 提议新功能、小玩具，或投稿你的 .ext.json 魔改包到官方广场
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 功能想法或魔改包简介
+      description: 你想解决什么痛点，或者这个魔改包能做什么？
+    validations:
+      required: true
+  - type: textarea
+    id: json-pack
+    attributes:
+      label: 魔改包 .ext.json 内容（如果是投稿魔改包）
+      render: json

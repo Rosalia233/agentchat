@@ -66,6 +66,128 @@ export const STARTER_MOD_TEMPLATE = {
   ],
 };
 
+export const OFFICIAL_MOD_CATALOG = [
+  STARTER_MOD_TEMPLATE,
+  {
+    manifestVersion: 1,
+    id: 'anime-lighting-presets',
+    name: '二次元光影与质感提词宏',
+    version: '1.0.0',
+    author: 'Agent Chat Official',
+    description: '内置 4 组高频二次元画面氛围与材质预设（逆光发丝光晕、通透日系自然光、暗夜霓虹电影感、细腻丝绸织物质感），点击即注入。',
+    promptMacros: [
+      {
+        id: 'backlight-halo',
+        label: '逆光发丝光晕',
+        mode: 'append',
+        positive: 'backlighting, sunlit hair halo, soft lens flare, luminous skin, depth of field',
+        negative: 'harsh shadow, muddy lighting, overexposed',
+      },
+      {
+        id: 'airy-daylight',
+        label: '通透日系自然光',
+        mode: 'append',
+        positive: 'soft natural daylight, airy atmosphere, clean pastel tones, crisp delicate lineart',
+        negative: 'dark moody, oversaturated, heavy grain',
+      },
+      {
+        id: 'neon-cinema',
+        label: '暗夜霓虹电影感',
+        mode: 'append',
+        positive: 'night city bokeh, subtle cyan and amber rim light, cinematic color grading, glossy reflections',
+        negative: 'daylight, flat lighting, washed out',
+      },
+      {
+        id: 'silky-fabric',
+        label: '细腻丝绸织物质感',
+        mode: 'append',
+        positive: 'fine nylon sheen, soft fabric folds, clean smooth shading, delicate material texture',
+        negative: 'wrinkled mess, noisy texture, plastic sheen',
+      },
+    ],
+    quickCommands: [],
+  },
+  {
+    manifestVersion: 1,
+    id: 'portrait-fix-macros',
+    name: '人像防崩坏与构图起手包',
+    version: '1.0.0',
+    author: 'Agent Chat Official',
+    description: '一键追加手脚/关节防崩坏负向词、特写五官精修词与全身防裁切构图起手，抽卡更稳。',
+    promptMacros: [
+      {
+        id: 'anti-anatomy-bug',
+        label: '手脚防崩坏补强',
+        mode: 'append',
+        positive: 'anatomically correct, clean proportions, natural pose',
+        negative: 'extra fingers, fused toes, mutated hands, bad anatomy, extra limbs, distorted feet',
+      },
+      {
+        id: 'full-body-framing',
+        label: '全身不裁切构图',
+        mode: 'prepend',
+        positive: 'full body shot, head to toe in frame, centered composition, wide margin',
+        negative: 'cropped feet, cropped head, cut off, out of frame',
+      },
+      {
+        id: 'face-detail-boost',
+        label: '五官精致特写',
+        mode: 'append',
+        positive: 'beautiful detailed eyes, crisp eyelashes, delicate facial expression, sharp focus on face',
+        negative: 'asymmetrical eyes, blurry face, lowres',
+      },
+    ],
+    quickCommands: [],
+  },
+  {
+    manifestVersion: 1,
+    id: 'warm-graphite-theme',
+    name: '深暖石墨护眼主题包',
+    version: '1.0.0',
+    author: 'Agent Chat Official',
+    description: '纯声明式 CSS 变量主题魔改：微调界面为低对比深暖石墨炭灰 + 柔和琥珀点缀，夜间长时间使用更护眼，停用即秒还原。',
+    promptMacros: [],
+    quickCommands: [],
+    themeVars: {
+      '--panel-bg': '#1d1c1b',
+      '--panel': '#272524',
+      '--panel-2': '#32302e',
+      '--text': '#eceae6',
+      '--muted-text': '#9a958d',
+      '--accent': '#d4a359',
+    },
+  },
+  {
+    manifestVersion: 1,
+    id: 'chat-dev-snippets',
+    name: '开发与提示词 Alt+1 快捷包',
+    version: '1.0.0',
+    author: 'Agent Chat Official',
+    description: '往 Alt+1 命令面板注入 3 条高频效率指令：一键复制 Code Review 审查模板、Bug 复现模板与画面中译英润色模板。',
+    promptMacros: [],
+    quickCommands: [
+      {
+        id: 'copy-review-tpl',
+        label: '复制 Code Review 审查模板',
+        action: 'copy_text',
+        text: '请按 P0/P1/P2 审查以下改动，重点排查并发竞态、边界条件、资源泄漏与安全风险，仅列出真实可复现的问题与最小修复方案：',
+      },
+      {
+        id: 'copy-bug-tpl',
+        label: '复制 Bug 反馈结构化模板',
+        action: 'copy_text',
+        text: '【问题现象】\n【复现步骤】\n【预期结果】\n【实际结果/报错截图】',
+      },
+      {
+        id: 'copy-prompt-polish',
+        label: '复制画面描述转英文提词模板',
+        action: 'copy_text',
+        text: '请把下面这段中文画面描述转换成高质量 ComfyUI 英文标签提示词（逗号分隔，保留主体、穿搭、光影、镜头与画质词）：',
+      },
+    ],
+  },
+];
+
 export function validateUserModPack(raw, fileName = '') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('扩展包内容必须是 JSON 对象');
@@ -236,15 +358,85 @@ export function createUserExtensionsManager({ dataDir }) {
   }
 
   function installStarterTemplate() {
+    return installPack({ catalogId: 'my-first-mod', overwrite: false });
+  }
+
+  function getCatalog() {
+    const installedIds = new Set(cachedMods.map((m) => m.id));
+    return OFFICIAL_MOD_CATALOG.map((item) => ({
+      ...item,
+      installed: installedIds.has(item.id),
+      enabled: installedIds.has(item.id) && !disabledIds.has(item.id),
+    }));
+  }
+
+  function installPack({ catalogId = '', pack = null, overwrite = true } = {}) {
+    let rawPack = pack;
+    if (catalogId) {
+      const found = OFFICIAL_MOD_CATALOG.find((x) => x.id === String(catalogId).trim());
+      if (!found) throw new Error(`未在魔改广场找到扩展包：${catalogId}`);
+      rawPack = found;
+    }
+    const validated = validateUserModPack(rawPack, `${rawPack?.id || 'mod'}.ext.json`);
+    const serialized = JSON.stringify({
+      manifestVersion: 1,
+      id: validated.id,
+      name: validated.name,
+      version: validated.version,
+      author: validated.author,
+      description: validated.description,
+      promptMacros: validated.promptMacros,
+      quickCommands: validated.quickCommands,
+      ...(Object.keys(validated.themeVars).length ? { themeVars: validated.themeVars } : {}),
+    }, null, 2);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_PACK_BYTES) {
+      throw new Error('扩展包内容超过 64KB 大小上限');
+    }
     fs.mkdirSync(extensionsDir, { recursive: true });
-    const targetPath = path.join(extensionsDir, 'my-first-mod.ext.json');
+    const targetPath = path.join(extensionsDir, `${validated.id}.ext.json`);
+    if (path.dirname(path.resolve(targetPath)) !== path.resolve(extensionsDir)) {
+      throw new Error('非法的扩展包写入路径');
+    }
     let created = false;
-    if (!fs.existsSync(targetPath)) {
-      fs.writeFileSync(targetPath, JSON.stringify(STARTER_MOD_TEMPLATE, null, 2), 'utf8');
-      created = true;
+    if (!fs.existsSync(targetPath) || overwrite) {
+      created = !fs.existsSync(targetPath);
+      const tmp = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, serialized, 'utf8');
+      fs.renameSync(tmp, targetPath);
+    }
+    // Ensure newly installed mod is enabled
+    if (disabledIds.has(validated.id)) {
+      const next = new Set(disabledIds);
+      next.delete(validated.id);
+      saveDisabledSet(next);
+      disabledIds = next;
     }
     const state = scan();
-    return { ...state, created, templatePath: targetPath };
+    return { ...state, catalog: getCatalog(), created, installedId: validated.id, templatePath: targetPath };
+  }
+
+  function uninstallPack(id) {
+    const cleanId = String(id || '').trim();
+    if (!SAFE_MOD_ID_RE.test(cleanId)) throw new Error(`非法的扩展包 ID：${cleanId}`);
+    const target = cachedMods.find((m) => m.id === cleanId);
+    const fileName = target?.fileName || `${cleanId}.ext.json`;
+    const full = path.join(extensionsDir, path.basename(fileName));
+    if (path.dirname(path.resolve(full)) !== path.resolve(extensionsDir)) {
+      throw new Error('非法的卸载路径');
+    }
+    if (fs.existsSync(full)) {
+      const st = fs.lstatSync(full);
+      if (st.isSymbolicLink() || !st.isFile()) throw new Error('拒绝删除非普通文件');
+      fs.unlinkSync(full);
+    }
+    if (disabledIds.has(cleanId)) {
+      const next = new Set(disabledIds);
+      next.delete(cleanId);
+      saveDisabledSet(next);
+      disabledIds = next;
+    }
+    const state = scan();
+    return { ...state, catalog: getCatalog() };
   }
 
   scan();
@@ -253,7 +445,10 @@ export function createUserExtensionsManager({ dataDir }) {
     extensionsDir,
     scan,
     getState,
+    getCatalog,
     setEnabled,
     installStarterTemplate,
+    installPack,
+    uninstallPack,
   };
 }

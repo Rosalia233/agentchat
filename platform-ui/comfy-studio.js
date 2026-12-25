@@ -11253,24 +11253,35 @@
   }
 
   function openExtensionsCenterModal() {
-    let activeTab = 'mods';
+    let activeTab = 'plaza';
     let builtinExts = Array.isArray(state.bootstrap?.extensions) ? state.bootstrap.extensions : [];
     let userModsState = state.bootstrap?.userMods || { extensionsDir: '', mods: [], errors: [] };
+    let catalogItems = [];
+    let showImportBox = false;
 
     openModal(`
       <div class="cs-modal-head">
-        <h3>扩展与魔改中心</h3>
+        <h3>扩展与魔改广场</h3>
         <button type="button" class="cs-btn sm icon-only" id="cs-modal-x">${csIcon('x', 14)}</button>
       </div>
       <div class="cs-modal-body" style="display:flex;flex-direction:column;gap:10px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="cs-btn sm primary" id="cs-ext-tab-mods">本机魔改包 (extensions/)</button>
-            <button type="button" class="cs-btn sm" id="cs-ext-tab-builtin">内置扩展模块</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="cs-btn sm primary" id="cs-ext-tab-plaza">魔改广场</button>
+            <button type="button" class="cs-btn sm" id="cs-ext-tab-mods">已装魔改包 (<span id="cs-ext-mod-cnt">${(userModsState.mods || []).length}</span>)</button>
+            <button type="button" class="cs-btn sm" id="cs-ext-tab-builtin">内置扩展</button>
           </div>
           <div style="display:flex;gap:6px;" id="cs-ext-mod-actions">
-            <button type="button" class="cs-btn sm" id="cs-ext-install-tpl" title="在 extensions/ 目录生成官方 30 行入门魔改包模板">生成入门模板</button>
+            <button type="button" class="cs-btn sm" id="cs-ext-import-toggle" title="粘贴群友分享的 .ext.json 文本一键安装">导入分享包</button>
             <button type="button" class="cs-btn sm" id="cs-ext-reload-mods">重新扫描</button>
+          </div>
+        </div>
+        <div id="cs-ext-import-box" hidden style="padding:9px 10px;border-radius:8px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.10));display:flex;flex-direction:column;gap:7px;">
+          <div style="font-size:11.5px;color:var(--muted-text, #949494);">粘贴任意合法的 <code>.ext.json</code> 声明式魔改包内容，点安装自动校验并立即热生效：</div>
+          <textarea id="cs-ext-import-ta" rows="5" placeholder='{"manifestVersion":1,"id":"my-pack","name":"自定义提词包","promptMacros":[...]}' style="width:100%;box-sizing:border-box;padding:7px 9px;border-radius:7px;background:var(--panel-bg, #202020);border:1px solid var(--line, rgba(255,255,255,0.10));color:var(--text, #ededed);font-family:monospace;font-size:11.5px;resize:vertical;"></textarea>
+          <div style="display:flex;justify-content:flex-end;gap:6px;">
+            <button type="button" class="cs-btn sm" id="cs-ext-import-cancel">取消</button>
+            <button type="button" class="cs-btn sm primary" id="cs-ext-import-run">校验并一键安装</button>
           </div>
         </div>
         <div id="cs-ext-dir-bar" style="padding:7px 10px;border-radius:8px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.08));display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;">
@@ -11279,49 +11290,116 @@
           </div>
           <button type="button" class="cs-btn sm" id="cs-ext-copy-dir" style="flex-shrink:0;">复制路径</button>
         </div>
-        <div id="cs-ext-list" style="display:flex;flex-direction:column;gap:7px;max-height:360px;overflow-y:auto;"></div>
+        <div id="cs-ext-list" style="display:flex;flex-direction:column;gap:7px;max-height:370px;overflow-y:auto;"></div>
       </div>
       <div class="cs-modal-foot" style="justify-content:space-between;">
-        <span class="cs-muted" style="font-size:11px;">仅加载声明式 .ext.json（零任意代码执行），安全支持自定义提词宏、Alt+1 指令与主题变量。</span>
+        <span class="cs-muted" style="font-size:11px;">纯声明式 .ext.json（零任意代码执行），安全支持自定义提词宏、Alt+1 指令与主题变量。</span>
         <button type="button" class="cs-btn sm" id="cs-ext-close">关闭</button>
       </div>
     `, (modal, close) => {
       const dialogBox = $('.cs-modal', modal);
       if (dialogBox) {
-        dialogBox.style.width = 'min(740px, 92vw)';
+        dialogBox.style.width = 'min(760px, 92vw)';
         dialogBox.style.maxWidth = '92vw';
       }
       $('#cs-modal-x', modal).onclick = close;
       $('#cs-ext-close', modal).onclick = close;
       modal.onclick = (e) => { if (e.target === modal) close(); };
 
+      const tabPlaza = $('#cs-ext-tab-plaza', modal);
       const tabMods = $('#cs-ext-tab-mods', modal);
       const tabBuiltin = $('#cs-ext-tab-builtin', modal);
+      const modCntEl = $('#cs-ext-mod-cnt', modal);
       const modActions = $('#cs-ext-mod-actions', modal);
+      const importBox = $('#cs-ext-import-box', modal);
+      const importTa = $('#cs-ext-import-ta', modal);
       const dirBar = $('#cs-ext-dir-bar', modal);
       const dirPathEl = $('#cs-ext-dir-path', modal);
       const listEl = $('#cs-ext-list', modal);
 
+      const syncModState = (res) => {
+        if (!res) return;
+        if (Array.isArray(res.mods)) {
+          userModsState = { extensionsDir: res.extensionsDir || userModsState.extensionsDir || '', mods: res.mods, errors: res.errors || [] };
+          if (state.bootstrap) state.bootstrap.userMods = userModsState;
+        }
+        if (Array.isArray(res.catalog)) catalogItems = res.catalog;
+        applyUserModThemeVars();
+      };
+
+      const renderBadges = (m) => {
+        const macroCnt = Array.isArray(m.promptMacros) ? m.promptMacros.length : 0;
+        const cmdCnt = Array.isArray(m.quickCommands) ? m.quickCommands.length : 0;
+        const themeCnt = m.themeVars ? Object.keys(m.themeVars).length : 0;
+        return `
+          <div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">
+            ${macroCnt ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(70,191,114,0.12);color:#63d28b;border:1px solid rgba(70,191,114,0.28);">提词宏 ×${macroCnt}</span>` : ''}
+            ${cmdCnt ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(255,255,255,0.06);color:var(--text, #ededed);border:1px solid var(--line, rgba(255,255,255,0.10));">Alt+1 指令 ×${cmdCnt}</span>` : ''}
+            ${themeCnt ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(212,163,89,0.12);color:#e2be82;border:1px solid rgba(212,163,89,0.28);">主题变量 ×${themeCnt}</span>` : ''}
+          </div>
+        `;
+      };
+
       const render = () => {
+        tabPlaza.classList.toggle('primary', activeTab === 'plaza');
         tabMods.classList.toggle('primary', activeTab === 'mods');
         tabBuiltin.classList.toggle('primary', activeTab === 'builtin');
-        modActions.style.display = activeTab === 'mods' ? 'flex' : 'none';
+        if (modCntEl) modCntEl.textContent = String((userModsState.mods || []).length);
+        modActions.style.display = activeTab === 'builtin' ? 'none' : 'flex';
         dirBar.style.display = activeTab === 'mods' ? 'flex' : 'none';
+        importBox.hidden = !showImportBox || activeTab === 'builtin';
         if (dirPathEl) dirPathEl.textContent = userModsState.extensionsDir || '尚未检测到本机目录';
 
-        if (activeTab === 'mods') {
+        if (activeTab === 'plaza') {
+          if (!catalogItems.length) {
+            listEl.innerHTML = '<div style="padding:20px;text-align:center;color:var(--muted-text, #949494);font-size:12px;">正在加载魔改广场…</div>';
+            return;
+          }
+          const installedIds = new Set((userModsState.mods || []).map((m) => m.id));
+          listEl.innerHTML = catalogItems.map((item) => {
+            const installed = installedIds.has(item.id);
+            return `
+              <div style="padding:10px 12px;border-radius:8px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.08));display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
+                <div style="min-width:0;flex:1;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <b style="font-size:13px;color:var(--text, #ededed);">${esc(item.name)}</b>
+                    <span style="font-size:10.5px;padding:1px 6px;border-radius:99px;background:rgba(255,255,255,0.06);color:var(--muted-text, #949494);">v${esc(item.version)}</span>
+                    <span style="font-size:10.5px;color:var(--muted-text, #949494);">by ${esc(item.author)}</span>
+                  </div>
+                  <div style="margin-top:4px;font-size:11.5px;color:var(--muted-text, #949494);line-height:1.45;">${esc(item.description || '')}</div>
+                  ${renderBadges(item)}
+                </div>
+                <button type="button" class="cs-btn sm ${installed ? '' : 'primary'}" data-plaza-install="${esc(item.id)}" style="flex-shrink:0;">${installed ? '✓ 已安装（重装）' : '一键安装'}</button>
+              </div>
+            `;
+          }).join('');
+          listEl.querySelectorAll('[data-plaza-install]').forEach((b) => {
+            b.onclick = async () => {
+              const cid = b.dataset.plazaInstall;
+              b.disabled = true;
+              try {
+                const res = await comfyApi('/api/collab/comfy/user-mods/install', { method: 'POST', body: JSON.stringify({ catalogId: cid }) });
+                syncModState(res);
+                render();
+                renderBody();
+                showToast(`已安装并启用「${cid}」`, 'ok', 2200);
+              } catch (err) {
+                showToast(err?.message || '安装失败', 'error');
+              } finally {
+                b.disabled = false;
+              }
+            };
+          });
+        } else if (activeTab === 'mods') {
           const mods = Array.isArray(userModsState.mods) ? userModsState.mods : [];
           const errs = Array.isArray(userModsState.errors) ? userModsState.errors : [];
           const parts = [];
           if (!mods.length && !errs.length) {
             parts.push(`<div style="padding:20px 12px;text-align:center;border-radius:8px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.08));color:var(--muted-text, #949494);font-size:12px;">
-              还没有本机魔改包。点右上角 <b>「生成入门模板」</b> 即可一键创建 30 行示例文件，马上体验自定义提词宏与 Alt+1 快捷指令！
+              还没有已安装的本机魔改包。切到 <b>「魔改广场」</b> 一键安装官方合集，或点右上角 <b>「导入分享包」</b> 粘贴群友分享的 JSON！
             </div>`);
           }
           mods.forEach((m) => {
-            const macroCnt = Array.isArray(m.promptMacros) ? m.promptMacros.length : 0;
-            const cmdCnt = Array.isArray(m.quickCommands) ? m.quickCommands.length : 0;
-            const themeCnt = m.themeVars ? Object.keys(m.themeVars).length : 0;
             parts.push(`
               <div style="padding:10px 12px;border-radius:8px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.08));display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
                 <div style="min-width:0;flex:1;">
@@ -11331,13 +11409,13 @@
                     <span style="font-size:10.5px;color:var(--muted-text, #949494);">by ${esc(m.author)} · ${esc(m.fileName)}</span>
                   </div>
                   ${m.description ? `<div style="margin-top:4px;font-size:11.5px;color:var(--muted-text, #949494);line-height:1.45;">${esc(m.description)}</div>` : ''}
-                  <div style="margin-top:6px;display:flex;gap:5px;flex-wrap:wrap;">
-                    ${macroCnt ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(70,191,114,0.12);color:#63d28b;border:1px solid rgba(70,191,114,0.28);">提词宏 ×${macroCnt}</span>` : ''}
-                    ${cmdCnt ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(255,255,255,0.06);color:var(--text, #ededed);border:1px solid var(--line, rgba(255,255,255,0.10));">Alt+1 指令 ×${cmdCnt}</span>` : ''}
-                    ${themeCnt ? `<span style="font-size:10.5px;padding:1px 6px;border-radius:5px;background:rgba(212,163,89,0.12);color:#e2be82;border:1px solid rgba(212,163,89,0.28);">主题变量 ×${themeCnt}</span>` : ''}
-                  </div>
+                  ${renderBadges(m)}
                 </div>
-                <button type="button" class="cs-btn sm ${m.enabled ? 'primary' : ''}" data-toggle-usermod="${esc(m.id)}" data-next-enabled="${m.enabled ? '0' : '1'}" style="flex-shrink:0;">${m.enabled ? '已启用' : '已停用'}</button>
+                <div style="display:flex;gap:5px;flex-shrink:0;">
+                  <button type="button" class="cs-btn sm" data-export-usermod="${esc(m.id)}" title="复制此魔改包 JSON 分享给群友">分享</button>
+                  <button type="button" class="cs-btn sm ${m.enabled ? 'primary' : ''}" data-toggle-usermod="${esc(m.id)}" data-next-enabled="${m.enabled ? '0' : '1'}">${m.enabled ? '已启用' : '已停用'}</button>
+                  <button type="button" class="cs-btn sm" data-uninstall-usermod="${esc(m.id)}" style="color:#e89595;">卸载</button>
+                </div>
               </div>
             `);
           });
@@ -11345,6 +11423,27 @@
             parts.push(`<div style="padding:8px 10px;border-radius:7px;background:rgba(217,107,107,0.10);border:1px solid rgba(217,107,107,0.30);font-size:11.5px;color:#e89595;"><b>${esc(er.fileName)}</b>：${esc(er.error)}</div>`);
           });
           listEl.innerHTML = parts.join('');
+          listEl.querySelectorAll('[data-export-usermod]').forEach((b) => {
+            b.onclick = async () => {
+              const mod = (userModsState.mods || []).find((x) => x.id === b.dataset.exportUsermod);
+              if (!mod) return;
+              const clean = {
+                manifestVersion: 1,
+                id: mod.id,
+                name: mod.name,
+                version: mod.version,
+                author: mod.author,
+                description: mod.description,
+                promptMacros: mod.promptMacros || [],
+                quickCommands: mod.quickCommands || [],
+                ...(mod.themeVars && Object.keys(mod.themeVars).length ? { themeVars: mod.themeVars } : {}),
+              };
+              try {
+                await navigator.clipboard.writeText(JSON.stringify(clean, null, 2));
+                showToast(`已复制「${mod.name}」JSON，可直接发给群友导入`, 'ok', 2400);
+              } catch {}
+            };
+          });
           listEl.querySelectorAll('[data-toggle-usermod]').forEach((b) => {
             b.onclick = async () => {
               const id = b.dataset.toggleUsermod;
@@ -11352,14 +11451,30 @@
               b.disabled = true;
               try {
                 const res = await comfyApi('/api/collab/comfy/user-mods/toggle', { method: 'POST', body: JSON.stringify({ id, enabled }) });
-                userModsState = { extensionsDir: res.extensionsDir, mods: res.mods || [], errors: res.errors || [] };
-                if (state.bootstrap) state.bootstrap.userMods = userModsState;
-                applyUserModThemeVars();
+                syncModState(res);
                 render();
                 renderBody();
                 showToast(enabled ? '魔改包已启用' : '魔改包已停用', 'ok', 1800);
               } catch (err) {
                 showToast(err?.message || '切换失败', 'error');
+              } finally {
+                b.disabled = false;
+              }
+            };
+          });
+          listEl.querySelectorAll('[data-uninstall-usermod]').forEach((b) => {
+            b.onclick = async () => {
+              const id = b.dataset.uninstallUsermod;
+              if (!window.confirm(`确定卸载本机魔改包「${id}」吗？`)) return;
+              b.disabled = true;
+              try {
+                const res = await comfyApi('/api/collab/comfy/user-mods/uninstall', { method: 'POST', body: JSON.stringify({ id }) });
+                syncModState(res);
+                render();
+                renderBody();
+                showToast(`已卸载「${id}」`, 'ok', 2000);
+              } catch (err) {
+                showToast(err?.message || '卸载失败', 'error');
               } finally {
                 b.disabled = false;
               }
@@ -11410,8 +11525,29 @@
         }
       };
 
+      tabPlaza.onclick = () => { activeTab = 'plaza'; render(); };
       tabMods.onclick = () => { activeTab = 'mods'; render(); };
       tabBuiltin.onclick = () => { activeTab = 'builtin'; render(); };
+      $('#cs-ext-import-toggle', modal).onclick = () => { showImportBox = !showImportBox; render(); if (showImportBox) importTa?.focus(); };
+      $('#cs-ext-import-cancel', modal).onclick = () => { showImportBox = false; render(); };
+      $('#cs-ext-import-run', modal).onclick = async () => {
+        const rawText = String(importTa?.value || '').trim();
+        if (!rawText) { showToast('请先粘贴魔改包 JSON 内容', 'warn', 2000); return; }
+        let parsed;
+        try { parsed = JSON.parse(rawText); } catch { showToast('JSON 格式有误，请检查括号与引号', 'error', 2400); return; }
+        try {
+          const res = await comfyApi('/api/collab/comfy/user-mods/install', { method: 'POST', body: JSON.stringify({ pack: parsed }) });
+          syncModState(res);
+          showImportBox = false;
+          if (importTa) importTa.value = '';
+          activeTab = 'mods';
+          render();
+          renderBody();
+          showToast(`已导入并启用魔改包「${res.installedId || parsed.id}」`, 'ok', 2400);
+        } catch (err) {
+          showToast(err?.message || '导入失败', 'error', 2800);
+        }
+      };
       $('#cs-ext-copy-dir', modal).onclick = async () => {
         if (!userModsState.extensionsDir) return;
         try { await navigator.clipboard.writeText(userModsState.extensionsDir); showToast('已复制魔改包目录路径', 'ok', 1800); } catch {}
@@ -11419,9 +11555,7 @@
       $('#cs-ext-reload-mods', modal).onclick = async () => {
         try {
           const res = await comfyApi('/api/collab/comfy/user-mods/reload', { method: 'POST', body: '{}' });
-          userModsState = { extensionsDir: res.extensionsDir, mods: res.mods || [], errors: res.errors || [] };
-          if (state.bootstrap) state.bootstrap.userMods = userModsState;
-          applyUserModThemeVars();
+          syncModState(res);
           render();
           renderBody();
           showToast(`扫描完成：共加载 ${userModsState.mods.length} 个魔改包`, 'ok', 2200);
@@ -11429,41 +11563,25 @@
           showToast(err?.message || '扫描失败', 'error');
         }
       };
-      $('#cs-ext-install-tpl', modal).onclick = async () => {
-        try {
-          const res = await comfyApi('/api/collab/comfy/user-mods/install-template', { method: 'POST', body: '{}' });
-          userModsState = { extensionsDir: res.extensionsDir, mods: res.mods || [], errors: res.errors || [] };
-          if (state.bootstrap) state.bootstrap.userMods = userModsState;
-          applyUserModThemeVars();
-          render();
-          renderBody();
-          showToast(res.created ? '已生成入门魔改包 my-first-mod.ext.json，马上可用！' : '入门模板已存在，已重新加载', 'ok', 2800);
-        } catch (err) {
-          showToast(err?.message || '生成模板失败', 'error');
-        }
-      };
 
       render();
       Promise.all([
         comfyApi('/api/collab/comfy/extensions').catch(() => null),
-        comfyApi('/api/collab/comfy/user-mods').catch(() => null),
-      ]).then(([extRes, modRes]) => {
+        comfyApi('/api/collab/comfy/user-mods/catalog').catch(() => null),
+      ]).then(([extRes, catRes]) => {
         if (!modal.isConnected) return;
         if (Array.isArray(extRes?.extensions)) {
           builtinExts = extRes.extensions;
           if (state.bootstrap) state.bootstrap.extensions = builtinExts;
         }
-        if (modRes && Array.isArray(modRes.mods)) {
-          userModsState = { extensionsDir: modRes.extensionsDir || '', mods: modRes.mods, errors: modRes.errors || [] };
-          if (state.bootstrap) state.bootstrap.userMods = userModsState;
-          applyUserModThemeVars();
-        }
+        if (catRes) syncModState(catRes);
         render();
       });
     });
   }
 
   const STARRED_STORAGE_KEY = 'agent-chat-comfy-starred-v1';
+  const TRIAGE_STORAGE_KEY = 'agent-chat-comfy-triage-v1';
   function loadStarredSet() {
     try {
       const raw = JSON.parse(localStorage.getItem(STARRED_STORAGE_KEY) || '[]');
@@ -11474,6 +11592,84 @@
   }
   function saveStarredSet(set) {
     try { localStorage.setItem(STARRED_STORAGE_KEY, JSON.stringify([...set].slice(0, 1000))); } catch {}
+  }
+  function loadTriageScores() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(TRIAGE_STORAGE_KEY) || '{}');
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+  function saveTriageScores(map) {
+    try {
+      const entries = Object.entries(map).slice(-600);
+      localStorage.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    } catch {}
+  }
+  async function scoreImageLocally(url) {
+    const resp = await fetch(url, { credentials: 'include' });
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const objUrl = URL.createObjectURL(blob);
+    let img;
+    try {
+      img = await new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('decode'));
+        im.src = objUrl;
+      });
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+    const S = 96;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, S, S);
+    const { data } = ctx.getImageData(0, 0, S, S);
+    const luma = new Float32Array(S * S);
+    let sumL = 0;
+    let sumSat = 0;
+    for (let i = 0; i < S * S; i += 1) {
+      const r = data[i * 4];
+      const g = data[i * 4 + 1];
+      const b = data[i * 4 + 2];
+      const y = 0.299 * r + 0.587 * g + 0.114 * b;
+      luma[i] = y;
+      sumL += y;
+      const mx = Math.max(r, g, b);
+      const mn = Math.min(r, g, b);
+      sumSat += mx > 0 ? (mx - mn) / mx : 0;
+    }
+    const meanL = sumL / (S * S);
+    let varL = 0;
+    for (let i = 0; i < S * S; i += 1) {
+      const d = luma[i] - meanL;
+      varL += d * d;
+    }
+    const contrastStd = Math.sqrt(varL / (S * S));
+    // Laplacian sharpness score
+    let lapSum = 0;
+    let lapCnt = 0;
+    for (let y = 1; y < S - 1; y += 1) {
+      for (let x = 1; x < S - 1; x += 1) {
+        const idx = y * S + x;
+        const lap = Math.abs(4 * luma[idx] - luma[idx - 1] - luma[idx + 1] - luma[idx - S] - luma[idx + S]);
+        lapSum += lap;
+        lapCnt += 1;
+      }
+    }
+    const sharpMean = lapSum / Math.max(1, lapCnt);
+    const satMean = sumSat / (S * S);
+    // Exposure penalty for near-black or blown-out frames
+    const expoPenalty = (meanL < 22 || meanL > 236) ? 35 : (meanL < 38 || meanL > 220) ? 14 : 0;
+    const sharpScore = Math.min(50, (sharpMean / 24) * 50);
+    const contrastScore = Math.min(30, (contrastStd / 58) * 30);
+    const colorScore = Math.min(20, (satMean / 0.42) * 20);
+    return Math.max(5, Math.min(99, Math.round(sharpScore + contrastScore + colorScore - expoPenalty)));
   }
 
   async function shareOutputToChat(filename, jobId = '') {
@@ -11536,6 +11732,7 @@
 
   function openMasonryGalleryModal() {
     const starred = loadStarredSet();
+    const scores = loadTriageScores();
     const allItems = [];
     const seen = new Set();
     const wfMap = new Map();
@@ -11560,20 +11757,26 @@
     let filterQ = '';
     let filterWf = '';
     let onlyStarred = false;
+    let hideLowScore = false;
+    let sortByScore = false;
+    let triaging = false;
 
     openModal(`
       <div class="cs-modal-head">
-        <h3>瀑布流作品墙 · 星标捞金</h3>
+        <h3>瀑布流作品墙 · 自动初筛捞金</h3>
         <button type="button" class="cs-btn sm icon-only" id="cs-modal-x">${csIcon('x', 14)}</button>
       </div>
       <div class="cs-modal-body" style="display:flex;flex-direction:column;gap:10px;">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <input id="cs-gal-q" type="text" placeholder="按提示词、文件名或 Seed 筛选…" style="flex:1;min-width:180px;padding:6px 10px;border-radius:7px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.10));color:var(--text, #ededed);font-size:12px;outline:none;">
+        <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+          <input id="cs-gal-q" type="text" placeholder="按提示词、文件名或 Seed 筛选…" style="flex:1;min-width:160px;padding:6px 10px;border-radius:7px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.10));color:var(--text, #ededed);font-size:12px;outline:none;">
           <select id="cs-gal-wf" style="padding:6px 10px;border-radius:7px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.10));color:var(--text, #ededed);font-size:12px;">
             <option value="">全部工作流 (${allItems.length})</option>
             ${[...wfMap.entries()].map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join('')}
           </select>
-          <button type="button" class="cs-btn sm" id="cs-gal-star-filter">★ 只看星标 (<span id="cs-gal-star-cnt">${starred.size}</span>)</button>
+          <button type="button" class="cs-btn sm" id="cs-gal-triage" title="本地快速评估清晰度、曝光与色彩对比度，自动把 ≥75 分精品打星标并置顶">⚡ 自动初筛</button>
+          <button type="button" class="cs-btn sm" id="cs-gal-sort-score" title="按初筛质量分从高到低排序">按评分</button>
+          <button type="button" class="cs-btn sm" id="cs-gal-hide-low" title="折叠隐藏初筛低于 50 分的疑似糊图/过曝图">隐藏低分</button>
+          <button type="button" class="cs-btn sm" id="cs-gal-star-filter">★ 星标 (<span id="cs-gal-star-cnt">${starred.size}</span>)</button>
         </div>
         <div id="cs-gal-grid" style="max-height:66vh;overflow-y:auto;padding-right:4px;"></div>
       </div>
@@ -11593,6 +11796,9 @@
 
       const qInput = $('#cs-gal-q', modal);
       const wfSelect = $('#cs-gal-wf', modal);
+      const triageBtn = $('#cs-gal-triage', modal);
+      const sortScoreBtn = $('#cs-gal-sort-score', modal);
+      const hideLowBtn = $('#cs-gal-hide-low', modal);
       const starFilterBtn = $('#cs-gal-star-filter', modal);
       const starCntEl = $('#cs-gal-star-cnt', modal);
       const gridEl = $('#cs-gal-grid', modal);
@@ -11600,27 +11806,39 @@
 
       const render = () => {
         starFilterBtn.classList.toggle('primary', onlyStarred);
+        sortScoreBtn.classList.toggle('primary', sortByScore);
+        hideLowBtn.classList.toggle('primary', hideLowScore);
         if (starCntEl) starCntEl.textContent = String(starred.size);
         const kw = filterQ.trim().toLowerCase();
-        const list = allItems.filter((item) => {
+        let list = allItems.filter((item) => {
           if (onlyStarred && !starred.has(item.filename)) return false;
           if (filterWf && item.wfId !== filterWf) return false;
+          if (hideLowScore && typeof scores[item.filename] === 'number' && scores[item.filename] < 50) return false;
           if (kw) {
             const hay = `${item.filename} ${item.wfName} ${item.seed} ${item.positive}`.toLowerCase();
             if (!hay.includes(kw)) return false;
           }
           return true;
         });
-        if (summaryEl) summaryEl.textContent = `显示 ${list.length} / ${allItems.length} 张 · 已星标 ${starred.size} 张`;
+        if (sortByScore) {
+          list = list.slice().sort((a, b) => (scores[b.filename] ?? -1) - (scores[a.filename] ?? -1));
+        }
+        const scoredCount = allItems.filter((x) => typeof scores[x.filename] === 'number').length;
+        if (summaryEl) summaryEl.textContent = `显示 ${list.length} / ${allItems.length} 张 · 已星标 ${starred.size} 张${scoredCount ? ` · 已初筛 ${scoredCount} 张` : ''}`;
         if (!list.length) {
-          gridEl.innerHTML = `<div style="padding:36px 12px;text-align:center;color:var(--muted-text, #949494);font-size:12.5px;">${onlyStarred ? '还没有星标收藏的成品，点击任意图片右上角 ★ 即可加入精选。' : '没有符合筛选条件的成品图片。'}</div>`;
+          gridEl.innerHTML = `<div style="padding:36px 12px;text-align:center;color:var(--muted-text, #949494);font-size:12.5px;">${onlyStarred ? '还没有星标收藏的成品，点击任意图片右上角 ★ 或点「⚡ 自动初筛」即可加入精选。' : '没有符合筛选条件的成品图片。'}</div>`;
           return;
         }
         const cols = window.innerWidth >= 960 ? 4 : window.innerWidth >= 680 ? 3 : 2;
         gridEl.innerHTML = `<div style="column-count:${cols};column-gap:10px;">` + list.slice(0, 120).map((item) => {
           const isStar = starred.has(item.filename);
+          const sc = scores[item.filename];
+          const scBadge = typeof sc === 'number'
+            ? `<span style="position:absolute;top:7px;left:7px;z-index:2;padding:2px 6px;border-radius:99px;font-size:10.5px;font-weight:600;background:rgba(20,20,20,0.78);border:1px solid ${sc >= 75 ? 'rgba(70,191,114,0.45)' : sc < 50 ? 'rgba(212,163,89,0.45)' : 'rgba(255,255,255,0.16)'};color:${sc >= 75 ? '#63d28b' : sc < 50 ? '#e2be82' : '#d1d5db'};">${sc}分</span>`
+            : '';
           return `
             <div style="break-inside:avoid;margin-bottom:10px;border-radius:9px;overflow:hidden;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.08));position:relative;">
+              ${scBadge}
               <button type="button" data-gal-star="${esc(item.filename)}" title="${isStar ? '取消星标' : '星标精选'}" style="position:absolute;top:7px;right:7px;z-index:2;width:26px;height:26px;border-radius:99px;border:1px solid rgba(255,255,255,0.16);background:rgba(20,20,20,0.72);color:${isStar ? '#e2be82' : '#d1d5db'};font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;">${isStar ? '★' : '☆'}</button>
               <img src="${esc(item.url)}" loading="lazy" alt="${esc(item.filename)}" data-gal-preview="${esc(item.filename)}" style="width:100%;display:block;cursor:pointer;background:#161616;">
               <div style="padding:7px 8px;display:flex;flex-direction:column;gap:5px;">
@@ -11667,8 +11885,45 @@
         });
       };
 
+      triageBtn.onclick = async () => {
+        if (triaging) return;
+        const targets = allItems.slice(0, 80);
+        if (!targets.length) return;
+        triaging = true;
+        triageBtn.disabled = true;
+        let newlyStarred = 0;
+        try {
+          for (let i = 0; i < targets.length; i += 1) {
+            if (!modal.isConnected) break;
+            const item = targets[i];
+            if (typeof scores[item.filename] !== 'number') {
+              triageBtn.textContent = `初筛中 ${i + 1}/${targets.length}`;
+              try {
+                const sc = await scoreImageLocally(item.url);
+                if (typeof sc === 'number') scores[item.filename] = sc;
+              } catch {}
+            }
+            if (scores[item.filename] >= 75 && !starred.has(item.filename)) {
+              starred.add(item.filename);
+              newlyStarred += 1;
+            }
+          }
+          saveTriageScores(scores);
+          saveStarredSet(starred);
+          sortByScore = true;
+          render();
+          showToast(`初筛完成：共评分 ${targets.length} 张，自动星标 ${newlyStarred} 张高分精品！`, 'ok', 2800);
+        } finally {
+          triaging = false;
+          triageBtn.disabled = false;
+          triageBtn.textContent = '⚡ 自动初筛';
+        }
+      };
+
       qInput.oninput = () => { filterQ = qInput.value; render(); };
       wfSelect.onchange = () => { filterWf = wfSelect.value; render(); };
+      sortScoreBtn.onclick = () => { sortByScore = !sortByScore; render(); };
+      hideLowBtn.onclick = () => { hideLowScore = !hideLowScore; render(); };
       starFilterBtn.onclick = () => { onlyStarred = !onlyStarred; render(); };
       render();
     });

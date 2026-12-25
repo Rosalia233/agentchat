@@ -2,11 +2,15 @@
 
 > 本地优先的多 Agent 协作开发工作台、AI 聊天平台与 ComfyUI 创作台。
 >
-> **Local-first Multi-Agent Collaboration Studio, AI Chat Platform & ComfyUI Creative Workbench.**
+> **简体中文** | [English](./README_EN.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-46bf72.svg)](./LICENSE)
 [![Runtime: Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 [![Desktop: Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](https://www.electronjs.org/)
+
+| 多 Agent 协作开发室 | Bot 长期记忆星网 |
+| :---: | :---: |
+| ![协作开发室](./platform-ui/site/img/v3-collab-dark.png) | ![记忆星网](./platform-ui/site/img/v3-memory-dark.png) |
 
 ---
 

@@ -1505,6 +1505,7 @@
     installChatRecipeCardEnhancer();
     installChatDrawSlashCommand();
     installLiveMemoryHintPill();
+    installMobilePocketStudio();
   }
 
 
@@ -2234,6 +2235,65 @@
     obs = new MutationObserver(onChatChange);
     obs.observe(chatEl, { childList: true });
     onChatChange();
+  }
+
+
+  function installMobilePocketStudio() {
+    if (document.getElementById('airy-pocket-fab')) return;
+    const fab = document.createElement('button');
+    fab.id = 'airy-pocket-fab';
+    fab.type = 'button';
+    fab.title = '口袋遥控创作台：用手机远程遥控电脑显卡出图';
+    fab.style.cssText = 'position:fixed;right:14px;bottom:calc(72px + env(safe-area-inset-bottom, 0px));z-index:10045;display:none;align-items:center;gap:6px;padding:8px 13px;border-radius:99px;background:var(--panel-bg, #202020);border:1px solid var(--line, rgba(255,255,255,0.14));box-shadow:0 8px 24px rgba(0,0,0,0.42);color:var(--text, #ededed);font-size:12px;font-weight:500;cursor:pointer;';
+    fab.innerHTML = '<span style="width:7px;height:7px;border-radius:50%;background:#46bf72;"></span><span>遥控出图</span>';
+    document.body.appendChild(fab);
+
+    const syncFab = () => {
+      const studio = window.AgentChatComfyStudio;
+      const isMobile = window.innerWidth < 768;
+      const canShow = isMobile && Boolean(studio && typeof studio.quickDrawFromChat === 'function') && !studio.isOpen?.();
+      fab.style.display = canShow ? 'flex' : 'none';
+    };
+    window.addEventListener('resize', syncFab);
+    setInterval(syncFab, 2500);
+    syncFab();
+
+    let activeSheet = null;
+    fab.onclick = () => {
+      if (activeSheet) { activeSheet.remove(); activeSheet = null; return; }
+      const overlay = document.createElement('div');
+      overlay.id = 'airy-pocket-sheet';
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:10070;background:rgba(0,0,0,0.55);display:flex;align-items:flex-end;justify-content:center;';
+      overlay.innerHTML = `
+        <div style="width:100%;max-width:520px;border-radius:16px 16px 0 0;background:var(--panel-bg, #202020);border-top:1px solid var(--line, rgba(255,255,255,0.12));padding:14px 16px calc(18px + env(safe-area-inset-bottom, 0px));display:flex;flex-direction:column;gap:10px;color:var(--text, #ededed);">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <div style="display:flex;align-items:center;gap:7px;font-size:14px;font-weight:600;">
+              <span style="width:8px;height:8px;border-radius:50%;background:#46bf72;"></span>
+              <span>口袋遥控创作台</span>
+            </div>
+            <button type="button" id="airy-pk-close" style="border:none;background:transparent;color:var(--muted-text, #949494);font-size:20px;line-height:1;cursor:pointer;">×</button>
+          </div>
+          <textarea id="airy-pk-prompt" rows="3" placeholder="输入画面描述（支持中/英文），将自动发送到电脑 ComfyUI 开抽…" style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:10px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.10));color:var(--text, #ededed);font-size:13px;outline:none;resize:none;"></textarea>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="airy-pk-open-full" style="flex:1;padding:9px 12px;border-radius:9px;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.10));color:var(--text, #ededed);font-size:12.5px;cursor:pointer;">打开完整创作台</button>
+            <button type="button" id="airy-pk-go" style="flex:1.4;padding:9px 12px;border-radius:9px;background:#46bf72;border:none;color:#111;font-size:13px;font-weight:600;cursor:pointer;">⚡ 立即远程开抽</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+      activeSheet = overlay;
+      const close = () => { overlay.remove(); activeSheet = null; };
+      overlay.onclick = (e) => { if (e.target === overlay) close(); };
+      overlay.querySelector('#airy-pk-close').onclick = close;
+      overlay.querySelector('#airy-pk-open-full').onclick = () => { close(); window.AgentChatComfyStudio?.open?.(); };
+      overlay.querySelector('#airy-pk-go').onclick = () => {
+        const prompt = String(overlay.querySelector('#airy-pk-prompt')?.value || '').trim();
+        if (!prompt) return;
+        close();
+        window.AgentChatComfyStudio?.quickDrawFromChat?.(prompt, { autoRun: true });
+      };
+      overlay.querySelector('#airy-pk-prompt')?.focus();
+    };
   }
 
   function installGlobalBackgroundTaskPill() {

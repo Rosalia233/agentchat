@@ -1886,6 +1886,48 @@ async function polishForStudio(ownerId,wf,input) {
           json(200, { ok: true, ...userModsManager.installStarterTemplate() });
         },
       },
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/user-mods/catalog',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: true,
+        handler: async ({ json }) => {
+          json(200, { ok: true, catalog: userModsManager.getCatalog(), ...userModsManager.getState() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/user-mods/install',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json, readBody }) => {
+          const input = await readBody(72 * 1024);
+          const catalogId = String(input?.catalogId || '').trim();
+          const pack = input?.pack && typeof input.pack === 'object' ? input.pack : null;
+          if (!catalogId && !pack) {
+            json(400, { ok: false, error: '请提供 catalogId 或合法的魔改包 JSON' });
+            return;
+          }
+          json(200, { ok: true, ...userModsManager.installPack({ catalogId, pack, overwrite: true }) });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/user-mods/uninstall',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: true,
+        handler: async ({ json, readBody }) => {
+          const input = await readBody(16 * 1024);
+          if (!input?.id) {
+            json(400, { ok: false, error: '缺少要卸载的扩展包 id' });
+            return;
+          }
+          json(200, { ok: true, ...userModsManager.uninstallPack(input.id) });
+        },
+      },
     ],
   });
   const promptPolisher = createLocalPromptPolisher({
