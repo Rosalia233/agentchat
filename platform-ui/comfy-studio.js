@@ -370,7 +370,9 @@
           hostProbe = null;
           const fresh = await window.AgentChatDesktop?.collabBridge?.().catch(() => null);
           if (fresh?.ok && fresh?.baseUrl && fresh?.token) {
-            const retryResp = await fetch(`${String(fresh.baseUrl).replace(/\/+$/, '')}${path}`, {
+            const healedBase = String(fresh.baseUrl).replace(/\/+$/, '');
+            studioHost = { base: healedBase, token: fresh.token };
+            const retryResp = await fetch(`${healedBase}${path}`, {
               ...reqOpts,
               headers: { ...reqOpts.headers, authorization: 'Bearer ' + fresh.token },
             });
@@ -446,13 +448,22 @@
     }
     try {
       let resp;
-      if(studioHost&&relUrl.startsWith('/api/collab/comfy/'))resp=await studioFetch(relUrl,{method:'GET'});
-      else if (window.AgentChatCollabBridge?.collabFetch) {
+      if (studioHost && relUrl.startsWith('/api/collab/comfy/')) {
+        resp = await studioFetch(relUrl, { method: 'GET' });
+      } else if (window.AgentChatCollabBridge?.collabFetch) {
         const out = await window.AgentChatCollabBridge.collabFetch(relUrl, { method: 'GET' });
         resp = out?.resp || out;
       } else {
         const target = await resolveApiBase();
         resp = await fetch(`${target.base}${relUrl}`, { headers: target.headers });
+      }
+      if (resp && resp.status === 401 && relUrl.startsWith('/api/collab/comfy/')) {
+        const fresh = await window.AgentChatDesktop?.collabBridge?.().catch(() => null);
+        if (fresh?.ok && fresh?.baseUrl && fresh?.token) {
+          const healedBase = String(fresh.baseUrl).replace(/\/+$/, '');
+          studioHost = { base: healedBase, token: fresh.token };
+          resp = await studioFetch(relUrl, { method: 'GET' }, studioHost);
+        }
       }
       if (!resp || !resp.ok) return '';
       const blob = await resp.blob();
