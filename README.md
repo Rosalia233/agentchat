@@ -59,33 +59,60 @@ flowchart LR
 
 ---
 
-## 3 分钟快速开始
+## 本地建置与启动指南
 
-### 环境要求
-- **Node.js 22+**
-- （可选）本地 **ComfyUI**（用于生图 / 视频 / 漫画创作台）
-- （可选）NVIDIA 驱动 + `nvidia-smi`（用于 GPU 温度/显存实时监控）
+### 方式 A：普通用户（免折腾环境）
+直接前往官网 [agent-chat.top](https://agent-chat.top) 下载 Windows 直装版 / Android APK，打开即可使用，支持应用内增量更新。
 
-### 1. 安装依赖与配置环境变量
+### 方式 B：开发者从源码运行（Web + 本地协作/创作台引擎）
+
+#### 1. 环境前置
+- **Node.js 22+**（后端纯 ESM，仅 3 个纯 JS 依赖 `ws`、`undici`、`js-yaml`，**无需 C++ 编译工具链**）
+- （可选）本地 **ComfyUI**（默认监听 `http://127.0.0.1:8188`，仅创作台需要）
+- （可选）NVIDIA 驱动 + `nvidia-smi`（仅 GPU 监控需要；无独显时自动降级为 CPU/内存监控）
+
+#### 2. 克隆代码并安装依赖
 ```bash
-git clone https://github.com/Rosalia233/agentchat.git agent-chat
-cd agent-chat
+git clone https://github.com/Rosalia233/agentchat.git
+cd agentchat
 npm install
-cp .env.example .env
 ```
 
-### 2. 启动服务（打开两个终端窗口）
+#### 3. 创建 `.env`（关键：让两个进程共用同一数据目录）
+- **Windows (PowerShell)**：
+  ```powershell
+  Copy-Item .env.example .env
+  ```
+- **macOS / Linux**：
+  ```bash
+  cp .env.example .env
+  ```
+> 请确保 `.env` 中的 `QQA_PLATFORM_DATA_DIR=./data-platform` 未被注释。聊天主服务（`:3320`）与独立协作引擎（`:3323`）需要读取同一目录下的 `.collab-local-token` 才能完成本机鉴权。
 
-终端 1 — 启动独立协作与创作台引擎（默认 `http://127.0.0.1:3323`）：
+#### 4. 启动两个服务进程（开两个终端窗口）
+- **终端 1 — 启动独立协作室 & ComfyUI 创作台引擎（`:3323`）**：
+  ```bash
+  npm run start:collab
+  ```
+- **终端 2 — 启动聊天主服务（`:3320`）**：
+  ```bash
+  npm start
+  ```
+启动成功后，浏览器访问 `http://127.0.0.1:3320` 即可注册账号并使用。
+
+#### 5. 修改前端代码后的重新压缩（避坑必看）
+`platform-ui/index.html` 默认加载压缩后的 `*.min.js`（如 `app.min.js`、`comfy-studio.min.js`、`collab-studio.min.js`、`apibot.min.js`），**而 `ui-airy.js` 与 `cli-bot-ui.js` 直接加载源码**。
+如果你修改了需要压缩的前端文件，请用 `esbuild` 重新生成对应 `.min.js` 再 `Ctrl+R` 强制刷新：
 ```bash
-node --env-file=.env src/collab-standalone-server.js
+npx esbuild platform-ui/comfy-studio.js --minify --outfile=platform-ui/comfy-studio.min.js
+npx esbuild platform-ui/collab-studio.js --minify --outfile=platform-ui/collab-studio.min.js
+npx esbuild platform-ui/apibot.js --minify --outfile=platform-ui/apibot.min.js
 ```
 
-终端 2 — 启动主聊天平台服务（默认 `http://127.0.0.1:3320`）：
-```bash
-node --env-file=.env src/platform-server.js
-```
-浏览器打开 `http://127.0.0.1:3320` 即可开始使用。
+#### 6. 常见问题排查
+- **提示「本机 Bot 授权无效」或「电脑协作引擎暂时离线」**：检查终端 1（`:3323`）是否已启动，以及两个终端是否都加载了 `.env` 且共用同一个 `QQA_PLATFORM_DATA_DIR`。
+- **端口冲突（`EADDRINUSE`）**：在 `.env` 中修改 `QQA_PLATFORM_PORT`（默认 `3320`）或 `QQA_COLLAB_PORT`（默认 `3323`）。
+- **只做轻量魔改不想跑源码**：直接打开客户端「创作台 → 工具 → 扩展与魔改 → 生成入门模板」，修改本地 `extensions/my-first-mod.ext.json` 后点「重新扫描」即可热生效。
 
 > 安全提示：「本地优先」不代表完全离线；配置外部模型 API 或联网功能时，相关请求会发往你所配置的第三方服务商。详见 [SECURITY.md](./SECURITY.md)。
 
