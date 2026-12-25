@@ -13646,6 +13646,15 @@
         `;
 
         const curEffort = String(m.reasoningEffort || '').toLowerCase();
+        const isLocalLoopbackHttp = isHttp && /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:\/|$)/i.test(String(m.baseUrl || '').trim());
+        const isSmallLocalModel = /(?:^|[^0-9a-z])(?:0\.5|1\.5|1|2|3|4|7|8)b(?:[^0-9a-z]|$)/i.test(String(m.model || ''));
+        const localModelHintHtml = (isLocalLoopbackHttp || (isHttp && sourceKey === 'http::custom' && isSmallLocalModel))
+          ? `<div style="margin:6px 0 2px;padding:7px 9px;border-radius:7px;background:var(--panel, rgba(255,255,255,0.04));border:1px solid var(--line, rgba(255,255,255,0.09));font-size:11px;line-height:1.45;color:var(--muted-text, #949494);">${
+              (isSmallLocalModel && m.role === 'lead')
+                ? '💡 本地小参数模型（如 4B/7B）担任主控容易漏输出动作块，建议改由大模型担任主控；若未加载视觉模块（mmproj），出图自动审图将仅基于文本校验。'
+                : '💡 本地 OpenAI 兼容模型若默认开启思考（如 Qwen3.5），请调大 max_tokens 或在服务端关闭 thinking；若无视觉模块（mmproj），自动审图将跳过看图。'
+            }</div>`
+          : '';
         const roleLabelMap = { lead: '主控', 'worker-strong': '强执行', 'worker-light': '弱执行', worker: '执行', reviewer: '审查·监工', supervisor: '审查·监工', backup: '备用' };
         const toolBadge = memberToolsCapable(m) ? '🔧 可读写代码' : '📝 纯文本';
         card.innerHTML = `
@@ -13693,6 +13702,7 @@
             </div>
             ${keyFieldHtml}
             ${urlFieldHtml}
+            ${localModelHintHtml}
             <details class="cm-adv">
               <summary>${advLabel}</summary>
               <div class="cm-adv-body">${advBodyHtml}</div>
