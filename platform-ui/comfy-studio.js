@@ -365,6 +365,19 @@
         const out = await window.AgentChatCollabBridge.collabFetch(path, reqOpts);
         const resp = out?.resp || out;
         const data = await resp.json().catch(() => ({}));
+        if (resp.status === 401 && !opts._retriedAuth) {
+          studioHost = null;
+          hostProbe = null;
+          const fresh = await window.AgentChatDesktop?.collabBridge?.().catch(() => null);
+          if (fresh?.ok && fresh?.baseUrl && fresh?.token) {
+            const retryResp = await fetch(`${String(fresh.baseUrl).replace(/\/+$/, '')}${path}`, {
+              ...reqOpts,
+              headers: { ...reqOpts.headers, authorization: 'Bearer ' + fresh.token },
+            });
+            const retryData = await retryResp.json().catch(() => ({}));
+            if (retryResp.ok && retryData.ok !== false) return retryData;
+          }
+        }
         if (!resp.ok || data.ok === false) {
           throw Object.assign(new Error(data.error || `请求失败 (${resp.status})`), { status: resp.status, data });
         }

@@ -1717,29 +1717,31 @@ ipcMain.handle('agentchat:set-window-compact', (_e, compact) => {
 });
 
 async function probeStandaloneCollabBridge() {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 450);
-    let resp;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      resp = await fetch('http://127.0.0.1:3323/api/collab-health', { signal: controller.signal });
-    } finally {
-      clearTimeout(timer);
-    }
-    if (!resp.ok) return null;
-    const info = await resp.json().catch(() => null);
-    if (!info || info.ok !== true || info.service !== 'AgentChat-CollabStandalone') return null;
-    const sDataDir = String(info.dataDir || '').trim();
-    if (!sDataDir) return null;
-    for (const fname of ['.collab-local-token', '.web-bot-token']) {
-      const fp = path.join(sDataDir, fname);
-      if (!fs.existsSync(fp)) continue;
-      const tok = fs.readFileSync(fp, 'utf8').trim();
-      if (/^[a-f0-9]{64}$/i.test(tok)) {
-        return { ok: true, baseUrl: 'http://127.0.0.1:3323', token: tok, standalone: true, dataDir: sDataDir };
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), attempt === 0 ? 1500 : 2500);
+      let resp;
+      try {
+        resp = await fetch('http://127.0.0.1:3323/api/collab-health', { signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
       }
-    }
-  } catch { /* fallback to embedded server */ }
+      if (!resp.ok) continue;
+      const info = await resp.json().catch(() => null);
+      if (!info || info.ok !== true || info.service !== 'AgentChat-CollabStandalone') continue;
+      const sDataDir = String(info.dataDir || '').trim();
+      if (!sDataDir) continue;
+      for (const fname of ['.collab-local-token', '.web-bot-token']) {
+        const fp = path.join(sDataDir, fname);
+        if (!fs.existsSync(fp)) continue;
+        const tok = fs.readFileSync(fp, 'utf8').trim();
+        if (/^[a-f0-9]{64}$/i.test(tok)) {
+          return { ok: true, baseUrl: 'http://127.0.0.1:3323', token: tok, standalone: true, dataDir: sDataDir };
+        }
+      }
+    } catch { /* retry or fallback */ }
+  }
   return null;
 }
 
