@@ -129,6 +129,9 @@ agent-chat/
 
 欢迎提 Issue、提交 PR、制作主题或编写自定义扩展！开始前请先阅读 [CONTRIBUTING.md](./CONTRIBUTING.md)。
 
+### 贡献者致谢
+- **山中晨雾** — 深度排查并反馈外部 `raw` 模式 ComfyUI 工作流参数同步、协作室自定义 OpenAI 接口切换与本地思考模型兼容性等关键改进。
+
 ## License
 
 本项目采用 [MIT License](./LICENSE) 开源。
