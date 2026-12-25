@@ -1853,9 +1853,8 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'read_status',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ req, json }) => {
-          const url = new URL(req.url || '/', 'http://127.0.0.1');
-          const force = url.searchParams.get('force') === '1';
+        handler: async ({ url, json }) => {
+          const force = url?.searchParams?.get('force') === '1';
           const overview = await computeHub.getOverview({ force });
           json(200, { ok: true, overview });
         },
@@ -1866,8 +1865,8 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ req, body, json }) => {
-          const input = await body(req, 32 * 1024).catch(() => ({}));
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024).catch(() => ({}));
           const resData = await computeHub.setProfile(input?.profile);
           const overview = await computeHub.getOverview({ force: true });
           json(200, { ok: true, ...resData, overview });
@@ -1879,14 +1878,106 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ req, body, json }) => {
-          const input = await body(req, 32 * 1024).catch(() => ({}));
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024).catch(() => ({}));
           const result = await computeHub.releaseVram({
             target: input?.target || 'all',
             force: input?.force === true,
           });
           const overview = await computeHub.getOverview({ force: true });
           json(200, { ok: true, result, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/config',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(64 * 1024).catch(() => ({}));
+          await computeHub.updateConfig(input || {});
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/ollama/load',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024).catch(() => ({}));
+          const resData = await computeHub.loadOllamaModel(input?.model, { keepAlive: input?.keepAlive || '15m' });
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/ollama/unload',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024).catch(() => ({}));
+          const resData = await computeHub.unloadOllamaModel(input?.model);
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/ollama/benchmark',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024).catch(() => ({}));
+          const benchmark = await computeHub.benchmarkOllamaModel(input?.model);
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, benchmark, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/llama/start',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(64 * 1024).catch(() => ({}));
+          if (input && typeof input === 'object' && Object.keys(input).length) {
+            await computeHub.updateConfig({ llamaConfig: input });
+          }
+          const started = await computeHub.startLlamaServer(input || {});
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, started, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/llama/stop',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => {
+          const stopped = await computeHub.stopLlamaServer();
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, stopped, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/llama/benchmark',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => {
+          const benchmark = await computeHub.benchmarkLlamaServer();
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, benchmark, overview });
         },
       },
     ],
@@ -3320,6 +3411,7 @@ async function polishForStudio(ownerId,wf,input) {
       activeJobId = '';
       activeAbortController = null;
       activeJobComfyDispatched = false;
+      computeHub.onComfyIdle().catch(() => {});
     }
   }
 
@@ -3798,6 +3890,9 @@ async function polishForStudio(ownerId,wf,input) {
             const clientId = uid('ws');
             for (const k of Object.keys(wsExecutedOutputs)) delete wsExecutedOutputs[k];
             try {
+              if (attempt === 1 && b === 0 && segIdx === 0) {
+                await computeHub.prepareVramForComfy().catch(() => {});
+              }
               activeJobComfyDispatched = true;
               const watchRes = await env.client.executePromptWithWatch(currentGraph, clientId, {
                 signal: activeAbortController.signal,
