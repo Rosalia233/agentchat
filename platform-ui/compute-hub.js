@@ -25,8 +25,10 @@
     bridgeToken: '',
     benchByKey: {},
     powerDraftByGpu: {},
+    storeCat: 'all',
+    storeQuery: '',
     sandbox: { engine: 'ollama', model: '', prompt: '用一句话介绍一下你自己。', lastResult: null },
-    ledger: { range: '7d', data: null, loading: false, error: '' },
+    ledger: { range: '30d', data: null, chatBots: null, loading: false, error: '' },
     toastTimer: null,
   };
 
@@ -246,22 +248,28 @@
     const defW = powerRange?.defaultW || (gpu.powerLimitW ? Math.round(gpu.powerLimitW) : null);
     const curLimW = powerRange?.limitW || (gpu.powerLimitW ? Math.round(gpu.powerLimitW) : null);
     const draftW = state.powerDraftByGpu[gpu.index] ?? curLimW ?? defW;
-    const quietW = (minW && maxW) ? Math.round(minW + (maxW - minW) * 0.18) : null;
+    const isDirty = curLimW !== null && draftW !== curLimW;
+    const quietW = (minW && maxW) ? Math.round(minW + (maxW - minW) * 0.22) : null;
 
     const powerSliderHtml = (minW && maxW && maxW > minW) ? `
       <div class="ch-pl-box">
         <div class="ch-pl-head">
-          <span>GPU 功耗墙调谐 (Power Limit)</span>
-          <span>目标 <b id="ch-pl-val-${gpu.index}">${esc(draftW)}W</b> <span style="color:var(--muted-text,#949494);">(${minW}W ~ ${maxW}W)</span></span>
+          <span>GPU 功耗墙调谐 (改完点「保存并应用」才生效)</span>
+          <span>
+            当前 <b>${esc(curLimW)}W</b> → 目标 <b id="ch-pl-val-${gpu.index}">${esc(draftW)}W</b>
+            ${isDirty ? '<span class="ch-status-chip" style="color:#f0b84b;border-color:rgba(229,169,60,0.45);margin-left:4px;">草稿未保存</span>' : ''}
+          </span>
         </div>
         <div class="ch-pl-row">
           <input type="range" class="ch-range" data-ch-pl-slider="${gpu.index}" min="${minW}" max="${maxW}" step="5" value="${esc(draftW)}" />
-          <button type="button" class="ch-btn sm primary" data-ch-pl-apply="${gpu.index}" ${state.busyAction ? 'disabled' : ''}>应用</button>
+          ${isDirty ? `<button type="button" class="ch-btn sm" data-ch-pl-reset="${gpu.index}" ${state.busyAction ? 'disabled' : ''}>重置</button>` : ''}
+          <button type="button" class="ch-btn sm primary" data-ch-pl-apply="${gpu.index}" data-ch-pl-def="${defW || curLimW || maxW}" ${state.busyAction || !isDirty ? 'disabled' : ''}>保存并应用</button>
         </div>
         <div class="ch-pl-presets">
-          ${quietW ? `<button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${quietW}" ${state.busyAction ? 'disabled' : ''}>静音 ${quietW}W</button>` : ''}
-          ${defW ? `<button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${defW}" ${state.busyAction ? 'disabled' : ''}>默认 ${defW}W</button>` : ''}
-          <button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${maxW}" ${state.busyAction ? 'disabled' : ''}>狂暴 ${maxW}W</button>
+          ${quietW ? `<button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${quietW}">预设：静音 ${quietW}W</button>` : ''}
+          ${defW ? `<button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${defW}">预设：默认 ${defW}W</button>` : ''}
+          <button type="button" class="ch-btn sm" data-ch-pl-preset="${gpu.index}:${maxW}">预设：满血 ${maxW}W</button>
+          <span style="font-size:11px;color:var(--muted-text,#949494);margin-left:auto;">硬件范围 ${minW}W ~ ${maxW}W</span>
         </div>
       </div>
     ` : '';
@@ -561,32 +569,55 @@
           : `<div class="ch-empty">${ollama.online ? 'Ollama 已在线，但本机尚未拉取任何模型，可在下方精选商店一键下载。' : `未检测到本机 Ollama（默认 ${esc(ollama.url)}），启动 Ollama 后即可一键拉取和管理模型。`}</div>`}
 
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:4px;">
-          <input type="text" class="ch-input" id="ch-ollama-pull-input" style="flex:1;min-width:200px;" placeholder="输入任意 Ollama 模型名拉取，例如 qwen3:8b / deepseek-r1:14b" />
+          <input type="text" class="ch-input" id="ch-ollama-pull-input" style="flex:1;min-width:220px;" placeholder="输入任意 Ollama 模型标签拉取（如 qwen4:35b-a3b / qwen3.5:9b / hf.co/...）" />
           <button type="button" class="ch-btn primary" id="ch-ollama-pull-btn" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>⬇ 拉取模型</button>
         </div>
 
-        ${curated.length ? `
-          <div class="ch-store-grid">
-            ${curated.map((c) => {
-              const has = installedSet.has(c.id);
-              return `
-                <div class="ch-store-card">
-                  <div>
-                    <div class="ch-engine-head" style="margin-bottom:5px;">
-                      <b style="font-size:13px;">${esc(c.name)}</b>
-                      <span class="ch-status-chip">${esc(c.vramHint)} · ${esc(c.tag)}</span>
+        ${curated.length ? (() => {
+          const cats = [
+            ['all', `全部 (${curated.length})`],
+            ['general', '全能主力'],
+            ['reasoning', '深度推理'],
+            ['coding', '代码编程'],
+            ['vision', '视觉多模态'],
+            ['fast', '轻量极速'],
+            ['embed', '向量嵌入'],
+          ];
+          const q = String(state.storeQuery || '').trim().toLowerCase();
+          const filtered = curated.filter((c) => {
+            if (state.storeCat !== 'all' && c.cat !== state.storeCat) return false;
+            if (q && !`${c.id} ${c.name} ${c.tag} ${c.desc}`.toLowerCase().includes(q)) return false;
+            return true;
+          });
+          return `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:4px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${cats.map(([k, lbl]) => `<button type="button" class="ch-btn sm ${state.storeCat === k ? 'primary' : ''}" data-ch-store-cat="${k}">${esc(lbl)}</button>`).join('')}
+              </div>
+              <input type="text" class="ch-input" id="ch-store-search" style="width:200px;height:28px;" value="${esc(state.storeQuery || '')}" placeholder="筛选模型（如 qwen4 / r1）…" />
+            </div>
+            <div class="ch-store-grid">
+              ${filtered.length ? filtered.map((c) => {
+                const has = installedSet.has(c.id);
+                return `
+                  <div class="ch-store-card">
+                    <div>
+                      <div class="ch-engine-head" style="margin-bottom:5px;">
+                        <b style="font-size:13px;">${esc(c.name)}</b>
+                        <span class="ch-status-chip">${esc(c.vramHint)} · ${esc(c.tag)}</span>
+                      </div>
+                      <div class="ch-store-desc">${esc(c.desc)}</div>
                     </div>
-                    <div class="ch-store-desc">${esc(c.desc)}</div>
+                    <div class="ch-engine-foot" style="justify-content:space-between;">
+                      <code style="font-size:11px;color:var(--muted-text,#949494);">${esc(c.id)}</code>
+                      <button type="button" class="ch-btn sm ${has ? '' : 'primary'}" data-ch-ollama-pull="${esc(c.id)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>${has ? '已安装 (重拉)' : '⬇ 一键下载'}</button>
+                    </div>
                   </div>
-                  <div class="ch-engine-foot" style="justify-content:space-between;">
-                    <code style="font-size:11px;color:var(--muted-text,#949494);">${esc(c.id)}</code>
-                    <button type="button" class="ch-btn sm ${has ? '' : 'primary'}" data-ch-ollama-pull="${esc(c.id)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>${has ? '已安装 (重拉)' : '⬇ 一键下载'}</button>
-                  </div>
-                </div>
-              `;
-            }).join('')}
-          </div>
-        ` : ''}
+                `;
+              }).join('') : '<div class="ch-empty" style="grid-column:1/-1;">没有匹配的预设模型，可直接在上方输入框填写任意 Ollama 模型名拉取。</div>'}
+            </div>
+          `;
+        })() : ''}
       </section>
 
       <section class="ch-card">
@@ -750,13 +781,25 @@
         ${st.categories?.length ? `
           <div class="ch-storage-cats">
             ${st.categories.map((c) => `
-              <div class="ch-storage-cat">
-                <span>${esc(c.label)} <small style="color:var(--muted-text,#949494);">(${c.files} 文件)</small></span>
-                <b>${c.sizeGB} GB</b>
+              <div class="ch-storage-cat" title="${esc(c.dirPath || '')}">
+                <div style="min-width:0;overflow:hidden;">
+                  <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.label)} <small style="color:var(--muted-text,#949494);">(${c.files} 文件)</small></div>
+                  ${c.dirPath ? `<div style="font-size:10.5px;color:var(--muted-text,#949494);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.dirPath)}</div>` : ''}
+                </div>
+                <div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <b>${c.sizeGB} GB</b>
+                  ${c.isCustom ? `<button type="button" class="ch-btn sm" data-ch-cdir-del="${esc(c.customId)}" ${state.busyAction ? 'disabled' : ''}>移除</button>` : ''}
+                </div>
               </div>
             `).join('')}
           </div>
-        ` : '<div class="ch-empty">暂未扫描到 ComfyUI / Ollama / GGUF 模型文件，配置目录后点「重新扫描磁盘」。</div>'}
+        ` : '<div class="ch-empty">暂未扫描到 ComfyUI / Ollama / LM Studio / HuggingFace 模型文件，可在下方手动添加你的模型文件夹。</div>'}
+
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line,rgba(255,255,255,0.07));">
+          <input type="text" class="ch-input" id="ch-cdir-label" style="width:160px;" placeholder="目录备注（如 SD 大模型）" />
+          <input type="text" class="ch-input" id="ch-cdir-path" style="flex:1;min-width:220px;" placeholder="输入任意盘符下的本地模型文件夹路径，例如 E:\\AI-Models" />
+          <button type="button" class="ch-btn primary" id="ch-cdir-add" ${state.busyAction ? 'disabled' : ''}>+ 添加模型目录</button>
+        </div>
       </section>
 
       <section class="ch-card">
@@ -868,46 +911,130 @@
   function renderLedgerTab(ov) {
     const ld = state.ledger;
     const summary = ld.data;
-    const totals = summary?.totals || summary?.summary || null;
-    const byTool = Array.isArray(summary?.byTool) ? summary.byTool : [];
-    const totalTok = Number(totals?.totalTokens || totals?.tokens || 0);
-    const totalCostUsd = Number(totals?.totalCostUsd || totals?.costUsd || 0);
+    const selfTot = summary?.scopeTotals?.self || { calls: 0, totalTokens: 0 };
+    const kpis = summary?.kpis || {};
+    const daily = Array.isArray(summary?.dailyByTool) ? summary.dailyByTool : [];
+    const memberRanking = Array.isArray(summary?.memberRanking) ? summary.memberRanking : [];
+    const roomBreakdown = Array.isArray(summary?.roomBreakdown) ? summary.roomBreakdown : [];
+
+    // Aggregate per-tool / CLI tokens across the selected range
+    const toolTotals = [
+      { key: 'claude', label: 'Claude Code CLI', tokens: 0, color: '#e5a93c' },
+      { key: 'codex', label: 'Codex CLI', tokens: 0, color: '#46bf72' },
+      { key: 'deepseek', label: 'DeepSeek / Harness', tokens: 0, color: '#5b9cf6' },
+      { key: 'gemini', label: 'Gemini CLI', tokens: 0, color: '#c084fc' },
+      { key: 'other', label: '其他 CLI / 本地模型 Bot', tokens: 0, color: '#94a3b8' },
+    ];
+    let rangeTokens = 0;
+    let rangeCalls = 0;
+    for (const d of daily) {
+      rangeTokens += Number(d?.totalTokens) || 0;
+      rangeCalls += Number(d?.calls) || 0;
+      for (const tt of toolTotals) {
+        tt.tokens += Number(d?.[tt.key]) || 0;
+      }
+    }
+    const displayTokens = rangeTokens > 0 ? rangeTokens : Number(selfTot.totalTokens || 0);
+    const displayCalls = rangeCalls > 0 ? rangeCalls : Number(selfTot.calls || 0);
+    const maxToolTok = Math.max(1, ...toolTotals.map((t) => t.tokens));
 
     return `
       <section class="ch-card">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
             <span class="ch-gpu-idx">LEDGER</span>
-            <span class="ch-gpu-name">算力与 Token 用量账本（融合原「用量」面板）</span>
+            <span class="ch-gpu-name">协作室 & CLI 算力账本（融合原「用量」面板）</span>
           </div>
           <div class="ch-engine-foot">
             ${['1d', '7d', '30d'].map((r) => `<button type="button" class="ch-btn sm ${ld.range === r ? 'primary' : ''}" data-ch-ledger-range="${r}">${r === '1d' ? '今日' : (r === '7d' ? '近 7 天' : '近 30 天')}</button>`).join('')}
             <button type="button" class="ch-btn sm" id="ch-ledger-refresh">刷新账本</button>
           </div>
         </div>
-        ${ld.loading ? '<div class="ch-empty">正在读取协作室与本机算力用量账本…</div>'
+        ${ld.loading ? '<div class="ch-empty">正在读取本机协作室与 CLI 算力账本…</div>'
           : (ld.error ? `<div class="ch-empty">${esc(ld.error)}</div>`
             : `
-              <div class="ch-sys-grid">
-                <div class="ch-sys-card">
-                  <div class="ch-sys-top"><span class="ch-sys-label">累计推理 Token</span><span class="ch-sys-val">${esc(fmtTok(totalTok))}</span></div>
-                  <div class="ch-sys-sub">统计周期：${ld.range === '1d' ? '今日' : (ld.range === '7d' ? '近 7 天' : '近 30 天')}</div>
+              <div class="ch-kpi-strip" style="grid-template-columns:repeat(4,minmax(0,1fr));">
+                <div class="ch-kpi-card">
+                  <span class="ch-kpi-label">周期累计 Token</span>
+                  <span class="ch-kpi-val">${esc(fmtTok(displayTokens))}</span>
+                  <span class="ch-kpi-sub">总账本 ${esc(fmtTok(selfTot.totalTokens || 0))}</span>
                 </div>
-                <div class="ch-sys-card">
-                  <div class="ch-sys-top"><span class="ch-sys-label">估算云端等值成本</span><span class="ch-sys-val">$${totalCostUsd.toFixed(2)}</span></div>
-                  <div class="ch-sys-sub">本机显卡直跑模型可实现零边际 Token 费用</div>
+                <div class="ch-kpi-card">
+                  <span class="ch-kpi-label">周期推理调用次数</span>
+                  <span class="ch-kpi-val">${displayCalls.toLocaleString()}</span>
+                  <span class="ch-kpi-sub">今日 ${Number(kpis.todayCalls || 0)} 次 · 近 7 天 ${Number(kpis.weekRuns || 0)} 轮协作</span>
+                </div>
+                <div class="ch-kpi-card">
+                  <span class="ch-kpi-label">Codex 5h 剩余额度</span>
+                  <span class="ch-kpi-val">${kpis.codex5hRemaining != null ? `${kpis.codex5hRemaining}%` : '--'}</span>
+                  <span class="ch-kpi-sub">周剩余 ${kpis.codexWeekRemaining != null ? `${kpis.codexWeekRemaining}%` : '--'}</span>
+                </div>
+                <div class="ch-kpi-card">
+                  <span class="ch-kpi-label">覆盖范围</span>
+                  <span class="ch-kpi-val">协作室 + CLI</span>
+                  <span class="ch-kpi-sub">含本机 CLI 接入协作室的所有成员消耗</span>
                 </div>
               </div>
-              ${byTool.length ? `
+
+              <div class="ch-sec-head" style="margin-top:4px;margin-bottom:0;">
+                <span class="ch-sec-title">按 CLI 工具与模型引擎消耗分布</span>
+              </div>
+              <div class="ch-model-list">
+                ${toolTotals.map((t) => {
+                  const pct = Math.round((t.tokens / maxToolTok) * 100);
+                  return `
+                    <div class="ch-storage-cat" style="flex-direction:column;align-items:stretch;gap:6px;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;">
+                        <span><b>${esc(t.label)}</b></span>
+                        <b>${esc(fmtTok(t.tokens))} tok</b>
+                      </div>
+                      <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${t.tokens > 0 ? Math.max(2, pct) : 0}%;background:${t.color};"></div></div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+
+              ${memberRanking.length ? `
+                <div class="ch-sec-head" style="margin-top:6px;margin-bottom:0;">
+                  <span class="ch-sec-title">协作室成员 / CLI Bot 消耗排行</span>
+                </div>
                 <div class="ch-storage-cats">
-                  ${byTool.map((t) => `
+                  ${memberRanking.slice(0, 10).map((m) => `
                     <div class="ch-storage-cat">
-                      <span><b>${esc(t.tool || t.name || 'Agent')}</b> <small style="color:var(--muted-text,#949494);">(${t.calls || t.turns || 0} 次调用)</small></span>
-                      <b>${esc(fmtTok(t.totalTokens || t.tokens || 0))} tok</b>
+                      <span><b>${esc(m.name || m.memberName || m.role || '成员')}</b> <small style="color:var(--muted-text,#949494);">(${esc(m.tool || m.provider || '')} · ${Number(m.calls || 0)} 次)</small></span>
+                      <b>${esc(fmtTok(m.totalTokens || m.tokens || 0))} tok</b>
                     </div>
                   `).join('')}
                 </div>
-              ` : '<div class="ch-empty">当前周期内暂无云端/协作室 Token 记录。</div>'}
+              ` : ''}
+
+              ${roomBreakdown.length ? `
+                <div class="ch-sec-head" style="margin-top:6px;margin-bottom:0;">
+                  <span class="ch-sec-title">协作室房间消耗明细</span>
+                </div>
+                <div class="ch-storage-cats">
+                  ${roomBreakdown.slice(0, 10).map((r) => `
+                    <div class="ch-storage-cat">
+                      <span><b>${esc(r.name || r.roomName || r.roomId || '协作室')}</b> <small style="color:var(--muted-text,#949494);">(${Number(r.calls || 0)} 次)</small></span>
+                      <b>${esc(fmtTok(r.totalTokens || r.tokens || 0))} tok</b>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
+
+              ${Array.isArray(ld.chatBots) && ld.chatBots.length ? `
+                <div class="ch-sec-head" style="margin-top:6px;margin-bottom:0;">
+                  <span class="ch-sec-title">聊天 API Bot / CLI 挂载 Bot 列表</span>
+                </div>
+                <div class="ch-storage-cats">
+                  ${ld.chatBots.slice(0, 10).map((b) => `
+                    <div class="ch-storage-cat">
+                      <span><b>${esc(b.name || b.id)}</b> <small style="color:var(--muted-text,#949494);">(${esc(b.model || b.provider || 'Bot')})</small></span>
+                      <b>${b.totalTokens ? `${esc(fmtTok(b.totalTokens))} tok` : `${Number(b.messageCount || b.calls || 0)} 条`}</b>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
             `)}
       </section>
     `;
@@ -920,6 +1047,16 @@
     try {
       const data = await computeApi(`/api/collab/usage/summary?range=${encodeURIComponent(state.ledger.range)}`);
       state.ledger.data = data;
+      const userToken = getAuthToken();
+      if (userToken) {
+        try {
+          const r = await fetch('/api/apibots', { headers: { Authorization: `Bearer ${userToken}` }, cache: 'no-store' });
+          if (r.ok) {
+            const bj = await r.json().catch(() => null);
+            state.ledger.chatBots = Array.isArray(bj?.bots) ? bj.bots : (Array.isArray(bj) ? bj : []);
+          }
+        } catch {}
+      }
     } catch (err) {
       state.ledger.error = err?.message || '暂未获取到用量账本数据';
     } finally {
@@ -1283,7 +1420,7 @@
       }), `显存让位阈值已设为 ${val} MB`);
     });
 
-    // Module 1: GPU Power Limit slider & presets + Hardware Guard
+    // Module 1: GPU Power Limit slider & presets (draft-only until explicit Save & Apply!)
     state.root.querySelectorAll('[data-ch-pl-slider]').forEach((inp) => {
       inp.addEventListener('input', () => {
         const idx = Number(inp.getAttribute('data-ch-pl-slider'));
@@ -1292,17 +1429,7 @@
         const lbl = state.root.querySelector(`#ch-pl-val-${idx}`);
         if (lbl) lbl.textContent = `${w}W`;
       });
-    });
-    state.root.querySelectorAll('[data-ch-pl-apply]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const idx = Number(btn.getAttribute('data-ch-pl-apply'));
-        const slider = state.root.querySelector(`[data-ch-pl-slider="${idx}"]`);
-        const watts = Math.round(Number(state.powerDraftByGpu[idx] ?? slider?.value ?? 0));
-        runAction(() => computeApi('/api/collab/comfy/compute/gpu/power-limit', {
-          method: 'POST',
-          body: JSON.stringify({ gpuIndex: idx, watts }),
-        }), `GPU #${idx} 功耗墙已设定为 ${watts}W`);
-      });
+      inp.addEventListener('change', () => render());
     });
     state.root.querySelectorAll('[data-ch-pl-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1310,10 +1437,71 @@
         const idx = Number(idxStr);
         const watts = Math.round(Number(wStr));
         state.powerDraftByGpu[idx] = watts;
-        runAction(() => computeApi('/api/collab/comfy/compute/gpu/power-limit', {
+        showToast(`已填入草稿功耗 ${watts}W，请点击「保存并应用」才会生效`);
+        render();
+      });
+    });
+    state.root.querySelectorAll('[data-ch-pl-reset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-ch-pl-reset'));
+        delete state.powerDraftByGpu[idx];
+        render();
+      });
+    });
+    state.root.querySelectorAll('[data-ch-pl-apply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.getAttribute('data-ch-pl-apply'));
+        const defW = Number(btn.getAttribute('data-ch-pl-def')) || 0;
+        const slider = state.root.querySelector(`[data-ch-pl-slider="${idx}"]`);
+        const watts = Math.round(Number(state.powerDraftByGpu[idx] ?? slider?.value ?? 0));
+        if (defW > 0 && (watts < defW * 0.72 || watts > defW)) {
+          if (!confirm(`确认将 GPU #${idx} 功耗墙修改为 ${watts}W（出厂默认 ${defW}W）？\n过低功耗可能导致重负载出图变慢或不稳定，确认后立即生效。`)) {
+            return;
+          }
+        }
+        runAction(async () => {
+          const r = await computeApi('/api/collab/comfy/compute/gpu/power-limit', {
+            method: 'POST',
+            body: JSON.stringify({ gpuIndex: idx, watts }),
+          });
+          delete state.powerDraftByGpu[idx];
+          return r;
+        }, `GPU #${idx} 功耗墙已保存并生效 (${watts}W)`);
+      });
+    });
+
+    // Store category filter & search
+    state.root.querySelectorAll('[data-ch-store-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.storeCat = btn.getAttribute('data-ch-store-cat') || 'all';
+        render();
+      });
+    });
+    state.root.querySelector('#ch-store-search')?.addEventListener('input', (e) => {
+      state.storeQuery = e.target.value || '';
+      const pos = e.target.selectionStart;
+      render();
+      const inp = state.root.querySelector('#ch-store-search');
+      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+    });
+
+    // Custom model directories add / remove
+    state.root.querySelector('#ch-cdir-add')?.addEventListener('click', () => {
+      const label = state.root.querySelector('#ch-cdir-label')?.value?.trim() || '';
+      const dirPath = state.root.querySelector('#ch-cdir-path')?.value?.trim() || '';
+      if (!dirPath) { showToast('请输入本地模型文件夹路径', true); return; }
+      runAction(() => computeApi('/api/collab/comfy/compute/storage/custom-dirs', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'add', label, path: dirPath }),
+      }), '已添加自定义模型目录并完成扫描');
+    });
+    state.root.querySelectorAll('[data-ch-cdir-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-ch-cdir-del');
+        runAction(() => computeApi('/api/collab/comfy/compute/storage/custom-dirs', {
           method: 'POST',
-          body: JSON.stringify({ gpuIndex: idx, watts }),
-        }), `GPU #${idx} 功耗墙已切换至 ${watts}W`);
+          body: JSON.stringify({ action: 'remove', id }),
+        }), '已移除自定义模型目录');
       });
     });
     state.root.querySelectorAll('[data-ch-guard-toggle]').forEach((btn) => {

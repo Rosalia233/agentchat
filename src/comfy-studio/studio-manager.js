@@ -2049,6 +2049,24 @@ async function polishForStudio(ownerId,wf,input) {
           json(200, { ok: true, storage, overview });
         },
       },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/storage/custom-dirs',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024).catch(() => ({}));
+          const storage = await computeHub.manageCustomModelDir({
+            action: input?.action || 'add',
+            id: input?.id || '',
+            label: input?.label || '',
+            dirPath: input?.path || input?.dirPath || '',
+          });
+          const overview = await computeHub.getOverview({ force: false });
+          json(200, { ok: true, storage, overview });
+        },
+      },
     ],
   });
 

@@ -50,12 +50,35 @@ export function classifyGpuProcess(rawName = '') {
 }
 
 export const CURATED_OLLAMA_MODELS = Object.freeze([
-  { id: 'qwen3:8b', name: 'Qwen3 8B', vramHint: '~6 GB', tag: '全能主力', desc: '中文理解与指令遵循极强，适合日常聊天与协作室执行' },
-  { id: 'qwen3:14b', name: 'Qwen3 14B', vramHint: '~10 GB', tag: '高智商推荐', desc: '12G+ 显存首选，代码、规划与工具调用表现出色' },
-  { id: 'deepseek-r1:8b', name: 'DeepSeek-R1 8B', vramHint: '~6 GB', tag: '深度推理', desc: '强逻辑推理与数学分析，本地轻量思考模型' },
-  { id: 'qwen2.5vl:7b', name: 'Qwen2.5-VL 7B', vramHint: '~6.5 GB', tag: '视觉审图', desc: '原生多模态视觉模型，可本地识图与 ComfyUI 自动审图' },
-  { id: 'gemma3:12b', name: 'Gemma 3 12B', vramHint: '~8.5 GB', tag: '文风细腻', desc: 'Google 开源多模态模型，写作润色与角色扮演自然' },
-  { id: 'bge-m3', name: 'BGE-M3', vramHint: '~1.2 GB', tag: '本地向量', desc: '多语言文本嵌入模型，适合本地记忆检索与知识库' },
+  // 全能主力
+  { id: 'qwen4:35b-a3b', name: 'Qwen4 35B-A3B (MoE)', vramHint: '~20 GB', cat: 'general', tag: '最新旗舰', desc: '新一代 Qwen4 MoE 架构，仅激活 3B 参数即可获得旗舰级代码与 Agent 能力' },
+  { id: 'qwen3.8:27b', name: 'Qwen3.8 27B', vramHint: '~17 GB', cat: 'general', tag: '24G 显卡神卡', desc: '256K 超长上下文与极强综合能力，24G 显存本地主力首选' },
+  { id: 'qwen3.5:9b', name: 'Qwen3.5 9B', vramHint: '~6.5 GB', cat: 'general', tag: '12G 甜品级', desc: '新一代高性价比甜品主力，中文对话、工具调用与响应速度极佳' },
+  { id: 'qwen3.5:4b', name: 'Qwen3.5 4B', vramHint: '~3.2 GB', cat: 'fast', tag: '极速轻量', desc: '轻薄本与低显存显卡流畅运行，适合日常快问快答与润色' },
+  { id: 'qwen3:14b', name: 'Qwen3 14B', vramHint: '~10 GB', cat: 'general', tag: '经典均衡', desc: '12G~16G 显存口碑主力，思考/非思考双模式切换成熟' },
+  { id: 'qwen3:8b', name: 'Qwen3 8B', vramHint: '~5.8 GB', cat: 'general', tag: '入门全能', desc: '体积小、中文强，适合挂在后台随时辅助聊天与协作' },
+  { id: 'llama4:scout', name: 'Llama 4 Scout', vramHint: '~48 GB', cat: 'general', tag: 'Meta 多模态', desc: 'Meta 最新一代原生多模态架构，超长上下文与多卡/大内存工作站首选' },
+  { id: 'gemma4:26b', name: 'Gemma 4 26B', vramHint: '~16 GB', cat: 'general', tag: 'Google 新代', desc: 'Google 最新 Gemma 4 系列，推理、创作与多模态理解大幅跃升' },
+  { id: 'gemma4:e4b', name: 'Gemma 4 E4B', vramHint: '~3.5 GB', cat: 'fast', tag: '端侧多模态', desc: '轻量高能效版本，极低显存即可流畅运行文本与多模态任务' },
+  { id: 'gemma3:12b', name: 'Gemma 3 12B', vramHint: '~8.5 GB', cat: 'general', tag: '文风细腻', desc: '写作润色、角色扮演与酒馆对话自然流畅' },
+  { id: 'mistral-small3.1:24b', name: 'Mistral Small 3.1 24B', vramHint: '~15 GB', cat: 'general', tag: '欧系全能', desc: '支持视觉与 128K 上下文，指令遵循与多语言表现扎实' },
+  // 深度推理
+  { id: 'deepseek-r1:32b', name: 'DeepSeek-R1 32B', vramHint: '~20 GB', cat: 'reasoning', tag: '强推理旗舰', desc: '24G 显存本地逻辑推理天花板，数学、架构设计与复杂排错首选' },
+  { id: 'deepseek-r1:14b', name: 'DeepSeek-R1 14B', vramHint: '~9.5 GB', cat: 'reasoning', tag: '推理甜品', desc: '12G 显存即可运行的高智商思维链推理模型' },
+  { id: 'deepseek-r1:8b', name: 'DeepSeek-R1 8B', vramHint: '~5.5 GB', cat: 'reasoning', tag: '轻量推理', desc: '8G 显存友好，快速思维链分析与逻辑拆解' },
+  { id: 'phi4-reasoning:14b', name: 'Phi-4 Reasoning 14B', vramHint: '~9.5 GB', cat: 'reasoning', tag: '微软推理', desc: '微软高密度逻辑与数学专项推理模型，同尺寸越级表现' },
+  { id: 'phi4:14b', name: 'Phi-4 14B', vramHint: '~9.2 GB', cat: 'reasoning', tag: '高密度知识', desc: '高质量合成数据训练，代码与 STEM 问答精准干练' },
+  // 代码编程
+  { id: 'qwen3-coder:30b-a3b', name: 'Qwen3-Coder 30B-A3B', vramHint: '~19 GB', cat: 'coding', tag: '编程 MoE', desc: '专为 Agent 编程与代码库重构优化的 MoE 模型，速度极快' },
+  { id: 'devstral:24b', name: 'Devstral 24B', vramHint: '~15 GB', cat: 'coding', tag: 'Agent 写码', desc: 'Mistral 专为软件工程 Agent 与仓库级修 Bug 打造的编程模型' },
+  { id: 'deepseek-coder-v2:16b', name: 'DeepSeek-Coder-V2 16B', vramHint: '~10.5 GB', cat: 'coding', tag: '代码补全', desc: '经典高口碑开源编程模型，支持 300+ 编程语言' },
+  // 视觉多模态
+  { id: 'qwen2.5vl:7b', name: 'Qwen2.5-VL 7B', vramHint: '~6.5 GB', cat: 'vision', tag: '视觉审图', desc: '原生多模态视觉模型，适合本地识图、OCR 与 ComfyUI 自动审图' },
+  { id: 'minicpm-v:8b', name: 'MiniCPM-V 8B', vramHint: '~6.0 GB', cat: 'vision', tag: '端侧看屏', desc: '面壁智能高分开源视觉模型，截图理解与中文 OCR 极强' },
+  { id: 'llava:13b', name: 'LLaVA 13B', vramHint: '~8.5 GB', cat: 'vision', tag: '经典视觉', desc: '通用图像理解与多模态问答基础模型' },
+  // 向量嵌入
+  { id: 'bge-m3', name: 'BGE-M3', vramHint: '~1.2 GB', cat: 'embed', tag: '中文向量', desc: '多语言文本嵌入模型，最适合本地记忆星网与私密知识库检索' },
+  { id: 'nomic-embed-text', name: 'Nomic Embed Text', vramHint: '~0.4 GB', cat: 'embed', tag: '极速向量', desc: '超轻量长上下文文本向量模型，几乎不占显存' },
 ]);
 
 export const COMPUTE_PROFILES = Object.freeze({
@@ -246,6 +269,7 @@ export function createComputeHub({
       whisperUrl: 'http://127.0.0.1:8000',
       whisperName: 'Faster-Whisper ASR',
     },
+    customModelDirs: [],
   };
 
   const actionLogs = [];
@@ -318,6 +342,16 @@ export function createComputeHub({
           whisperUrl: validateLoopbackUrl(raw.extraEngines.whisperUrl, 'http://127.0.0.1:8000'),
           whisperName: String(raw.extraEngines.whisperName || 'Faster-Whisper ASR').trim().slice(0, 60),
         };
+      }
+      if (Array.isArray(raw.customModelDirs)) {
+        state.customModelDirs = raw.customModelDirs
+          .filter((x) => x && typeof x === 'object' && String(x.path || '').trim())
+          .slice(0, 20)
+          .map((x, i) => ({
+            id: String(x.id || `cdir_${i}`).slice(0, 48),
+            label: String(x.label || path.basename(String(x.path))).trim().slice(0, 64),
+            path: String(x.path).trim().slice(0, 320),
+          }));
       }
     } catch { /* ignore corrupted config */ }
   }
@@ -657,23 +691,80 @@ export function createComputeHub({
       }
     }
 
-    const ollamaDir = process.env.OLLAMA_MODELS || path.join(os.homedir(), '.ollama', 'models');
-    const ollamaStat = dirSizeBytes(ollamaDir, 3);
-    if (ollamaStat.bytes > 0) {
-      categories.push({ key: 'ollama', group: 'ollama', label: 'Ollama 本地模型', sizeGB: Math.round((ollamaStat.bytes / (1024 ** 3)) * 100) / 100, files: ollamaStat.files });
+    const ollamaCandidates = [
+      process.env.OLLAMA_MODELS || '',
+      path.join(os.homedir(), '.ollama', 'models'),
+      'D:\\Ollama\\models',
+      'C:\\ProgramData\\Ollama\\models',
+    ].filter(Boolean);
+    const seenDirs = new Set();
+    const addScannedDir = (key, group, label, dirPath, maxDepth = 3, isCustom = false, customId = '') => {
+      if (!dirPath) return 0;
+      try {
+        const norm = path.resolve(dirPath);
+        const normKey = process.platform === 'win32' ? norm.toLowerCase() : norm;
+        if (seenDirs.has(normKey) || !fs.existsSync(norm)) return 0;
+        seenDirs.add(normKey);
+        const r = dirSizeBytes(norm, maxDepth);
+        if (r.bytes > 0 || isCustom) {
+          categories.push({
+            key,
+            group,
+            label,
+            dirPath: norm,
+            sizeGB: Math.round((r.bytes / (1024 ** 3)) * 100) / 100,
+            files: r.files,
+            isCustom,
+            customId,
+          });
+        }
+        return r.bytes;
+      } catch {
+        return 0;
+      }
+    };
+
+    // Extra ComfyUI paths from extra_model_paths.yaml
+    if (comfyDir) {
+      try {
+        const yamlPath = path.join(comfyDir, 'extra_model_paths.yaml');
+        if (fs.existsSync(yamlPath)) {
+          const text = fs.readFileSync(yamlPath, 'utf8');
+          let idx = 0;
+          for (const line of text.split(/\r?\n/)) {
+            const m = line.match(/^\s*base_path\s*:\s*['"]?([^#'"\r\n]+?)['"]?\s*(?:#.*)?$/i);
+            if (!m) continue;
+            const bp = m[1].trim();
+            if (!bp) continue;
+            const abs = path.isAbsolute(bp) ? bp : path.resolve(comfyDir, bp);
+            comfyTotalBytes += addScannedDir(`comfy_extra_${idx++}`, 'comfy', `ComfyUI 扩展目录 (${path.basename(abs)})`, abs, 3);
+          }
+        }
+      } catch {}
     }
 
-    const ggufStat = dirSizeBytes(state.llamaConfig.modelsDir, 2);
-    if (ggufStat.bytes > 0) {
-      categories.push({ key: 'gguf', group: 'llama', label: 'GGUF 本地权重', sizeGB: Math.round((ggufStat.bytes / (1024 ** 3)) * 100) / 100, files: ggufStat.files });
+    let extraAiBytes = 0;
+    for (let i = 0; i < ollamaCandidates.length; i += 1) {
+      extraAiBytes += addScannedDir(`ollama_${i}`, 'ollama', 'Ollama 本地模型', ollamaCandidates[i], 3);
+    }
+    extraAiBytes += addScannedDir('gguf_cfg', 'llama', 'llama-server GGUF 目录', state.llamaConfig.modelsDir, 2);
+    extraAiBytes += addScannedDir('lmstudio_1', 'llama', 'LM Studio 模型库', path.join(os.homedir(), '.lmstudio', 'models'), 4);
+    extraAiBytes += addScannedDir('lmstudio_2', 'llama', 'LM Studio 缓存库', path.join(os.homedir(), '.cache', 'lm-studio', 'models'), 4);
+    const hfDir = process.env.HF_HOME ? path.join(process.env.HF_HOME, 'hub') : path.join(os.homedir(), '.cache', 'huggingface', 'hub');
+    extraAiBytes += addScannedDir('hf_hub', 'other', 'HuggingFace 本地缓存', hfDir, 3);
+
+    for (const cdir of state.customModelDirs) {
+      extraAiBytes += addScannedDir(`custom_${cdir.id}`, 'custom', cdir.label || path.basename(cdir.path), cdir.path, 4, true, cdir.id);
     }
 
     categories.sort((a, b) => b.sizeGB - a.sizeGB);
-    const totalAiGB = Math.round(((comfyTotalBytes + ollamaStat.bytes + ggufStat.bytes) / (1024 ** 3)) * 100) / 100;
+    const totalAiGB = Math.round(((comfyTotalBytes + extraAiBytes) / (1024 ** 3)) * 100) / 100;
 
-    // Check local drive free space via Node 22+ fs.statfsSync
+    // Scan ALL mounted local drives (C:\ through Z:\ on Windows) via fs.statfsSync
     const drives = [];
-    const probeRoots = process.platform === 'win32' ? ['C:\\', 'D:\\', 'E:\\', 'F:\\'] : ['/'];
+    const probeRoots = process.platform === 'win32'
+      ? Array.from({ length: 24 }, (_, i) => `${String.fromCharCode(67 + i)}:\\`)
+      : ['/', '/home', '/mnt', '/Volumes'];
     for (const rootPath of probeRoots) {
       try {
         if (!fs.existsSync(rootPath)) continue;
@@ -685,7 +776,7 @@ export function createComputeHub({
         const freeGB = Math.round((freeBytes / (1024 ** 3)) * 10) / 10;
         const usedPct = Math.max(0, Math.min(100, Math.round(((totalBytes - freeBytes) / totalBytes) * 1000) / 10));
         drives.push({
-          label: process.platform === 'win32' ? rootPath.slice(0, 2) : '/',
+          label: process.platform === 'win32' ? rootPath.slice(0, 2) : rootPath,
           totalGB,
           freeGB,
           usedPct,
@@ -700,9 +791,50 @@ export function createComputeHub({
       comfyFiles: comfyTotalFiles,
       categories,
       drives,
+      customModelDirs: [...state.customModelDirs],
     };
     cachedStorageAt = cachedStorage.scannedAt;
     return cachedStorage;
+  }
+
+  async function manageCustomModelDir({ action = 'add', id = '', label = '', dirPath = '' } = {}) {
+    if (action === 'remove') {
+      const targetId = String(id || '').trim();
+      state.customModelDirs = state.customModelDirs.filter((d) => d.id !== targetId);
+      saveState();
+      cachedStorage = null;
+      pushLog('storage', '已移除自定义模型扫描目录');
+      return scanAiStorage({ force: true });
+    }
+    const rawPath = String(dirPath || '').trim();
+    if (!rawPath || /[\0\r\n]/.test(rawPath)) {
+      throw new Error('请输入有效的本地文件夹路径');
+    }
+    const resolved = path.resolve(rawPath);
+    let lst;
+    try { lst = fs.lstatSync(resolved); } catch {
+      throw new Error(`目录不存在：${resolved}`);
+    }
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      throw new Error(`路径不是有效的本地目录：${resolved}`);
+    }
+    const normKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (state.customModelDirs.some((d) => (process.platform === 'win32' ? d.path.toLowerCase() : d.path) === normKey)) {
+      throw new Error('该目录已在监控列表中');
+    }
+    if (state.customModelDirs.length >= 20) {
+      throw new Error('最多支持添加 20 个自定义模型目录');
+    }
+    const entry = {
+      id: `cdir_${nowFn().toString(36)}`,
+      label: String(label || path.basename(resolved) || resolved).trim().slice(0, 64),
+      path: resolved,
+    };
+    state.customModelDirs.push(entry);
+    saveState();
+    cachedStorage = null;
+    pushLog('storage', `已添加自定义模型目录：${entry.label} (${resolved})`);
+    return scanAiStorage({ force: true });
   }
 
   // ---- Module 5: Local AI Port Health & Latency Matrix ----
@@ -1505,6 +1637,7 @@ export function createComputeHub({
     releaseVram,
     setGpuPowerLimit,
     scanAiStorage,
+    manageCustomModelDir,
     loadOllamaModel,
     unloadOllamaModel,
     benchmarkOllamaModel,
