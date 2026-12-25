@@ -595,6 +595,7 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
     const data=await response.json().catch(()=>{throw new Error('API 返回了非 JSON 内容，请检查是否填成网站首页或登录页');});
     const choice = data.choices?.[0];
     const text = anthropic?(data.content||[]).filter(b=>b.type==='text').map(b=>b.text).join(''):choice?.message?.content;
+    const reasoningText = anthropic ? '' : String(choice?.message?.reasoning_content || choice?.message?.reasoning || '');
     // 命令模式：模型可能返回 tool_calls 而不是文字。原样交给上层，由它执行工具再回传。
     const toolCalls = anthropic
       ? (data.content || []).filter((b) => b && b.type === 'tool_use' && b.name).map((b, idx) => ({
@@ -608,10 +609,20 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
         promptTokens:data.usage?.prompt_tokens??data.usage?.input_tokens,
         completionTokens:data.usage?.completion_tokens??data.usage?.output_tokens };
     }
-    if(typeof text!=='string'||!text.trim())throw classifyFailure('API 未返回文字回复','QQA_CLOUD_EMPTY_REPLY',{outputLimitReached:choice?.finish_reason==='length'||data.stop_reason==='max_tokens'});
+    const nonStreamLimitReached = choice?.finish_reason === 'length' || data.stop_reason === 'max_tokens';
+    if (typeof text !== 'string' || !text.trim()) {
+      if (reasoningText.trim()) {
+        if (nonStreamLimitReached) {
+          throw classifyFailure('思考过程占满了 max_tokens 导致正文为空，请调大 max_tokens 或在本地模型服务端关闭 thinking 模式', 'QQA_CLOUD_EMPTY_REPLY', { outputLimitReached: true });
+        }
+        onDelta?.(reasoningText.trim());
+        return { text: reasoningText.trim(), toolsRejected, promptTokens: data.usage?.prompt_tokens ?? data.usage?.input_tokens, completionTokens: data.usage?.completion_tokens ?? data.usage?.output_tokens };
+      }
+      throw classifyFailure('API 未返回文字回复', 'QQA_CLOUD_EMPTY_REPLY', { outputLimitReached: nonStreamLimitReached });
+    }
     onDelta?.(text);return {text,toolsRejected,promptTokens:data.usage?.prompt_tokens??data.usage?.input_tokens,completionTokens:data.usage?.completion_tokens??data.usage?.output_tokens};
   }
-  const decoder=new TextDecoder();let pending='',text='',usage={},complete=false;
+  const decoder=new TextDecoder();let pending='',text='',reasoningText='',usage={},complete=false;
   const toolCallMap = new Map();
   let outputLimitReached = false;
   const consume=block=>{
@@ -649,6 +660,8 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
     }
     const choiceDelta=item.choices?.[0]?.delta;
     const delta=choiceDelta?.content||(item.delta?.type==='text_delta'?item.delta.text:'');
+    const rDelta=choiceDelta?.reasoning_content||choiceDelta?.reasoning||'';
+    if(rDelta&&reasoningText.length<500000)reasoningText+=rDelta;
     if(delta){text+=delta;if(text.length>500000)throw new Error('API 回复过长');if(!bufferToolDraft)onDelta?.(delta);}
     if(Array.isArray(choiceDelta?.tool_calls)){
       for(const tc of choiceDelta.tool_calls){
@@ -674,7 +687,17 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
     if(collectStreamTools && outputLimitReached)throw classifyFailure('API 未返回完整的工具调用','QQA_CLOUD_STREAM_INTERRUPTED');
     return {text,toolCalls,toolsRejected,promptTokens:usage.prompt_tokens??usage.input_tokens,completionTokens:usage.completion_tokens??usage.output_tokens};
   }
-  if(!text.trim())throw classifyFailure('API 未返回文字回复','QQA_CLOUD_EMPTY_REPLY',{outputLimitReached});
+  if(!text.trim()){
+    if(reasoningText.trim()){
+      if(outputLimitReached){
+        throw classifyFailure('思考过程占满了 max_tokens 导致正文为空，请调大 max_tokens 或在本地模型服务端关闭 thinking 模式','QQA_CLOUD_EMPTY_REPLY',{outputLimitReached:true});
+      }
+      text=reasoningText.trim();
+      if(!bufferToolDraft)onDelta?.(text);
+    }else{
+      throw classifyFailure('API 未返回文字回复','QQA_CLOUD_EMPTY_REPLY',{outputLimitReached});
+    }
+  }
   if(bufferToolDraft)onDelta?.(text);
   return {text,toolsRejected,promptTokens:usage.prompt_tokens??usage.input_tokens,completionTokens:usage.completion_tokens??usage.output_tokens};
 }

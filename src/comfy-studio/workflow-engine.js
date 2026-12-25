@@ -959,24 +959,122 @@ function resolveSeedValue(seed) {
 export function compileWorkflowGraph(workflow, { inventory = null, hardware = null } = {}) {
   if (workflow?.mode === 'raw' && workflow.rawGraph) {
     const base = cloneGraph(workflow.rawGraph);
-    // Apply lightweight param overrides onto matched nodes when user adjusted common controls on raw workflow
+    // Apply param overrides onto matched nodes when user or collab agent adjusted common controls on a raw workflow
     const p = workflow.params || {};
-    if (p.seed !== undefined) {
-      const baseSeed = resolveSeedValue(p.seed);
-      let seedOffset = 0;
-      for (const node of Object.values(base)) {
-        if (!node || typeof node !== 'object' || !node.inputs) continue;
-        if (node.class_type === 'KSampler') {
+
+    const resolveLinkedNodeId = (link, predicate, maxDepth = 4) => {
+      let cur = Array.isArray(link) ? String(link[0]) : '';
+      const visited = new Set();
+      for (let depth = 0; depth < maxDepth && cur && !visited.has(cur); depth += 1) {
+        visited.add(cur);
+        const n = base[cur];
+        if (!n || typeof n !== 'object') return '';
+        if (predicate(n)) return cur;
+        const nextLink = n.inputs?.conditioning || n.inputs?.positive || n.inputs?.samples || n.inputs?.latent_image;
+        cur = Array.isArray(nextLink) ? String(nextLink[0]) : '';
+      }
+      return '';
+    };
+
+    const isTextEncodeNode = (n) => (
+      n && n.inputs && typeof n.inputs.text === 'string'
+      && (/CLIPTextEncode|TextEncode|StringLiteral/i.test(String(n.class_type || '')))
+    );
+    const isEmptyLatentNode = (n) => (
+      n && n.inputs && ('width' in n.inputs) && ('height' in n.inputs)
+      && (/Empty.*Latent/i.test(String(n.class_type || '')))
+    );
+
+    const posNodeIds = new Set();
+    const negNodeIds = new Set();
+    const latentNodeIds = new Set();
+    const baseSeed = p.seed !== undefined ? resolveSeedValue(p.seed) : null;
+    let seedOffset = 0;
+
+    for (const node of Object.values(base)) {
+      if (!node || typeof node !== 'object' || !node.inputs) continue;
+      const ct = String(node.class_type || '');
+      const isPrimarySampler = ct === 'KSampler' || ct === 'KSamplerAdvanced';
+
+      if (baseSeed !== null) {
+        if (ct === 'KSampler') {
           node.inputs.seed = seedOffset === 0 ? baseSeed : ((baseSeed + seedOffset) % 2147483647) || 1;
           seedOffset += 1;
-        } else if (['KSamplerAdvanced', 'RandomNoise', 'SamplerCustom'].includes(node.class_type)) {
-          if ('noise_seed' in node.inputs || node.class_type === 'RandomNoise') {
+        } else if (['KSamplerAdvanced', 'RandomNoise', 'SamplerCustom'].includes(ct)) {
+          if ('noise_seed' in node.inputs || ct === 'RandomNoise') {
             node.inputs.noise_seed = seedOffset === 0 ? baseSeed : ((baseSeed + seedOffset) % 2147483647) || 1;
             seedOffset += 1;
           }
         }
       }
+
+      if (isPrimarySampler) {
+        if (p.steps !== undefined && Number.isFinite(Number(p.steps)) && Number(p.steps) > 0 && 'steps' in node.inputs) {
+          node.inputs.steps = Math.round(Number(p.steps));
+        }
+        if (p.cfg !== undefined && Number.isFinite(Number(p.cfg)) && Number(p.cfg) >= 0 && 'cfg' in node.inputs) {
+          node.inputs.cfg = Number(p.cfg);
+        }
+        if (p.sampler && typeof p.sampler === 'string' && 'sampler_name' in node.inputs) {
+          node.inputs.sampler_name = p.sampler.trim();
+        }
+        if (p.scheduler && typeof p.scheduler === 'string' && 'scheduler' in node.inputs) {
+          node.inputs.scheduler = p.scheduler.trim();
+        }
+        const pid = resolveLinkedNodeId(node.inputs.positive, isTextEncodeNode);
+        if (pid) posNodeIds.add(pid);
+        const nid = resolveLinkedNodeId(node.inputs.negative, isTextEncodeNode);
+        if (nid && !posNodeIds.has(nid)) negNodeIds.add(nid);
+        const lid = resolveLinkedNodeId(node.inputs.latent_image, isEmptyLatentNode);
+        if (lid) latentNodeIds.add(lid);
+      } else if (ct === 'BasicScheduler') {
+        if (p.steps !== undefined && Number.isFinite(Number(p.steps)) && Number(p.steps) > 0 && 'steps' in node.inputs) {
+          node.inputs.steps = Math.round(Number(p.steps));
+        }
+        if (p.scheduler && typeof p.scheduler === 'string' && 'scheduler' in node.inputs) {
+          node.inputs.scheduler = p.scheduler.trim();
+        }
+      } else if (ct === 'KSamplerSelect') {
+        if (p.sampler && typeof p.sampler === 'string' && 'sampler_name' in node.inputs) {
+          node.inputs.sampler_name = p.sampler.trim();
+        }
+      } else if (ct === 'CFGGuider') {
+        if (p.cfg !== undefined && Number.isFinite(Number(p.cfg)) && Number(p.cfg) >= 0 && 'cfg' in node.inputs) {
+          node.inputs.cfg = Number(p.cfg);
+        }
+        const pid = resolveLinkedNodeId(node.inputs.positive, isTextEncodeNode);
+        if (pid) posNodeIds.add(pid);
+        const nid = resolveLinkedNodeId(node.inputs.negative, isTextEncodeNode);
+        if (nid && !posNodeIds.has(nid)) negNodeIds.add(nid);
+      }
     }
+
+    if (p.positive !== undefined) {
+      for (const pid of posNodeIds) {
+        if (base[pid]?.inputs) base[pid].inputs.text = String(p.positive);
+      }
+    }
+    if (p.negative !== undefined) {
+      for (const nid of negNodeIds) {
+        if (base[nid]?.inputs) base[nid].inputs.text = String(p.negative);
+      }
+    }
+    if (!latentNodeIds.size) {
+      for (const [id, node] of Object.entries(base)) {
+        if (isEmptyLatentNode(node)) latentNodeIds.add(id);
+      }
+    }
+    if (p.width !== undefined && Number.isFinite(Number(p.width)) && Number(p.width) > 0) {
+      for (const lid of latentNodeIds) {
+        if (base[lid]?.inputs) base[lid].inputs.width = Math.round(Number(p.width));
+      }
+    }
+    if (p.height !== undefined && Number.isFinite(Number(p.height)) && Number(p.height) > 0) {
+      for (const lid of latentNodeIds) {
+        if (base[lid]?.inputs) base[lid].inputs.height = Math.round(Number(p.height));
+      }
+    }
+
     const preferModelOnly = true;
     const loraApplied = applyLorasToGraph(base, workflow.loras || [], {
       preferModelOnly,

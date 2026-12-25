@@ -13998,7 +13998,14 @@
               m.model = '';
             } else {
               m.apiType = 'openai';
-              m.baseUrl = m.baseUrl || '';
+              const prevBase = String(m.baseUrl || '').toLowerCase();
+              const isKnownCloudPreset = presets.some((x) => x.baseUrl && prevBase === String(x.baseUrl).toLowerCase())
+                || prevBase.includes('anthropic')
+                || prevBase.includes('deepseek')
+                || prevBase.includes('generativelanguage')
+                || prevBase.includes('gemini')
+                || prevBase.includes('api.openai.com');
+              m.baseUrl = isKnownCloudPreset ? '' : (m.baseUrl || '');
               m.model = '';
             }
           }
