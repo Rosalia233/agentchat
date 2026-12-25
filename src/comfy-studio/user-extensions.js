@@ -301,21 +301,32 @@ export function createUserExtensionsManager({ dataDir }) {
       return getState();
     }
 
-    const jsonFiles = entries
+    const allJsonFiles = entries
       .filter((e) => !e.isSymbolicLink() && e.isFile() && e.name.toLowerCase().endsWith('.ext.json'))
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .slice(0, MAX_PACK_FILES);
+      .sort((a, b) => a.name.localeCompare(b.name));
+    if (allJsonFiles.length > MAX_PACK_FILES) {
+      errors.push({
+        fileName: 'extensions/',
+        error: `魔改包数量超过 ${MAX_PACK_FILES} 个上限，已跳过其余 ${allJsonFiles.length - MAX_PACK_FILES} 个文件`,
+      });
+    }
+    const jsonFiles = allJsonFiles.slice(0, MAX_PACK_FILES);
 
+    const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
     for (const entry of jsonFiles) {
       const full = path.join(extensionsDir, entry.name);
+      let fd = null;
       try {
-        const st = fs.lstatSync(full);
-        if (st.isSymbolicLink() || !st.isFile()) continue;
+        const lst = fs.lstatSync(full);
+        if (lst.isSymbolicLink() || !lst.isFile()) continue;
+        fd = fs.openSync(full, openFlags);
+        const st = fs.fstatSync(fd);
+        if (!st.isFile()) continue;
         if (st.size > MAX_PACK_BYTES) {
           errors.push({ fileName: entry.name, error: `文件超过 64KB 大小上限（${Math.round(st.size / 1024)}KB）` });
           continue;
         }
-        const raw = JSON.parse(fs.readFileSync(full, 'utf8'));
+        const raw = JSON.parse(fs.readFileSync(fd, 'utf8'));
         const validated = validateUserModPack(raw, entry.name);
         if (seenIds.has(validated.id)) {
           errors.push({ fileName: entry.name, error: `重复的扩展包 ID：${validated.id}` });
@@ -328,6 +339,10 @@ export function createUserExtensionsManager({ dataDir }) {
         });
       } catch (err) {
         errors.push({ fileName: entry.name, error: err?.message || 'JSON 解析失败' });
+      } finally {
+        if (fd !== null) {
+          try { fs.closeSync(fd); } catch {}
+        }
       }
     }
 
