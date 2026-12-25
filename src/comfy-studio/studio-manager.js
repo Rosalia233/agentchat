@@ -1881,10 +1881,21 @@ async function polishForStudio(ownerId,wf,input) {
         localOnly: true,
         allowWhenDisabled: false,
         handler: async ({ readBody, json }) => {
-          const input = await readBody(32 * 1024).catch(() => ({}));
+          let input;
+          try {
+            input = await readBody(32 * 1024);
+          } catch {
+            json(400, { ok: false, error: '请求体格式错误' });
+            return;
+          }
+          const validTargets = new Set(['all', 'comfy', 'ollama', 'llama']);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || !validTargets.has(input.target)) {
+            json(400, { ok: false, error: '请明确指定有效的显存释放目标 (all / comfy / ollama / llama)' });
+            return;
+          }
           const result = await computeHub.releaseVram({
-            target: input?.target || 'all',
-            force: input?.force === true,
+            target: input.target,
+            force: input.force === true,
           });
           const overview = await computeHub.getOverview({ force: true });
           json(200, { ok: true, result, overview });

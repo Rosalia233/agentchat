@@ -425,7 +425,7 @@
             </div>
             <div class="ch-engine-body">
               <div>Torch 显存：<b>${esc(fmtGB(comfy.vramMB))}</b></div>
-              <div>当前队列：<b>${comfy.queueRunning} 运行中 · ${comfy.queuePending} 排队</b></div>
+              <div>当前队列：<b>${comfy.queueKnown === false ? '探测中' : `${comfy.queueRunning || 0} 运行中 · ${comfy.queuePending || 0} 排队`}</b></div>
               ${comfy.version ? `<div>版本：<b>v${esc(comfy.version)}</b></div>` : ''}
             </div>
             <div class="ch-engine-foot">
@@ -704,16 +704,18 @@
           const hs = state.hfSearch;
           const hotChips = [
             ['', '全网总榜'],
+            ['Strata', '⚡ Strata 专版'],
+            ['DeepSeek-V4', 'DeepSeek-V4'],
             ['abliterated', '去审查魔改'],
             ['uncensored', '解限版'],
             ['roleplay', '酒馆 RP'],
             ['Qwen4', 'Qwen4'],
-            ['Qwen3.8', 'Qwen3.8'],
+            ['Qwen3.8-Flash-Next', '125B Flash-Next'],
+            ['GLM-4.5', 'GLM-4.5 MoE'],
             ['gemma-4', 'Gemma 4'],
             ['TheDrummer', 'TheDrummer'],
             ['huihui-ai', 'huihui-ai'],
             ['unsloth', 'Unsloth'],
-            ['DeepSeek', 'DeepSeek'],
             ['coder', '编程专用'],
           ];
           const fmtDl = (n) => n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(n));
@@ -1196,7 +1198,20 @@
     state.ledger.error = '';
     render();
     try {
-      const data = await computeApi(`/api/collab/usage/summary?range=${encodeURIComponent(state.ledger.range)}`);
+      let data;
+      try {
+        data = await computeApi(`/api/collab/usage/summary?range=${encodeURIComponent(state.ledger.range)}`);
+      } catch (localErr) {
+        const userToken = getAuthToken();
+        if (!userToken) throw localErr;
+        const r = await fetch(`/api/collab-relay/usage-summary?range=${encodeURIComponent(state.ledger.range)}`, {
+          headers: { Authorization: `Bearer ${userToken}` },
+          cache: 'no-store',
+        });
+        const rj = await r.json().catch(() => ({}));
+        if (!r.ok || rj?.ok === false) throw localErr;
+        data = rj;
+      }
       state.ledger.data = data;
       const userToken = getAuthToken();
       if (userToken) {

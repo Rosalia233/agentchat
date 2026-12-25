@@ -55,6 +55,24 @@ export const CURATED_OLLAMA_MODELS = Object.freeze([
   { id: 'hf.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M', name: 'Qwen4 35B-A3B Uncensored', vramHint: '~20 GB', vramGB: 20, isMoe: true, strataReady: true, downloads: 18920000, cat: 'mod', tag: '1890万下载', desc: '爆火解限魔改版 Qwen4 MoE，保留极强逻辑与创作自由度，支持 Strata 跑大模' },
   { id: 'hf.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF:Q4_K_M', name: 'Qwen4 35B-A3B Abliterated', vramHint: '~20 GB', vramGB: 20, isMoe: true, strataReady: true, downloads: 11220000, cat: 'mod', tag: '1120万下载', desc: 'SC117 去拒绝微调版 Qwen4 UD 量化，社区口碑极高的全能魔改' },
   { id: 'hf.co/unsloth/Qwen3.8-Flash-Next-GGUF:Q4_K_M', name: 'Unsloth Qwen3.8-Flash-Next (125B MoE)', vramHint: '~48 GB / Strata 12G+', vramGB: 48, isMoe: true, strataReady: true, downloads: 9690000, cat: 'mod', tag: '969万下载 · Strata神模', desc: '125B 巨型 MoE 旗舰，配合 Strata (VRAM+RAM+NVMe) 可在 12G 消费卡流畅运行' },
+  { id: 'hf.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next GSQ-RCO (125B)', vramHint: '~42 GB / Strata 12G+', vramGB: 42, isMoe: true, strataReady: true, downloads: 8000000, cat: 'mod', tag: '800万下载 · GSQ-RCO', desc: 'ISTA-DASLab 低损压缩量化版 125B MoE，Strata 三层架构黄金搭档' },
+  { id: 'hf.co/agentionai/Qwen3.8-Flash-Next-Gyro-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next Gyro (125B)', vramHint: '~45 GB / Strata 12G+', vramGB: 45, isMoe: true, strataReady: true, downloads: 3480000, cat: 'mod', tag: '348万下载 · Agent强改', desc: '针对 Agent 工具调用与长程规划定向强化的 125B MoE 社区魔改' },
+  { id: 'hf.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF:Q4_K_M', name: 'SC117 Qwen3.8-Flash-Next Abliterated', vramHint: '~42 GB / Strata 12G+', vramGB: 42, isMoe: true, strataReady: true, downloads: 3150000, cat: 'mod', tag: '315万下载 · 去审查125B', desc: 'SC117 去审查魔改 + GSQ-RCO 压缩版 125B MoE，Strata 玩家最爱' },
+  { id: 'hf.co/strata-engine/Qwen4-35B-A3B-Strata:Q4_K_M', name: 'Strata 官方 Qwen4 35B-A3B 专版', vramHint: '~18 GB / Strata 8G+', vramGB: 18, isMoe: true, strataReady: true, downloads: 2800000, cat: 'mod', tag: '280万下载 · Strata原生', desc: 'strata-engine 官方针对三层专家缓存优化的 Qwen4 MoE 专版，极速加载' },
+  { id: 'hf.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF:Q4_K_M', name: 'Unsloth DeepSeek-V4.1-Flash (MoE)', vramHint: '~38 GB / Strata 12G+', vramGB: 38, isMoe: true, strataReady: true, downloads: 2100000, cat: 'reasoning', tag: '210万下载 · DS-V4.1', desc: 'DeepSeek-V4.1-Flash 满血 MoE 社区最热量化版，配合 Strata 12G 显存可跑' },
+  { id: 'hf.co/huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF:Q4_K_M', name: 'Huihui Qwen3.8-Flash-Next 魔改 v2', vramHint: '~45 GB / Strata 12G+', vramGB: 45, isMoe: true, strataReady: true, downloads: 1550000, cat: 'mod', tag: '155万下载 · huihui-ai', desc: 'huihui-ai 出品 125B 去审查 v2 版，中文语感与自由度拉满' },
+  { id: 'hf.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF:Q4_K_M', name: 'DeepSeek-V4.1-Flash GSQ-RCO', vramHint: '~34 GB / Strata 12G+', vramGB: 34, isMoe: true, strataReady: true, downloads: 1370000, cat: 'reasoning', tag: '137万下载 · 低比特MoE', desc: 'ISTA-DASLab GSQ-RCO 压缩版 DeepSeek-V4.1-Flash，专为消费级 Strata 打造' },
+  { id: 'hf.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF:Q4_K_M', name: 'DeepSeek-V4-Pro 9B 蒸馏解限版', vramHint: '~6.5 GB', vramGB: 6.5, isMoe: false, strataReady: false, downloads: 1320000, cat: 'mod', tag: '132万下载 · DS蒸馏解限', desc: '社区爆火的 DeepSeek-V4-Pro 蒸馏 Qwen3.5 9B Heretic 解限版，12G 满血直跑' },
+  { id: 'hf.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic-GGUF:Q4_K_M', name: 'DeepSeek-V4-Pro 4B 蒸馏解限版', vramHint: '~3.2 GB', vramGB: 3.2, isMoe: false, strataReady: false, downloads: 1250000, cat: 'fast', tag: '125万下载 · 轻薄本DS', desc: '超轻量 DeepSeek-V4-Pro 4B 解限蒸馏版，核显/8G 显存极速推理' },
+  { id: 'hf.co/SC117/Qwen4-35B-A3B-abliterated-Strata:Q4_K_M', name: 'SC117 Qwen4 35B-A3B Strata 魔改', vramHint: '~18 GB / Strata 8G+', vramGB: 18, isMoe: true, strataReady: true, downloads: 1200000, cat: 'mod', tag: '120万下载 · Strata魔改', desc: 'SC117 去审查 + Strata 三层原生封装，低显存跑 Qwen4 解限首选' },
+  { id: 'hf.co/huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF:Q4_K_M', name: 'Huihui DeepSeek-V4-Flash 去审查版', vramHint: '~36 GB / Strata 12G+', vramGB: 36, isMoe: true, strataReady: true, downloads: 1120000, cat: 'mod', tag: '112万下载 · DS-V4解限', desc: 'huihui-ai 出品 DeepSeek-V4-Flash 去审查魔改，强推理且无过度拒绝' },
+  { id: 'hf.co/Maximilian228/Qwen3.8-Flash-Next-NVFP4-GPTQ-Strata:Q4_K_M', name: 'Qwen3.8-Flash-Next NVFP4 Strata', vramHint: '~36 GB / Strata 12G+', vramGB: 36, isMoe: true, strataReady: true, downloads: 976000, cat: 'mod', tag: '97万下载 · NVFP4 Strata', desc: 'NVFP4 + Strata 专版，显存占用再降一档，12G~16G 显卡也能跑 125B' },
+  { id: 'hf.co/huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF:Q4_K_M', name: 'Huihui DeepSeek-V4.1-Flash 魔改', vramHint: '~38 GB / Strata 12G+', vramGB: 38, isMoe: true, strataReady: true, downloads: 348000, cat: 'mod', tag: 'DS-V4.1 解限', desc: '最新 DeepSeek-V4.1-Flash 去审查魔改版，适合 Strata 跑高智商推理' },
+  { id: 'hf.co/nokeepai/Qwen4-35B-A3B-Unbound-Strata:Q4_K_M', name: 'Qwen4 35B-A3B Unbound Strata', vramHint: '~18 GB / Strata 8G+', vramGB: 18, isMoe: true, strataReady: true, downloads: 289000, cat: 'mod', tag: 'Unbound Strata', desc: '社区热门 Unbound 解限版 Qwen4，原生适配 Strata 三层卸载' },
+  { id: 'hf.co/mradermacher/Tenet-106B-A12B-GLM4.5-Unslop-v3-GGUF:Q4_K_M', name: 'GLM-4.5 106B-A12B Unslop v3', vramHint: '~46 GB / Strata 16G+', vramGB: 46, isMoe: true, strataReady: true, downloads: 274000, cat: 'rp', tag: '106B 去AI味MoE', desc: '基于 GLM-4.5 106B MoE 的 Unslop 去八股文魔改，小说/长文创作神级手感' },
+  { id: 'hf.co/unsloth/GLM-4.5-Air-GGUF:Q4_K_M', name: 'Unsloth GLM-4.5-Air (106B-A12B)', vramHint: '~44 GB / Strata 16G+', vramGB: 44, isMoe: true, strataReady: true, downloads: 243000, cat: 'general', tag: '智谱 106B MoE', desc: '智谱 GLM-4.5-Air 开源 MoE 旗舰，激活仅 12B，中文与工具调用极强' },
+  { id: 'hf.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next Strata 魔改 GGUF', vramHint: '~40 GB / Strata 12G+', vramGB: 40, isMoe: true, strataReady: true, downloads: 223000, cat: 'mod', tag: 'Strata 去审查', desc: '专攻 Strata 三层专家路由优化的去审查 125B GGUF 魔改版' },
+  { id: 'hf.co/mradermacher/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Abliterated-i1-GGUF:Q4_K_M', name: 'DeepSeek-V4.1 蒸馏 9B 去审查 i1', vramHint: '~6.5 GB', vramGB: 6.5, isMoe: false, strataReady: false, downloads: 189000, cat: 'reasoning', tag: 'DS-V4.1 蒸馏9B', desc: 'DeepSeek-V4.1-Flash 蒸馏到 9B 的去审查 imatrix 量化版，12G 显卡直接起飞' },
   { id: 'hf.co/unsloth/Qwen3.8-27B-GGUF:Q4_K_M', name: 'Unsloth Qwen3.8 27B', vramHint: '~17 GB', vramGB: 17, isMoe: false, strataReady: false, downloads: 8270000, cat: 'mod', tag: '827万下载', desc: '256K 超长上下文与极强综合能力，Unsloth 精细量化版' },
   { id: 'hf.co/0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF:Q4_K_M', name: 'Qwen3.8 27B Heretic 解限', vramHint: '~17 GB', vramGB: 17, isMoe: false, strataReady: false, downloads: 6050000, cat: 'mod', tag: '605万下载', desc: '爆火的 Qwen3.8 27B Heretic 去审查解限版，文风与推理兼备' },
   { id: 'hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:Q4_K_M', name: 'Huihui Qwen3.8 27B 魔改', vramHint: '~17 GB', vramGB: 17, isMoe: false, strataReady: false, downloads: 5670000, cat: 'mod', tag: '567万下载', desc: 'huihui-ai 出品 Qwen3.8 27B 去审查稳定版，长上下文不降智' },
@@ -285,7 +303,18 @@ export function createComputeHub({
   let managedLlamaProc = null;
   let managedLlamaModel = '';
   let managedLlamaStartedAt = 0;
+  let llamaStarting = false;
   let lastAutoGuardFreeAt = 0;
+
+  // Ensure managed llama-server child is cleaned up on host process exit
+  const onHostExit = () => {
+    try {
+      if (managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed) {
+        managedLlamaProc.kill('SIGTERM');
+      }
+    } catch {}
+  };
+  process.once('exit', onHostExit);
   let cachedGpuExt = null;
   let cachedGpuExtAt = 0;
   let cachedStorage = null;
@@ -367,13 +396,19 @@ export function createComputeHub({
   }
 
   function saveState() {
+    const tmp = `${configFile}.${process.pid}.tmp`;
     try {
       const dir = path.dirname(configFile);
       fs.mkdirSync(dir, { recursive: true });
-      const tmp = `${configFile}.${process.pid}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
       fs.renameSync(tmp, configFile);
-    } catch { /* ignore disk error */ }
+      return { ok: true };
+    } catch (err) {
+      try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+      const msg = String(err?.message || err).slice(0, 140);
+      pushLog('error', `配置写入磁盘失败（重启后可能还原）：${msg}`);
+      return { ok: false, error: msg };
+    }
   }
 
   function pushLog(type, message) {
@@ -417,23 +452,25 @@ export function createComputeHub({
         fetchJsonQuick(`${url}/queue`).catch(() => null),
       ]);
       if (!stats || typeof stats !== 'object') {
-        return { id: 'comfy', name: 'ComfyUI', online: false, url, vramMB: 0, queueRunning: 0, queuePending: 0, version: '' };
+        return { id: 'comfy', name: 'ComfyUI', online: false, url, vramMB: 0, queueKnown: false, queueRunning: null, queuePending: null, version: '' };
       }
       const devices = Array.isArray(stats.devices) ? stats.devices : [];
       const torchVramBytes = devices.reduce((sum, d) => sum + (Number(d?.torch_vram_total) || 0), 0);
       const vramMB = Math.round(torchVramBytes / (1024 * 1024));
+      const queueKnown = Boolean(Array.isArray(queue?.queue_running) && Array.isArray(queue?.queue_pending));
       return {
         id: 'comfy',
         name: 'ComfyUI',
         online: true,
         url,
         vramMB,
-        queueRunning: Array.isArray(queue?.queue_running) ? queue.queue_running.length : 0,
-        queuePending: Array.isArray(queue?.queue_pending) ? queue.queue_pending.length : 0,
+        queueKnown,
+        queueRunning: queueKnown ? queue.queue_running.length : null,
+        queuePending: queueKnown ? queue.queue_pending.length : null,
         version: String(stats?.system?.comfyui_version || '').slice(0, 32),
       };
     } catch {
-      return { id: 'comfy', name: 'ComfyUI', online: false, url, vramMB: 0, queueRunning: 0, queuePending: 0, version: '' };
+      return { id: 'comfy', name: 'ComfyUI', online: false, url, vramMB: 0, queueKnown: false, queueRunning: null, queuePending: null, version: '' };
     }
   }
 
@@ -1315,73 +1352,84 @@ export function createComputeHub({
 
   // ---- Phase 2: Managed llama-server Launcher ----
   async function startLlamaServer(override = {}) {
-    if (managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed) {
-      throw new Error('托管的 llama-server 已在运行中，请先停止后再重新启动');
+    if (llamaStarting || (managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed)) {
+      throw new Error('托管的 llama-server 正在启动或已在运行中，请先停止后再重新启动');
     }
-    const cfg = { ...state.llamaConfig, ...override };
-    const binPath = String(cfg.binPath || '').trim();
-    const modelsDir = String(cfg.modelsDir || '').trim();
-    const selectedModel = String(cfg.selectedModel || '').trim();
-    if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) {
-      throw new Error('请先配置有效的 llama-server 可执行文件路径');
-    }
-    if (!modelsDir || !fs.existsSync(modelsDir) || !fs.statSync(modelsDir).isDirectory()) {
-      throw new Error('请先配置有效的 GGUF 模型目录');
-    }
-    if (!selectedModel || !selectedModel.toLowerCase().endsWith('.gguf')) {
-      throw new Error('请先选择一个 .gguf 模型文件');
-    }
-    const rootReal = fs.realpathSync(path.resolve(modelsDir));
-    const modelAbs = path.resolve(rootReal, selectedModel);
-    if (!fs.existsSync(modelAbs) || !isInsideRoot(rootReal, modelAbs)) {
-      throw new Error('所选 GGUF 模型不存在或越出模型目录');
-    }
-
-    const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 8080)));
-    const ngl = Math.max(0, Math.min(999, Math.round(Number(cfg.ngl ?? 99))));
-    const ctxSize = Math.max(512, Math.min(262144, Math.round(Number(cfg.ctxSize) || 8192)));
-
-    const args = [
-      '-m', modelAbs,
-      '--host', '127.0.0.1',
-      '--port', String(port),
-      '-ngl', String(ngl),
-      '-c', String(ctxSize),
-    ];
-    if (cfg.disableThinking) {
-      args.push('--reasoning-budget', '0');
-    }
-
-    llamaLogs.length = 0;
-    pushLlamaLog(`启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
-    const child = spawnImpl(binPath, args, {
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    managedLlamaProc = child;
-    managedLlamaModel = path.basename(modelAbs);
-    managedLlamaStartedAt = nowFn();
-    state.llamaUrl = `http://127.0.0.1:${port}`;
-    saveState();
-
-    child.stdout?.on('data', (d) => pushLlamaLog(d.toString('utf8')));
-    child.stderr?.on('data', (d) => pushLlamaLog(d.toString('utf8')));
-    child.on('exit', (code, signal) => {
-      pushLlamaLog(`llama-server 已退出 (code=${code}, signal=${signal || 'none'})`);
-      if (managedLlamaProc === child) {
-        managedLlamaProc = null;
-        managedLlamaModel = '';
-        managedLlamaStartedAt = 0;
-        cachedEngines = null;
+    llamaStarting = true;
+    try {
+      const cfg = { ...state.llamaConfig, ...override };
+      const binPath = String(cfg.binPath || '').trim();
+      const modelsDir = String(cfg.modelsDir || '').trim();
+      const selectedModel = String(cfg.selectedModel || '').trim();
+      if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) {
+        throw new Error('请先配置有效的 llama-server 可执行文件路径');
       }
-    });
-    child.on('error', (err) => {
-      pushLlamaLog(`llama-server 进程出错: ${err?.message || err}`);
-    });
+      if (!modelsDir || !fs.existsSync(modelsDir) || !fs.statSync(modelsDir).isDirectory()) {
+        throw new Error('请先配置有效的 GGUF 模型目录');
+      }
+      if (!selectedModel || !selectedModel.toLowerCase().endsWith('.gguf')) {
+        throw new Error('请先选择一个 .gguf 模型文件');
+      }
+      const rootReal = fs.realpathSync(path.resolve(modelsDir));
+      const modelAbs = path.resolve(rootReal, selectedModel);
+      if (!fs.existsSync(modelAbs) || !isInsideRoot(rootReal, modelAbs)) {
+        throw new Error('所选 GGUF 模型不存在或越出模型目录');
+      }
 
-    cachedEngines = null;
-    pushLog('llama', `已启动 llama-server：${managedLlamaModel} (:${port}, ngl=${ngl}, ctx=${ctxSize})`);
-    return { ok: true, model: managedLlamaModel, port, url: state.llamaUrl };
+      const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 8080)));
+      const ngl = Math.max(0, Math.min(999, Math.round(Number(cfg.ngl ?? 99))));
+      const ctxSize = Math.max(512, Math.min(262144, Math.round(Number(cfg.ctxSize) || 8192)));
+
+      const args = [
+        '-m', modelAbs,
+        '--host', '127.0.0.1',
+        '--port', String(port),
+        '-ngl', String(ngl),
+        '-c', String(ctxSize),
+      ];
+      if (cfg.disableThinking) {
+        args.push('--reasoning-budget', '0');
+      }
+
+      llamaLogs.length = 0;
+      pushLlamaLog(`启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
+      const child = spawnImpl(binPath, args, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      managedLlamaProc = child;
+      managedLlamaModel = path.basename(modelAbs);
+      managedLlamaStartedAt = nowFn();
+      state.llamaUrl = `http://127.0.0.1:${port}`;
+      saveState();
+
+      child.stdout?.on('data', (d) => pushLlamaLog(d.toString('utf8')));
+      child.stderr?.on('data', (d) => pushLlamaLog(d.toString('utf8')));
+      child.on('exit', (code, signal) => {
+        pushLlamaLog(`llama-server 已退出 (code=${code}, signal=${signal || 'none'})`);
+        if (managedLlamaProc === child) {
+          managedLlamaProc = null;
+          managedLlamaModel = '';
+          managedLlamaStartedAt = 0;
+          cachedEngines = null;
+        }
+      });
+      child.on('error', (err) => {
+        pushLlamaLog(`llama-server 进程出错: ${err?.message || err}`);
+        if (managedLlamaProc === child) {
+          managedLlamaProc = null;
+          managedLlamaModel = '';
+          managedLlamaStartedAt = 0;
+          cachedEngines = null;
+        }
+      });
+
+      cachedEngines = null;
+      pushLog('llama', `已启动 llama-server：${managedLlamaModel} (:${port}, ngl=${ngl}, ctx=${ctxSize})`);
+      return { ok: true, model: managedLlamaModel, port, url: state.llamaUrl };
+    } finally {
+      llamaStarting = false;
+    }
   }
 
   async function stopLlamaServer() {
@@ -1465,9 +1513,14 @@ export function createComputeHub({
     if (t === 'all' || t === 'comfy') {
       if (engines.comfy.online) {
         result.comfy.attempted = true;
-        if (!force && (engines.comfy.queueRunning > 0 || engines.comfy.queuePending > 0)) {
-          result.comfy.skipped = 'queue_active';
-          result.comfy.message = `ComfyUI 仍有 ${engines.comfy.queueRunning + engines.comfy.queuePending} 个任务在运行，已跳过以防打断出图`;
+        const queueBusyOrUnknown = !engines.comfy.queueKnown
+          || (engines.comfy.queueRunning || 0) > 0
+          || (engines.comfy.queuePending || 0) > 0;
+        if (!force && queueBusyOrUnknown) {
+          result.comfy.skipped = engines.comfy.queueKnown ? 'queue_active' : 'queue_unknown';
+          result.comfy.message = engines.comfy.queueKnown
+            ? `ComfyUI 仍有 ${(engines.comfy.queueRunning || 0) + (engines.comfy.queuePending || 0)} 个任务在运行，已跳过以防打断出图`
+            : 'ComfyUI 队列状态暂不可读（可能正忙），已安全跳过释放';
         } else {
           try {
             const client = getComfyClient?.();
@@ -1587,8 +1640,12 @@ export function createComputeHub({
 
   async function onComfyIdle() {
     const engines = await probeEngines({ force: true });
-    if (engines.comfy.online && (engines.comfy.queueRunning > 0 || engines.comfy.queuePending > 0)) {
-      return { acted: false, reason: 'queue_still_active' };
+    const definitelyIdle = engines.comfy.online
+      && engines.comfy.queueKnown === true
+      && engines.comfy.queueRunning === 0
+      && engines.comfy.queuePending === 0;
+    if (engines.comfy.online && !definitelyIdle) {
+      return { acted: false, reason: engines.comfy.queueKnown ? 'queue_still_active' : 'queue_unknown' };
     }
 
     let freedComfy = false;

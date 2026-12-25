@@ -3335,7 +3335,7 @@
         keepVisible: () => !!window.ACStudioAccount?.ready() || Boolean(window.AgentChatDesktop && window.AgentChatComfyStudio),
         run: (btn) => openComfyWhenReady(btn) },
       { group: railWork, key: 'compute', label: '算力', icon: 'cpu',
-        keepVisible: () => Boolean(window.AgentChatDesktop || localStorage.getItem('agent-chat-collab-local-host') || location.hostname === '127.0.0.1' || location.hostname === 'localhost'),
+        keepVisible: () => true,
         run: () => { closePop(); window.AiryShell?.open?.('compute'); } },
       { group: railWork, key: 'apibots', label: 'AI', icon: 'prism', target: tab('apibots') },
       { group: railWork, key: 'memory', label: '记忆', icon: 'brain', target: tab('memory') },
