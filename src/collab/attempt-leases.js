@@ -36,12 +36,13 @@ export function releaseAttempt(dir) {
 // unmerged worktree or delete files simply because their names look temporary.
 export async function recoverAttempts(collabDir, workspaces) {
   const folder = path.join(collabDir, 'attempt-leases');
+  const names = await fs.promises.readdir(folder).catch(() => []);
+  if (!names.length) return [];
   const roots = new Set();
   for (const dir of workspaces) {
     if (dir) try { roots.add(await fs.promises.realpath(dir)); } catch {}
   }
   const records = [];
-  const names = await fs.promises.readdir(folder).catch(() => []);
   for (const name of names.filter(n => /^[a-f0-9-]{36}\.json$/.test(n))) {
     const file = path.join(folder, name);
     try {

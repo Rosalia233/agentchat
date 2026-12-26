@@ -171,6 +171,7 @@ for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+wid
   assert.equal(Object.keys(result.pages).length,7);
   for (const [name,view] of Object.entries(result.pages)) {
     assert.ok(view.visible && view.width>150 && view.text>0,name+' content');
+    assert.ok(view.colors?.length && view.colors.every(sample => sample[1] >= 4.5),name+' text contrast');
     assert.ok(view.overflow<=2 && view.body<=2 && !view.outside.length,name+' overflow');
   }
   assert.ok(Object.values(result.checks).every(Boolean));

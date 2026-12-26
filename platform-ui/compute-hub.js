@@ -1752,7 +1752,7 @@
       const tagText = legacyRoleName(s.role);
       const opts = modelOptionsFor(s);
       const showLog = Boolean(state.fleetOpenLogs[s.id]);
-      const isRunning = s.managedRunning || (s.engine === 'ollama' && s.online);
+      const isRunning = Boolean(s.managedRunning || s.online);
       const statusText = s.online
         ? `在线${s.latencyMs ? ` ${s.latencyMs}ms` : ''}`
         : (s.status === 'starting' ? '启动中' : (s.status === 'standby' ? '待机' : '已停止'));

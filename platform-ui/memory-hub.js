@@ -40,12 +40,14 @@
         <div class="mh-who"><h3 class="mh-name">记忆</h3><p class="mh-sub"></p></div>
         <div class="mh-actions">
           <button type="button" class="mh-btn" data-mh="bots" data-icon="users" aria-expanded="false" title="切换 Bot"><span>切换 Bot</span></button>
+          <button type="button" class="mh-btn" data-mh="kb" data-icon="book" aria-pressed="false" title="管理本机离线私密知识库 (RAG)"><span>本地知识库</span></button>
           <button type="button" class="mh-btn" data-mh="external" data-icon="upload" title="把 DeepSeek Harness / Claude Code / Codex 等外部会话导入成记忆"><span>接入外部 Agent</span></button>
           <button type="button" class="mh-btn" data-mh="refresh" data-icon="refresh" title="重新读取"><span>刷新</span></button>
           <button type="button" class="mh-btn mh-primary" data-mh="manage" data-icon="edit"><span>管理记忆</span></button>
         </div>
       </header>
       <div class="mh-stage" aria-live="polite"></div>
+      <div class="mh-kb" hidden></div>
       <div class="mh-legacy" hidden></div>
     </section>`;
   legacy.before(hub);
@@ -53,7 +55,7 @@
   legacy.classList.add('mh-legacy-body');
   const $ = selector => hub.querySelector(selector);
 
-  let bots = [], selectedKey = localStorage.getItem(STORE) || '', generation = 0, dispose = null, managing = false;
+  let bots = [], selectedKey = localStorage.getItem(STORE) || '', generation = 0, dispose = null, managing = false, kbOpen = false, disposeKb = null;
   const counts = new Map();
   const current = () => bots.find(b => b.key === selectedKey);
 
@@ -160,15 +162,47 @@
     }
   }
 
+  function setKbOpen(on) {
+    kbOpen = Boolean(on);
+    const kbEl = $('.mh-kb');
+    const btn = $('[data-mh="kb"]');
+    if (btn) {
+      btn.setAttribute('aria-pressed', String(kbOpen));
+      btn.classList.toggle('mh-primary', kbOpen);
+      const sp = btn.querySelector('span');
+      if (sp) sp.textContent = kbOpen ? '回到星网' : '本地知识库';
+    }
+    if (kbOpen) {
+      managing = false;
+      $('.mh-legacy').hidden = true;
+      $('.mh-stage').hidden = true;
+      kbEl.hidden = false;
+      disposeStage();
+      disposeKb?.();
+      if (typeof window.AgentChatLocalKB?.mount === 'function') {
+        disposeKb = window.AgentChatLocalKB.mount(kbEl);
+      } else {
+        kbEl.innerHTML = '<div style="padding:20px;color:var(--muted-text,#999);">本地知识库脚本未加载，请刷新页面。</div>';
+      }
+    } else {
+      disposeKb?.();
+      disposeKb = null;
+      kbEl.hidden = true;
+      $('.mh-stage').hidden = managing;
+      if (!managing) mountStage();
+    }
+  }
+
   function setManaging(on) {
+    if (on && kbOpen) setKbOpen(false);
     const bot = current(), was = managing;
     managing = Boolean(on && bot?.kind === 'local');
-    $('.mh-stage').hidden = managing; $('.mh-legacy').hidden = !managing;
+    $('.mh-stage').hidden = managing || kbOpen; $('.mh-legacy').hidden = !managing;
     hub.classList.toggle('is-managing', managing);
     renderHead(bot, counts.get(selectedKey));
     if (managing) { ++generation; disposeStage(); }
     if (managing && typeof selectMemoryBot === 'function') selectMemoryBot(bot.id);
-    else if (was && !managing) mountStage(); // 从编辑界面回来，重读一次，改动立刻反映到星网
+    else if (was && !managing && !kbOpen) mountStage(); // 从编辑界面回来，重读一次，改动立刻反映到星网
   }
 
   function setSide(open) {
@@ -178,6 +212,7 @@
   }
   setSide(localStorage.getItem(SIDE_KEY) === '1');
   $('[data-mh="bots"]').onclick = () => setSide(!hub.classList.contains('is-side-open'));
+  $('[data-mh="kb"]').onclick = () => setKbOpen(!kbOpen);
   $('[data-mh="external"]').onclick = () => {
     const bot = current();
     if (typeof window.openExternalMemoryWizard === 'function') window.openExternalMemoryWizard({ botId: bot?.kind === 'api' ? bot.id : '' });

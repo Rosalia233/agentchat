@@ -7,7 +7,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { runOpenAiToolLoop, executeCollabTool } from '../platform-collab-tools.js';
 import { createRoomEventSequencer } from '../platform-collab-security.js';
-import { startRecovery, recordStep, recoverInterrupted, resumeNote } from './run-recovery.js';
+import { startRecovery, recordStep, recoverInterrupted, resumeNote, createRecoveryGuards } from './run-recovery.js';
 import { recoverAttempts } from './attempt-leases.js';
 import { createCollabRoutes } from '../platform-collab.js';
 
@@ -115,9 +115,15 @@ test('boot loads an interrupted room, never silently retries uncertain operation
     messages: [], members: [], tasks: [{ id: 'a', status: 'done' }, { id: 'b', status: 'running' }], supervisorState: { running: true } };
   startRecovery(room, { runId: 'abc' }, 'fixture');
   room.runRecovery.hasCurrentTasks = true;
-  room.runRecovery.pending.push('uncertain');
+  assert.deepEqual(room.runRecovery.pending, []);
   fs.mkdirSync(path.join(dataDir, 'collab'));
   fs.writeFileSync(path.join(dataDir, 'collab', 'rooms.json'), JSON.stringify([room]));
+  // Child exits between starting the write and the debounced room save.
+  const moduleUrl = new URL('./run-recovery.js', import.meta.url).href;
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e',
+    'import {createRecoveryGuards} from '+JSON.stringify(moduleUrl)+';createRecoveryGuards(process.argv[1]).arm({id:"fixture",runRecovery:{originalRunId:"abc"}});process.exit(0)',
+    path.join(dataDir, 'collab')], {windowsHide:true, timeout:5000});
+  assert.equal(child.status,0);
   const route = createCollabRoutes({ dataDir, isLocal: true, body: async () => ({}),
     json: (res, status, payload) => { res.status = status; res.payload = payload; } });
   t.after(() => { route._testHooks.comfyStudio.dispose(); route.closeCliBots(); });
@@ -240,3 +246,57 @@ test('real /resume uses recovered progress without executing a completed write a
   await delay(350);
 });
 
+
+
+test('300 uninterrupted calls retain the last real test verdict with bounded history and exact counters', async t => {
+  const dir = tmp(t);
+  fs.writeFileSync(path.join(dir, 'target.js'),Array.from({length:320},(_,i)=>'export const symbol'+i+' = '+i+';').join('\n'));
+  fs.writeFileSync(path.join(dir, 'verdict.cjs'),'console.log("# pass 127")');
+  let calls = 0, max = 0;
+  const result = await runOpenAiToolLoop({
+    workspaceDir:dir, systemPrompt:'fixture', userPrompt:'inspect target.js',
+    signal:new AbortController().signal, contextWindow:32768, maxSameFileReads:0,
+    invokeModel:async messages=>{
+      max = Math.max(max, messages.length);
+      if (calls === 300) {
+        const transcript = JSON.stringify(messages);
+        assert.ok(transcript.includes('# pass 127') && transcript.includes('target.js'));
+        assert.ok(transcript.includes('symbol299'));
+        return {text:'所有检查已完成。'};
+      }
+      const i = calls++;
+      return i === 0 ? call('run_command',{command:'node verdict.cjs'},i)
+        : call('read_file',{path:'target.js', startLine:i+1, endLine:i+1},i);
+    },
+  });
+  assert.equal(result.toolSteps,300);
+  assert.equal(result.usage.toolSteps,300);
+  assert.ok(result.toolLogs.length<=256 && max<=40);
+});
+
+test('older saves cannot clear a renewed operation guard, missing persistence blocks writes', async t => {
+  const dir = tmp(t);
+  const room = {id:'guard', runRecovery:{originalRunId:'same'}};
+  const guards = createRecoveryGuards(dir);
+  guards.arm(room);
+  const saved = guards.capture();
+  guards.arm(room);
+  saved();
+  assert.equal(fs.readdirSync(dir).length,1);
+  const latest = guards.capture();
+  latest();
+  assert.equal(fs.readdirSync(dir).length,0);
+  let n=0;
+  const res=await runOpenAiToolLoop({
+    workspaceDir:dir,systemPrompt:'fixture',userPrompt:'write target.js only once',
+    signal:new AbortController().signal,
+    onToolEvent:e=>({blockDispatch:e.status==='running'}),
+    invokeModel:async messages=>{
+      if (!n++) return call('write_file',{path:'target.js',content:'should not exist'},0);
+      assert.match(JSON.stringify(messages),/操作未执行/);
+      return {text:'断点保护阻止了写入。'};
+    },
+  });
+  assert.equal(res.toolSteps,1);
+  assert.ok(!fs.existsSync(path.join(dir,'target.js')));
+});

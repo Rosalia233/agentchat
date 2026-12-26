@@ -5,6 +5,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const root = path.resolve(import.meta.dirname, '..');
+const extended = process.argv.includes('--deep');
 const tests = [
   "src/comfy-studio/core-regression.test.mjs",
   "src/comfy-studio/comfy-studio.test.mjs",
@@ -22,7 +23,8 @@ const tests = [
   "electron/compute-ui.test.mjs",
   "electron/platform-desktop-regressions.test.mjs"
 ];
-const out = path.join(root, 'evidence', 'core-local');
+if (extended) tests.push('src/platform-collab-tools.test.mjs', 'src/collab/long-run.test.mjs', 'electron/site-ui.test.mjs');
+const out = path.join(root, 'evidence', extended ? 'deep-opt-v3052' : 'core-local');
 fs.mkdirSync(out, { recursive: true });
 const temp = fs.mkdtempSync(path.join(out, 'run-'));
 const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp,
@@ -52,7 +54,24 @@ try {
   }
   const passed = result.status === 0 && !result.error && counts.tests >= tests.length &&
     counts.pass === counts.tests && ['fail','cancelled','skipped','todo'].every(k => counts[k] === 0);
-  const summary = { passed, completedAt: new Date().toISOString(), node: process.version,
+  const metrics = {};
+  if (extended) for (const m of tap.matchAll(/^# (\{.*\})\r?$/gm)) {
+    try {
+      const row = JSON.parse(m[1]);
+      if (Number.isInteger(row.peakBytes)) metrics.endurance = {
+        peakBytes:row.peakBytes, heapPeak:Number(row.heapPeak), peakMessages:Number(row.peakMessages)
+      };
+      if ([360,1280].includes(row.width) && row.pages) {
+        const views = {};
+        for (const name of ['chat','ai','collab','comfy','compute','memory','cli']) {
+          const v = row.pages[name];
+          if (v) views[name] = {width:Number(v.width), overflow:Math.max(v.overflow,v.body), contrast:Math.min(...v.colors.map(c=>c[1]))};
+        }
+        metrics[row.width] = views;
+      }
+    } catch {}
+  }
+  const summary = { passed, ...(extended ? {metrics} : {}), completedAt: new Date().toISOString(), node: process.version,
     files: tests.length, ...counts, failures, exitCode: result.status, error: result.error?.code };
   fs.writeFileSync(path.join(out, 'latest.json'), JSON.stringify(summary, null, 2) + '\n');
   console.log(passed ? 'PASS' : 'FAIL', JSON.stringify(summary));

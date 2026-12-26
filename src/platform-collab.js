@@ -1,5 +1,5 @@
 import { recoverAttempts } from './collab/attempt-leases.js';
-import { startRecovery, recordStep, recoverInterrupted, resumeNote } from './collab/run-recovery.js';
+import { startRecovery, recordStep, recoverInterrupted, resumeNote, createRecoveryGuards } from './collab/run-recovery.js';
 /**
  * AgentChat 集成式多 Agent 协作室引擎（platform-collab.js）
  *
@@ -6264,6 +6264,7 @@ export function createCollabRoutes({
   comfyStudioOptions = {},
 }) {
   const collabDir = path.join(dataDir, 'collab');
+  const recoveryGuards = createRecoveryGuards(collabDir);
   const roomsFile = path.join(collabDir, 'rooms.json');
   const secretsFile = path.join(collabDir, 'secrets.json');
   const secretKeyFile = path.join(collabDir, '.collab-secret-key');
@@ -6781,6 +6782,7 @@ export function createCollabRoutes({
     const bootNow = Date.now();
     for (const r of rooms) {
       if (!r || typeof r !== 'object') continue;
+      recoveryGuards.restore(r);
       if (recoverInterrupted(r, bootNow)) recoveredStaleRuns = true;
       if (Array.isArray(r.tasks)) {
         for (const t of r.tasks) {
@@ -6863,6 +6865,7 @@ export function createCollabRoutes({
       const run = room?.runRecovery && activeRuns.get(room.id);
       if (!run || room.runRecovery.originalRunId !== run.runId) continue;
       room.runRecovery.hasCurrentTasks = Boolean(run.tasks?.length);
+      if (room.runRecovery.hasCurrentTasks) delete room.runRecovery.previousTasks;
       room.runRecovery.priorUsageCollector = run.usageCollector || room.runRecovery.priorUsageCollector;
       room.runRecovery.notes = run.notes || [];
     }
@@ -6879,8 +6882,10 @@ export function createCollabRoutes({
     try {
       ensureDirs();
       const tmp = `${roomsFile}.${process.pid}.${++saveRoomsSeq}.tmp`;
+      const saved = recoveryGuards.capture();
       fs.writeFileSync(tmp, serializeRoomsForDisk(), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, roomsFile);
+      saved();
       saveRoomsFailCount = 0;
     } catch (err) {
       saveRoomsDirty = true;
@@ -6900,6 +6905,7 @@ export function createCollabRoutes({
         let tmp = '';
         try {
           ensureDirs();
+          const saved = recoveryGuards.capture();
           const payload = serializeRoomsForDisk();
           tmp = `${roomsFile}.${process.pid}.${++saveRoomsSeq}.tmp`;
           await fs.promises.writeFile(tmp, payload, 'utf8');
@@ -6915,6 +6921,7 @@ export function createCollabRoutes({
             }
             try {
               fs.renameSync(tmp, roomsFile);
+              saved();
               break;
             } catch (renErr) {
               if (attempt === 2 || !/EPERM|EBUSY|EACCES/.test(String(renErr?.code || ''))) throw renErr;
@@ -10080,7 +10087,13 @@ export function createCollabRoutes({
             ...(maxZeroWriteSteps > 0 ? { maxZeroWriteSteps } : {}),
             feedbackFocus,
             onToolEvent: (entry) => {
-              if (recordStep(room, run, entry)) saveRooms();
+              if (recordStep(room, run, entry)) {
+                saveRooms();
+                if (entry.status === 'running') {
+                  try { recoveryGuards.arm(room); }
+                  catch { return { blockDispatch: true }; }
+                }
+              }
               emitSandbox(entry);
             },
             writeGuard,
@@ -12765,7 +12778,7 @@ export function createCollabRoutes({
       await recoveryReady;
       if (controller.signal.aborted) return null;
       startRecovery(room, runInfo, promptText);
-      saveRooms();
+      saveRooms({ immediate: true });
       return executeCollaborationRun(room, promptText, controller, { skipUserMessage, runInfo, resumeFrom });
     })();
     runInfo.donePromise = runPromise;

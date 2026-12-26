@@ -399,6 +399,7 @@ export function createComputeHub({
   getComfyDir = () => '',
   getComfyModelsDir = () => '',
   getComfyClient = () => null,
+  getKnowledgeHub = () => null,
   fetchImpl = globalThis.fetch,
   spawnImpl = spawn,
   execFileFn = execFileAsync,
@@ -2598,15 +2599,62 @@ export function createComputeHub({
     return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
   }
 
+  let cachedPortPidMap = null;
+  let cachedPortPidAt = 0;
+  async function probeListeningPidsByPort() {
+    if (cachedPortPidMap && (nowFn() - cachedPortPidAt) < 3000) return cachedPortPidMap;
+    const map = {};
+    try {
+      if (process.platform === 'win32') {
+        const res = await execFileFn('netstat', ['-ano', '-p', 'TCP'], { timeout: 2500, windowsHide: true, maxBuffer: 512 * 1024 }).catch(() => ({ stdout: '' }));
+        for (const line of String(res?.stdout || '').split(/\r?\n/)) {
+          const m = line.match(/^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$/i);
+          if (!m) continue;
+          const port = Number(m[1]);
+          const pid = Number(m[2]);
+          if (port > 0 && pid > 0 && !map[port]) map[port] = pid;
+        }
+      } else {
+        const res = await execFileFn('ss', ['-ltnp'], { timeout: 2500, maxBuffer: 512 * 1024 }).catch(() => ({ stdout: '' }));
+        for (const line of String(res?.stdout || '').split(/\r?\n/)) {
+          const pm = line.match(/:(\d+)\s+.*pid=(\d+)/);
+          if (!pm) continue;
+          const port = Number(pm[1]);
+          const pid = Number(pm[2]);
+          if (port > 0 && pid > 0 && !map[port]) map[port] = pid;
+        }
+      }
+    } catch {}
+    cachedPortPidMap = map;
+    cachedPortPidAt = nowFn();
+    return map;
+  }
+
+  async function getProcessNameByPid(pid) {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return '';
+    try {
+      if (process.platform === 'win32') {
+        const res = await execFileFn('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { timeout: 2500, windowsHide: true, maxBuffer: 64 * 1024 }).catch(() => ({ stdout: '' }));
+        const m = String(res?.stdout || '').trim().match(/^"([^"]+)"/);
+        return m ? m[1] : '';
+      }
+      const res = await execFileFn('ps', ['-p', String(pid), '-o', 'comm='], { timeout: 2500, maxBuffer: 16 * 1024 }).catch(() => ({ stdout: '' }));
+      return String(res?.stdout || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
   async function probeFleetSlots(vramByPid = {}, engines = {}) {
     const now = nowFn();
     const knownUrls = new Set();
+    let portPidMap = null;
     const slots = await Promise.all(state.modelFleet.map(async (slot) => {
       const url = slotEndpointUrl(slot);
       knownUrls.add(url);
       const rec = fleetProcs.get(slot.id);
       const managedRunning = Boolean(rec?.proc && rec.proc.exitCode === null && !rec.proc.killed);
-      const pid = managedRunning ? (rec.proc.pid || 0) : 0;
+      let pid = managedRunning ? (rec.proc.pid || 0) : 0;
       const startedAt = managedRunning ? (rec.startedAt || 0) : 0;
       const uptimeSec = startedAt > 0 ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
       let online = false;
@@ -2641,6 +2689,14 @@ export function createComputeHub({
             if (first) activeModel = first;
           }
         } catch {}
+        if (online && !pid && slot.port > 0) {
+          if (!portPidMap) portPidMap = await probeListeningPidsByPort();
+          const detectedPid = portPidMap[slot.port] || 0;
+          if (detectedPid > 0) {
+            pid = detectedPid;
+            if (vramByPid[pid]) vramMB = vramByPid[pid];
+          }
+        }
       }
 
       const capabilities = await detectSlotCapabilities(slot, { online, url, engines });
@@ -2709,6 +2765,50 @@ export function createComputeHub({
     return { ok: true, slot: clean };
   }
 
+  const ownershipFile = path.join(path.dirname(configFile), 'fleet-ownership.json');
+  function readFleetOwnership() {
+    try {
+      if (!fs.existsSync(ownershipFile)) return {};
+      const raw = JSON.parse(fs.readFileSync(ownershipFile, 'utf8'));
+      return raw && typeof raw === 'object' ? raw : {};
+    } catch { return {}; }
+  }
+  function writeFleetOwnership(map) {
+    try {
+      fs.mkdirSync(path.dirname(ownershipFile), { recursive: true });
+      const tmp = `${ownershipFile}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(map, null, 2), 'utf8');
+      fs.renameSync(tmp, ownershipFile);
+    } catch {}
+  }
+  function recordFleetOwnership(slotId, meta) {
+    const map = readFleetOwnership();
+    map[slotId] = meta;
+    writeFleetOwnership(map);
+  }
+  function clearFleetOwnership(slotId) {
+    const map = readFleetOwnership();
+    if (slotId in map) {
+      delete map[slotId];
+      writeFleetOwnership(map);
+    }
+  }
+  async function getProcessExePathByPid(pid) {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return '';
+    try {
+      if (process.platform === 'win32') {
+        const res = await execFileFn('powershell', [
+          '-NoProfile', '-NonInteractive', '-Command',
+          `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").ExecutablePath`,
+        ], { timeout: 2500, windowsHide: true, maxBuffer: 32 * 1024 }).catch(() => ({ stdout: '' }));
+        return String(res?.stdout || '').trim();
+      }
+      return fs.readlinkSync(`/proc/${pid}/exe`);
+    } catch {
+      return '';
+    }
+  }
+
   async function stopFleetSlot(slotId, { manual = true } = {}) {
     const id = String(slotId || '').trim();
     const slot = state.modelFleet.find((s) => s.id === id);
@@ -2725,6 +2825,33 @@ export function createComputeHub({
     const rec = fleetProcs.get(id);
     if (!rec?.proc || rec.proc.exitCode !== null || rec.proc.killed) {
       if (rec) rec.proc = null;
+      // Strict ownership-verified cross-process stop (龙妈 P0):
+      // Requires persisted ownership record (slotId + pid + port + binPath) AND live executable path verification.
+      if ((slot?.engine === 'llama' || slot?.engine === 'strata') && slot.port > 0) {
+        const own = readFleetOwnership()[id];
+        if (own && own.pid > 0 && own.port === slot.port && own.binPath) {
+          cachedPortPidMap = null;
+          const portMap = await probeListeningPidsByPort();
+          const extPid = portMap[slot.port] || 0;
+          if (extPid > 0 && extPid === own.pid && extPid !== process.pid) {
+            const actualExe = await getProcessExePathByPid(extPid);
+            const normActual = actualExe ? path.resolve(actualExe).toLowerCase() : '';
+            const normExpected = path.resolve(own.binPath).toLowerCase();
+            if (normActual && normActual === normExpected) {
+              try { process.kill(extPid, 'SIGTERM'); } catch { try { process.kill(extPid); } catch {} }
+              for (let i = 0; i < 10; i++) {
+                await new Promise((r) => setTimeout(r, 250));
+                try { process.kill(extPid, 0); } catch { break; }
+              }
+              clearFleetOwnership(id);
+              cachedPortPidMap = null;
+              pushLog('fleet', `已校验归属并停止本机托管残留进程：${slot.name} (PID ${extPid})`);
+              return { ok: true, wasRunning: true, adoptedStop: true, pid: extPid, slotId: id };
+            }
+          }
+        }
+        return { ok: true, wasRunning: false, skipped: 'unverified_ownership', slotId: id };
+      }
       return { ok: true, wasRunning: false, slotId: id };
     }
     const child = rec.proc;
@@ -2738,6 +2865,7 @@ export function createComputeHub({
     });
     rec.proc = null;
     rec.startedAt = 0;
+    clearFleetOwnership(id);
     pushLog('fleet', `已停止模型槽位：${slot?.name || id}`);
     return { ok: true, wasRunning: true, slotId: id };
   }
@@ -2851,6 +2979,9 @@ export function createComputeHub({
           child.once('spawn', onSp);
           child.once('error', onErr);
         });
+      }
+      if (child.pid) {
+        recordFleetOwnership(id, { pid: child.pid, port: slot.port, binPath, startedAt: rec.startedAt });
       }
       pushLog('fleet', `▶ 已启动模型槽位「${slot.name}」(${rec.model} · :${slot.port}, ctx=${slot.ctxSize}, ngl=${slot.ngl})`);
       return { ok: true, slotId: id, port: slot.port, model: rec.model };
@@ -3048,7 +3179,7 @@ export function createComputeHub({
       ? sanitizeFleetPipeline(pipeline)
       : state.fleetPipelines.find((p) => p.id === String(pipelineId || '').trim());
     if (!pipe) throw new Error('找不到要试跑的 DIY 连线编排');
-    const userPrompt = String(prompt || '测试多模型连线协作').trim().slice(0, 1200);
+    const userPrompt = String(prompt || '测试多模型连线协作').trim().slice(0, 6000);
     const nodeById = new Map(pipe.nodes.map((n) => [n.id, n]));
     const slotById = new Map(state.modelFleet.map((s) => [s.id, s]));
     const entryNode = pipe.nodes.find((n) => n.kind === 'entry') || null;
@@ -3068,8 +3199,9 @@ export function createComputeHub({
       }
       const t0 = nowFn();
       const url = slotEndpointUrl(slot);
+      const hasSystemInHist = Array.isArray(hist) && hist.some((m) => m?.role === 'system');
       const msgs = Array.isArray(hist) && hist.length
-        ? [{ role: 'system', content: sysText }, ...hist]
+        ? (hasSystemInHist ? hist : [{ role: 'system', content: sysText }, ...hist])
         : [{ role: 'system', content: sysText }, { role: 'user', content: userText }];
       try {
         if (slot.engine === 'ollama') {
@@ -3321,13 +3453,48 @@ export function createComputeHub({
       }
     }
 
+    // Local private Knowledge Base (RAG) injection — strictly loopback-only & server-side binding intersection (龙妈 P0)
+    let kbSources = [];
+    let effectivePrompt = lastUserText || '你好';
+    const kbHub = typeof getKnowledgeHub === 'function' ? getKnowledgeHub() : null;
+    const scopeGroupId = group?.id || pipe?.groupId || '';
+    if (kbHub && scopeGroupId && lastUserText) {
+      const slotById = new Map(state.modelFleet.map((s) => [s.id, s]));
+      const involvedSlots = (pipe.nodes || [])
+        .filter((n) => n.kind === 'slot' && n.slotId)
+        .map((n) => slotById.get(n.slotId))
+        .filter(Boolean);
+      const allLoopbackTrusted = involvedSlots.length > 0 && involvedSlots.every((s) => kbHub.isLoopbackUrl(slotEndpointUrl(s)));
+      if (allLoopbackTrusted) {
+        const ragRes = kbHub.search({
+          query: lastUserText,
+          targetType: 'group',
+          targetId: scopeGroupId,
+          topK: 4,
+        });
+        if (ragRes?.hits?.length) {
+          const ragBlock = kbHub.formatRagInjectionBlock(ragRes.hits, { maxChars: 2400 });
+          if (ragBlock) {
+            effectivePrompt = `${effectivePrompt}\n\n${ragBlock}`;
+            kbSources = ragRes.hits.map((h) => ({
+              kbId: h.kbId,
+              kbName: h.kbName,
+              relPath: h.relPath,
+              heading: h.heading,
+              score: h.score,
+            }));
+          }
+        }
+      }
+    }
+
     const runRes = await runFleetPipelineTest({
       pipeline: pipe,
-      prompt: lastUserText || '你好',
+      prompt: effectivePrompt,
       hasImage,
       hasVideo,
       hasAudio,
-      historyMessages: normalizedHistory.slice(-24),
+      historyMessages: normalizedHistory.slice(-24).map((m) => ({ ...m })),
       maxTokens: Math.max(16, Math.min(8192, Math.round(Number(max_tokens) || 1024))),
       temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : undefined,
     });
@@ -3337,7 +3504,7 @@ export function createComputeHub({
     const mainStep = runRes.trace.find((t) => t.step === 'main') || runRes.trace[runRes.trace.length - 1] || {};
     const finalText = String(mainStep.reply || runRes.reply || '').trim();
     const completionTokens = Number(mainStep.tokens) || Math.max(1, Math.round(finalText.length / 2.2));
-    const promptTokens = Math.max(1, Math.round((lastUserText || '').length / 2.2));
+    const promptTokens = Math.max(1, Math.round((effectivePrompt || '').length / 2.2));
 
     return {
       id: `chatcmpl_fleet_${nowFn().toString(36)}`,
@@ -3356,6 +3523,7 @@ export function createComputeHub({
       },
       x_fleet_trace: runRes.trace,
       x_fleet_total_ms: runRes.totalLatencyMs,
+      ...(kbSources.length ? { x_kb_sources: kbSources } : {}),
       ...(degradedModalities.length ? { x_fleet_degraded: degradedModalities } : {}),
     };
   }

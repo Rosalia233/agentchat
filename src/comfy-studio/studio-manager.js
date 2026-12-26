@@ -67,6 +67,9 @@ import {
 import { createStudioExtensionHost } from './studio-extensions.js';
 import { createSystemMonitor } from './system-monitor.js';
 import { createComputeHub } from './compute-hub.js';
+import { createKnowledgeHub } from '../local-knowledge/knowledge-hub.js';
+import { createMcpHub } from '../local-mcp/mcp-hub.js';
+import { createAutomationHub } from '../local-automation/automation-hub.js';
 import { createUserExtensionsManager } from './user-extensions.js';
 import { evaluateEnhancersAgainstInventory, matchCatalogToEnvironment } from './base-catalog.js';
 import {
@@ -1831,6 +1834,324 @@ async function polishForStudio(ownerId,wf,input) {
     ],
   });
 
+  const knowledgeHub = createKnowledgeHub({ dataDir });
+  extensionHost.registerBuiltInExtension({
+    manifest: {
+      manifestVersion: 1,
+      id: 'local-knowledge',
+      name: '本地私密知识库 (RAG)',
+      version: '1.0.0',
+      description: '100% 本机离线文本知识库索引与 BM25 检索，严禁云端同步，仅对本机可信模型组注入参考片段。',
+      category: 'knowledge',
+      permissions: ['read_status', 'config'],
+      capabilities: ['local_rag', 'kb_search'],
+    },
+    routes: [
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/kb/overview',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => {
+          json(200, knowledgeHub.getOverview());
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/kb/create',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = knowledgeHub.createKb(input || {});
+          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/kb/update',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = knowledgeHub.updateKb(input || {});
+          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/kb/delete',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = knowledgeHub.deleteKb(input?.id);
+          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/kb/add-source',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(6 * 1024 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误或超出大小限制' }); return; }
+          const resData = knowledgeHub.addSource(input || {});
+          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/kb/remove-source',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = knowledgeHub.removeSource(input || {});
+          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/kb/reindex',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await knowledgeHub.reindexKb(input?.kbId || input?.id);
+          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/kb/search',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = knowledgeHub.search(input || {});
+          json(200, resData);
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/kb/bindings',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = knowledgeHub.setBindings(input || {});
+          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+        },
+      },
+    ],
+  });
+
+  const mcpHub = createMcpHub({ dataDir });
+  extensionHost.registerBuiltInExtension({
+    manifest: {
+      manifestVersion: 1,
+      id: 'local-mcp',
+      name: '本地 MCP 工具生态中心',
+      version: '1.0.0',
+      description: '标准 MCP (stdio/HTTP) 客户端托管、工具显式白名单授权与安全调用。',
+      category: 'tools',
+      permissions: ['read_status', 'config'],
+      capabilities: ['local_mcp', 'mcp_tools'],
+    },
+    routes: [
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/mcp/overview',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => { json(200, mcpHub.getOverview()); },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/mcp/upsert',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = mcpHub.upsertServer(input || {});
+          json(200, { ...resData, overview: mcpHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/mcp/delete',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await mcpHub.deleteServer(input?.id);
+          json(200, { ...resData, overview: mcpHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/mcp/connect',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await mcpHub.connectServer(input?.id);
+          json(200, { ...resData, overview: mcpHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/mcp/disconnect',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await mcpHub.disconnectServer(input?.id);
+          json(200, { ...resData, overview: mcpHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/mcp/policy',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = mcpHub.setToolPolicy(input || {});
+          json(200, { ...resData, overview: mcpHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/mcp/call',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await mcpHub.callTool({
+            serverId: input?.serverId,
+            toolName: input?.toolName,
+            args: input?.args || {},
+            unattended: false,
+            taintedPrivate: false,
+          });
+          json(200, resData);
+        },
+      },
+    ],
+  });
+
+  const automationHub = createAutomationHub({
+    dataDir,
+    getKnowledgeHub: () => knowledgeHub,
+    getMcpHub: () => mcpHub,
+  });
+  extensionHost.registerBuiltInExtension({
+    manifest: {
+      manifestVersion: 1,
+      id: 'local-automation',
+      name: '本地定时 Agent 与自动化工作流',
+      version: '1.0.0',
+      description: '轻量级本地定时任务与文件夹触发工作流，内置 local_private 隐私隔离与 SSRF 防护。',
+      category: 'automation',
+      permissions: ['read_status', 'config'],
+      capabilities: ['local_automation', 'cron_agent'],
+    },
+    routes: [
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/automation/overview',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => { json(200, automationHub.getOverview()); },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/automation/upsert',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = automationHub.upsertWorkflow(input || {});
+          json(200, { ...resData, overview: automationHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/automation/delete',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = automationHub.deleteWorkflow(input?.id);
+          json(200, { ...resData, overview: automationHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/automation/run',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await automationHub.runWorkflow(input?.id, { unattended: false, triggerPayload: input?.triggerPayload || {} });
+          json(200, { ...resData, overview: automationHub.getOverview() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/automation/cancel',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = automationHub.cancelWorkflow(input?.id);
+          json(200, { ...resData, overview: automationHub.getOverview() });
+        },
+      },
+    ],
+  });
+
   const computeHub = createComputeHub({
     dataDir,
     systemMonitor,
@@ -1838,6 +2159,7 @@ async function polishForStudio(ownerId,wf,input) {
     getComfyDir: () => config.comfyDir,
     getComfyModelsDir: () => config.comfyModelsDir,
     getComfyClient: () => comfyClientFactory(config.comfyUrl),
+    getKnowledgeHub: () => knowledgeHub,
   });
   extensionHost.registerBuiltInExtension({
     manifest: {
@@ -9464,6 +9786,8 @@ async function polishForStudio(ownerId,wf,input) {
       }
       jobSubscribers.clear();
       processManager.dispose();
+      automationHub.dispose();
+      mcpHub.dispose().catch(() => {});
       computeHub.dispose().catch(() => {});
       promptPolisher.dispose().catch(() => {});
     },
