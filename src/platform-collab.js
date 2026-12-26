@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -3505,11 +3505,14 @@ export function computeUnifiedPhaseBudget({
   const remainingRunMs = unlimited ? Infinity : runDeadlineAt - now;
   const expPhase = Number(explicitPhaseBudgetMs) || 0;
   if (unlimited || expPhase > 0) {
-    // No run-wide limit: the phase gets its own cap (or an explicit budget). Never the 1s floor.
-    const ownCapMs = Number(phaseCapMs) > 0 ? Number(phaseCapMs) : (8 * 60 * 1000);
+    // 2026-12-26: When run-wide budget is unlimited (0) and no explicit phase override is given,
+    // do NOT fall back to an artificial 8-minute cap that kills long-running tasks mid-flight.
+    // Use 24h (within Node AbortSignal.timeout's 2^31-1 ms limit); CLI idleTimeoutMs still catches frozen processes.
+    const UNLIMITED_PHASE_CAP_MS = 24 * 60 * 60 * 1000;
     return {
       skipped: false,
-      budgetMs: Math.max(1000, expPhase || ownCapMs),
+      unlimited: expPhase <= 0,
+      budgetMs: expPhase > 0 ? Math.max(1000, expPhase) : UNLIMITED_PHASE_CAP_MS,
       remainingRunMs,
       usableMs: remainingRunMs,
       runDeadlineAt,
@@ -6054,6 +6057,16 @@ export function classifyCollabDifficulty(prompt, room = null, attachments = []) 
 }
 
 /** Determine whether user message is casual chat / Q&A best answered directly by Lead as Assistant without waking workers. */
+// “请写入…完成后交给审查官”包含审查词，但执行阶段仍需按原有房间权限写入。
+export function isDirectInquiry(userBody, directedInstruction = userBody, room = null, attachments = []) {
+  if (/(?:仅审查|只审查|只读(?:检查|审查|模式)|(?:禁止|不要|不得|不允许|严禁|先别|无需)(?:直接|实际|任何)?(?:写入|修改|改动|编辑))/u.test(userBody)) return true;
+  const explicitWrite = /(?:^|[，。；、\s])(?:请(?:你)?|帮我|直接|先)?写入\s*(?!操作|权限|是否|能否|会不会)[^\s，。；、？?]/u.test(userBody);
+  return isLeadAssistantChat(directedInstruction, room, attachments)
+    || (!explicitWrite && /(?:说明|解释|介绍|总结|概括|汇报|状态|进度|分析|看看|问一下|聊聊|评估|建议|对比|审查|复查|评审|review|\brun (?:the )?(?:required )?(?:validation|tests?)\b|巡检|检查|排查|诊断|核对|跑(?:一下|一遍)?测试|运行测试)/i.test(userBody)
+      && !/(?:修改|修复|改成|改一下|改掉|改完|帮我修|帮我改|修一下|(?:就|并|顺便)修|写一个|写个|编写|新增|添加|创建|删除|移除|实现|重构|优化|补全|补齐|edit\b|fix\b|create\b|delete\b|implement\b|refactor\b|optimize\b|write\s+code)/i.test(userBody));
+
+}
+
 export function isLeadAssistantChat(prompt, room = null, attachments = []) {
   const text = String(prompt || '').trim();
   if (isCollabEngineeringContinuation(text, room)) return false;
@@ -9070,7 +9083,7 @@ export function createCollabRoutes({
     // 另设硬上限，防止真正失控的进程永远不退出。
     const idleTimeoutFloor = Math.max(200, Number(minCliTimeoutMs) || 15000);
     const idleTimeoutMs = Math.max(idleTimeoutFloor, Number(member.timeoutMs) || 900000);
-    const hardCapMs = Math.max(idleTimeoutMs, 3 * 60 * 60 * 1000);
+    const hardCapMs = Math.max(idleTimeoutMs, 24 * 60 * 60 * 1000);
     let killReason = '';
     let idleTimer = null;
     const armIdleTimer = () => {
@@ -10016,7 +10029,7 @@ export function createCollabRoutes({
             onChunk,
             consumeLiveGuidance,
             onToolProgress,
-            ...(hardMaxSteps > 0 ? { hardMaxSteps } : {}),
+            hardMaxSteps: Number(hardMaxSteps) || 0,
             ...(graceSteps !== undefined ? { graceSteps } : {}),
             ...(nudgeEarly ? { nudgeEarly: true } : {}),
             ...(nudgeFirst > 0 ? { nudgeFirst } : {}),
@@ -11329,131 +11342,133 @@ export function createCollabRoutes({
       const loopTuning = isExecProbeTask
         ? (isReReviewTask
             ? {
-                hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+                hardMaxSteps: 0,
                 graceSteps: 0,
-                maxTotalToolCalls: 10,
-                maxTaskTokens: 70000,
-                maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
+                maxTotalToolCalls: 0, // 2026-12-26 解除隐式工具调用与单任务 Token 熔断，交由用户或房间显式预算控制
+                maxTaskTokens: 0,
+                maxSameFileReads: 0,
                 finalizeOnStepCap: true,
-                nudgeFirst: 4,
-                nudgeSecond: 6,
+                nudgeFirst: 0,
+                nudgeSecond: 0,
                 compactSoftCapTokens: 6000,
                 compactRunCommands: true,
               }
             : {
-                hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+                hardMaxSteps: 0,
                 graceSteps: 0,
-                maxTotalToolCalls: 16,
-                maxTaskTokens: 110000,
-                maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
+                maxTotalToolCalls: 0,
+                maxTaskTokens: 0,
+                maxSameFileReads: 0,
                 finalizeOnStepCap: true,
-                nudgeFirst: 5,
-                nudgeSecond: 9,
+                nudgeFirst: 0,
+                nudgeSecond: 0,
                 compactSoftCapTokens: 7000,
                 compactRunCommands: true,
               })
         : (isReReviewTask && !isDeepReviewTask
           ? {
-              hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+              hardMaxSteps: 0,
               graceSteps: 0,
-              maxTotalToolCalls: 24,
-              maxTaskTokens: 160000,
-              maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
+              maxTotalToolCalls: 0,
+              maxTaskTokens: 0,
+              maxSameFileReads: 0,
               finalizeOnStepCap: true,
-              nudgeFirst: 6,
-              nudgeSecond: 11,
+              nudgeFirst: 0,
+              nudgeSecond: 0,
               compactSoftCapTokens: 8000,
               compactRunCommands: true,
             }
           : (isReviewTask
             ? {
-                hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+                hardMaxSteps: 0,
                 graceSteps: 0,
-                maxTotalToolCalls: isDeepReviewTask ? 48 : 42,
-                maxTaskTokens: isDeepReviewTask ? 300000 : 260000,
-                maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
+                maxTotalToolCalls: 0,
+                maxTaskTokens: 0,
+                maxSameFileReads: 0,
                 finalizeOnStepCap: true,
-                nudgeFirst: isDeepReviewTask ? 16 : 14,
-                nudgeSecond: isDeepReviewTask ? 26 : 24,
+                nudgeFirst: 0,
+                nudgeSecond: 0,
                 compactSoftCapTokens: isDeepReviewTask ? 9000 : 8500,
                 compactRunCommands: true,
               }
           : (isReadOnlyAudit
             ? {
-                hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+                hardMaxSteps: 0,
                 graceSteps: 0,
-                maxTotalToolCalls: 42,
-                maxTaskTokens: 280000,
-                maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
+                maxTotalToolCalls: 0,
+                maxTaskTokens: 0,
+                maxSameFileReads: 0,
                 finalizeOnStepCap: true,
-                nudgeFirst: 14,
-                nudgeSecond: 24,
+                nudgeFirst: 0,
+                nudgeSecond: 0,
                 compactSoftCapTokens: 8500,
                 compactRunCommands: true,
               }
             : (isLightWorker
               ? ((isReworkTask || isTestOnlyTask)
                 ? {
-                    hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+                    hardMaxSteps: 0,
                     graceSteps: 0,
-                    maxTotalToolCalls: 22,
-                    maxTaskTokens: 130000,
-                    maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
-                    maxZeroWriteSteps: (isTestOnlyTask || task?.readOnly || task?.isSynthesis) ? 0 : 0, // 2026-12-22 关闭零写入步数熔断：模型仍在执行就不按步数打断，交由用户/监工判断
+                    maxTotalToolCalls: 0,
+                    maxTaskTokens: 0,
+                    maxSameFileReads: 0,
+                    maxZeroWriteSteps: 0,
                     finalizeOnStepCap: true,
-                    nudgeFirst: 6,
-                    nudgeSecond: 11,
+                    nudgeFirst: 0,
+                    nudgeSecond: 0,
                     compactSoftCapTokens: 8000,
                     compactRunCommands: true,
                   }
                 : (task?.parallelContractWorker
                   ? {
-                      hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+                      hardMaxSteps: 0,
                       graceSteps: 0,
-                      maxTotalToolCalls: 48,
-                      maxTaskTokens: 320000,
-                      maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
-                      maxZeroWriteSteps: (task?.readOnly || task?.isSynthesis) ? 0 : 0, // 2026-12-22 关闭零写入步数熔断：模型仍在执行就不按步数打断，交由用户/监工判断
+                      maxTotalToolCalls: 0,
+                      maxTaskTokens: 0,
+                      maxSameFileReads: 0,
+                      maxZeroWriteSteps: 0,
                       finalizeOnStepCap: true,
-                      nudgeFirst: 16,
-                      nudgeSecond: 26,
+                      nudgeFirst: 0,
+                      nudgeSecond: 0,
                       compactSoftCapTokens: 9000,
                       compactRunCommands: true,
                     }
                   : {
-                      hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+                      hardMaxSteps: 0,
                       graceSteps: 0,
-                      maxTotalToolCalls: 30,
-                      maxTaskTokens: 170000,
-                      maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
-                      maxZeroWriteSteps: (task?.readOnly || task?.isSynthesis) ? 0 : 0, // 2026-12-22 关闭零写入步数熔断：模型仍在执行就不按步数打断，交由用户/监工判断
+                      maxTotalToolCalls: 0,
+                      maxTaskTokens: 0,
+                      maxSameFileReads: 0,
+                      maxZeroWriteSteps: 0,
                       finalizeOnStepCap: true,
-                      nudgeFirst: 8,
-                      nudgeSecond: 15,
+                      nudgeFirst: 0,
+                      nudgeSecond: 0,
                       compactSoftCapTokens: 8500,
                       compactRunCommands: true,
                     }))
               : (task?.parallelContractWorker
                 ? {
-                    hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
+                    hardMaxSteps: 0,
                     graceSteps: 0,
-                    maxTotalToolCalls: 44,
-                    maxTaskTokens: 260000,
-                    maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
-                    maxZeroWriteSteps: (task?.readOnly || task?.isSynthesis) ? 0 : 0, // 2026-12-22 关闭零写入步数熔断：模型仍在执行就不按步数打断，交由用户/监工判断
+                    maxTotalToolCalls: 0,
+                    maxTaskTokens: 0,
+                    maxSameFileReads: 0,
+                    maxZeroWriteSteps: 0,
                     finalizeOnStepCap: true,
-                    nudgeFirst: 14,
-                    nudgeSecond: 24,
+                    nudgeFirst: 0,
+                    nudgeSecond: 0,
                     compactSoftCapTokens: 9000,
                     compactRunCommands: true,
                   }
                 : {
-                    maxTotalToolCalls: 80,
-                    maxTaskTokens: 450000,
-                    maxSameFileReads: 0, // 2026-12-22 放开重复读取拦截：不再因重复读同一文件打断执行
+                    hardMaxSteps: 0,
+                    graceSteps: 0,
+                    maxTotalToolCalls: 0,
+                    maxTaskTokens: 0,
+                    maxSameFileReads: 0,
                     finalizeOnStepCap: true,
                     compactRunCommands: true,
-                    maxZeroWriteSteps: (isTestOnlyTask || task?.readOnly || task?.isSynthesis) ? 0 : 0, // 2026-12-22 关闭零写入步数熔断：模型仍在执行就不按步数打断，交由用户/监工判断
+                    maxZeroWriteSteps: 0,
                   })))));
       const hasActiveParallelPeers = Boolean(task?.parallelContractWorker) || (
         Boolean(tempWtDir)
@@ -12812,6 +12827,43 @@ export function createCollabRoutes({
     const signal = controller.signal;
     const members = (room.members || []).filter((m) => m.enabled !== false);
     const requiredTests = extractRequiredTestsFromPrompt(prompt);
+    // 定向执行和规划分工共用同一套脱敏后的本轮测试明细。
+    const redactDiag = (s, maxLen = 240) => redactSecrets(String(s || '')).replace(/\s+/g, ' ').trim().slice(0, maxLen);
+    const pinDiagnosticTestEntries = (tasksList, reqList = requiredTests) => {
+      const reqSet = new Set((Array.isArray(reqList) ? reqList : []).filter(Boolean));
+      const items = [];
+      for (const t of (Array.isArray(tasksList) ? tasksList : [])) {
+        if (!t || typeof t !== 'object') continue;
+        for (const [cmd, r] of Object.entries(t.testResults || {})) {
+          if (!r || typeof r !== 'object') continue;
+          const isBlocking = Boolean(r.timedOut || r.blocked || (!r.stale && Number.isInteger(r.exitCode) && r.exitCode !== 0));
+          const isReq = reqSet.has(cmd);
+          const isHost = Boolean(r.hostVerified);
+          const tier = isBlocking ? 3 : (isReq ? 2 : (isHost ? 1 : 0));
+          const entryRunId = String(r.runId || t.runId || '').trim();
+          items.push({
+            tier,
+            taskId: String(t.id || ''),
+            title: redactDiag(t.title || '', 80),
+            command: redactDiag(cmd, 140),
+            exitCode: r.exitCode ?? null,
+            timedOut: Boolean(r.timedOut),
+            blocked: Boolean(r.blocked),
+            stale: Boolean(r.stale),
+            hostVerified: isHost,
+            required: isReq,
+            resolvedFromPackageTestScript: Boolean(r.resolvedFromPackageTestScript),
+            hasFingerprint: Boolean(r.workspaceFingerprint || t.workspaceFingerprint),
+            runIdMatch: Boolean(entryRunId && entryRunId === runId),
+            at: Number(r.at) || 0,
+          });
+        }
+      }
+      return items
+        .sort((a, b) => (b.tier - a.tier) || (b.at - a.at))
+        .slice(0, 20)
+        .map(({ tier: _tier, ...rest }) => rest);
+    };
     if (!resumeFrom && room.permissionMode !== 'readonly' && room.autoSyncSharedRepo !== false && room.workspaceDir && !signal.aborted) {
       try {
         const syncRes = await autoSyncWorkspaceBeforeRun(room.workspaceDir, resolveRoomSharedRepo(room), {
@@ -13188,9 +13240,7 @@ export function createCollabRoutes({
           optionalBlocks: bb.optional,
         };
         const noteCount = run.notes.length;
-        const isLeadAssistantOnly = isLeadAssistantChat(directedInstruction, room, run.attachments)
-          || (/(?:说明|解释|介绍|总结|概括|汇报|状态|进度|分析|看看|问一下|聊聊|评估|建议|对比|审查|复查|评审|review|\brun (?:the )?(?:required )?(?:validation|tests?)\b|巡检|检查|排查|诊断|核对|跑(?:一下|一遍)?测试|运行测试)/i.test(userBody)
-            && !/(?:修改|修复|改成|改一下|改掉|改完|帮我修|帮我改|修一下|(?:就|并|顺便)修|写一个|写个|编写|新增|添加|创建|删除|移除|实现|重构|优化|补全|补齐|edit\b|fix\b|create\b|delete\b|implement\b|refactor\b|optimize\b|write\s+code)/i.test(userBody));
+        const isLeadAssistantOnly = isDirectInquiry(userBody, directedInstruction, room, run.attachments);
         // 纯问答（"解释一下这个函数"）按只读处理，和以前一样：不要求改文件，也不给它改文件。
         const isDirectReadOnly = isLeadAssistantOnly;
         // 单独 @主控 = 和主控直接对话（与助手模式一致）：派活、询问用户还是亲自动手由主控自己判断，
@@ -13211,6 +13261,7 @@ export function createCollabRoutes({
         const directReviewTasks = [];
         room.tasks = run.tasks = directTasks;
         let directReviewPassed = null;
+        const reviewAttempts = [];
         let answer = '';
         const directSessionPolicy = targetMember.role === 'lead'
           ? await buildLeadSessionPolicyForPrompt('direct', (bbSpec) => ({
@@ -13360,6 +13411,7 @@ export function createCollabRoutes({
                 if (signal.aborted) break;
                 const verdict = parseReviewVerdict(revOut);
                 directReviewPassed = verdict.passed === true;
+                reviewAttempts.push({ round: revRound, passed: directReviewPassed });
                 // 若定向执行仅因“无文件改动”被初判 error，但独立审查官核验后给出 VERDICT: PASS（确认现有实现已完整无需改动），应以审查实测为准复位为 done
                 if (directReviewPassed
                   && directTask.status === 'error'
@@ -13519,6 +13571,17 @@ export function createCollabRoutes({
         const testGate = evaluateCollabTests([...directTasks, ...directReviewTasks], requiredTests);
         run.testGate = testGate;
         const gateReason = testGate.reason || directFailureReason(directTasks,directReviewPassed,run.quotaExhausted);
+        // 定向执行也必须替换上一轮的验收记录，审查结果与宿主验收分开保留。
+        run.reviewPassed = directReviewPassed === true && !gateReason;
+        run.diagnostics = {
+          runId, route: 'direct', reviewAttempts,
+          testEntries: pinDiagnosticTestEntries([...directTasks, ...directReviewTasks]),
+          finalVerdict: {
+            passed: !gateReason, reviewPassed: directReviewPassed,
+            hostOverrodeReviewPass: directReviewPassed === true && Boolean(gateReason),
+            hostOverrideReason: redactSecrets(String(gateReason || '')).slice(0, 240),
+          },
+        };
         if (gateReason) {
           run.failed = true;
           run.reviewPassed = false;
@@ -14071,6 +14134,14 @@ export function createCollabRoutes({
     run.taskRoute = { route: taskRoute.route, reason: taskRoute.reason, executorId: taskRoute.executor?.id || '' };
 
     if (mode === 'orchestrated' && allDoers.length > 0 && effectiveMembers.length > 1) {
+      const includeLeadInPlan = directLead || leadExecMode.leadAsExecutorActive || leadExecMode.leadCanCoExecute || leadExecMode.heterogeneousParallelMode;
+      const plannerDoers = directLead ? [lead] : includeLeadInPlan
+        ? [lead, ...allDoers.filter((m) => m.id !== lead.id)]
+        : allDoers;
+      const hasTieredWorkers = includeLeadInPlan || plannerDoers.some((m) => m.role === 'worker-strong' || m.role === 'worker-light');
+      const hasLightWorkers = plannerDoers.some((m) => m.role === 'worker-light');
+      const preferLightActive = hasLightWorkers && room.preferLightWorker !== false;
+      const smallRepoSmartParallel = Boolean(!leadExecMode.parallelContractMode && !leadExecMode.parallelStrongMode && !leadExecMode.heterogeneousParallelMode && !diffClassify?.coupled && hasLightWorkers && workloadInfo.totalCodeLines < 600);
       let plannedTasks = [];
       let completedSubtasks = 0;
       const isResuming = Boolean(resumeFrom && Array.isArray(resumeFrom.tasks) && resumeFrom.tasks.length);
@@ -14267,12 +14338,6 @@ export function createCollabRoutes({
                     ? `🧩 大型多模块任务：${lead.name} 正在冻结接口契约并并行拆单…`
                     : `${lead.name} 正在拆解任务并分工…`)),
         });
-      const includeLeadInPlan = directLead || leadExecMode.leadAsExecutorActive || leadExecMode.leadCanCoExecute || leadExecMode.heterogeneousParallelMode;
-      const plannerDoers = directLead ? [lead] : includeLeadInPlan
-        ? [lead, ...allDoers.filter((m) => m.id !== lead.id)]
-        : allDoers;
-      const hasTieredWorkers = includeLeadInPlan || plannerDoers.some((m) => m.role === 'worker-strong' || m.role === 'worker-light');
-      const hasLightWorkers = plannerDoers.some((m) => m.role === 'worker-light');
       const rosterDesc = plannerDoers.map((m) => {
         const botObj = m.kind === 'apibot' ? (lastDiscovered?.apiBots || []).find((b) => b.id === m.botId) : null;
         const cap = memberCanUseLocalTools(m, room, botObj)
@@ -14286,7 +14351,6 @@ export function createCollabRoutes({
         return `- id: "${m.id}", name: "${m.name}", 职级: ${tierDesc}, 擅长: ${m.specialty || '通用执行'}, 能力: ${cap}`;
       }).join('\n');
       const workerDesc = plannerDoers.map((m) => `${m.name}=${m.role}, priority=${Math.max(1, Number(m.priority) || 5)}, endpoint=${m.kind === 'http-openai' ? String(m.baseUrl || '').toLowerCase() : m.kind}, model=${resolveMemberModel(m) || m.model || m.kind}, session=${memberModelIdentity(m)}`).join('；');
-      const preferLightActive = hasLightWorkers && room.preferLightWorker !== false;
       const strongWorkerCount = allDoers.filter((m) => m.role === 'worker-strong' && m.enabled !== false).length;
       const strongCount = strongWorkerCount + (includeLeadInPlan ? 1 : 0);
       const strongSlotDesc = includeLeadInPlan
@@ -14298,7 +14362,6 @@ export function createCollabRoutes({
         ...(leadExecMode.leadCanCoExecute ? [lead.id] : []),
         ...allDoers.filter((m) => m.role === 'worker-strong' && m.enabled !== false).map((m) => m.id),
       ].join('、');
-      const smallRepoSmartParallel = Boolean(!leadExecMode.parallelContractMode && !leadExecMode.parallelStrongMode && !leadExecMode.heterogeneousParallelMode && !diffClassify?.coupled && hasLightWorkers && workloadInfo.totalCodeLines < 600);
       const strongParallelSplitDirective = (leadExecMode.leadCanCoExecute && strongHttpIdsDesc)
         ? `拆成 **3 路互不重叠 Worktree 并行子任务**：1) 2 个核心/跨模块子系统（含共享入口/E2E）合并为 1 条给主控（\`assigneeId="${lead.id}"\`）；2) 其余 2 个独立子系统各自独立 1 条（仅列所属 \`src/<subsys>/...\` 与 \`test/<subsys>.test.mjs\`）并发派给 \`${strongHttpIdsDesc}\`；`
         : `拆成 **2~4 路 \`files\` 完全不重叠的子任务**（各含源码 \`src/...\` + 单测 \`test/...\`）并发派给 \`${strongAllIdsDesc}\`；`;
@@ -15740,42 +15803,6 @@ export function createCollabRoutes({
         finalVerdict: null,
       };
     }
-    const redactDiag = (s, maxLen = 240) => redactSecrets(String(s || '')).replace(/\s+/g, ' ').trim().slice(0, maxLen);
-    const pinDiagnosticTestEntries = (tasksList, reqList = requiredTests) => {
-      const reqSet = new Set((Array.isArray(reqList) ? reqList : []).filter(Boolean));
-      const items = [];
-      for (const t of (Array.isArray(tasksList) ? tasksList : [])) {
-        if (!t || typeof t !== 'object') continue;
-        for (const [cmd, r] of Object.entries(t.testResults || {})) {
-          if (!r || typeof r !== 'object') continue;
-          const isBlocking = Boolean(r.timedOut || r.blocked || (!r.stale && Number.isInteger(r.exitCode) && r.exitCode !== 0));
-          const isReq = reqSet.has(cmd);
-          const isHost = Boolean(r.hostVerified);
-          const tier = isBlocking ? 3 : (isReq ? 2 : (isHost ? 1 : 0));
-          const entryRunId = String(r.runId || t.runId || '').trim();
-          items.push({
-            tier,
-            taskId: String(t.id || ''),
-            title: redactDiag(t.title || '', 80),
-            command: redactDiag(cmd, 140),
-            exitCode: r.exitCode ?? null,
-            timedOut: Boolean(r.timedOut),
-            blocked: Boolean(r.blocked),
-            stale: Boolean(r.stale),
-            hostVerified: isHost,
-            required: isReq,
-            resolvedFromPackageTestScript: Boolean(r.resolvedFromPackageTestScript),
-            hasFingerprint: Boolean(r.workspaceFingerprint || t.workspaceFingerprint),
-            runIdMatch: Boolean(entryRunId && entryRunId === runId),
-            at: Number(r.at) || 0,
-          });
-        }
-      }
-      return items
-        .sort((a, b) => (b.tier - a.tier) || (b.at - a.at))
-        .slice(0, 20)
-        .map(({ tier: _tier, ...rest }) => rest);
-    };
     const evalRunTestGate = (taskList, extraOpts = {}) => {
       const currentFp = (room.workspaceDir && fs.existsSync(room.workspaceDir))
         ? buildWorkspaceFingerprint(room.workspaceDir)
@@ -20011,7 +20038,7 @@ export function createCollabRoutes({
     try {
       let sharp;
       try { sharp = (await import('sharp')).default; }
-      catch { sharp = (await import(pathToFileURL(path.join(__dirname, 'qqc-sticker-market', 'node_modules', 'sharp', 'lib', 'index.js')).href)).default; }
+      catch { sharp = (await import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), 'qqc-sticker-market', 'node_modules', 'sharp', 'lib', 'index.js')).href)).default; }
       const buf = Buffer.from(String(att.data || ''), 'base64');
       const out = await sharp(buf).resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: Math.round(quality * 100) }).toBuffer();
       return { name: String(att.name || 'image.jpg').replace(/\.[^.]+$/, '') + '.jpg', data: out.toString('base64') };
@@ -24188,6 +24215,8 @@ export function createCollabRoutes({
       if (record.kind !== 'forward' || record.status !== 'applied' || !record.before || record.hasRun) {
         return reply(409, { ok: false, error: '仅已生效的工作流参数/LoRA 修改支持一键撤销', action: sanitizeComfyActionForViewer(record) });
       }
+      const liveWfId = String(record.workflowId || '').trim();
+      if (!liveWfId) return reply(409, { ok: false, error: '撤销记录缺少工作流标识' });
       inflightComfyActionIds.add(undoInflightKey);
       try {
         const restored = await comfyStudio.restoreWorkflowWithLock(ownerId, liveWfId, {
@@ -24581,6 +24610,7 @@ export function createCollabRoutes({
         const textHit = matchLeadingMemberMention(text, enabled);
         const guidanceTarget = run.resumeFrom?.guidance?.target || rootHit?.member?.name || textHit?.member?.name || '';
         if (!isOwner) {
+          const hasCheckpoint = Boolean(run.resumeFrom?.tasks?.length);
           const targetedName = shouldQueue ? (textHit?.member?.name || '') : (!hasCheckpoint ? guidanceTarget : '');
           const target = targetedName
             ? (enabled.find((member) => [member.id, member.name].some((name) => String(name || '').trim().toLowerCase() === targetedName.toLowerCase())) || null)

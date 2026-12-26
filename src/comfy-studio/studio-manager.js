@@ -166,7 +166,7 @@ function uid(prefix = 'cf') {
 
 function safeOwnerSlug(ownerId = '') {
   const clean = String(ownerId || 'owner').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 64);
-  return clean || 'owner';
+  return /^\.+$/.test(clean) ? 'owner_' + crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16) : clean || 'owner';
 }
 
 export function listLocalDrives() {
@@ -1065,6 +1065,7 @@ function sanitizeConfigForViewer(cfg, isLocal) {
   return base;
 }
 
+const activeWorkflowPrompts = new WeakMap();
 export function sanitizeWorkflowForViewer(wf, { isLocal = true, comfyDir = '' } = {}) {
   if (!wf) return null;
   const rawStages = summarizeGraphStages(wf.graph || wf.rawGraph || {});
@@ -1081,7 +1082,8 @@ export function sanitizeWorkflowForViewer(wf, { isLocal = true, comfyDir = '' } 
     description: isLocal ? (wf.description || '') : redactHostPathsAndSecrets(wf.description || '', comfyDir),
     vramTier: wf.vramTier || 'mid_vram',
     baseModels: isLocal ? (wf.baseModels || {}) : redactDeep(wf.baseModels || {}, comfyDir),
-    params: isLocal ? (wf.params || {}) : redactDeep(wf.params || {}, comfyDir),
+    params: isLocal ? { ...wf.params, ...activeWorkflowPrompts.get(wf) }
+      : redactDeep({ ...wf.params, ...activeWorkflowPrompts.get(wf) }, comfyDir),
     loras: Array.isArray(wf.loras) ? (isLocal ? wf.loras : redactDeep(wf.loras, comfyDir)) : [],
     allowUntrustedNodes: Boolean(wf.allowUntrustedNodes),
     stages: isLocal ? rawStages : redactDeep(rawStages, comfyDir),
@@ -1888,9 +1890,9 @@ async function polishForStudio(ownerId,wf,input) {
             json(400, { ok: false, error: '请求体格式错误' });
             return;
           }
-          const validTargets = new Set(['all', 'comfy', 'ollama', 'llama']);
+          const validTargets = new Set(['all', 'comfy', 'ollama', 'llama', 'strata']);
           if (!input || typeof input !== 'object' || Array.isArray(input) || !validTargets.has(input.target)) {
-            json(400, { ok: false, error: '请明确指定有效的显存释放目标 (all / comfy / ollama / llama)' });
+            json(400, { ok: false, error: '请明确指定有效的显存释放目标 (all / comfy / ollama / llama / strata)' });
             return;
           }
           const result = await computeHub.releaseVram({
@@ -2002,7 +2004,8 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(16 * 1024).catch(() => ({}));
           const result = await computeHub.setGpuPowerLimit({
-            gpuIndex: input?.gpuIndex ?? 0,
+            gpuIndex: input?.gpuIndex,
+            confirmed: input?.confirmed === true,
             watts: input?.watts,
           });
           const overview = await computeHub.getOverview({ force: true });
@@ -2034,6 +2037,99 @@ async function polishForStudio(ownerId,wf,input) {
           const limit = Number(url?.searchParams?.get('limit') || 24);
           const result = await computeHub.searchCommunityModels({ query, sort, limit });
           json(200, result);
+        },
+      },
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/compute/models/files',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ url, json }) => {
+          const repo = url?.searchParams?.get('repo') || '';
+          const result = await computeHub.listRepoGgufFiles(repo);
+          json(200, result);
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/models/download-gguf',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try {
+            input = await readBody(32 * 1024);
+          } catch {
+            json(400, { ok: false, error: '请求体格式错误' });
+            return;
+          }
+          const resData = await computeHub.downloadGgufFile({
+            repo: input?.repo,
+            filename: input?.filename,
+            targetDir: input?.targetDir,
+          });
+          const overview = await computeHub.getOverview({ force: false });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/models/download-cancel',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => {
+          const resData = await computeHub.cancelGgufDownload();
+          const overview = await computeHub.getOverview({ force: false });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/strata/start',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try {
+            input = await readBody(64 * 1024);
+          } catch {
+            json(400, { ok: false, error: '请求体格式错误' });
+            return;
+          }
+          if (input && typeof input === 'object' && Object.keys(input).length) {
+            await computeHub.updateConfig({ strataConfig: input });
+          }
+          const started = await computeHub.startStrataServer(input || {});
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, started, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/strata/stop',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => {
+          const stopped = await computeHub.stopStrataServer();
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, stopped, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/strata/benchmark',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ json }) => {
+          const benchmark = await computeHub.benchmarkStrataServer();
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, benchmark, overview });
         },
       },
       {
@@ -2200,7 +2296,7 @@ async function polishForStudio(ownerId,wf,input) {
   const promptPolisher = createLocalPromptPolisher({
     onBeforeGpuRun: async () => {
       try {
-        const client = createComfyClient({ baseUrl: config.comfyUrl, fetchFn });
+        const client = comfyClientFactory(config.comfyUrl);
         await client.freeMemory({ unloadModels: true, freeMemory: true, onlyIfQueueIdle: true });
       } catch {}
     },
@@ -2574,8 +2670,13 @@ async function polishForStudio(ownerId,wf,input) {
           ? { ...payload, job: sanitizeJobForViewer(rawJob, { isLocal: subIsLocal, comfyDir: config.comfyDir }) }
           : (subIsLocal ? payload : redactDeep(payload, config.comfyDir));
         sub.res.write(`event: ${eventName}\ndata: ${JSON.stringify(subPayload)}\n\n`);
+        if (['job-complete', 'job-error', 'job-cancelled'].includes(eventName)) {
+          sub.cleanup?.();
+          sub.res.end();
+        }
       } catch {
-        subs.delete(sub);
+          sub.cleanup?.();
+          subs.delete(sub);
       }
     }
   }
@@ -3249,13 +3350,18 @@ async function polishForStudio(ownerId,wf,input) {
   }
 
   async function _updateWorkflowUnlocked(ownerId, workflowId, patch = {}, { allowTrustFlagChange = false, mirrorRoomId = '', mirrorWorkspaceDir = '' } = {}) {
-    const wf = findOwnerWorkflow(ownerId, workflowId);
-    if (!wf) throw Object.assign(new Error('工作流不存在'), { status: 404 });
+    const original = findOwnerWorkflow(ownerId, workflowId);
+    if (!original) throw Object.assign(new Error('工作流不存在'), { status: 404 });
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Object.assign(new Error('工作流参数无效'), { status: 400 });
+    // 验证和编译在副本上进行。失败时既不污染当前对象，也不改变已授权的图。
+    const wf = structuredClone(original);
     const env = await inspectEnvironment();
     let graphOrConfigMutated = false;
 
     if (patch.mode === 'preset' || patch.mode === 'raw') {
+      if (wf.mode !== patch.mode) graphOrConfigMutated = true;
       wf.mode = patch.mode;
+      if (wf.mode === 'preset') wf.rawGraph = null;
     }
     if (typeof patch.name === 'string' && patch.name.trim()) {
       wf.name = patch.name.trim().slice(0, 80);
@@ -3267,7 +3373,7 @@ async function polishForStudio(ownerId,wf,input) {
       // 2026-12-23 治本：保存提示词时做「角色触发词守门」。工作流提示词一旦丢了触发词，之后不管谁出图都会画成路人，
       // 所以在写入工作流这一步就保证：描述了某张角色卡的外观 → 必须带它的触发词；多张卡同时出现 → 只保留第一张。
       try {
-        const fixed = ensureCharacterTriggersInPositive(String(patch.params.positive ?? ''), wf);
+        const fixed = patch.replaceExactSnapshot ? { positive: String(patch.params.positive ?? '') } : ensureCharacterTriggersInPositive(String(patch.params.positive ?? ''), wf);
         if (fixed.positive !== String(patch.params.positive ?? '')) {
           patch.params = { ...patch.params, positive: fixed.positive };
           wf._lastTriggerGuard = { at: Date.now(), ...fixed.notes };
@@ -3393,13 +3499,15 @@ async function polishForStudio(ownerId,wf,input) {
     });
     wf.revision = getWorkflowRevision(wf) + 1;
     wf.updatedAt = Date.now();
-    saveWorkflows();
+    atomicWriteJson(workflowsFile, workflows.map(item => item === original ? wf : item));
+    Object.assign(original, wf);
+    activeWorkflowPrompts.delete(original);
     await syncWorkspaceMirror(ownerId, {
       workflowId: wf.id,
       roomId: mirrorRoomId,
       workspaceDir: mirrorWorkspaceDir,
     }).catch(() => {});
-    return { workflow: wf, validation: wf.lastValidation, env };
+    return { workflow: original, validation: wf.lastValidation, env };
   }
 
   async function updateWorkflow(ownerId, workflowId, patch = {}, opts = {}) {
@@ -3588,23 +3696,6 @@ async function polishForStudio(ownerId,wf,input) {
     processManager.markActivity();
     job.status = 'running';
     job.startedAt = Date.now();
-    // 2026-12-23 多套提示词接力排队：每张排队任务轮到自己跑时，把本张提示词同步写回工作流，让右侧面板实时展示当前出图提示词
-    if (job.overrides?.syncWorkflowPrompt && wf) {
-      wf.params = wf.params && typeof wf.params === 'object' ? wf.params : {};
-      let synced = false;
-      if (typeof job.overrides.positive === 'string' && job.overrides.positive.trim()) {
-        wf.params.positive = job.overrides.positive.trim();
-        synced = true;
-      }
-      if (typeof job.overrides.negative === 'string' && job.overrides.negative.trim()) {
-        wf.params.negative = job.overrides.negative.trim();
-        synced = true;
-      }
-      if (synced) {
-        wf.updatedAt = Date.now();
-        saveWorkflows();
-      }
-    }
     job.batchTotal = batchTotal;
     job.batchCompleted = 0;
     job.batchCurrent = 0;
@@ -3677,6 +3768,14 @@ async function polishForStudio(ownerId,wf,input) {
         throw new Error('等待 ComfyUI 启动期间工作流参数或 LoRA 已被修改，已中止提交');
       }
 
+      // 接力提示词只影响运行期间的视图，不能污染下一张的版本/参数校验。
+      if (overrides.syncWorkflowPrompt === true) {
+        const preview = {};
+        for (const key of ['positive', 'negative']) {
+          if (typeof overrides[key] === 'string' && overrides[key].trim()) preview[key] = overrides[key].trim();
+        }
+        activeWorkflowPrompts.set(wf, preview);
+      }
       const effectiveOverrides = applyFastDraftOverrides(wf, overrides, isFastDraft);
       const { workingWf: baseWorkingWf } = resolveWorkflowForRun(wf, {
         overrides: effectiveOverrides,
@@ -3685,7 +3784,7 @@ async function polishForStudio(ownerId,wf,input) {
       // 2026-12-23 手指/脚趾防畸形兜底 + 正负向自相矛盾词自动清理：
       // 1) 普通生图/批量出图也默认自动补齐 ANATOMY_GUARD_NEGATIVE_TAGS（防止助手改写 negative 时把防多指/少指/多脚趾/少脚趾保护词弄丢）
       // 2) 若正向提示词明确写了某个词（如 thick white stockings），自动从负向里剔除同名冲突词，防止左右互搏
-      if (baseWorkingWf?.params) {
+      if (baseWorkingWf?.params && baseWorkingWf.mode === 'preset') {
         const isVid = baseWorkingWf.kind === 'video';
         let nextNeg = appendAnatomyGuardTags(baseWorkingWf.params.negative || '', { isVideo: isVid });
         const posLow = String(baseWorkingWf.params.positive || '').toLowerCase();
@@ -3804,10 +3903,12 @@ async function polishForStudio(ownerId,wf,input) {
         if (disposed || activeAbortController.signal.aborted || job.status === 'cancelled') {
           throw new Error('任务已被用户取消');
         }
-        const cardSeed = resolveCardSeed(baseSeedParam, b);
+        const keepNativeSeed = wf.mode === 'raw' && (wf.allowUntrustedNodes || (baseSeedParam == null && batchTotal === 1));
+        const nativeSampler = keepNativeSeed && Object.values(baseCompiled.graph).find(n => ['KSampler', 'KSamplerAdvanced', 'RandomNoise', 'SamplerCustom'].includes(n?.class_type));
+        const cardSeed = keepNativeSeed ? (nativeSampler?.inputs?.seed ?? nativeSampler?.inputs?.noise_seed ?? null) : resolveCardSeed(baseSeedParam, b);
         const cardStartedAt = Date.now();
         const cardWorkingWf = JSON.parse(JSON.stringify(baseWorkingWf));
-        cardWorkingWf.params = { ...(cardWorkingWf.params || {}), seed: cardSeed };
+        if (!keepNativeSeed) cardWorkingWf.params = { ...(cardWorkingWf.params || {}), seed: cardSeed };
 
         job.batchCurrent = b + 1;
         job.currentSeed = cardSeed;
@@ -4004,6 +4105,9 @@ async function polishForStudio(ownerId,wf,input) {
             try {
               if (attempt === 1 && b === 0 && segIdx === 0) {
                 await computeHub.prepareVramForComfy().catch(() => {});
+              }
+              if (validation.untrustedNodes?.length && computeWorkflowTrustFingerprint(currentGraph) !== expectedTrustHash) {
+                throw new Error('实际提交图与已授权工作流不一致，请重新确认节点授权');
               }
               activeJobComfyDispatched = true;
               const watchRes = await env.client.executePromptWithWatch(currentGraph, clientId, {
@@ -4723,6 +4827,7 @@ async function polishForStudio(ownerId,wf,input) {
       }
       emitJobSse(job.id, 'job-error', { job: sanitizeJobForViewer(job) });
     } finally {
+      activeWorkflowPrompts.delete(wfInitial);
       activeJobComfyDispatched = false;
       processManager.markActivity();
     }
@@ -4781,7 +4886,7 @@ async function polishForStudio(ownerId,wf,input) {
         ? `${sel.missingCharacterTriggers.join(', ')}, ${basePos}`
         : sel.missingCharacterTriggers.join(', ');
     }
-    if (working.params) {
+    if (working.params && working.mode === 'preset') {
       // 有丝袜时把脚留在丝袜里（默认提示词的 detailed toes 会把脚趾往裸露推）
       const guard = stockingsGuardNegative(working.params.positive);
       if (guard && !String(working.params.negative || '').includes('barefoot')) {
@@ -7124,7 +7229,7 @@ async function polishForStudio(ownerId,wf,input) {
           return true;
         }
 
-        const env = await inspectEnvironment({ refreshObjectInfo: false });
+        const env = await inspectEnvironment({ refreshObjectInfo: true });
         if (!env.health?.online) {
           const canStart = processManager.canStartManaged();
           const wantAutoStart = input?.confirmStartComfy === true || config.autoStartComfy === true;
@@ -7930,10 +8035,16 @@ async function polishForStudio(ownerId,wf,input) {
 
         // ---- 工作流快照辅助（供 pull-native 覆盖前自动备份 & snapshots 路由共用）----
         const snapshotsFile = path.join(dataDir, 'comfy-studio', 'workflow-snapshots', safeOwnerSlug(ownerId), `${safeOwnerSlug(wfId)}.json`);
-        const readSnapshots = () => { try { const arr = JSON.parse(fs.readFileSync(snapshotsFile, 'utf8')); return Array.isArray(arr) ? arr : []; } catch { return []; } };
-        const writeSnapshots = (arr) => { fs.mkdirSync(path.dirname(snapshotsFile), { recursive: true }); fs.writeFileSync(snapshotsFile, JSON.stringify(arr, null, 1)); };
+        const readSnapshots = () => {
+          if (!fs.existsSync(snapshotsFile)) return [];
+          const arr = JSON.parse(fs.readFileSync(snapshotsFile, 'utf8'));
+          if (!Array.isArray(arr)) throw new Error('快照文件格式无效，已保留原文件');
+          return arr;
+        };
+        const writeSnapshots = (arr) => atomicWriteJson(snapshotsFile, arr);
         const createWorkflowSnapshot = (targetOwnerId, targetWfId, { label: rawLabel = '' } = {}) => {
-          const targetWf = findOwnerWorkflow(targetOwnerId, targetWfId) || wf;
+          const targetWf = findOwnerWorkflow(targetOwnerId, targetWfId);
+          if (!targetWf) throw Object.assign(new Error('工作流不存在'), { status: 404 });
           const label = String(rawLabel || '').trim().slice(0, 80) || `快照 ${new Date().toLocaleString('zh-CN', { hour12: false })}`;
           const snap = {
             id: `snap_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
@@ -7954,7 +8065,7 @@ async function polishForStudio(ownerId,wf,input) {
         };
 
         if (subAction === 'push-native' && req.method === 'POST') {
-          const auth = authorizeComfyAccess({ isLocal, actionType: 'read_status', source: 'http' });
+          const auth = authorizeComfyAccess({ isLocal, actionType: 'mutate_workflow', source: 'http' });
           if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
           const env = await inspectEnvironment({ refreshObjectInfo: false });
           if (!env.health?.online) {
@@ -7980,6 +8091,7 @@ async function polishForStudio(ownerId,wf,input) {
         if (subAction === 'pull-native' && req.method === 'POST') {
           const auth = authorizeComfyAccess({ isLocal, actionType: 'mutate_workflow', source: 'http' });
           if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
+          const beforePull = getWorkflowRevision(wf);
           const input = await body(req, 512 * 1024);
           const env = await inspectEnvironment({ refreshObjectInfo: false });
           if (!env.health?.online) {
@@ -8002,13 +8114,17 @@ async function polishForStudio(ownerId,wf,input) {
             json(res, 201, { ok: true, asCopy: true, promptId: latest.promptId, nodeCount, workflow: sanitizeWorkflowForViewer(workflow, { isLocal, comfyDir: config.comfyDir }), validation, patches });
             return true;
           }
-          try {
+          const { workflow, validation } = await withWorkflowLock(wfId, async () => {
+            const current = findOwnerWorkflow(ownerId, wfId);
+            if (!current || getWorkflowRevision(current) !== beforePull) {
+              throw Object.assign(new Error('同步期间工作流已变化，请刷新后重试'), { status: 409 });
+            }
             createWorkflowSnapshot(ownerId, wfId, { label: '同步原生 ComfyUI 前自动备份' });
-          } catch (snapErr) {
-            json(res, 500, { ok: false, error: `覆盖前自动备份快照失败，已中止覆盖以保护原工作流：${snapErr?.message || snapErr}` });
-            return true;
-          }
-          const { workflow, validation } = await updateWorkflow(ownerId, wfId, { rawGraph: latest.graph }, { allowTrustFlagChange: false });
+            // 原生图自带参数和 LoRA，不能再套用旧工作流的覆盖值。
+            return _updateWorkflowUnlocked(ownerId, wfId, {
+              rawGraph: latest.graph, params: {}, loras: [], replaceExactSnapshot: true,
+            });
+          });
           json(res, 200, { ok: true, asCopy: false, promptId: latest.promptId, nodeCount, workflow: sanitizeWorkflowForViewer(workflow, { isLocal, comfyDir: config.comfyDir }), validation });
           return true;
         }
@@ -8065,11 +8181,14 @@ async function polishForStudio(ownerId,wf,input) {
           const snap = readSnapshots().find((s) => s.id === String(input?.snapshotId || ''));
           if (!snap) { json(res, 404, { ok: false, error: '快照不存在' }); return true; }
           const parts = input?.parts || {};
-          const patch = {};
+          const patch = { replaceExactSnapshot: true };
           if (parts.loras !== false) patch.loras = JSON.parse(JSON.stringify(snap.loras || []));
           if (parts.params !== false) patch.params = JSON.parse(JSON.stringify(snap.params || {}));
           if (parts.baseModels === true) patch.baseModels = JSON.parse(JSON.stringify(snap.baseModels || {}));
-          if (parts.rawGraph !== false && snap.rawGraph) patch.rawGraph = JSON.parse(JSON.stringify(snap.rawGraph));
+          if (parts.rawGraph !== false) {
+            if (snap.mode === 'preset') patch.mode = 'preset';
+            else if (snap.rawGraph) patch.rawGraph = JSON.parse(JSON.stringify(snap.rawGraph));
+          }
           const { workflow, validation } = await updateWorkflow(ownerId, wfId, patch, { allowTrustFlagChange: false });
           json(res, 200, { ok: true, workflow: sanitizeWorkflowForViewer(workflow, { isLocal, comfyDir: config.comfyDir }), validation });
           return true;
@@ -8521,16 +8640,26 @@ async function polishForStudio(ownerId,wf,input) {
             return true;
           }
           if (!jobSubscribers.has(jobId)) jobSubscribers.set(jobId, new Set());
-          const subEntry = { res, isLocal: Boolean(isLocal) };
-          jobSubscribers.get(jobId).add(subEntry);
+          const subs = jobSubscribers.get(jobId);
+          const cleanup = () => {
+            clearInterval(ping);
+            subs.delete(subEntry);
+            if (!subs.size && jobSubscribers.get(jobId) === subs) jobSubscribers.delete(jobId);
+            res.off?.('close', cleanup);
+            res.off?.('error', cleanup);
+            if (!res.once) req.off?.('close', cleanup);
+          };
+          const subEntry = { res, isLocal: Boolean(isLocal), cleanup };
+          subs.add(subEntry);
           const ping = setInterval(() => {
-            try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
+            try { res.write(': ping\n\n'); } catch { cleanup(); }
           }, 15000);
           ping.unref?.();
-          req.on('close', () => {
-            clearInterval(ping);
-            jobSubscribers.get(jobId)?.delete(subEntry);
-          });
+          if (res.once) {
+            res.once('close', cleanup);
+            res.once('error', cleanup);
+          } else req.on?.('close', cleanup);
+          if (res.destroyed || res.writableEnded) cleanup();
           return true;
         }
       }
@@ -9156,10 +9285,11 @@ async function polishForStudio(ownerId,wf,input) {
       runtimeQueue.length = 0;
       try { activeAbortController?.abort(); } catch {}
       for (const subs of jobSubscribers.values()) {
-        for (const s of subs) { try { s.res?.end?.(); } catch {} }
+        for (const s of subs) { s.cleanup?.(); try { s.res?.end?.(); } catch {} }
       }
       jobSubscribers.clear();
       processManager.dispose();
+      computeHub.dispose().catch(() => {});
       promptPolisher.dispose().catch(() => {});
     },
     getActiveJobCount: () => (queueBusy ? 1 : 0) + runtimeQueue.length,

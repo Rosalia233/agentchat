@@ -625,10 +625,10 @@ assert.equal(splitShellCommandSegments('node -e "const x = 1; assert(x);"')?.len
     const hvVitest = await runHostRepoTestAsync(tmpRepo, []);
     assert.equal(hvVitest.executed, false, 'vitest repo must NOT mis-run node --test');
 
-    const fp1 = buildWorkspaceFingerprint(tmpRepo);
+    const fp1 = buildWorkspaceFingerprint(tmpRepo, { bypassCache: true });
     fs.mkdirSync(path.join(tmpRepo, 'sub', '.collab-scratch'), { recursive: true });
     fs.writeFileSync(path.join(tmpRepo, 'sub', '.collab-scratch', 'leak.js'), 'export const x = 1;\n');
-    const fp2 = buildWorkspaceFingerprint(tmpRepo);
+    const fp2 = buildWorkspaceFingerprint(tmpRepo, { bypassCache: true });
     assert.notEqual(fp2, fp1, 'nested sub/.collab-scratch must NOT be ignored by root-anchored fingerprint filter');
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });

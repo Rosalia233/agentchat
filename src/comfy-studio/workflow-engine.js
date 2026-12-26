@@ -977,24 +977,24 @@ export function compileWorkflowGraph(workflow, { inventory = null, hardware = nu
     };
 
     const isTextEncodeNode = (n) => (
-      n && n.inputs && typeof n.inputs.text === 'string'
+      n && n.inputs && typeof n.inputs === 'object' && typeof n.inputs.text === 'string'
       && (/CLIPTextEncode|TextEncode|StringLiteral/i.test(String(n.class_type || '')))
     );
     const isEmptyLatentNode = (n) => (
-      n && n.inputs && ('width' in n.inputs) && ('height' in n.inputs)
+      n && n.inputs && typeof n.inputs === 'object' && ('width' in n.inputs) && ('height' in n.inputs)
       && (/Empty.*Latent/i.test(String(n.class_type || '')))
     );
 
     const posNodeIds = new Set();
     const negNodeIds = new Set();
     const latentNodeIds = new Set();
-    const baseSeed = p.seed !== undefined ? resolveSeedValue(p.seed) : null;
+    const baseSeed = p.seed != null && p.seed !== '' ? resolveSeedValue(p.seed) : null;
     let seedOffset = 0;
 
     for (const node of Object.values(base)) {
-      if (!node || typeof node !== 'object' || !node.inputs) continue;
+      if (!node || typeof node !== 'object' || !node.inputs || typeof node.inputs !== 'object') continue;
       const ct = String(node.class_type || '');
-      const isPrimarySampler = ct === 'KSampler' || ct === 'KSamplerAdvanced';
+      const isPrimarySampler = ct === 'KSampler' || ct === 'KSamplerAdvanced' || ct === 'SamplerCustom';
 
       if (baseSeed !== null) {
         if (ct === 'KSampler') {
@@ -1012,7 +1012,7 @@ export function compileWorkflowGraph(workflow, { inventory = null, hardware = nu
         if (p.steps !== undefined && Number.isFinite(Number(p.steps)) && Number(p.steps) > 0 && 'steps' in node.inputs) {
           node.inputs.steps = Math.round(Number(p.steps));
         }
-        if (p.cfg !== undefined && Number.isFinite(Number(p.cfg)) && Number(p.cfg) >= 0 && 'cfg' in node.inputs) {
+        if (p.cfg != null && p.cfg !== '' && Number.isFinite(Number(p.cfg)) && Number(p.cfg) >= 0 && 'cfg' in node.inputs) {
           node.inputs.cfg = Number(p.cfg);
         }
         if (p.sampler && typeof p.sampler === 'string' && 'sampler_name' in node.inputs) {
@@ -1038,8 +1038,14 @@ export function compileWorkflowGraph(workflow, { inventory = null, hardware = nu
         if (p.sampler && typeof p.sampler === 'string' && 'sampler_name' in node.inputs) {
           node.inputs.sampler_name = p.sampler.trim();
         }
+      } else if (ct === 'SamplerCustomAdvanced') {
+        const lid = resolveLinkedNodeId(node.inputs.latent_image, isEmptyLatentNode);
+        if (lid) latentNodeIds.add(lid);
+      } else if (ct === 'BasicGuider') {
+        const pid = resolveLinkedNodeId(node.inputs.conditioning, isTextEncodeNode);
+        if (pid) posNodeIds.add(pid);
       } else if (ct === 'CFGGuider') {
-        if (p.cfg !== undefined && Number.isFinite(Number(p.cfg)) && Number(p.cfg) >= 0 && 'cfg' in node.inputs) {
+        if (p.cfg != null && p.cfg !== '' && Number.isFinite(Number(p.cfg)) && Number(p.cfg) >= 0 && 'cfg' in node.inputs) {
           node.inputs.cfg = Number(p.cfg);
         }
         const pid = resolveLinkedNodeId(node.inputs.positive, isTextEncodeNode);
@@ -1049,14 +1055,14 @@ export function compileWorkflowGraph(workflow, { inventory = null, hardware = nu
       }
     }
 
-    if (p.positive !== undefined) {
+    if (typeof p.positive === 'string') {
       for (const pid of posNodeIds) {
         if (base[pid]?.inputs) base[pid].inputs.text = String(p.positive);
       }
     }
-    if (p.negative !== undefined) {
+    if (typeof p.negative === 'string') {
       for (const nid of negNodeIds) {
-        if (base[nid]?.inputs) base[nid].inputs.text = String(p.negative);
+        if (!posNodeIds.has(nid) && base[nid]?.inputs) base[nid].inputs.text = String(p.negative);
       }
     }
     if (!latentNodeIds.size) {
@@ -1679,6 +1685,157 @@ export function compileWorkflowGraph(workflow, { inventory = null, hardware = nu
     };
   }
 
+  if (family === 'hunyuan15_video') {
+    const unetName = m.unet || 'hunyuanvideo1.5_480p_i2v_cfg_distilled_fp8_scaled.safetensors';
+    const isGguf = /\.gguf$/i.test(unetName);
+    g['1'] = isGguf
+      ? { class_type: 'UnetLoaderGGUF', inputs: { unet_name: unetName }, _meta: { title: '混元 1.5 GGUF 底模' } }
+      : { class_type: 'UNETLoader', inputs: { unet_name: unetName, weight_dtype: 'default' }, _meta: { title: '混元 1.5 视频底模' } };
+    g['2'] = {
+      class_type: 'DualCLIPLoader',
+      inputs: {
+        clip_name1: m.clip1 || 'qwen_2.5_vl_7b_fp8_scaled.safetensors',
+        clip_name2: m.clip2 || 'byt5_small_glyphxl_fp16.safetensors',
+        type: resolveClipType(inventory, ['hunyuan_video_15', 'hunyuan_video']),
+        device: p.clipDevice === 'cpu' ? 'cpu' : 'default',
+      },
+      _meta: { title: '混元 1.5 双文本编码器 (Qwen2.5-VL + ByT5)' },
+    };
+    g['3'] = { class_type: 'VAELoader', inputs: { vae_name: m.vae || 'hunyuanvideo15_vae_fp16.safetensors' }, _meta: { title: '混元 1.5 视频 VAE' } };
+    g['4'] = { class_type: 'CLIPTextEncode', inputs: { clip: ['2', 0], text: String(p.positive || '') }, _meta: { title: '视频正向提示词' } };
+    g['5'] = { class_type: 'CLIPTextEncode', inputs: { clip: ['2', 0], text: String(p.negative || '') }, _meta: { title: '负向提示词' } };
+    let posRef = ['4', 0];
+    let negRef = ['5', 0];
+    let latentRef;
+    if (p.inputImage) {
+      g['6'] = { class_type: 'LoadImage', inputs: { image: p.inputImage }, _meta: { title: '参考首帧图像' } };
+      g['6b'] = {
+        class_type: 'HunyuanVideo15ImageToVideo',
+        inputs: {
+          positive: ['4', 0],
+          negative: ['5', 0],
+          vae: ['3', 0],
+          start_image: ['6', 0],
+          width: p.width || 832,
+          height: p.height || 480,
+          length: p.length || 65,
+          batch_size: 1,
+        },
+        _meta: { title: '混元 1.5 图生视频编码 (I2V)' },
+      };
+      posRef = ['6b', 0];
+      negRef = ['6b', 1];
+      latentRef = ['6b', 2];
+    } else {
+      g['6'] = {
+        class_type: 'EmptyHunyuanVideo15Latent',
+        inputs: { width: p.width || 832, height: p.height || 480, length: p.length || 65, batch_size: 1 },
+        _meta: { title: '混元 1.5 潜空间视频' },
+      };
+      latentRef = ['6', 0];
+    }
+    g['7'] = {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['1', 0],
+        positive: posRef,
+        negative: negRef,
+        latent_image: latentRef,
+        seed,
+        steps: p.steps || 24,
+        cfg: p.cfg || 1.0,
+        sampler_name: p.sampler || 'euler',
+        scheduler: p.scheduler || 'simple',
+        denoise: 1.0,
+      },
+      _meta: { title: '混元 1.5 视频采样' },
+    };
+    const decodeInfo = buildDecodeAndSaveNodes(g, {
+      samplesRef: ['7', 0],
+      vaeRef: ['3', 0],
+      tiledVae: p.tiledVae !== false,
+      kind: 'video',
+      fps: p.fps || 24,
+      length: p.length || 65,
+      exportTailFrame: Boolean(p.exportTailFrame),
+      prefix: 'agentchat_hunyuan15',
+      inventory,
+    });
+    const loraRes = applyLorasToGraph(g, workflow.loras || [], { preferModelOnly: true });
+    return {
+      graph: loraRes.graph,
+      managedLoraNodeIds: loraRes.managedLoraNodeIds || [],
+      loraWarning: loraRes.ok ? '' : loraRes.reason,
+      videoOutNodeId: decodeInfo.outId,
+      tailFrameNodeId: decodeInfo.tailFrameNodeId || '',
+    };
+  }
+
+  if (family === 'minimax_h3_video' || family === 'ltx2_video') {
+    const isH3 = family === 'minimax_h3_video';
+    const unetName = m.unet || (isH3 ? 'minimax_h3_fl2va_pruned-Q4_K.gguf' : 'ltx-2.5-22b-distilled-transformer-nvfp4.safetensors');
+    const isGguf = /\.gguf$/i.test(unetName);
+    g['1'] = isGguf
+      ? { class_type: 'UnetLoaderGGUF', inputs: { unet_name: unetName }, _meta: { title: isH3 ? 'MiniMax H3 GGUF 底模' : 'LTX-2.5 GGUF 底模' } }
+      : { class_type: 'UNETLoader', inputs: { unet_name: unetName, weight_dtype: 'default' }, _meta: { title: isH3 ? 'MiniMax H3 视频底模' : 'LTX-2.5 视频底模' } };
+    g['2'] = {
+      class_type: 'CLIPLoader',
+      inputs: {
+        clip_name: m.clip || (isH3 ? 'qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors' : 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors'),
+        type: resolveClipType(inventory, isH3 ? ['minimax_h3', 'qwen_image'] : ['ltxv', 'gemma']),
+        device: p.clipDevice === 'cpu' ? 'cpu' : 'default',
+      },
+      _meta: { title: isH3 ? 'Qwen3-VL 32B 编码器' : 'Gemma4-12B 编码器' },
+    };
+    g['3'] = {
+      class_type: 'VAELoader',
+      inputs: { vae_name: m.vae || (isH3 ? 'minimax_h3_video_vae_int8_convrot.safetensors' : 'ltx-2.5-video-vae-bf16.safetensors') },
+      _meta: { title: isH3 ? 'MiniMax H3 视频 VAE' : 'LTX-2.5 视频 VAE' },
+    };
+    g['4'] = { class_type: 'CLIPTextEncode', inputs: { clip: ['2', 0], text: String(p.positive || '') }, _meta: { title: '视频正向提示词' } };
+    g['5'] = { class_type: 'CLIPTextEncode', inputs: { clip: ['2', 0], text: String(p.negative || '') }, _meta: { title: '负向提示词' } };
+    g['6'] = {
+      class_type: isH3 ? 'EmptyHunyuanLatentVideo' : 'EmptyLTXVLatentVideo',
+      inputs: { width: p.width || 832, height: p.height || 480, length: p.length || 65, batch_size: 1 },
+      _meta: { title: isH3 ? 'MiniMax H3 潜空间画布' : 'LTX-2.5 潜空间画布' },
+    };
+    g['7'] = {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['1', 0],
+        positive: ['4', 0],
+        negative: ['5', 0],
+        latent_image: ['6', 0],
+        seed,
+        steps: p.steps || (isH3 ? 24 : 8),
+        cfg: p.cfg || (isH3 ? 4.0 : 1.0),
+        sampler_name: p.sampler || 'euler',
+        scheduler: p.scheduler || 'simple',
+        denoise: 1.0,
+      },
+      _meta: { title: isH3 ? 'MiniMax H3 视频采样' : 'LTX-2.5 视频采样' },
+    };
+    const decodeInfo = buildDecodeAndSaveNodes(g, {
+      samplesRef: ['7', 0],
+      vaeRef: ['3', 0],
+      tiledVae: p.tiledVae !== false,
+      kind: 'video',
+      fps: p.fps || 24,
+      length: p.length || 65,
+      exportTailFrame: Boolean(p.exportTailFrame),
+      prefix: isH3 ? 'agentchat_minimax_h3' : 'agentchat_ltx25',
+      inventory,
+    });
+    const loraRes = applyLorasToGraph(g, workflow.loras || [], { preferModelOnly: true });
+    return {
+      graph: loraRes.graph,
+      managedLoraNodeIds: loraRes.managedLoraNodeIds || [],
+      loraWarning: loraRes.ok ? '' : loraRes.reason,
+      videoOutNodeId: decodeInfo.outId,
+      tailFrameNodeId: decodeInfo.tailFrameNodeId || '',
+    };
+  }
+
   // Default & Anima / Qwen-Image / Z-Image UNET + CLIPLoader + VAELoader family
   const unetName = m.unet || 'anima-turbo-v1.1-Q8_0.gguf';
   const isGguf = /\.gguf$/i.test(unetName);
@@ -2088,7 +2245,7 @@ export function adaptWorkflowForHardware(workflow, hardware = null, inventory = 
       next.params.tiledVae = true;
       patches.push('已自动开启 VAEDecodeTiled 分块解码以降低显存峰值');
     }
-    if (canCpuOffload && ['flux', 'qwen_image', 'wan_video', 'wan22_moe_video', 'ltx_video', 'sd3_unet'].includes(next.loaderFamily) && next.params.clipDevice !== 'cpu') {
+    if (canCpuOffload && ['flux', 'qwen_image', 'wan_video', 'wan22_moe_video', 'ltx_video', 'ltx2_video', 'hunyuan15_video', 'minimax_h3_video', 'sd3_unet'].includes(next.loaderFamily) && next.params.clipDevice !== 'cpu') {
       next.params.clipDevice = 'cpu';
       patches.push('利用充足系统内存将重型文本编码器（CLIP/T5/UMT5）卸载至 CPU，释放显卡显存');
     }

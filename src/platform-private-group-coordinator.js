@@ -37,9 +37,9 @@ const COLLECTIVE_PROVOKE_RE = /(?:她们|你们[俩两]|姐姐们|妹妹们|别�
 const DEFERRED_FUTURE_RE = /(?:别急|先别急|等会|等会儿|待会|待会儿|一会|一会儿|等下|稍后|马上就|操完|干完|弄完|吃完|射完|做完|完你了?就|我就去|等.{0,6}再去|(?:才|再|就|会|马上|快)轮到|下一个|换下一个|下次|晚点|回头|保证.{0,6}(?:操|干|弄|插|满足)|我要(?:一个一个|逐个|挨个)|排队)/;
 const PARALLEL_CLAUSE_SPLIT_RE = /(?=(?:(?<![另两双])一边|(?<![旁这那身里外上下前后左右另一双两])边|同时|左手|右手|另一只手|顺便|然后|接着|再(?:用|把|去|狠狠|猛|对)))/;
 const ROLE_ALIAS_RE = /家里的?(大姐|二姐|三姐|三妹|小妹|大哥|二哥|三弟|小弟)/g;
-const PENETRATION_ACTION_RE = /(?:塞入|塞进|插入|插进|进到.{0,4}(?:里面|深处|子宫)|抽插|抽动|顶进|顶去|撞去|顶撞|撞击|猛撞|狠撞|一下下.{0,4}(?:撞|顶|插)|顶到.{0,4}(?:里面|深处|子宫)|猛插|猛顶|猛操|爆插|爆操|冲刺.{0,6}(?:顶|插|操|撞)|用力.{0,4}(?:顶|撞|插|操)|操你|操我|干死|后入|骑上来|坐上来|坐下去|跨坐|内射|射进去|加速抽插|进进出出|强奸)/;
+const PENETRATION_ACTION_RE = /(?:塞入|塞进|塞.{0,4}(?:屁眼|后庭|肛门)|插入|插进|插满|捅开|进到.{0,4}(?:里面|深处|子宫|屁眼|后庭)|抽插|抽动|顶进|顶去|撞去|顶撞|撞击|猛撞|狠撞|一下下.{0,4}(?:撞|顶|插)|顶到.{0,4}(?:里面|深处|子宫|屁眼|后庭)|猛插|猛顶|猛操|爆插|爆操|冲刺.{0,6}(?:顶|插|操|撞)|用力.{0,4}(?:顶|撞|插|操)|操你|操我|干死|后入|骑上来|坐上来|坐下去|跨坐|内射|射进去|灌满.{0,4}(?:屁眼|后庭)|加速抽插|进进出出|强奸)/;
 const PENETRATION_EXIT_RE = /(?:(?<![别莫不]|不要|不许|不准)(?:抽出|拔出|拔出来|抽出来|抽离)|离开(?:小穴|下面|身体)|换(?:一个人|下一个|人))/;
-const INTIMATE_EXIT_SCENE_RE = /(?:好了不闹了|不闹了|行了行了|停一下|先停|停下|算了不|换个话题|说正事|聊点别的|睡觉了|晚安|满脑子(?:都是)?(?:色色|涩涩|黄色|开车)|(?:整天|老是|每天|光|净)(?:就)?(?:知道|想着)(?:色色|涩涩|开车)|不行不行|(?:^|[，,。！!~\s])(?:真)?不行了(?:[，,。！!~\s]|$)|体力透支|累垮了?|今晚的量全出来|喘气休息|该休息了|休息了|休息一下|休息会儿|歇一歇|先歇会|歇会儿|彻底空了|真的空了|已经空了|彻底榨干|被榨干|榨干了|今天就这样|今天就到这|到这吧|到此为止|一滴都没有|不来了|射完了|没精液了|刚射完|刚做完(?=[，,。！!~\s]|$)|刚弄完|刚结束|脱衣服去?洗澡|下次吧|明天再|改天再|缓一缓|缓一会儿|缓口气|不许(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|不准(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|不要(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|别(?:再)?(?:色色|涩涩|闹了|闹|开车|做爱|爱爱)|先别(?:色色|涩涩|做|弄|闹)|禁止(?:色色|涩涩|开车)|停止(?:色色|涩涩)|结束(?:色色|涩涩)|出门了|出去办|在外面|回不去|暂时回不去|一时半会回不去|不在家|不在身边|和爸妈|晚上才行|只能自己解决|自己解决|先冷静|在家等我)/;
+const INTIMATE_EXIT_SCENE_RE = /(?:好了不闹了|不闹了|行了行了|停一下|先停|停下|算了不|换个话题|说正事|聊点别的|睡觉了|晚安|满脑子(?:都是)?(?:色色|涩涩|黄色|开车)|(?:整天|老是|每天|光|净)(?:就)?(?:知道|想着)(?:色色|涩涩|开车)|不行不行|(?:^|[，,。！!~\s])(?:真)?不行了(?:[，,。！!~\s]|$)|体力透支|累垮了?|累死(?:我|人)?了?|累坏了|今晚的量全出来|喘气休息|该休息了|休息了|(?:好好)?休息(?:休息|一下|会儿?)|歇一歇|先歇会|歇会儿|彻底空了|真的空了|已经空了|彻底榨干|被榨干|榨干了|今天就这样|今天就到这|到这吧|到此为止|一滴都没有|不来了|射完了|没精液了|刚射完|刚做完(?=[，,。！!~\s]|$)|刚弄完|刚结束|脱衣服去?洗澡|下次吧|明天再|改天再|缓一缓|缓一会儿|缓口气|不许(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|不准(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|不要(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|别(?:再)?(?:色色|涩涩|闹了|闹|开车|做爱|爱爱)|先别(?:色色|涩涩|做|弄|闹)|禁止(?:色色|涩涩|开车)|停止(?:色色|涩涩)|结束(?:色色|涩涩)|出门了|出去办|在外面|回不去|暂时回不去|一时半会回不去|不在家|不在身边|和爸妈|晚上才行|只能自己解决|自己解决|先冷静|在家等我)/;
 
 const INTIMATE_WINDOW_MS = 15 * 60 * 1000;
 const SITUATION_BOT_ACT_WINDOW_MS = 5 * 60 * 1000;
@@ -53,7 +53,7 @@ const IMAGE_FOLLOWUP_RE = /(?:看到|看见|看清|能看|看得见|图片|发�
 const IMAGE_FOLLOWUP_WINDOW_MS = 5 * 60 * 1000;
 
 const SITUATION_ACT_RULES = [
-  { act: 'penetration', re: /(?:抽插|顶进|插进|操你|操我|干死|后入|骑上来|坐上来|坐下去|跨坐|顶到.{0,4}(?:里面|深处)|猛插|猛顶|爆操|塞入|塞进|插入|撞击|进出|太深了|内壁|玩死|强奸)/ },
+  { act: 'penetration', re: /(?:抽插|顶进|插进|操你|操我|干死|后入|骑上来|坐上来|坐下去|跨坐|顶到.{0,4}(?:里面|深处|屁眼|后庭)|猛插|猛顶|爆操|塞入|塞进|塞.{0,4}(?:屁眼|后庭|肛门)|插入|插满|捅开|撞击|进出|太深了|内壁|玩死|强奸)/ },
   { act: 'oral', re: /(?:口交|口一?下|帮我口|用嘴(?:帮|给|吃|含|舔)?|深喉|吞吐|深含|喉咙|吞进|含住.{0,6}(?:肉棒|顶端|柱身)|(?:肉棒|顶端|柱身)[^，。！？\n]{0,8}(?:含|舔|吸|吞)|(?<!小穴|骚穴|骚逼|阴道|子宫)含(?:着|住|进)(?![^，。！？\n]{0,4}(?:唇|嘴角|耳)))/ },
   { act: 'paizuri', re: /(?:乳交|奶子?夹|大奶夹|夹住.{0,6}(?:肉棒|硬物|那根)|用(?:奶子?|胸)(?:夹|蹭).{0,6}(?:肉棒|下面))/ },
   { act: 'foot', re: /(?:足交|用脚|脚交|脚踩|脚底|脚心|脚趾|踩蹭|拿脚)/ },
@@ -558,8 +558,8 @@ export function findPenetrationTargetId({
       const aliases = getAliases(cid);
       const matched = aliases.some((alias) => {
         const esc = escapeCoordRegex(alias);
-        const verbObjRe = new RegExp(`(?:把|按住|压住|抱住|扣住|扶住|对着|朝着|插进?|塞[入进]|操|干|内射|射进|玩死|玩到高潮|强奸|顶[进去]|猛[顶插操]|爆插|冲刺)[^，。！？\\n]{0,8}${esc}|${esc}[^，。！？\\n]{0,8}(?:狠狠|猛|使劲|用力|直接|慢慢)?(?:坐进|插进|顶进|撞进|塞进)|(?:让|给)${esc}[^，。！？\\n]{0,6}(?:张开|分开|翘|趴|跪|挨操|被插|被顶)`);
-        const possBodyRe = new RegExp(`${esc}[^，。！？\\n]{0,4}(?:的)?(?:小穴|肥穴|白虎|后庭|下面|里面|嫩穴|骚穴)`);
+        const verbObjRe = new RegExp(`(?:把|按住?|压住?|揉|摸|拍|掰|托|抱住|扣住|扶住|对着|朝着|插进?|塞[入进]|塞到|操|干|内射|射进|灌满|玩死|玩到高潮|强奸|顶[进去]|猛[顶插操]|爆插|冲刺)[^，。！？\\n]{0,8}${esc}|${esc}[^，。！？\\n]{0,8}(?:狠狠|猛|使劲|用力|直接|慢慢)?(?:坐进|插进|顶进|撞进|塞进)|(?:让|给)${esc}[^，。！？\\n]{0,6}(?:张开|分开|翘|趴|跪|挨操|被插|被顶)`);
+        const possBodyRe = new RegExp(`${esc}[^，。！？\\n]{0,4}(?:的)?(?:小穴|肥穴|白虎|屁股|屁眼|肛门|臀|后庭|下面|里面|嫩穴|骚穴)`);
         return verbObjRe.test(src) || possBodyRe.test(src);
       });
       if (matched) hits.push(cid);
@@ -1204,9 +1204,10 @@ export function createPrivateGroupCoordinator({
   maxTotalRepliesPerTurn = 5,
   minDelayMs = 400,
   maxDelayMs = 900,
-  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  sleep = null,
   rng = Math.random,
 } = {}) {
+  const effectiveSleep = typeof sleep === 'function' ? sleep : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const groups = new Map();
 
   function getState(groupKey) {
@@ -1540,7 +1541,7 @@ export function createPrivateGroupCoordinator({
             targetScope.isDirectlyTouchedNow = false;
             targetScope.scopedOwnerText = '';
             const penName = candidates.find((c) => String(c?.id || '') === activePenetrationBotId)?.name || activePenetrationBotId;
-            targetScope.targetStateHint = `【当前物理位置明确】主人此刻下身正在抽插/进入的是 ${penName}，没有在插你！你此刻是在旁边配合/帮手（如按住、亲吻、舔弄 ${penName} 或贴近主人），严禁把自己写成正在被插、内壁痉挛、被顶到底或被操高潮！`;
+            targetScope.targetStateHint = `【当前物理位置明确】主人此刻下身正在抽插/进入的是 ${penName}，没有在插你！你此刻是在旁边配合/帮手或自己抚慰，严禁把自己写成正在被插、内壁痉挛、喊“太深了/顶穿我”、被顶到底或被操高潮！`;
           } else if (keepPenetratedTouch) {
             targetScope.isDirectlyTouchedNow = true;
             if (isPenetrationTurn) targetScope.scopedOwnerText = humanEntry.text;
@@ -1667,7 +1668,7 @@ export function createPrivateGroupCoordinator({
           const targetGap = minDelayMs + rng() * Math.max(0, maxDelayMs - minDelayMs);
           const elapsed = Date.now() - lastBubbleSentAt;
           if (elapsed < targetGap) {
-            await sleep(Math.min(maxDelayMs, Math.round(targetGap - elapsed)));
+            await effectiveSleep(Math.min(maxDelayMs, Math.round(targetGap - elapsed)));
             if (state.turnVersion !== myVersion) break;
           }
         }
@@ -1730,7 +1731,7 @@ export function createPrivateGroupCoordinator({
               }
               const rawDelay = Number(tailItem.delayMs) || 520;
               const bubbleWaitMs = Math.max(320, Math.min(720, rawDelay));
-              await sleep(bubbleWaitMs);
+              await effectiveSleep(bubbleWaitMs);
               if (state.turnVersion !== myVersion) {
                 dropPendingIds(plannedTail.slice(k).map((x) => x.pendingId));
                 break;
@@ -1857,9 +1858,263 @@ export function createPrivateGroupCoordinator({
     return changed;
   }
 
+  function runProactiveGroupBurst({
+    groupKey,
+    ownerId = '',
+    candidates = [],
+    reason = 'chatter',
+    isReturnPhase = false,
+    elapsedMs = 0,
+    lastStarterId = '',
+    maxDurationMs = 5 * 60 * 1000,
+    wrapThresholdMs = 3.6 * 60 * 1000,
+    minHopDelayMs = 35 * 1000,
+    maxHopDelayMs = 55 * 1000,
+    readInitialHistory = null,
+    onVerifyReady = null,
+    onTimelineEntry = null,
+    onPublished = null,
+    onBurstComplete = null,
+    invokeBot,
+    onBotReply,
+    nowFn = Date.now,
+    onError = console.warn,
+  }) {
+    if (!Array.isArray(candidates) || candidates.length < 2) return Promise.resolve(false);
+    const state = getState(groupKey);
+    if (state.activeAbort) return Promise.resolve(false);
+    const entryVersion = state.turnVersion;
+
+    const abortableSleep = (ms, signal) => {
+      if (ms <= 0 || signal.aborted) return Promise.resolve();
+      if (typeof sleep === 'function') {
+        return new Promise((resolve) => {
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', finish);
+            resolve();
+          };
+          signal.addEventListener('abort', finish, { once: true });
+          Promise.resolve(sleep(ms)).then(finish, finish);
+        });
+      }
+      return new Promise((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          signal.removeEventListener('abort', done);
+          resolve();
+        };
+        const timer = setTimeout(done, ms);
+        signal.addEventListener('abort', done, { once: true });
+      });
+    };
+
+    const p = state.tail.catch(() => {}).then(async () => {
+      if (state.turnVersion !== entryVersion) return false;
+      const turnController = new AbortController();
+      state.activeAbort = turnController;
+      let sentCount = 0;
+      let starterId = '';
+      let abortedByOwner = false;
+
+      try {
+        if (!state.hydrated) {
+          state.hydrated = true;
+          try {
+            const seed = typeof readInitialHistory === 'function' ? await readInitialHistory() : [];
+            if (Array.isArray(seed)) {
+              for (const raw of seed.slice(-24)) pushTimeline(state, raw);
+            }
+          } catch { /* ignore seed error */ }
+        }
+        if (state.turnVersion !== entryVersion || turnController.signal.aborted) {
+          abortedByOwner = true;
+          return false;
+        }
+        if (typeof onVerifyReady === 'function' && !onVerifyReady(state)) {
+          return false;
+        }
+
+        const startedAt = nowFn();
+        const deadlineAt = startedAt + Math.max(30 * 1000, maxDurationMs);
+        const plannedHops = reason === 'milestone'
+          ? (rng() < 0.45 ? 3 : 2)
+          : (rng() < 0.5 ? 4 : 3);
+        const starterPool = candidates.filter((c) => String(c.id) !== String(lastStarterId || ''));
+        const starter = shuffle(starterPool.length ? starterPool : candidates, rng)[0];
+        starterId = String(starter?.id || '');
+        if (!starterId) return false;
+
+        let lastSpeakerId = '';
+        const elapsedMins = Math.max(1, Math.round((Number(elapsedMs) || 0) / 60000));
+
+        for (let hop = 0; hop < plannedHops; hop += 1) {
+          if (state.turnVersion !== entryVersion || turnController.signal.aborted) {
+            abortedByOwner = true;
+            break;
+          }
+          if (hop > 0) {
+            const rawGap = minHopDelayMs + rng() * Math.max(0, maxHopDelayMs - minHopDelayMs);
+            const roomLeft = deadlineAt - nowFn() - 20 * 1000;
+            if (roomLeft <= 0) break;
+            const waitMs = Math.min(Math.round(rawGap), roomLeft);
+            await abortableSleep(waitMs, turnController.signal);
+            if (state.turnVersion !== entryVersion || turnController.signal.aborted) {
+              abortedByOwner = true;
+              break;
+            }
+          }
+
+          const now = nowFn();
+          const remaining = deadlineAt - now;
+          if (remaining <= 10 * 1000) break;
+          const wrapCutoffMs = Math.max(85 * 1000, minHopDelayMs + 55 * 1000);
+          const isWrapUp = (hop >= plannedHops - 1)
+            || (now - startedAt) >= wrapThresholdMs
+            || remaining <= wrapCutoffMs;
+
+          let stepCand = starter;
+          if (hop > 0) {
+            const followPool = candidates.filter((c) => String(c.id) !== lastSpeakerId);
+            stepCand = shuffle(followPool.length ? followPool : candidates, rng)[0];
+          }
+          const step = {
+            id: stepCand.id,
+            name: stepCand.name,
+            reason: isWrapUp ? 'proactive-wrap' : (reason === 'milestone' ? 'proactive-milestone' : 'proactive-chatter'),
+            allowSilent: false,
+            isFollowUp: hop > 0,
+            turnValid: () => state.turnVersion === entryVersion && !turnController.signal.aborted,
+          };
+
+          const isStarterHop = hop === 0;
+          const lastEntry = state.timeline[state.timeline.length - 1] || null;
+          const priorEntries = isStarterHop ? state.timeline.slice() : state.timeline.slice(0, -1);
+          const groupHistory = buildHistoryForBot(priorEntries, step.id);
+
+          let currentPromptText = '';
+          let currentSenderName = '系统时间线';
+          let fromBot = false;
+          if (isStarterHop || !lastEntry) {
+            currentPromptText = reason === 'milestone'
+              ? `（距上次群里说话已过去约 ${elapsedMins} 分钟，群主此刻还没发言。请由 ${step.name} 先在群里自然发一条近况动态：顺着之前约定的去向/事情往下推进进度${isReturnPhase ? '（此刻时间已够久，适合说起买完/忙完正准备回来或刚到家收尾）' : '（说说路上的小事、到了哪儿或刚买到什么）'}；1-2 句短话，口语自然，不要编造没提过的大事）`
+              : `（现在群里安静了约 ${elapsedMins} 分钟，群主暂未回消息。请由 ${step.name} 先在群里起个轻轻松松的小话头跟姐妹随口聊一两句——比如手边小事、吃的喝的、天气或刚才的趣事；1-2 句短白话，别硬找群主、别自言自语长篇抒情）`;
+          } else {
+            currentSenderName = lastEntry.senderName;
+            fromBot = lastEntry.role === 'bot';
+            currentPromptText = lastEntry.quotePrefix
+              ? `${lastEntry.quotePrefix} ${lastEntry.text}`
+              : lastEntry.text;
+          }
+
+          const groupTurnHint = isWrapUp
+            ? '【本轮闲聊收尾一句（群主暂未回复）】先温和顺着刚才那句回应完，再自然带一句“我先去忙点别的/先回屋收拾/晚点再聊”之类的轻松收尾，让这轮对话自然落停；不要仓促硬断，也不要再抛出需要姐妹继续追问的新问题'
+            : (reason === 'milestone' && isStarterHop
+              ? `【时间线推进（${isReturnPhase ? '回程收尾阶段' : '中途进展阶段'}）】只按真实过去的时间推进进度，1-2 句短白话`
+              : '【姐妹轻度互聊】顺着上一句轻松回 1-2 句短话即可，口语自然，别长篇描写，也别替不在场的人下决定');
+
+          let res = null;
+          try {
+            res = await invokeBot(step, {
+              groupHistory,
+              currentPromptText,
+              currentSenderName,
+              currentSenderIsOwner: false,
+              fromBot,
+              proactiveGroupTurn: true,
+              skipUserRecord: isStarterHop || !lastEntry,
+              currentMessageId: !isStarterHop && lastEntry ? lastEntry.id : `proactive_${startedAt}_${hop}`,
+              rootOwnerText: '',
+              turnAttachments: [],
+              isIntimateScene: false,
+              groupTurnHint,
+              signal: turnController.signal,
+              canCommit: () => state.turnVersion === entryVersion && !turnController.signal.aborted,
+            });
+          } catch (error) {
+            if (turnController.signal.aborted || state.turnVersion !== entryVersion) {
+              abortedByOwner = true;
+              break;
+            }
+            onError('[private-group] proactive invoke failed:', step.id, error?.message || error);
+            continue;
+          }
+
+          if (state.turnVersion !== entryVersion || turnController.signal.aborted || res?.superseded) {
+            abortedByOwner = true;
+            break;
+          }
+
+          const replyText = String(res?.text || '').trim();
+          if (!res || res.silent || !replyText || SILENT_REPLY_RE.test(replyText)) continue;
+
+          const sisterName = candidates.find((c) => c.id === step.id)?.name || '';
+          const bubbles = splitPrivateGroupBubbles(replyText, {
+            sisterName,
+            isIntimate: false,
+            allowMulti: false,
+            allowThree: false,
+            rng,
+          }).filter((b) => {
+            const t = String(b?.text || '').trim();
+            return t && !SILENT_REPLY_RE.test(t);
+          });
+          const b0Text = String(bubbles[0]?.text || replyText).trim();
+          if (!b0Text) continue;
+
+          let published = null;
+          try {
+            published = await onBotReply(step, { ...res, text: b0Text });
+          } catch (error) {
+            onError('[private-group] proactive publish failed:', step.id, error?.message || error);
+          }
+          if (!published) continue;
+
+          sentCount += 1;
+          lastSpeakerId = String(step.id);
+          const entry = pushTimeline(state, {
+            id: published.id || `pg_${Date.now()}_${step.id}_${hop}`,
+            role: 'bot',
+            senderId: ownerId,
+            agentId: step.id,
+            senderName: published.senderName || step.name || step.id,
+            text: published.text || b0Text,
+            at: Number(published.at || 0) || nowFn(),
+            mode: 'everyday',
+          });
+          if (entry && typeof onTimelineEntry === 'function') {
+            try { await onTimelineEntry(entry, { candidates }); } catch { /* ignore sync */ }
+          }
+          if (entry && typeof onPublished === 'function') {
+            try { await onPublished(entry, { hop, isWrapUp, reason, isStarterHop }); } catch { /* ignore */ }
+          }
+          if (isWrapUp) break;
+        }
+        return sentCount > 0;
+      } finally {
+        if (state.activeAbort === turnController) state.activeAbort = null;
+        if (typeof onBurstComplete === 'function') {
+          try {
+            await onBurstComplete({
+              reason,
+              aborted: abortedByOwner,
+              sentCount,
+              starterId,
+            });
+          } catch { /* ignore */ }
+        }
+      }
+    });
+    state.tail = p.catch(() => {});
+    return p;
+  }
+
   return {
     handleHumanMessage,
     handleRevokeMessage,
+    runProactiveGroupBurst,
     getState,
   };
 }

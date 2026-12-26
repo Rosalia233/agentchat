@@ -571,7 +571,7 @@ export function createComfyClient({
   const origin = validateComfyUrl(baseUrl);
   const wsOrigin = origin.replace(/^http/i, 'ws');
 
-  async function reqJson(endpointPath, { method = 'GET', body = null, timeoutMs = 15000 } = {}) {
+  async function reqJson(endpointPath, { method = 'GET', body = null, timeoutMs = 15000, signal } = {}) {
     const url = new URL(endpointPath, origin).toString();
     const headers = {};
     let payload;
@@ -584,7 +584,7 @@ export function createComfyClient({
       headers,
       ...(payload !== undefined ? { body: payload } : {}),
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
     const text = await resp.text();
     let data = null;
@@ -647,11 +647,12 @@ export function createComfyClient({
     return reqJson(`/history?max_items=${limit}`, { timeoutMs: 10000 });
   }
 
-  async function queuePrompt(promptGraph, clientId) {
+  async function queuePrompt(promptGraph, clientId, signal) {
     if (!promptGraph || typeof promptGraph !== 'object') throw new Error('工作流图不能为空');
     return reqJson('/prompt', {
       method: 'POST',
       body: { prompt: promptGraph, ...(clientId ? { client_id: String(clientId) } : {}) },
+      signal,
       timeoutMs: 15000,
     });
   }
@@ -668,12 +669,13 @@ export function createComfyClient({
     if (onlyIfQueueIdle) {
       try {
         const q = await getQueue();
-        const running = Array.isArray(q?.queue_running) ? q.queue_running.length : 0;
-        const pending = Array.isArray(q?.queue_pending) ? q.queue_pending.length : 0;
+        if (!Array.isArray(q?.queue_running) || !Array.isArray(q?.queue_pending)) return { skipped: true, reason: '队列状态未知' };
+        const running = q.queue_running.length;
+        const pending = q.queue_pending.length;
         if (running + pending > 0) {
           return { skipped: true, reason: `ComfyUI 当前队列仍有 ${running + pending} 个任务在跑/排队，已跳过自动释放显存以避免干扰` };
         }
-      } catch { /* if queue check fails on offline server, let /free fail cleanly below */ }
+      } catch { return { skipped: true, reason: '队列不可读' }; }
     }
     return reqJson('/free', {
       method: 'POST',
@@ -756,6 +758,8 @@ export function createComfyClient({
         signal?.removeEventListener('abort', onAbort);
         try {
           ws.removeAllListeners?.();
+          // ws 在 CONNECTING 状态关闭后会异步触发 error。
+          ws.once?.('error', () => {});
           if (ws.readyState === 0 || ws.readyState === 1) ws.close();
         } catch { /* ignore */ }
       };
@@ -763,10 +767,7 @@ export function createComfyClient({
       const resetTimer = () => {
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new Error('等待 ComfyUI 执行结果超时'));
+          if (!settled) finishErr(new Error('等待 ComfyUI 执行结果超时'));
         }, timeoutMs);
         idleTimer.unref?.();
       };
@@ -803,9 +804,9 @@ export function createComfyClient({
       });
 
       ws.on('message', (raw, isBinary) => {
-        resetTimer();
         const looksBinary = Boolean(isBinary) || (Buffer.isBuffer(raw) && raw.length >= 8 && raw.readUInt32BE(0) <= 4 && raw[0] !== 0x7b);
         if (looksBinary) {
+          resetTimer();
           try {
             const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
             if (buf.length > 8) {
@@ -830,6 +831,7 @@ export function createComfyClient({
         const type = String(msg?.type || '');
         const data = msg?.data || {};
         if (data.prompt_id && String(data.prompt_id) !== String(promptId)) return;
+        if (data.prompt_id || type === 'executing') resetTimer();
 
         if (type === 'executing') {
           if (data.node === null && String(data.prompt_id || promptId) === String(promptId)) {
@@ -905,8 +907,10 @@ export function createComfyClient({
       let activePromptId = '';
       let promptDispatched = false;
       const earlyQueue = [];
+      const submitController = new AbortController();
 
       const cleanup = () => {
+        submitController.abort();
         if (idleTimer) {
           clearTimeout(idleTimer);
           idleTimer = null;
@@ -918,6 +922,8 @@ export function createComfyClient({
         signal?.removeEventListener('abort', onAbort);
         try {
           ws.removeAllListeners?.();
+          // ws 在 CONNECTING 状态关闭后会异步触发 error。
+          ws.once?.('error', () => {});
           if (ws.readyState === 0 || ws.readyState === 1) ws.close();
         } catch { /* ignore */ }
       };
@@ -925,10 +931,7 @@ export function createComfyClient({
       const resetTimer = () => {
         if (idleTimer) clearTimeout(idleTimer);
         idleTimer = setTimeout(() => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(new Error('等待 ComfyUI 执行结果超时'));
+          if (!settled) finishErr(new Error('等待 ComfyUI 执行结果超时'));
         }, timeoutMs);
         idleTimer.unref?.();
       };
@@ -972,9 +975,9 @@ export function createComfyClient({
 
       const handleMsg = (raw, isBinary) => {
         if (settled) return;
-        resetTimer();
         const looksBinary = Boolean(isBinary) || (Buffer.isBuffer(raw) && raw.length >= 8 && raw.readUInt32BE(0) <= 4 && raw[0] !== 0x7b);
         if (looksBinary) {
+          resetTimer();
           try {
             const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
             if (buf.length > 8) {
@@ -997,6 +1000,7 @@ export function createComfyClient({
         const type = String(msg?.type || '');
         const data = msg?.data || {};
         if (activePromptId && data.prompt_id && String(data.prompt_id) !== String(activePromptId)) return;
+        if (data.prompt_id || type === 'executing') resetTimer();
 
         if (type === 'executing') {
           if (data.node === null && (!data.prompt_id || String(data.prompt_id) === String(activePromptId))) {
@@ -1047,6 +1051,8 @@ export function createComfyClient({
       });
       ws.on('message', (raw, isBinary) => {
         if (!activePromptId) {
+          if (isBinary || settled) return;
+          if (earlyQueue.length >= 256) earlyQueue.shift();
           earlyQueue.push([raw, isBinary]);
           return;
         }
@@ -1055,8 +1061,10 @@ export function createComfyClient({
 
       ws.on('open', async () => {
         try {
+          if (settled) return;
           promptDispatched = true;
-          const queued = await queuePrompt(promptGraph, clientId);
+          const queued = await queuePrompt(promptGraph, clientId, submitController.signal);
+          if (settled) return;
           const pid = String(queued?.prompt_id || '').trim();
           if (!pid) throw new Error('ComfyUI 未返回有效的 prompt_id');
           activePromptId = pid;
@@ -1096,30 +1104,22 @@ export function createComfyClient({
     if (resp.status === 404 || resp.status === 405) {
       resp = await postTo('');
     }
-    // Fallback for ComfyUI --multi-user mode where "default" user does not exist
-    if (!resp.ok && (resp.status === 401 || resp.status === 403 || resp.status === 500)) {
-      try {
-        const usersResp = await fetchImpl(`${origin}/api/users`, {
-          redirect: 'error',
-          signal: AbortSignal.timeout(5_000),
-        });
-        if (usersResp.ok) {
-          const usersData = await usersResp.json().catch(() => null);
-          const userIds = usersData?.users && typeof usersData.users === 'object'
-            ? Object.keys(usersData.users).filter((id) => id && !String(id).startsWith('__'))
-            : [];
-          if (userIds.length > 0) {
-            let savedAny = false;
-            for (const uid of userIds) {
-              const r = await postTo('/api', uid);
-              if (r.ok) savedAny = true;
-            }
-            if (savedAny) {
-              return { ok: true, filename: finalName, multiUserCount: userIds.length };
-            }
-          }
-        }
-      } catch { /* ignore and surface original error */ }
+    // 只有未配置默认用户的单账号实例允许自动重试，永不跨账号批量写入。
+    if (resp.status === 500) {
+      const usersResp = await fetchImpl(`${origin}/api/users`, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(5_000),
+      }).catch(() => null);
+      const users = usersResp?.ok ? (await usersResp.json().catch(() => null))?.users : null;
+      const userIds = users && typeof users === 'object' && !Array.isArray(users)
+        ? Object.keys(users).filter(id => id && !id.startsWith('__')) : [];
+      if (userIds.length > 1) {
+        throw new Error('检测到多个原生 ComfyUI 用户，请在目标账号中手动导入工作流');
+      }
+      if (userIds.length === 1) {
+        resp = await postTo('/api', userIds[0]);
+        if (resp.ok) return { ok: true, filename: finalName, multiUserCount: 1 };
+      }
     }
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
@@ -1137,7 +1137,7 @@ export function createComfyClient({
         num: Number(rec?.prompt?.[0] || 0),
         graph: rec?.prompt?.[2] && typeof rec.prompt[2] === 'object' ? rec.prompt[2] : null,
       }))
-      .filter((e) => e.graph && Object.keys(e.graph).length > 0)
+    .filter((e) => e.graph && !Array.isArray(e.graph) && Object.keys(e.graph).length > 0)
       .sort((a, b) => b.num - a.num);
     return entries[0] || null;
   }

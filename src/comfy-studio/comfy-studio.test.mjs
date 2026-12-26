@@ -295,7 +295,7 @@ test('hardware profiler classifies 8G / 11G Turing / 16G / 24G+ and flags live V
   assert.equal(fallbackHw.vramTier, 'cpu_or_unknown');
 });
 
-test('catalog matches mock local assets and real D:\\deepseek\\comfyui read-only scan', async () => {
+test('catalog matches mock assets and an independent disk scan without a cached inventory', async () => {
   const tmpComfy = makeTempDir();
   try {
     createFakeComfyDir(tmpComfy);
@@ -303,8 +303,8 @@ test('catalog matches mock local assets and real D:\\deepseek\\comfyui read-only
     const inv = buildInventory({ comfyDir: tmpComfy, diskScan: scan });
     const hw11 = { vramTier: 'mid_vram', vramTotalMB: 11264, vramFreeMB: 8000, systemRamGB: 32, canCpuOffload: true, arch: detectGpuArchFlags('RTX 2080 Ti') };
     const matched = matchCatalogToEnvironment(hw11, inv, { style: 'all' });
-    assert.equal(matched.items.length, 35);
-    assert.equal(matched.totalCatalogCount, 35);
+    assert.equal(matched.items.length, BASE_MODEL_CATALOG.length);
+    assert.equal(matched.totalCatalogCount, BASE_MODEL_CATALOG.length);
     for (let idx = 1; idx < matched.items.length; idx += 1) {
       assert.ok(matched.items[idx - 1].fitScore >= matched.items[idx].fitScore, 'catalog must sort descending by fitScore');
     }
@@ -340,7 +340,7 @@ test('catalog matches mock local assets and real D:\\deepseek\\comfyui read-only
     assert.ok(qFluxKrea.items.some((i) => i.id === 'flux-krea-gguf'));
     assert.ok(!qFluxKrea.items.some((i) => i.id === 'noobai-xl-11'));
     const qHunyuan = matchCatalogToEnvironment(hw11, emptyInv, { query: '混元 视频' });
-    assert.deepEqual(qHunyuan.items.map((i) => i.id), ['hunyuan-video-gguf']);
+    assert.deepEqual(qHunyuan.items.map(i => i.id).sort(), ['hunyuan-video-15-i2v', 'hunyuan-video-15-t2v', 'hunyuan-video-gguf']);
     const qNoob = matchCatalogToEnvironment(hw11, emptyInv, { query: 'noobai' });
     assert.ok(['noobai-xl-11', 'noobai-xl-vpred', 'sdxl-anime'].every((id) => qNoob.items.some((i) => i.id === id)));
     const qMoos = matchCatalogToEnvironment(hw11, emptyInv, { query: 'moos' });
@@ -352,8 +352,9 @@ test('catalog matches mock local assets and real D:\\deepseek\\comfyui read-only
     const qQwen21 = matchCatalogToEnvironment(hw11, emptyInv, { query: 'qwen 2.1' });
     assert.ok(qQwen21.items.some((i) => i.id === 'qwen-image-21'));
 
-    if (fs.existsSync('D:\\deepseek\\comfyui\\models')) {
-      const realInv = buildInventory({ comfyDir: 'D:\\deepseek\\comfyui' });
+    const scanRoot = process.env.AGENTCHAT_TEST_COMFY_DIR || tmpComfy;
+    {
+      const realInv = buildInventory({ comfyDir: scanRoot });
       const realCat = matchCatalogToEnvironment(hw11, realInv, { style: 'anime' });
       assert.equal(realCat.items.find((i) => i.id === 'anima-turbo-gguf')?.installedStatus, 'ready');
       assert.equal(realCat.items.find((i) => i.id === 'sdxl-anime')?.installedStatus, 'ready');
@@ -782,7 +783,7 @@ test('Stage 3 P0-1: trust authorization binds to content hash, invalidates on ed
       pathname: `/api/collab/comfy/workflows/${wfId}/run`,
       bodyObj: {},
     });
-    assert.equal(runOk.status, 202);
+    assert.equal(runOk.status, 202, runOk.body.error);
     const doneJob = await manager.waitForJob('owner1', runOk.body.job.id, { timeoutMs: 10000 });
     assert.equal(doneJob.status, 'completed');
 
@@ -1446,6 +1447,7 @@ test('creative-collab parser, LoRA inventory guard, mixed-risk gating, and P0 au
     graph: { '7': { class_type: 'KSampler', inputs: { steps: 12 } } },
   };
   const planned = planComfyAction(mockWf, ext.payload, {
+    userText: '请挂载 nono LoRA 并试跑',
     inventory: { loras: ['anime/nono-style-v1.safetensors'] },
   });
   // Mixed low + runWorkflow MUST escalate whole action to high risk!
@@ -1567,7 +1569,7 @@ test('workspace mirror isolates owner/room, names outputs by job+sha, blocks sym
     simulateLowDisk = false;
 
     // Context snapshot full + compact + remote redaction
-    const fullCtx = await manager.buildCreativeContextSnapshot('owner1', wfA.id, { isLocal: true, compact: false, roomId: 'room_A', workspaceDir: tmpWs });
+    const fullCtx = await manager.buildCreativeContextSnapshot('owner1', wfA.id, { isLocal: true, compact: false, userMessage: '有哪些 LoRA？', roomId: 'room_A', workspaceDir: tmpWs });
     assert.equal(fullCtx.baseHash, computeWorkflowActionHash(wfA));
     assert.match(fullCtx.promptText, /nono-style-v1\.safetensors/);
     const remoteCtx = await manager.buildCreativeContextSnapshot('owner1', wfA.id, { isLocal: false, compact: true, roomId: 'room_A', workspaceDir: tmpWs });
@@ -2055,7 +2057,8 @@ test('Batch Gacha mode runs sequential cards with distinct seeds, fastDraft, exe
     });
 
     // Warm env probe once, then reset counter to assert initialEnv reuse avoids double probe on enqueue+run
-    hwProbeCalls = 0;
+    assert.ok(hwProbeCalls > 0);
+    const probesBeforeBatch = hwProbeCalls;
     let sseJob = null;
     const sseEvents = [];
     await new Promise((doneRun) => {
@@ -2082,8 +2085,7 @@ test('Batch Gacha mode runs sequential cards with distinct seeds, fastDraft, exe
     assert.equal(sseJob.batchTotal, 3);
     assert.equal(sseJob.fastDraft, true);
 
-    const sseHandlers = [];
-    const fakeSseRes = {
+    const fakeSseRes = Object.assign(new (await import('node:events')).EventEmitter(), {
       writeHead() {},
       write(chunk) {
         const str = String(chunk || '');
@@ -2091,9 +2093,9 @@ test('Batch Gacha mode runs sequential cards with distinct seeds, fastDraft, exe
         const dtM = str.match(/data:\s*(.+)/);
         if (evM && dtM) sseEvents.push({ event: evM[1], data: JSON.parse(dtM[1]) });
       },
-      end() {},
-    };
-    const fakeSseReq = { method: 'GET', on(ev, fn) { if (ev === 'close') sseHandlers.push(fn); } };
+      end() { this.emit('close'); },
+    });
+    const fakeSseReq = { method: 'GET' };
     await mgr.handleRoute(
       fakeSseReq,
       fakeSseRes,
@@ -2103,18 +2105,24 @@ test('Batch Gacha mode runs sequential cards with distinct seeds, fastDraft, exe
     );
 
     const doneBatch = await mgr.waitForJob('owner_batch', sseJob.id, { timeoutMs: 8000 });
-    for (const fn of sseHandlers) fn();
-    assert.equal(doneBatch.status, 'completed');
+    assert.equal(fakeSseRes.listenerCount('close'), 0);
+    assert.equal(fakeSseRes.listenerCount('error'), 0);
+    assert.equal(doneBatch.status, 'completed', doneBatch.error);
     assert.equal(doneBatch.batchTotal, 3);
     assert.equal(doneBatch.batchCompleted, 3);
     assert.equal(doneBatch.outputs.length, 3);
-    assert.equal(hwProbeCalls, 1);
+    assert.equal(hwProbeCalls, probesBeforeBatch, 'warm batch reuses the cached hardware sample');
 
     const seeds = doneBatch.outputs.map((o) => o.seed);
     assert.equal(new Set(seeds).size, 3);
     assert.deepEqual(doneBatch.outputs.map((o) => o.batchIndex), [1, 2, 3]);
     assert.ok(doneBatch.outputs.every((o) => o.draftMode === true && o.batchTotal === 3));
-    assert.ok(doneBatch.outputs.every((o) => o.positive === wf.params.positive && o.negative === wf.params.negative));
+    for (const [i, out] of doneBatch.outputs.entries()) {
+      const graph = submittedPrompts[i];
+      const sampler = Object.values(graph).find(n => n.class_type === 'KSampler');
+      assert.equal(out.positive, graph[sampler.inputs.positive[0]].inputs.text);
+      assert.equal(out.negative, graph[sampler.inputs.negative[0]].inputs.text);
+    }
     assert.ok(doneBatch.completedNodes.includes('1'));
     assert.ok(doneBatch.completedNodes.includes('11'));
 
@@ -2359,11 +2367,12 @@ test('universal multi-VRAM catalog has zero 11G/2080Ti copy bias, covers all 4 t
   const hwSrc = fs.readFileSync(new URL('./hardware-profiler.js', import.meta.url), 'utf8');
   const catSrc = fs.readFileSync(new URL('./base-catalog.js', import.meta.url), 'utf8');
   assert.equal((hwSrc.match(/11G|2080Ti/gi) || []).length, 0);
-  assert.equal((catSrc.match(/11G|2080Ti|32G/gi) || []).length, 0);
+  assert.equal((catSrc.match(/11G|2080Ti|32G(?!\+?\s*内存)/gi) || []).length, 0);
 
-  assert.equal(BASE_MODEL_CATALOG.length, 41);
+  assert.equal(BASE_MODEL_CATALOG.length, 48);
+  assert.equal(new Set(BASE_MODEL_CATALOG.map(m => m.id)).size, BASE_MODEL_CATALOG.length);
   const videoModels = BASE_MODEL_CATALOG.filter((e) => e.kind === 'video');
-  assert.equal(videoModels.length, 12);
+  assert.equal(videoModels.length, 19);
   const ultraLightCat = matchCatalogToEnvironment({ vramTier: 'low_vram', vramTotalMB: 4096, vramFreeMB: 3600, ramTotalGB: 16 }, null, { style: 'ultra_light' });
   assert.ok(ultraLightCat.items.length >= 6, `expected >= 6 ultra-light presets, got ${ultraLightCat.items.length}`);
   assert.ok(ultraLightCat.items.some((x) => x.id === 'anima-turbo-q4-lite'));
@@ -2566,7 +2575,8 @@ test('multi-segment tail-frame chaining runs sequential ComfyUI passes, stitches
     assert.equal(promptCalls.length, 3);
     assert.equal(uploadCalls.length, 2);
     assert.equal(uploadCalls[0].subfolder, 'agentchat_chain');
-    assert.equal(freeCalls.length, 2); // intermediate VRAM flushes before seg 2 & 3
+    assert.equal(freeCalls.length, 3); // preflight + two inter-segment flushes
+    assert.ok(freeCalls.every(call => call.onlyIfQueueIdle === true));
     assert.equal(stitchCalls.length, 1);
     assert.equal(stitchCalls[0].segPaths.length, 3);
 
@@ -2764,8 +2774,8 @@ test('Wan 2.2 LightX2V dual-expert LoRA acceleration, optional catalog slots, GG
   assert.equal(wfFast.graph['9a'].inputs.steps, 6);
   assert.equal(wfFast.graph['9a'].inputs.cfg, 1.0);
   // LightX2V asymmetric detail split: 6 steps -> 2 HighNoise + 4 LowNoise for sharper textures
-  assert.equal(wfFast.graph['9a'].inputs.end_at_step, 2);
-  assert.equal(wfFast.graph['9b'].inputs.start_at_step, 2);
+  assert.equal(wfFast.graph['9a'].inputs.end_at_step, 3);
+  assert.equal(wfFast.graph['9b'].inputs.start_at_step, 3);
   assert.equal(wfFast.graph['9b'].inputs.end_at_step, 6);
 
   // 8-step LightX2V also biases toward LowNoise detail expert (3 High + 5 Low)
@@ -2773,8 +2783,8 @@ test('Wan 2.2 LightX2V dual-expert LoRA acceleration, optional catalog slots, GG
     ...wfBase,
     params: { ...wfBase.params, lightx2vEnabled: true, steps: 8, cfg: 1.0 },
   }, { hardware: hw11, inventory: invWithL2v });
-  assert.equal(wfFast8.graph['9a'].inputs.end_at_step, 3);
-  assert.equal(wfFast8.graph['9b'].inputs.start_at_step, 3);
+  assert.equal(wfFast8.graph['9a'].inputs.end_at_step, 4);
+  assert.equal(wfFast8.graph['9b'].inputs.start_at_step, 4);
   assert.equal(wfFast8.graph['9b'].inputs.end_at_step, 8);
 
   // 3. GGUF VRAM estimator reflects LowVRAM RAM streaming on 11 GB GPU + 32 GB RAM instead of misleading 15.1 GB high_risk
@@ -3104,7 +3114,7 @@ test('Community enhancers catalog, GPU accel flags, buildVideoUpscaleGraph, and 
   // Install 4x-AnimeSharp.safetensors -> enhance succeeds & cleans up staged input MP4
   fs.writeFileSync(path.join(tmpComfy, 'models', 'upscale_models', '4x-AnimeSharp.safetensors'), makeValidSafetensorsBuffer());
   const okRes = await callRoute('POST', '/api/collab/comfy/videos/enhance', { filename: 'src_clip.mp4', interpolate2x: false });
-  assert.equal(okRes.status, 202);
+  assert.equal(okRes.status, 202, okRes.data.error);
   assert.equal(okRes.data.upscaler, '4x-AnimeSharp.safetensors');
   const doneJob = await mgr.waitForJob('u1', okRes.data.job.id, 8000);
   assert.equal(doneJob.status, 'completed', doneJob.error || '');
@@ -3271,8 +3281,7 @@ test('Differential Inpaint graph compiler, anatomy guard tags, and POST /api/col
   const vidNeg = appendAnatomyGuardTags('static', { isVideo: true });
   assert.ok(vidNeg.includes('morphing joints') && vidNeg.includes('rubbery legs'));
 
-  // 2. buildInpaintGraphFromCompiled supports BOTH subtle polish (denoise < 0.72 -> DifferentialDiffusion)
-  //    AND structural joint reset (denoise >= 0.72 -> ImageBlur pre-wipe + steps >= 14 + full core denoise)
+  // Both modes use DifferentialDiffusion. Structural cleanup requests a pre-wipe explicitly.
   const animaBuilt = buildPresetWorkflow('anima-turbo-gguf', { hardware: null, inventory: null });
   const inpaintAnimaSubtle = buildInpaintGraphFromCompiled(animaBuilt.graph, {
     imageFile: 'src.png',
@@ -3292,6 +3301,7 @@ test('Differential Inpaint graph compiler, anatomy guard tags, and POST /api/col
     imageFile: 'src.png',
     maskFile: 'msk.png',
     denoise: 0.90,
+    eraseOldStructure: true,
     maskGrow: 8,
     seed: 123456,
     tiledVae: true,
@@ -3299,7 +3309,7 @@ test('Differential Inpaint graph compiler, anatomy guard tags, and POST /api/col
   });
   const nodeTypes = Object.values(inpaintAnima).map((n) => n.class_type);
   assert.ok(nodeTypes.includes('ImageBlur'), 'structural joint reset should wipe old silhouette with ambient ImageBlur');
-  assert.ok(!nodeTypes.includes('DifferentialDiffusion'), 'structural joint reset should not throttle core denoise');
+  assert.ok(nodeTypes.includes('DifferentialDiffusion'), 'structural cleanup retains feathering at the mask boundary');
   assert.ok(nodeTypes.includes('SetLatentNoiseMask'));
   assert.ok(nodeTypes.includes('VAEEncodeTiled'));
   assert.ok(nodeTypes.includes('ImageToMask'));

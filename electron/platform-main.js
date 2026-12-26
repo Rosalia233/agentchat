@@ -13,6 +13,7 @@ import { PluginRuntime } from '../src/platform-plugin-runtime.js';
 import { app, BrowserWindow, Tray, Menu, nativeImage, shell, ipcMain, powerSaveBlocker, dialog, session, screen, nativeTheme, net as electronNet } from 'electron';
 
 import path from 'node:path';
+import { probePlatform as probePort } from '../src/platform-service-probe.js';
 import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -2171,17 +2172,6 @@ ipcMain.handle('agentchat:plugin-runtime', async (event, action, payload = {}) =
  *
  * 只有「这台机器当服务器」才需要守护进程；连别人服务器的人不用起。
  */
-/** TCP 探测本机端口是否已有服务在监听（用于判定守护进程是否就绪，避免重复启动或误判“未启动”）。 */
-function probePort(port, timeoutMs = 400) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const sock = net.connect({ host: '127.0.0.1', port: Number(port) });
-    const finish = (ok) => { if (settled) return; settled = true; try { sock.destroy(); } catch { /* ignore */ } resolve(ok); };
-    sock.setTimeout(timeoutMs, () => finish(false));
-    sock.once('connect', () => finish(true));
-    sock.once('error', () => finish(false));
-  });
-}
 
 // Stop only this installation's daemon. Validate process identity before using its PID.
 function stopDesktopDaemon() {
@@ -2200,7 +2190,7 @@ function stopDesktopDaemon() {
   }
   try {
     const daemonPath = path.join(root, 'scripts', 'platform-daemon.js');
-    const query = "$p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $env:AC_DAEMON_PID); if ($p) { $p | Select-Object ExecutablePath, CommandLine | ConvertTo-Json -Compress }";
+    const query = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $p = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $env:AC_DAEMON_PID); if ($p) { $p | Select-Object ExecutablePath, CommandLine | ConvertTo-Json -Compress }";
     const out = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', query], {
       windowsHide: true,
       timeout: 8000,
@@ -2241,27 +2231,26 @@ async function startDaemon({ timeoutMs = 12000, intervalMs = 150 } = {}) {
   const finish = result => {
     if (settled) return;
     settled = true;
-    clearInterval(timer); clearTimeout(timeout);
+    clearTimeout(timer); clearTimeout(timeout);
     if (!result.ok && child && !exited) try { child.kill(); } catch {}
     child?.stdout?.destroy(); child?.stderr?.destroy();
   };
   try {
     child = spawn(process.execPath, [daemon], {
       detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', QQA_DESKTOP_APP: '1', QQA_DAEMON_PORT: String(PORT), QQA_PLATFORM_PORT: String(PORT), QQA_PLATFORM_DATA_DIR: dataDir }
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', QQA_DESKTOP_APP: '1', QQA_DAEMON_CHILD: '1', QQA_DAEMON_PORT: String(PORT), QQA_PLATFORM_PORT: String(PORT), QQA_PLATFORM_DATA_DIR: dataDir }
     });
     child.stdout.on('data', capture); child.stderr.on('data', capture);
-    child.once('exit', (code, signal) => { exited = true; finish({ ok: false, error: `守护进程提前退出 code=${code} signal=${signal || 'none'}`, log: output }); });
     const failed = new Promise(resolve => {
       child.once('error', error => resolve({ ok: false, error: error.message, log: output }));
-      child.once('exit', (code, signal) => resolve({ ok: false, error: `守护进程提前退出 code=${code} signal=${signal || 'none'}`, log: output }));
+      child.once('exit', (code, signal) => { exited = true; resolve({ ok: false, error: `守护进程提前退出 code=${code} signal=${signal || 'none'}`, log: output }); });
       timeout = setTimeout(() => resolve({ ok: false, error: `守护进程就绪超时 ${timeoutMs}ms`, log: output }), timeoutMs);
       timeout.unref?.();
     });
     const ready = (async () => {
       while (!settled) {
         await new Promise(resolve => { timer = setTimeout(resolve, intervalMs); timer.unref?.(); });
-        if (await probePort(PORT)) return { ok: true, pid: child.pid, log: output };
+        if (!settled && await probePort(PORT)) return { ok: true, pid: child.pid, log: output };
       }
       return { ok: false, error: '守护进程未就绪', log: output };
     })();
@@ -2374,7 +2363,7 @@ async function start() {
           console.warn(`[boot] 端口 ${PORT} 已由后台守护进程接管，直接复用`);
         } else {
           let bound = false;
-          for (let offset = 1; offset <= 5; offset += 1) {
+          for (let offset = 1; offset <= 5 && PORT + offset <= 65535; offset += 1) {
             const tryPort = PORT + offset;
             try {
               platformServer = await startPlatformServer({ port: tryPort });

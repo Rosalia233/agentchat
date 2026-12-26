@@ -106,7 +106,10 @@ export const WORKFLOW_LOADER_FAMILY_MAP = Object.freeze({
   wan_video: 'wan',
   wan22_moe_video: 'wan',
   hunyuan_video: 'hunyuan',
+  hunyuan15_video: 'hunyuan',
   ltx_video: 'ltx',
+  ltx2_video: 'ltx',
+  minimax_h3_video: 'minimax_h3',
   qwen_image: 'qwen',
   sd3_unet: 'sd3',
 });

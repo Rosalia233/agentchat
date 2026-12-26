@@ -1684,9 +1684,9 @@ try {
 // ---- 2026-12-09: v4.3 anti-amnesia repeat-read breaker, total tool-call & task-token caps ----
 {
   assert.match(collabSrc, /isReadOnlyAudit\s*=\s*Boolean\(enforceReadOnly \|\| room\.permissionMode === 'readonly'\)/, 'readonly rooms inherit strict audit guardrails');
-  assert.match(collabSrc, /maxTotalToolCalls:\s*24/, 'readonly audit enforces maxTotalToolCalls cap');
-  assert.match(collabSrc, /maxTaskTokens:\s*(?:180000|280000|isDeepReviewTask \? 300000 : 260000)/, 'review and readonly tasks enforce token ceiling');
-  // 2026-12-22 策略变更：不再按步数/重复读取打断执行（交由用户判断），只保留工具调用数与 Token 成本护栏。
+  // 2026-12-26 策略变更：全面解除隐式步数、重复读取、工具调用次数与单任务 Token 熔断，仅按房间显式预算控制。
+  assert.doesNotMatch(collabSrc, /maxTotalToolCalls:\s*[1-9]/, 'implicit maxTotalToolCalls caps are disabled everywhere (2026-12-26)');
+  assert.doesNotMatch(collabSrc, /maxTaskTokens:\s*[1-9]/, 'implicit maxTaskTokens caps are disabled everywhere (2026-12-26)');
   assert.doesNotMatch(collabSrc, /maxSameFileReads:\s*[1-9]/, 'repeat-read breaker is disabled everywhere (2026-12-22)');
   assert.doesNotMatch(collabSrc, /hardMaxSteps:\s*(?:Math\.min|stepBudget|[1-9])/, 'step caps are disabled everywhere (2026-12-22)');
   assert.doesNotMatch(collabSrc, /maxZeroWriteSteps:[^\n]*\?\s*0\s*:\s*[1-9]/, 'zero-write step breaker is disabled everywhere (2026-12-22)');
@@ -1773,11 +1773,9 @@ try {
   assert.equal(shouldEscalateLightRework({ member: { role: 'worker-light' }, task: { changedFiles: ['queue.js'], testResults: { 'node --test': { exitCode: 0, blocked: false, stale: false } } } }, 0), false);
   assert.equal(shouldEscalateLightRework({ member: { role: 'worker-light' }, task: { changedFiles: ['README.md'], testResults: {} } }, 0), false);
 
-  // 5) Tightened light worker caps, non-light finalizeOnStepCap, stray cleanup call & escalation wiring
-  assert.match(collabSrc, /maxTotalToolCalls:\s*22,\s*maxTaskTokens:\s*130000/, 'rework/test-only light worker enforces strict 22/130k ceiling');
-  assert.match(collabSrc, /maxTotalToolCalls:\s*30,\s*maxTaskTokens:\s*170000/, 'standard light worker enforces tightened 30/170k ceiling');
-  assert.match(collabSrc, /maxTotalToolCalls:\s*80,\s*maxTaskTokens:\s*450000,\s*maxSameFileReads:\s*0,/, 'strong worker keeps tool-call/token ceilings; repeat-read breaker off');
-  assert.match(collabSrc, /maxSameFileReads:\s*0,[^\n]*\n\s*finalizeOnStepCap:\s*true,\s*compactRunCommands:\s*true/, 'strong worker still finalizes cleanly on tool-call cap');
+  // 5) 2026-12-26: implicit tool-call/token ceilings disabled everywhere; finalizeOnStepCap, stray cleanup call & escalation wiring intact
+  assert.match(collabSrc, /maxTotalToolCalls:\s*0,\s*maxTaskTokens:\s*0,\s*maxSameFileReads:\s*0,/, 'workers keep implicit tool-call/token/repeat-read caps disabled');
+  assert.match(collabSrc, /maxSameFileReads:\s*0,[^\n]*\n\s*finalizeOnStepCap:\s*true,\s*compactRunCommands:\s*true/, 'strong worker still finalizes cleanly when explicit cap is set');
   assert.match(collabSrc, /cleanupStrayWorkspaceTempFiles\(execCwd,\s*cliBaseline\.files\)/, 'cleans stray workspace temp files before baseline commit');
   assert.match(collabSrc, /shouldEscalateLightRework\(t,\s*revRound(?:,\s*reviewText)?\)/, 'rework dispatch uses shouldEscalateLightRework');
   assert.match(collabSrc, /isRework:\s*true,/, 'rework tasks tagged with isRework: true');

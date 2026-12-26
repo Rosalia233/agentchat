@@ -56,6 +56,8 @@ const WATCH_FILES = [...new Set([
   'src/platform-collab-groups.js',
   'src/platform-collab-security.js',
   ...COLLAB_SUBMODULES,
+  'src/comfy-studio/compute-hub.js',
+  'src/comfy-studio/comfy-client.js',
   'src/comfy-studio/studio-manager.js',
   'src/comfy-studio/workflow-engine.js',
   'src/comfy-studio/image-refiner.js',
@@ -142,9 +144,10 @@ const signedMobile=mobileActive&&testRelay({origin:mobileOrigin,secret:mobileSec
 let pendingRestart = false;
 function getRunningRooms() {
   try {
-    return Number(collabRoutes.getRunningCount?.() || 0);
+    const count = collabRoutes.getRunningCount();
+    return Number.isSafeInteger(count) && count >= 0 ? count : 1;
   } catch {
-    return 0;
+    return 1; // 无法确认空闲时禁止自动重载
   }
 }
 
@@ -207,13 +210,13 @@ const server = http.createServer(async (req, res) => {
     return json(res, 404, { ok: false, error: 'Not Found' });
   } catch (err) {
     if (!res.headersSent) {
-      return json(res, 500, { ok: false, error: String(err?.message || err || 'Internal Server Error') });
+      return json(res, Number.isInteger(err?.status) && err.status >= 400 && err.status <= 599 ? err.status : 500, { ok: false, error: String(err?.message || err || 'Internal Server Error') });
     }
     try { res.end(); } catch {}
   }
 });
 
-server.requestTimeout = 0;
+server.requestTimeout = 5 * 60_000;
 server.keepAliveTimeout = 65000;
 
 server.listen(PORT, HOST, () => {

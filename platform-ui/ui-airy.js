@@ -2239,6 +2239,22 @@
   }
 
 
+  // 页面隐藏时暂停，节点被移除时解绑，避免多次挂载留下计时器。
+  function watchStudioIndicator(el, refresh, interval, resize = false) {
+    let timer;
+    const tick = () => {
+      if (!el.isConnected) {
+        clearInterval(timer);
+        document.removeEventListener('visibilitychange', tick);
+        if (resize) window.removeEventListener('resize', tick);
+      } else if (!document.hidden) refresh();
+    };
+    document.addEventListener('visibilitychange', tick);
+    if (resize) window.addEventListener('resize', tick);
+    timer = setInterval(tick, interval);
+    tick();
+  }
+
   function installMobilePocketStudio() {
     if (document.getElementById('airy-pocket-fab')) return;
     const fab = document.createElement('button');
@@ -2255,9 +2271,7 @@
       const canShow = isMobile && Boolean(studio && typeof studio.quickDrawFromChat === 'function') && !studio.isOpen?.();
       fab.style.display = canShow ? 'flex' : 'none';
     };
-    window.addEventListener('resize', syncFab);
-    setInterval(syncFab, 2500);
-    syncFab();
+    watchStudioIndicator(fab, syncFab, 2500, true);
 
     let activeSheet = null;
     fab.onclick = () => {
@@ -2321,7 +2335,7 @@
         pill.style.display = 'none';
       }
     };
-    setInterval(tick, 2000);
+    watchStudioIndicator(pill, tick, 2000);
   }
 
   function installChatSelectionFloatingBar() {

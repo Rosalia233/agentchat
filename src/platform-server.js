@@ -2856,6 +2856,22 @@ const getCompressedStaticBody = (targetPath, stat, encoding) => {
   return entry[encoding] || null;
 };
 
+function resolveUpdateCheck(platform, current) {
+  const cur = String(current || '').trim();
+  const res = updates.check(platform, cur);
+  if (res?.patch) {
+    const deltas = res.patch.deltas;
+    if (deltas && typeof deltas === 'object' && cur && deltas[cur]?.url) {
+      res.patch = { ...res.patch, delta: { ...deltas[cur], from: cur } };
+    } else if (deltas && typeof deltas === 'object' && deltas['*']?.url) {
+      res.patch = { ...res.patch, delta: { ...deltas['*'], from: cur || '*' } };
+    } else if (res.patch.delta?.url && cur) {
+      res.patch = { ...res.patch, delta: { ...res.patch.delta, from: cur } };
+    }
+  }
+  return res;
+}
+
 async function handle(req, res) {
 
   let url;
@@ -4041,7 +4057,7 @@ async function handle(req, res) {
 
     try { version = fs.readFileSync(path.join(UI_OVERRIDE_DIR, '.version'), 'utf8').trim(); } catch { /* 没覆盖 */ }
 
-    return json(res, 200, { ok: true, version, dir: UI_OVERRIDE_DIR });
+    return json(res, 200, { ok: true, version, service: 'agentchat', ...(isLocalRequest(req) ? { dir: UI_OVERRIDE_DIR } : {}) });
 
   }
 
@@ -4174,21 +4190,6 @@ async function handle(req, res) {
     return structuredClone(normalized);
   }
 
-  function resolveUpdateCheck(platform, current) {
-    const cur = String(current || '').trim();
-    const res = updates.check(platform, cur);
-    if (res?.patch) {
-      const deltas = res.patch.deltas;
-      if (deltas && typeof deltas === 'object' && cur && deltas[cur]?.url) {
-        res.patch = { ...res.patch, delta: { ...deltas[cur], from: cur } };
-      } else if (deltas && typeof deltas === 'object' && deltas['*']?.url) {
-        res.patch = { ...res.patch, delta: { ...deltas['*'], from: cur || '*' } };
-      } else if (res.patch.delta?.url && cur) {
-        res.patch = { ...res.patch, delta: { ...res.patch.delta, from: cur } };
-      }
-    }
-    return res;
-  }
 
   if (route === '/api/update/check' && req.method === 'GET') {
 
@@ -9003,13 +9004,15 @@ export function startPlatformServer(opts = {}) {
   const listenPort = Number(opts?.port) || PORT;
   return new Promise((resolve, reject) => {
 
-    const onListenError = (err) => reject(err);
-    server.once('error', onListenError);
-
-    server.on('close', () => { nativeGroupRelays?.stop(); flushStoresForShutdown(); });
-
-    server.listen(listenPort, HOST, () => {
+    const onListenError = (err) => {
+      server.off('listening', onListening);
       server.off('error', onListenError);
+      reject(err);
+    };
+    // EADDRINUSE 后会尝试下一个端口，失败尝试的回调不能在成功时再次触发。
+    const onListening = () => {
+      server.off('error', onListenError);
+      server.once('close', () => { nativeGroupRelays?.stop(); flushStoresForShutdown(); });
 
       console.log(`Agent Chat 自有聊天平台：${SCHEME}://${HOST}:${listenPort}${TLS_ON ? '（TLS 已启用）' : ''}`);
 
@@ -9134,11 +9137,11 @@ export function startPlatformServer(opts = {}) {
       }, 30_000).unref();
 
       resolve(server);
-
-    });
-
+    };
+    server.once('error', onListenError);
+    server.once('listening', onListening);
+    try { server.listen(listenPort, HOST); } catch (err) { onListenError(err); }
   });
-
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

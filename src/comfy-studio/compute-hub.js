@@ -9,6 +9,7 @@
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -40,6 +41,7 @@ export function classifyGpuProcess(rawName = '') {
   if (low.includes('insufficient permissions')) return { name: '系统受保护进程', category: 'system', priority: 5 };
   if (low.includes('ollama')) return { name: base, category: 'ai-ollama', priority: 1 };
   if (low.includes('llama-server') || low.includes('llama')) return { name: base, category: 'ai-llama', priority: 1 };
+  if (low.includes('strata')) return { name: base, category: 'ai-strata', priority: 1 };
   if (low === 'python.exe' || low === 'python3' || low === 'python') return { name: `${base} (ComfyUI / AI)`, category: 'ai-comfy', priority: 1 };
   if (low.includes('agent chat') || low.includes('agent-chat')) return { name: base, category: 'agentchat', priority: 2 };
   if (low.includes('chrome') || low.includes('msedge') || low.includes('firefox') || low.includes('webview')) return { name: base, category: 'browser', priority: 4 };
@@ -51,27 +53,27 @@ export function classifyGpuProcess(rawName = '') {
 
 export const CURATED_OLLAMA_MODELS = Object.freeze([
   // 社区魔改 & 解限热门（按真实全网下载热度）
-  { id: 'hf.co/unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M', name: 'Unsloth Qwen4 35B-A3B (UD)', vramHint: '~20 GB', vramGB: 20, isMoe: true, strataReady: true, downloads: 44440000, cat: 'mod', tag: '4440万下载', desc: 'Unsloth 动态量化版 Qwen4 MoE，仅激活 3B 参数，支持 Strata 三层异构运行' },
-  { id: 'hf.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M', name: 'Qwen4 35B-A3B Uncensored', vramHint: '~20 GB', vramGB: 20, isMoe: true, strataReady: true, downloads: 18920000, cat: 'mod', tag: '1890万下载', desc: '爆火解限魔改版 Qwen4 MoE，保留极强逻辑与创作自由度，支持 Strata 跑大模' },
+  { id: 'hf.co/unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M', name: 'Unsloth Qwen4 35B-A3B (UD)', vramHint: '~20 GB', vramGB: 20, isMoe: true, strataReady: true, downloads: 44440000, cat: 'mod', tag: '4440万下载', desc: 'Unsloth 动态量化版 Qwen4 MoE，仅激活 3B 参数，适配 llama.cpp / Strata 特调内核' },
+  { id: 'hf.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF:Q4_K_M', name: 'Qwen4 35B-A3B Uncensored', vramHint: '~20 GB', vramGB: 20, isMoe: true, strataReady: true, downloads: 18920000, cat: 'mod', tag: '1890万下载', desc: '爆火解限魔改版 Qwen4 MoE，保留极强逻辑与创作自由度，支持直下 GGUF' },
   { id: 'hf.co/SC117/Qwen4-35B-A3B-abliterated-UD-GGUF:Q4_K_M', name: 'Qwen4 35B-A3B Abliterated', vramHint: '~20 GB', vramGB: 20, isMoe: true, strataReady: true, downloads: 11220000, cat: 'mod', tag: '1120万下载', desc: 'SC117 去拒绝微调版 Qwen4 UD 量化，社区口碑极高的全能魔改' },
-  { id: 'hf.co/unsloth/Qwen3.8-Flash-Next-GGUF:Q4_K_M', name: 'Unsloth Qwen3.8-Flash-Next (125B MoE)', vramHint: '~48 GB / Strata 12G+', vramGB: 48, isMoe: true, strataReady: true, downloads: 9690000, cat: 'mod', tag: '969万下载 · Strata神模', desc: '125B 巨型 MoE 旗舰，配合 Strata (VRAM+RAM+NVMe) 可在 12G 消费卡流畅运行' },
-  { id: 'hf.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next GSQ-RCO (125B)', vramHint: '~42 GB / Strata 12G+', vramGB: 42, isMoe: true, strataReady: true, downloads: 8000000, cat: 'mod', tag: '800万下载 · GSQ-RCO', desc: 'ISTA-DASLab 低损压缩量化版 125B MoE，Strata 三层架构黄金搭档' },
-  { id: 'hf.co/agentionai/Qwen3.8-Flash-Next-Gyro-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next Gyro (125B)', vramHint: '~45 GB / Strata 12G+', vramGB: 45, isMoe: true, strataReady: true, downloads: 3480000, cat: 'mod', tag: '348万下载 · Agent强改', desc: '针对 Agent 工具调用与长程规划定向强化的 125B MoE 社区魔改' },
-  { id: 'hf.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF:Q4_K_M', name: 'SC117 Qwen3.8-Flash-Next Abliterated', vramHint: '~42 GB / Strata 12G+', vramGB: 42, isMoe: true, strataReady: true, downloads: 3150000, cat: 'mod', tag: '315万下载 · 去审查125B', desc: 'SC117 去审查魔改 + GSQ-RCO 压缩版 125B MoE，Strata 玩家最爱' },
-  { id: 'hf.co/strata-engine/Qwen4-35B-A3B-Strata:Q4_K_M', name: 'Strata 官方 Qwen4 35B-A3B 专版', vramHint: '~18 GB / Strata 8G+', vramGB: 18, isMoe: true, strataReady: true, downloads: 2800000, cat: 'mod', tag: '280万下载 · Strata原生', desc: 'strata-engine 官方针对三层专家缓存优化的 Qwen4 MoE 专版，极速加载' },
-  { id: 'hf.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF:Q4_K_M', name: 'Unsloth DeepSeek-V4.1-Flash (MoE)', vramHint: '~38 GB / Strata 12G+', vramGB: 38, isMoe: true, strataReady: true, downloads: 2100000, cat: 'reasoning', tag: '210万下载 · DS-V4.1', desc: 'DeepSeek-V4.1-Flash 满血 MoE 社区最热量化版，配合 Strata 12G 显存可跑' },
-  { id: 'hf.co/huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF:Q4_K_M', name: 'Huihui Qwen3.8-Flash-Next 魔改 v2', vramHint: '~45 GB / Strata 12G+', vramGB: 45, isMoe: true, strataReady: true, downloads: 1550000, cat: 'mod', tag: '155万下载 · huihui-ai', desc: 'huihui-ai 出品 125B 去审查 v2 版，中文语感与自由度拉满' },
-  { id: 'hf.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF:Q4_K_M', name: 'DeepSeek-V4.1-Flash GSQ-RCO', vramHint: '~34 GB / Strata 12G+', vramGB: 34, isMoe: true, strataReady: true, downloads: 1370000, cat: 'reasoning', tag: '137万下载 · 低比特MoE', desc: 'ISTA-DASLab GSQ-RCO 压缩版 DeepSeek-V4.1-Flash，专为消费级 Strata 打造' },
+  { id: 'hf.co/unsloth/Qwen3.8-Flash-Next-GGUF:Q4_K_M', name: 'Unsloth Qwen3.8-Flash-Next (125B MoE)', vramHint: '~48 GB / MoE卸载', vramGB: 48, isMoe: true, strataReady: true, downloads: 9690000, cat: 'mod', tag: '969万下载 · Strata神模', desc: '125B 巨型 MoE 旗舰，配合 Strata 各代显卡特调内核或 llama.cpp --n-cpu-moe 高效运行' },
+  { id: 'hf.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next GSQ-RCO (125B)', vramHint: '~42 GB / MoE卸载', vramGB: 42, isMoe: true, strataReady: true, downloads: 8000000, cat: 'mod', tag: '800万下载 · GSQ-RCO', desc: 'ISTA-DASLab 低损压缩量化版 125B MoE，Strata 显卡特调内核黄金搭档' },
+  { id: 'hf.co/agentionai/Qwen3.8-Flash-Next-Gyro-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next Gyro (125B)', vramHint: '~45 GB / MoE卸载', vramGB: 45, isMoe: true, strataReady: true, downloads: 3480000, cat: 'mod', tag: '348万下载 · Agent强改', desc: '针对 Agent 工具调用与长程规划定向强化的 125B MoE 社区魔改' },
+  { id: 'hf.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF:Q4_K_M', name: 'SC117 Qwen3.8-Flash-Next Abliterated', vramHint: '~42 GB / MoE卸载', vramGB: 42, isMoe: true, strataReady: true, downloads: 3150000, cat: 'mod', tag: '315万下载 · 去审查125B', desc: 'SC117 去审查魔改 + GSQ-RCO 压缩版 125B MoE，Strata / llama.cpp 玩家最爱' },
+  { id: 'hf.co/strata-engine/Qwen4-35B-A3B-Strata:Q4_K_M', name: 'Strata 官方 Qwen4 35B-A3B 专版', vramHint: '~18 GB / Strata', vramGB: 18, isMoe: true, strataReady: true, downloads: 2800000, cat: 'mod', tag: '280万下载 · Strata原生', desc: 'strata-engine 官方专版 Qwen4 MoE，充分发挥各代显卡特调内核吞吐优势' },
+  { id: 'hf.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF:Q4_K_M', name: 'Unsloth DeepSeek-V4.1-Flash (MoE)', vramHint: '~38 GB / MoE卸载', vramGB: 38, isMoe: true, strataReady: true, downloads: 2100000, cat: 'reasoning', tag: '210万下载 · DS-V4.1', desc: 'DeepSeek-V4.1-Flash 满血 MoE 社区最热量化版，适配 Strata / llama.cpp 混合推理' },
+  { id: 'hf.co/huihui-ai/Huihui-Qwen3.8-Flash-Next-abliterated-v2-GGUF:Q4_K_M', name: 'Huihui Qwen3.8-Flash-Next 魔改 v2', vramHint: '~45 GB / MoE卸载', vramGB: 45, isMoe: true, strataReady: true, downloads: 1550000, cat: 'mod', tag: '155万下载 · huihui-ai', desc: 'huihui-ai 出品 125B 去审查 v2 版，中文语感与自由度拉满' },
+  { id: 'hf.co/ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF:Q4_K_M', name: 'DeepSeek-V4.1-Flash GSQ-RCO', vramHint: '~34 GB / MoE卸载', vramGB: 34, isMoe: true, strataReady: true, downloads: 1370000, cat: 'reasoning', tag: '137万下载 · 低比特MoE', desc: 'ISTA-DASLab GSQ-RCO 压缩版 DeepSeek-V4.1-Flash，专为消费级显卡特调推理打造' },
   { id: 'hf.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF:Q4_K_M', name: 'DeepSeek-V4-Pro 9B 蒸馏解限版', vramHint: '~6.5 GB', vramGB: 6.5, isMoe: false, strataReady: false, downloads: 1320000, cat: 'mod', tag: '132万下载 · DS蒸馏解限', desc: '社区爆火的 DeepSeek-V4-Pro 蒸馏 Qwen3.5 9B Heretic 解限版，12G 满血直跑' },
   { id: 'hf.co/mradermacher/DeepSeek-V4-Pro-Qwen3.5-4B-UNCENSORED-heretic-GGUF:Q4_K_M', name: 'DeepSeek-V4-Pro 4B 蒸馏解限版', vramHint: '~3.2 GB', vramGB: 3.2, isMoe: false, strataReady: false, downloads: 1250000, cat: 'fast', tag: '125万下载 · 轻薄本DS', desc: '超轻量 DeepSeek-V4-Pro 4B 解限蒸馏版，核显/8G 显存极速推理' },
-  { id: 'hf.co/SC117/Qwen4-35B-A3B-abliterated-Strata:Q4_K_M', name: 'SC117 Qwen4 35B-A3B Strata 魔改', vramHint: '~18 GB / Strata 8G+', vramGB: 18, isMoe: true, strataReady: true, downloads: 1200000, cat: 'mod', tag: '120万下载 · Strata魔改', desc: 'SC117 去审查 + Strata 三层原生封装，低显存跑 Qwen4 解限首选' },
-  { id: 'hf.co/huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF:Q4_K_M', name: 'Huihui DeepSeek-V4-Flash 去审查版', vramHint: '~36 GB / Strata 12G+', vramGB: 36, isMoe: true, strataReady: true, downloads: 1120000, cat: 'mod', tag: '112万下载 · DS-V4解限', desc: 'huihui-ai 出品 DeepSeek-V4-Flash 去审查魔改，强推理且无过度拒绝' },
-  { id: 'hf.co/Maximilian228/Qwen3.8-Flash-Next-NVFP4-GPTQ-Strata:Q4_K_M', name: 'Qwen3.8-Flash-Next NVFP4 Strata', vramHint: '~36 GB / Strata 12G+', vramGB: 36, isMoe: true, strataReady: true, downloads: 976000, cat: 'mod', tag: '97万下载 · NVFP4 Strata', desc: 'NVFP4 + Strata 专版，显存占用再降一档，12G~16G 显卡也能跑 125B' },
-  { id: 'hf.co/huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF:Q4_K_M', name: 'Huihui DeepSeek-V4.1-Flash 魔改', vramHint: '~38 GB / Strata 12G+', vramGB: 38, isMoe: true, strataReady: true, downloads: 348000, cat: 'mod', tag: 'DS-V4.1 解限', desc: '最新 DeepSeek-V4.1-Flash 去审查魔改版，适合 Strata 跑高智商推理' },
-  { id: 'hf.co/nokeepai/Qwen4-35B-A3B-Unbound-Strata:Q4_K_M', name: 'Qwen4 35B-A3B Unbound Strata', vramHint: '~18 GB / Strata 8G+', vramGB: 18, isMoe: true, strataReady: true, downloads: 289000, cat: 'mod', tag: 'Unbound Strata', desc: '社区热门 Unbound 解限版 Qwen4，原生适配 Strata 三层卸载' },
-  { id: 'hf.co/mradermacher/Tenet-106B-A12B-GLM4.5-Unslop-v3-GGUF:Q4_K_M', name: 'GLM-4.5 106B-A12B Unslop v3', vramHint: '~46 GB / Strata 16G+', vramGB: 46, isMoe: true, strataReady: true, downloads: 274000, cat: 'rp', tag: '106B 去AI味MoE', desc: '基于 GLM-4.5 106B MoE 的 Unslop 去八股文魔改，小说/长文创作神级手感' },
-  { id: 'hf.co/unsloth/GLM-4.5-Air-GGUF:Q4_K_M', name: 'Unsloth GLM-4.5-Air (106B-A12B)', vramHint: '~44 GB / Strata 16G+', vramGB: 44, isMoe: true, strataReady: true, downloads: 243000, cat: 'general', tag: '智谱 106B MoE', desc: '智谱 GLM-4.5-Air 开源 MoE 旗舰，激活仅 12B，中文与工具调用极强' },
-  { id: 'hf.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next Strata 魔改 GGUF', vramHint: '~40 GB / Strata 12G+', vramGB: 40, isMoe: true, strataReady: true, downloads: 223000, cat: 'mod', tag: 'Strata 去审查', desc: '专攻 Strata 三层专家路由优化的去审查 125B GGUF 魔改版' },
+  { id: 'hf.co/SC117/Qwen4-35B-A3B-abliterated-Strata:Q4_K_M', name: 'SC117 Qwen4 35B-A3B Strata 魔改', vramHint: '~18 GB / Strata', vramGB: 18, isMoe: true, strataReady: true, downloads: 1200000, cat: 'mod', tag: '120万下载 · Strata魔改', desc: 'SC117 去审查 + Strata 原生封装，配合显卡特调内核获得高 tok/s' },
+  { id: 'hf.co/huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF:Q4_K_M', name: 'Huihui DeepSeek-V4-Flash 去审查版', vramHint: '~36 GB / MoE卸载', vramGB: 36, isMoe: true, strataReady: true, downloads: 1120000, cat: 'mod', tag: '112万下载 · DS-V4解限', desc: 'huihui-ai 出品 DeepSeek-V4-Flash 去审查魔改，强推理且无过度拒绝' },
+  { id: 'hf.co/Maximilian228/Qwen3.8-Flash-Next-NVFP4-GPTQ-Strata:Q4_K_M', name: 'Qwen3.8-Flash-Next NVFP4 Strata', vramHint: '~36 GB / Strata', vramGB: 36, isMoe: true, strataReady: true, downloads: 976000, cat: 'mod', tag: '97万下载 · NVFP4 Strata', desc: 'NVFP4 + Strata 专版，50系 Blackwell / 40系 Ada 显卡特调内核加速明显' },
+  { id: 'hf.co/huihui-ai/Huihui-DeepSeek-V4.1-Flash-1017-abliterated-GGUF:Q4_K_M', name: 'Huihui DeepSeek-V4.1-Flash 魔改', vramHint: '~38 GB / MoE卸载', vramGB: 38, isMoe: true, strataReady: true, downloads: 348000, cat: 'mod', tag: 'DS-V4.1 解限', desc: '最新 DeepSeek-V4.1-Flash 去审查魔改版，适合 Strata / llama.cpp 跑高智商推理' },
+  { id: 'hf.co/nokeepai/Qwen4-35B-A3B-Unbound-Strata:Q4_K_M', name: 'Qwen4 35B-A3B Unbound Strata', vramHint: '~18 GB / Strata', vramGB: 18, isMoe: true, strataReady: true, downloads: 289000, cat: 'mod', tag: 'Unbound Strata', desc: '社区热门 Unbound 解限版 Qwen4，原生适配 Strata 显卡特调内核' },
+  { id: 'hf.co/mradermacher/Tenet-106B-A12B-GLM4.5-Unslop-v3-GGUF:Q4_K_M', name: 'GLM-4.5 106B-A12B Unslop v3', vramHint: '~46 GB / MoE卸载', vramGB: 46, isMoe: true, strataReady: true, downloads: 274000, cat: 'rp', tag: '106B 去AI味MoE', desc: '基于 GLM-4.5 106B MoE 的 Unslop 去八股文魔改，小说/长文创作神级手感' },
+  { id: 'hf.co/unsloth/GLM-4.5-Air-GGUF:Q4_K_M', name: 'Unsloth GLM-4.5-Air (106B-A12B)', vramHint: '~44 GB / MoE卸载', vramGB: 44, isMoe: true, strataReady: true, downloads: 243000, cat: 'general', tag: '智谱 106B MoE', desc: '智谱 GLM-4.5-Air 开源 MoE 旗舰，激活仅 12B，中文与工具调用极强' },
+  { id: 'hf.co/alesha-pro/Qwen3.8-Flash-Next-abliterated-GSQ-RCO-Strata-GGUF:Q4_K_M', name: 'Qwen3.8-Flash-Next Strata 魔改 GGUF', vramHint: '~40 GB / Strata', vramGB: 40, isMoe: true, strataReady: true, downloads: 223000, cat: 'mod', tag: 'Strata 去审查', desc: '适配 Strata 各代显卡特调内核的去审查 125B GGUF 魔改版' },
   { id: 'hf.co/mradermacher/DeepSeek-V4.1-Flash-1017-Distill-Qwen-9B-Abliterated-i1-GGUF:Q4_K_M', name: 'DeepSeek-V4.1 蒸馏 9B 去审查 i1', vramHint: '~6.5 GB', vramGB: 6.5, isMoe: false, strataReady: false, downloads: 189000, cat: 'reasoning', tag: 'DS-V4.1 蒸馏9B', desc: 'DeepSeek-V4.1-Flash 蒸馏到 9B 的去审查 imatrix 量化版，12G 显卡直接起飞' },
   { id: 'hf.co/unsloth/Qwen3.8-27B-GGUF:Q4_K_M', name: 'Unsloth Qwen3.8 27B', vramHint: '~17 GB', vramGB: 17, isMoe: false, strataReady: false, downloads: 8270000, cat: 'mod', tag: '827万下载', desc: '256K 超长上下文与极强综合能力，Unsloth 精细量化版' },
   { id: 'hf.co/0bserverx/Qwen3.8-27B-Heretic-Abliterated-Uncensored-GGUF:Q4_K_M', name: 'Qwen3.8 27B Heretic 解限', vramHint: '~17 GB', vramGB: 17, isMoe: false, strataReady: false, downloads: 6050000, cat: 'mod', tag: '605万下载', desc: '爆火的 Qwen3.8 27B Heretic 去审查解限版，文风与推理兼备' },
@@ -134,12 +136,145 @@ const ENGINE_PROBE_TIMEOUT_MS = 1200;
 const MAX_ACTION_LOGS = 24;
 const MAX_LLAMA_LOGS = 80;
 
+function validateHfMirrorUrl(raw) {
+  try {
+    const u = new URL(String(raw || 'https://huggingface.co').trim());
+    if (u.username || u.password || u.pathname !== '/' || u.search || u.hash) return '';
+    if (['https://huggingface.co', 'https://hf-mirror.com'].includes(u.origin)) return u.origin;
+    if (['http:', 'https:'].includes(u.protocol) && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname)) return u.origin;
+  } catch {}
+  return '';
+}
+
+function isModelCdn(url) {
+  return url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+    /(^|\.)(huggingface\.co|hf\.co|hf-mirror\.com)$/.test(url.hostname);
+}
+
+export function tokenizeCliArgs(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  if (/[\0\r\n]/.test(s)) throw new Error('启动参数不能包含换行或控制字符');
+  const out = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === quote) {
+        quote = '';
+      } else if (ch === '\\' && quote === '"' && i + 1 < s.length && s[i + 1] === '"') {
+        i += 1;
+        cur += s[i];
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { out.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (quote) throw new Error('附加启动参数中存在未闭合的引号');
+  if (cur) out.push(cur);
+  return out.slice(0, 80);
+}
+
+const BLOCKED_ENV_KEYS = new Set([
+  'PATH', 'PATHEXT', 'COMSPEC', 'LD_PRELOAD', 'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES', 'DYLD_LIBRARY_PATH', 'NODE_OPTIONS',
+]);
+
+export function parseSafeEnvVars(raw = '') {
+  const out = {};
+  for (const line of String(raw || '').split(/[\r\n;]+/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    let tokens;
+    try {
+      tokens = tokenizeCliArgs(trimmed);
+    } catch {
+      tokens = trimmed.split(/\s+/);
+    }
+    for (const tok of tokens) {
+      const eq = tok.indexOf('=');
+      if (eq <= 0) continue;
+      const key = tok.slice(0, eq).trim();
+      const val = tok.slice(eq + 1).trim();
+      if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) continue;
+      if (BLOCKED_ENV_KEYS.has(key.toUpperCase())) continue;
+      if (/[\0\r\n]/.test(val)) continue;
+      out[key] = val.slice(0, 512);
+    }
+  }
+  return out;
+}
+
+export function buildLlamaLaunchArgs(cfg = {}, modelAbs = '') {
+  const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 8080)));
+  const ngl = Math.max(0, Math.min(999, Math.round(Number(cfg.ngl ?? 99))));
+  const ctxSize = Math.max(512, Math.min(262144, Math.round(Number(cfg.ctxSize) || 8192)));
+  const args = [
+    '-m', modelAbs || String(cfg.selectedModel || '<model.gguf>'),
+    '--host', '127.0.0.1',
+    '--port', String(port),
+    '-ngl', String(ngl),
+    '-c', String(ctxSize),
+  ];
+  if (cfg.disableThinking) args.push('--reasoning-budget', '0');
+  if (cfg.flashAttn === 'on' || cfg.flashAttn === 'off' || cfg.flashAttn === 'auto') {
+    args.push('-fa', cfg.flashAttn);
+  } else if (cfg.flashAttn === true) {
+    args.push('-fa', 'on');
+  }
+  if (cfg.cacheTypeK && /^[a-z0-9_]+$/i.test(cfg.cacheTypeK)) args.push('-ctk', cfg.cacheTypeK);
+  if (cfg.cacheTypeV && /^[a-z0-9_]+$/i.test(cfg.cacheTypeV)) args.push('-ctv', cfg.cacheTypeV);
+  if (Number(cfg.batchSize) > 0) args.push('-b', String(Math.round(Number(cfg.batchSize))));
+  if (Number(cfg.ubatchSize) > 0) args.push('-ub', String(Math.round(Number(cfg.ubatchSize))));
+  if (Number(cfg.parallel) > 0) args.push('-np', String(Math.round(Number(cfg.parallel))));
+  if (Number(cfg.threads) > 0) args.push('-t', String(Math.round(Number(cfg.threads))));
+  if (Number(cfg.nCpuMoe) > 0) args.push('--n-cpu-moe', String(Math.round(Number(cfg.nCpuMoe))));
+  if (['layer', 'row', 'none'].includes(cfg.splitMode)) args.push('-sm', cfg.splitMode);
+  if (cfg.tensorSplit && /^[\d.,\s]+$/.test(String(cfg.tensorSplit).trim())) {
+    args.push('-ts', String(cfg.tensorSplit).trim());
+  }
+  if (cfg.mainGpu !== '' && cfg.mainGpu !== undefined && cfg.mainGpu !== null && Number.isFinite(Number(cfg.mainGpu)) && Number(cfg.mainGpu) >= 0) {
+    args.push('-mg', String(Math.round(Number(cfg.mainGpu))));
+  }
+  if (cfg.mmprojPath && String(cfg.mmprojPath).trim()) {
+    args.push('--mmproj', String(cfg.mmprojPath).trim());
+  }
+  if (cfg.jinja) args.push('--jinja');
+  if (cfg.mlock) args.push('--mlock');
+  if (cfg.noMmap) args.push('--no-mmap');
+  if (cfg.extraArgs) {
+    args.push(...tokenizeCliArgs(cfg.extraArgs));
+  }
+  return args;
+}
+
+export function buildStrataLaunchArgs(cfg = {}, modelAbs = '') {
+  const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 8081)));
+  const args = [];
+  if (modelAbs || cfg.selectedModel) {
+    args.push('--model', modelAbs || String(cfg.selectedModel));
+  }
+  args.push('--host', '127.0.0.1', '--port', String(port));
+  if (Number(cfg.ctxSize) > 0) args.push('--ctx-size', String(Math.round(Number(cfg.ctxSize))));
+  if (cfg.extraArgs) {
+    args.push(...tokenizeCliArgs(cfg.extraArgs));
+  }
+  return args;
+}
+
 function validateLoopbackUrl(raw, fallback) {
   const s = String(raw || fallback || '').trim();
   if (!s) return fallback;
   try {
     const u = new URL(s);
-    if (!['http:', 'https:'].includes(u.protocol)) return fallback;
+    if (u.username || u.password || !['http:', 'https:'].includes(u.protocol)) return fallback;
     const host = String(u.hostname || '').toLowerCase();
     if (!['127.0.0.1', 'localhost', '[::1]', '::1'].includes(host)) return fallback;
     return u.origin;
@@ -158,7 +293,7 @@ function isInsideRoot(rootReal, targetPath) {
   }
 }
 
-export function scanGgufModels(modelsDir = '') {
+export function scanLocalModelFiles(modelsDir = '', exts = ['.gguf']) {
   const raw = String(modelsDir || '').trim();
   if (!raw || /[\0\r\n]/.test(raw)) return [];
   let rootReal;
@@ -171,6 +306,7 @@ export function scanGgufModels(modelsDir = '') {
     return [];
   }
 
+  const lowerExts = exts.map((e) => String(e).toLowerCase());
   const out = [];
   const walk = (dir, baseRel = '', depth = 0) => {
     if (depth > 2 || out.length >= 200) return;
@@ -187,7 +323,7 @@ export function scanGgufModels(modelsDir = '') {
       const rel = baseRel ? `${baseRel}/${ent.name}` : ent.name;
       if (ent.isDirectory()) {
         walk(full, rel, depth + 1);
-      } else if (ent.isFile() && ent.name.toLowerCase().endsWith('.gguf')) {
+      } else if (ent.isFile() && lowerExts.some((ext) => ent.name.toLowerCase().endsWith(ext))) {
         let sizeMB = 0;
         try {
           sizeMB = Math.round(fs.statSync(full).size / (1024 * 1024));
@@ -205,8 +341,16 @@ export function scanGgufModels(modelsDir = '') {
   return out;
 }
 
+export function scanGgufModels(modelsDir = '') {
+  return scanLocalModelFiles(modelsDir, ['.gguf']);
+}
+
+export function scanStrataModels(modelsDir = '') {
+  return scanLocalModelFiles(modelsDir, ['.gguf', '.strata', '.safetensors']);
+}
+
 export function computeVramBreakdown(gpus = [], { comfyVramMB = 0, ollamaVramMB = 0, llamaVramMB = 0 } = {}) {
-  const list = Array.isArray(gpus) ? gpus : [];
+  const list = Array.isArray(gpus) ? gpus.filter(Boolean) : [];
   if (!list.length) return [];
 
   let remComfy = Math.max(0, Math.round(Number(comfyVramMB) || 0));
@@ -266,14 +410,43 @@ export function createComputeHub({
     profileUpdatedAt: 0,
     ollamaUrl: 'http://127.0.0.1:11434',
     llamaUrl: 'http://127.0.0.1:8080',
+    hfMirrorUrl: 'https://huggingface.co',
     llamaConfig: {
       binPath: '',
       modelsDir: '',
       selectedModel: '',
+      mmprojPath: '',
       port: 8080,
       ngl: 99,
       ctxSize: 8192,
       disableThinking: false,
+      flashAttn: '',
+      cacheTypeK: '',
+      cacheTypeV: '',
+      batchSize: 0,
+      ubatchSize: 0,
+      parallel: 0,
+      threads: 0,
+      nCpuMoe: 0,
+      splitMode: '',
+      tensorSplit: '',
+      mainGpu: '',
+      jinja: false,
+      mlock: false,
+      noMmap: false,
+      extraArgs: '',
+      envVars: '',
+      presets: [],
+    },
+    strataConfig: {
+      binPath: '',
+      modelsDir: '',
+      selectedModel: '',
+      port: 8081,
+      ctxSize: 16384,
+      extraArgs: '',
+      envVars: '',
+      presets: [],
     },
     vramPolicy: {
       autoYieldOnComfyRun: true,
@@ -293,24 +466,59 @@ export function createComputeHub({
       whisperUrl: 'http://127.0.0.1:8000',
       whisperName: 'Faster-Whisper ASR',
       strataUrl: 'http://127.0.0.1:8081',
-      strataName: 'Strata 三层异构引擎 (VRAM+RAM+NVMe)',
+      strataName: 'Strata 引擎 (显卡特调内核)',
     },
     customModelDirs: [],
   };
 
   const actionLogs = [];
   const llamaLogs = [];
+  const strataLogs = [];
   let managedLlamaProc = null;
   let managedLlamaModel = '';
   let managedLlamaStartedAt = 0;
   let llamaStarting = false;
+  let managedStrataProc = null;
+  let managedStrataModel = '';
+  let managedStrataStartedAt = 0;
+  let strataStarting = false;
+  let ggufDownloadJob = null;
+  let ggufDownloadAbort = null;
+  let ggufDownloadTask = null;
+  const lifecycle = new AbortController();
+  let transition = Promise.resolve();
+  let renderEpoch = 0;
+  let renderActive = false;
+  let managedConfig = null;
+  let resumeConfig = null;
+  let managedStrataConfig = null;
+  let resumeStrataConfig = null;
+  // 只串行化会改变驻留状态的操作。调用内部函数时已持有队列位置。
+  function serialize(fn) {
+    const next = transition.then(() => {
+      if (lifecycle.signal.aborted) throw new Error('算力中枢已关闭');
+      return fn();
+    });
+    transition = next.catch(() => {});
+    return next;
+  }
+  const serialized = fn => (...args) => serialize(() => fn(...args));
+  const requireFreeGpu = fn => serialized((...args) => {
+    if (renderActive) throw new Error('创作台正在使用显卡，请稍后重试');
+    return fn(...args);
+  });
   let lastAutoGuardFreeAt = 0;
 
-  // Ensure managed llama-server child is cleaned up on host process exit
+  // Ensure managed llama-server & Strata children are cleaned up on host process exit
   const onHostExit = () => {
     try {
       if (managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed) {
         managedLlamaProc.kill('SIGTERM');
+      }
+    } catch {}
+    try {
+      if (managedStrataProc && managedStrataProc.exitCode === null && !managedStrataProc.killed) {
+        managedStrataProc.kill('SIGTERM');
       }
     } catch {}
   };
@@ -325,12 +533,98 @@ export function createComputeHub({
   let yieldedState = {
     ollamaModels: [],
     llamaWasRunning: false,
+    strataWasRunning: false,
     yieldedAt: 0,
   };
 
   let cachedEngines = null;
   let cachedEnginesAt = 0;
   let probeInFlight = null;
+
+  const VALID_FLASH_ATTN = new Set(['', 'auto', 'on', 'off']);
+  const VALID_CACHE_TYPES = new Set(['', 'f16', 'q8_0', 'q4_0', 'q4_1', 'q5_0', 'q5_1', 'iq4_nl']);
+  const VALID_SPLIT_MODES = new Set(['', 'none', 'layer', 'row']);
+
+  function sanitizePresets(list, sanitizeCfgFn) {
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((p) => p && typeof p === 'object' && String(p.name || '').trim())
+      .slice(0, 20)
+      .map((p, i) => ({
+        id: String(p.id || `preset_${i}_${nowFn().toString(36)}`).slice(0, 48),
+        name: String(p.name).trim().slice(0, 48),
+        config: sanitizeCfgFn({}, p.config && typeof p.config === 'object' ? p.config : {}, { includePresets: false }),
+      }));
+  }
+
+  function sanitizeLlamaConfig(base, patch, { includePresets = true } = {}) {
+    const lc = patch && typeof patch === 'object' ? patch : {};
+    const flashAttn = lc.flashAttn !== undefined
+      ? (VALID_FLASH_ATTN.has(String(lc.flashAttn)) ? String(lc.flashAttn) : '')
+      : base.flashAttn;
+    const cacheTypeK = lc.cacheTypeK !== undefined
+      ? (VALID_CACHE_TYPES.has(String(lc.cacheTypeK)) ? String(lc.cacheTypeK) : '')
+      : base.cacheTypeK;
+    const cacheTypeV = lc.cacheTypeV !== undefined
+      ? (VALID_CACHE_TYPES.has(String(lc.cacheTypeV)) ? String(lc.cacheTypeV) : '')
+      : base.cacheTypeV;
+    const splitMode = lc.splitMode !== undefined
+      ? (VALID_SPLIT_MODES.has(String(lc.splitMode)) ? String(lc.splitMode) : '')
+      : base.splitMode;
+    const mainGpuRaw = lc.mainGpu !== undefined ? String(lc.mainGpu ?? '').trim() : String(base.mainGpu ?? '');
+    const mainGpu = mainGpuRaw === '' ? '' : String(Math.max(0, Math.min(15, Math.round(Number(mainGpuRaw) || 0))));
+    const tensorSplitRaw = lc.tensorSplit !== undefined ? String(lc.tensorSplit || '').trim() : String(base.tensorSplit || '');
+    const tensorSplit = tensorSplitRaw.replace(/[^0-9.,\s]/g, '').slice(0, 64);
+    const out = {
+      ...base,
+      ...(lc.binPath !== undefined ? { binPath: String(lc.binPath || '').trim().slice(0, 320) } : {}),
+      ...(lc.modelsDir !== undefined ? { modelsDir: String(lc.modelsDir || '').trim().slice(0, 320) } : {}),
+      ...(lc.selectedModel !== undefined ? { selectedModel: String(lc.selectedModel || '').trim().slice(0, 200) } : {}),
+      ...(lc.mmprojPath !== undefined ? { mmprojPath: String(lc.mmprojPath || '').trim().slice(0, 320) } : {}),
+      ...(lc.port !== undefined ? { port: Math.max(1024, Math.min(65535, Math.round(Number(lc.port) || 8080))) } : {}),
+      ...(lc.ngl !== undefined ? { ngl: Math.max(0, Math.min(999, Math.round(Number(lc.ngl ?? 99)))) } : {}),
+      ...(lc.ctxSize !== undefined ? { ctxSize: Math.max(512, Math.min(262144, Math.round(Number(lc.ctxSize) || 8192))) } : {}),
+      ...(lc.disableThinking !== undefined ? { disableThinking: Boolean(lc.disableThinking) } : {}),
+      flashAttn: flashAttn ?? '',
+      cacheTypeK: cacheTypeK ?? '',
+      cacheTypeV: cacheTypeV ?? '',
+      ...(lc.batchSize !== undefined ? { batchSize: Math.max(0, Math.min(32768, Math.round(Number(lc.batchSize) || 0))) } : {}),
+      ...(lc.ubatchSize !== undefined ? { ubatchSize: Math.max(0, Math.min(32768, Math.round(Number(lc.ubatchSize) || 0))) } : {}),
+      ...(lc.parallel !== undefined ? { parallel: Math.max(0, Math.min(64, Math.round(Number(lc.parallel) || 0))) } : {}),
+      ...(lc.threads !== undefined ? { threads: Math.max(0, Math.min(256, Math.round(Number(lc.threads) || 0))) } : {}),
+      ...(lc.nCpuMoe !== undefined ? { nCpuMoe: Math.max(0, Math.min(256, Math.round(Number(lc.nCpuMoe) || 0))) } : {}),
+      splitMode: splitMode ?? '',
+      tensorSplit,
+      mainGpu,
+      ...(lc.jinja !== undefined ? { jinja: Boolean(lc.jinja) } : {}),
+      ...(lc.mlock !== undefined ? { mlock: Boolean(lc.mlock) } : {}),
+      ...(lc.noMmap !== undefined ? { noMmap: Boolean(lc.noMmap) } : {}),
+      ...(lc.extraArgs !== undefined ? { extraArgs: String(lc.extraArgs || '').trim().slice(0, 1000) } : {}),
+      ...(lc.envVars !== undefined ? { envVars: String(lc.envVars || '').trim().slice(0, 1000) } : {}),
+    };
+    if (includePresets && lc.presets !== undefined) {
+      out.presets = sanitizePresets(lc.presets, sanitizeLlamaConfig);
+    }
+    return out;
+  }
+
+  function sanitizeStrataConfig(base, patch, { includePresets = true } = {}) {
+    const sc = patch && typeof patch === 'object' ? patch : {};
+    const out = {
+      ...base,
+      ...(sc.binPath !== undefined ? { binPath: String(sc.binPath || '').trim().slice(0, 320) } : {}),
+      ...(sc.modelsDir !== undefined ? { modelsDir: String(sc.modelsDir || '').trim().slice(0, 320) } : {}),
+      ...(sc.selectedModel !== undefined ? { selectedModel: String(sc.selectedModel || '').trim().slice(0, 200) } : {}),
+      ...(sc.port !== undefined ? { port: Math.max(1024, Math.min(65535, Math.round(Number(sc.port) || 8081))) } : {}),
+      ...(sc.ctxSize !== undefined ? { ctxSize: Math.max(0, Math.min(262144, Math.round(Number(sc.ctxSize) || 0))) } : {}),
+      ...(sc.extraArgs !== undefined ? { extraArgs: String(sc.extraArgs || '').trim().slice(0, 1000) } : {}),
+      ...(sc.envVars !== undefined ? { envVars: String(sc.envVars || '').trim().slice(0, 1000) } : {}),
+    };
+    if (includePresets && sc.presets !== undefined) {
+      out.presets = sanitizePresets(sc.presets, sanitizeStrataConfig);
+    }
+    return out;
+  }
 
   function loadState() {
     try {
@@ -341,17 +635,12 @@ export function createComputeHub({
       if (Number.isFinite(Number(raw.profileUpdatedAt))) state.profileUpdatedAt = Number(raw.profileUpdatedAt);
       if (raw.ollamaUrl) state.ollamaUrl = validateLoopbackUrl(raw.ollamaUrl, 'http://127.0.0.1:11434');
       if (raw.llamaUrl) state.llamaUrl = validateLoopbackUrl(raw.llamaUrl, 'http://127.0.0.1:8080');
+      if (raw.hfMirrorUrl) state.hfMirrorUrl = validateHfMirrorUrl(raw.hfMirrorUrl) || state.hfMirrorUrl;
       if (raw.llamaConfig && typeof raw.llamaConfig === 'object') {
-        state.llamaConfig = {
-          ...state.llamaConfig,
-          binPath: String(raw.llamaConfig.binPath || '').trim().slice(0, 320),
-          modelsDir: String(raw.llamaConfig.modelsDir || '').trim().slice(0, 320),
-          selectedModel: String(raw.llamaConfig.selectedModel || '').trim().slice(0, 200),
-          port: Math.max(1024, Math.min(65535, Math.round(Number(raw.llamaConfig.port) || 8080))),
-          ngl: Math.max(0, Math.min(999, Math.round(Number(raw.llamaConfig.ngl ?? 99)))),
-          ctxSize: Math.max(512, Math.min(262144, Math.round(Number(raw.llamaConfig.ctxSize) || 8192))),
-          disableThinking: Boolean(raw.llamaConfig.disableThinking),
-        };
+        state.llamaConfig = sanitizeLlamaConfig(state.llamaConfig, raw.llamaConfig);
+      }
+      if (raw.strataConfig && typeof raw.strataConfig === 'object') {
+        state.strataConfig = sanitizeStrataConfig(state.strataConfig, raw.strataConfig);
       }
       if (raw.vramPolicy && typeof raw.vramPolicy === 'object') {
         state.vramPolicy = {
@@ -378,8 +667,8 @@ export function createComputeHub({
           ttsName: String(raw.extraEngines.ttsName || 'GPT-SoVITS / Fish Speech').trim().slice(0, 60),
           whisperUrl: validateLoopbackUrl(raw.extraEngines.whisperUrl, 'http://127.0.0.1:8000'),
           whisperName: String(raw.extraEngines.whisperName || 'Faster-Whisper ASR').trim().slice(0, 60),
-          strataUrl: validateLoopbackUrl(raw.extraEngines.strataUrl, 'http://127.0.0.1:8081'),
-          strataName: String(raw.extraEngines.strataName || 'Strata 三层异构引擎 (VRAM+RAM+NVMe)').trim().slice(0, 60),
+          strataUrl: validateLoopbackUrl(raw.extraEngines.strataUrl, `http://127.0.0.1:${state.strataConfig.port || 8081}`),
+          strataName: String(raw.extraEngines.strataName || 'Strata 引擎 (显卡特调内核)').trim().slice(0, 60),
         };
       }
       if (Array.isArray(raw.customModelDirs)) {
@@ -432,6 +721,16 @@ export function createComputeHub({
     }
   }
 
+  function pushStrataLog(chunk) {
+    const lines = String(chunk || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      strataLogs.push(`[${new Date(nowFn()).toTimeString().slice(0, 8)}] ${line.slice(0, 240)}`);
+    }
+    if (strataLogs.length > MAX_LLAMA_LOGS) {
+      strataLogs.splice(0, strataLogs.length - MAX_LLAMA_LOGS);
+    }
+  }
+
   loadState();
 
   async function fetchJsonQuick(url, opts = {}) {
@@ -460,6 +759,7 @@ export function createComputeHub({
       const queueKnown = Boolean(Array.isArray(queue?.queue_running) && Array.isArray(queue?.queue_pending));
       return {
         id: 'comfy',
+        deviceIndex: devices.find(d => d?.type === 'cuda' || /^cuda:/i.test(d?.name))?.index ?? null,
         name: 'ComfyUI',
         online: true,
         url,
@@ -582,19 +882,76 @@ export function createComputeHub({
     }
   }
 
+  async function probeStrataServer() {
+    const port = state.strataConfig?.port || 8081;
+    const url = validateLoopbackUrl(state.extraEngines?.strataUrl || `http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
+    const managedRunning = Boolean(managedStrataProc && managedStrataProc.exitCode === null && !managedStrataProc.killed);
+    try {
+      const [health, models] = await Promise.all([
+        fetchJsonQuick(`${url}/health`).catch(() => null),
+        fetchJsonQuick(`${url}/v1/models`).catch(() => null),
+      ]);
+      if (!health && !models) {
+        return {
+          id: 'strata',
+          name: 'Strata',
+          online: false,
+          url,
+          openaiUrl: `${url}/v1`,
+          vramMB: 0,
+          activeModel: managedRunning ? managedStrataModel : '',
+          status: managedRunning ? 'starting' : 'offline',
+          managedRunning,
+          startedAt: managedRunning ? managedStrataStartedAt : 0,
+        };
+      }
+      const firstModel = Array.isArray(models?.data) && models.data[0]?.id ? String(models.data[0].id).slice(0, 96) : managedStrataModel;
+      return {
+        id: 'strata',
+        name: 'Strata',
+        online: true,
+        url,
+        openaiUrl: `${url}/v1`,
+        vramMB: 0,
+        activeModel: firstModel || '',
+        status: String(health?.status || 'ok').slice(0, 32),
+        managedRunning,
+        startedAt: managedRunning ? managedStrataStartedAt : 0,
+      };
+    } catch {
+      return {
+        id: 'strata',
+        name: 'Strata',
+        online: false,
+        url,
+        openaiUrl: `${url}/v1`,
+        vramMB: 0,
+        activeModel: managedRunning ? managedStrataModel : '',
+        status: managedRunning ? 'starting' : 'offline',
+        managedRunning,
+        startedAt: managedRunning ? managedStrataStartedAt : 0,
+      };
+    }
+  }
+
   async function probeEngines({ force = false } = {}) {
     const now = nowFn();
     if (!force && cachedEngines && (now - cachedEnginesAt) < ENGINE_PROBE_CACHE_MS) {
       return cachedEngines;
     }
-    if (probeInFlight) return probeInFlight;
+    if (probeInFlight) {
+      if (!force) return probeInFlight;
+      await probeInFlight;
+      if (probeInFlight) return probeInFlight;
+    }
     probeInFlight = (async () => {
-      const [comfy, ollama, llama] = await Promise.all([
+      const [comfy, ollama, llama, strata] = await Promise.all([
         probeComfy(),
         probeOllama(),
         probeLlamaServer(),
+        probeStrataServer(),
       ]);
-      cachedEngines = { comfy, ollama, llama };
+      cachedEngines = { comfy, ollama, llama, strata };
       cachedEnginesAt = nowFn();
       return cachedEngines;
     })();
@@ -606,29 +963,34 @@ export function createComputeHub({
   }
 
   async function updateConfig(patch = {}) {
+    if (!patch || typeof patch !== 'object') throw new Error('配置格式错误');
+    if (patch.hfMirrorUrl !== undefined && !validateHfMirrorUrl(patch.hfMirrorUrl)) {
+      throw new Error('请选择内置模型镜像源或本机镜像');
+    }
+    for (const raw of [patch?.ollamaUrl, patch?.llamaUrl, patch?.extraEngines?.ttsUrl, patch?.extraEngines?.whisperUrl, patch?.extraEngines?.strataUrl]) {
+      if (raw && !validateLoopbackUrl(raw, '')) throw new Error('引擎地址仅允许本机回环地址');
+    }
     if (patch.ollamaUrl !== undefined) {
       state.ollamaUrl = validateLoopbackUrl(patch.ollamaUrl, state.ollamaUrl);
     }
     if (patch.llamaUrl !== undefined) {
       state.llamaUrl = validateLoopbackUrl(patch.llamaUrl, state.llamaUrl);
     }
+    if (patch.hfMirrorUrl !== undefined) {
+      state.hfMirrorUrl = validateHfMirrorUrl(patch.hfMirrorUrl);
+    }
     if (patch.llamaConfig && typeof patch.llamaConfig === 'object') {
       const lc = patch.llamaConfig;
-      const nextPort = lc.port !== undefined
-        ? Math.max(1024, Math.min(65535, Math.round(Number(lc.port) || 8080)))
-        : state.llamaConfig.port;
-      state.llamaConfig = {
-        ...state.llamaConfig,
-        ...(lc.binPath !== undefined ? { binPath: String(lc.binPath || '').trim().slice(0, 320) } : {}),
-        ...(lc.modelsDir !== undefined ? { modelsDir: String(lc.modelsDir || '').trim().slice(0, 320) } : {}),
-        ...(lc.selectedModel !== undefined ? { selectedModel: String(lc.selectedModel || '').trim().slice(0, 200) } : {}),
-        port: nextPort,
-        ...(lc.ngl !== undefined ? { ngl: Math.max(0, Math.min(999, Math.round(Number(lc.ngl)))) } : {}),
-        ...(lc.ctxSize !== undefined ? { ctxSize: Math.max(512, Math.min(262144, Math.round(Number(lc.ctxSize) || 8192))) } : {}),
-        ...(lc.disableThinking !== undefined ? { disableThinking: Boolean(lc.disableThinking) } : {}),
-      };
+      state.llamaConfig = sanitizeLlamaConfig(state.llamaConfig, lc);
       if (lc.port !== undefined && patch.llamaUrl === undefined) {
-        state.llamaUrl = `http://127.0.0.1:${nextPort}`;
+        state.llamaUrl = `http://127.0.0.1:${state.llamaConfig.port}`;
+      }
+    }
+    if (patch.strataConfig && typeof patch.strataConfig === 'object') {
+      const sc = patch.strataConfig;
+      state.strataConfig = sanitizeStrataConfig(state.strataConfig, sc);
+      if (sc.port !== undefined && patch.extraEngines?.strataUrl === undefined) {
+        state.extraEngines.strataUrl = `http://127.0.0.1:${state.strataConfig.port}`;
       }
     }
     if (patch.vramPolicy && typeof patch.vramPolicy === 'object') {
@@ -660,7 +1022,7 @@ export function createComputeHub({
         ...(ee.whisperUrl !== undefined ? { whisperUrl: validateLoopbackUrl(ee.whisperUrl, state.extraEngines.whisperUrl) } : {}),
         ...(ee.whisperName !== undefined ? { whisperName: String(ee.whisperName || 'Faster-Whisper ASR').trim().slice(0, 60) } : {}),
         ...(ee.strataUrl !== undefined ? { strataUrl: validateLoopbackUrl(ee.strataUrl, state.extraEngines.strataUrl || 'http://127.0.0.1:8081') } : {}),
-        ...(ee.strataName !== undefined ? { strataName: String(ee.strataName || 'Strata 三层异构引擎 (VRAM+RAM+NVMe)').trim().slice(0, 60) } : {}),
+        ...(ee.strataName !== undefined ? { strataName: String(ee.strataName || 'Strata 引擎 (显卡特调内核)').trim().slice(0, 60) } : {}),
       };
     }
     saveState();
@@ -909,10 +1271,9 @@ export function createComputeHub({
     const whisperUrl = validateLoopbackUrl(state.extraEngines?.whisperUrl, 'http://127.0.0.1:8000');
     const strataUrl = validateLoopbackUrl(state.extraEngines?.strataUrl, 'http://127.0.0.1:8081');
 
-    const [p3322, p3323, pStrata, pTts, pWhisper] = await Promise.all([
+    const [p3322, p3323, pTts, pWhisper] = await Promise.all([
       probePortQuick('本机 Bot 桥接 (:3322)', 'http://127.0.0.1:3322', '/api/local-bot-status'),
       probePortQuick('独立协作引擎 (:3323)', 'http://127.0.0.1:3323', '/api/collab-health'),
-      probePortQuick('Strata 三层异构引擎', strataUrl, '/v1/models'),
       probePortQuick(state.extraEngines?.ttsName || '本地 TTS', ttsUrl, '/'),
       probePortQuick(state.extraEngines?.whisperName || '本地 Whisper', whisperUrl, '/'),
     ]);
@@ -923,7 +1284,7 @@ export function createComputeHub({
       { name: 'ComfyUI 创作引擎', url: comfyUrl, online: Boolean(engines?.comfy?.online), status: engines?.comfy?.online ? 200 : 0, latencyMs: engines?.comfy?.online ? 2 : null },
       { name: 'Ollama 模型服务', url: ollamaUrl, online: Boolean(engines?.ollama?.online), status: engines?.ollama?.online ? 200 : 0, latencyMs: engines?.ollama?.online ? 2 : null },
       { name: 'llama-server', url: llamaUrl, online: Boolean(engines?.llama?.online), status: engines?.llama?.online ? 200 : 0, latencyMs: engines?.llama?.online ? 2 : null },
-      pStrata,
+      { name: 'Strata 引擎', url: strataUrl, online: Boolean(engines?.strata?.online), status: engines?.strata?.online ? 200 : 0, latencyMs: engines?.strata?.online ? 2 : null },
       pTts,
       pWhisper,
     ];
@@ -993,14 +1354,18 @@ export function createComputeHub({
     return cachedGpuExt;
   }
 
-  async function setGpuPowerLimit({ gpuIndex = 0, watts } = {}) {
-    const idx = Math.max(0, Math.round(Number(gpuIndex) || 0));
-    const targetW = Math.round(Number(watts));
-    if (!Number.isFinite(targetW) || targetW < 50 || targetW > 1000) {
+  async function setGpuPowerLimit({ gpuIndex: idx, watts: targetW, confirmed } = {}) {
+    if (confirmed !== true) throw new Error('请先明确确认功耗墙修改');
+    if (!Number.isSafeInteger(idx) || idx < 0) throw new Error('显卡编号无效');
+    if (!Number.isSafeInteger(targetW) || targetW < 50 || targetW > 1000) {
       throw new Error('功耗墙数值无效');
     }
     const ext = await probeGpuExtended({ force: true });
     const range = ext.powerRanges[idx];
+    if (!(range?.minW > 0 && range.maxW >= range.minW && range.limitW > 0)) {
+      throw new Error('无法确认目标显卡及其功耗范围，已取消修改');
+    }
+    if (range.limitW === targetW) return { ok: true, gpuIndex: idx, watts: targetW, unchanged: true };
     if (range?.minW && targetW < range.minW) {
       throw new Error(`GPU #${idx} 最低功耗墙为 ${range.minW}W`);
     }
@@ -1029,6 +1394,7 @@ export function createComputeHub({
     const now = nowFn();
     let needAutoFree = false;
     for (const g of gpus) {
+      if (!g) continue;
       if (g.tempC !== null && g.tempC >= state.hardwareGuard.maxTempC) {
         alerts.push({
           level: 'critical',
@@ -1052,7 +1418,7 @@ export function createComputeHub({
     if (needAutoFree) {
       lastAutoGuardFreeAt = now;
       pushLog('guard', `🛡️ 显存触及 ${state.hardwareGuard.maxVramPct}% 警戒线，触发自动预防性显存清理`);
-      releaseVram({ target: 'all', force: false }).catch(() => {});
+      serialize(() => releaseVram({ target: 'all', force: false })).catch(() => {});
     }
     return alerts;
   }
@@ -1162,38 +1528,43 @@ export function createComputeHub({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ name: model, stream: true }),
           redirect: 'error',
+          signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(6 * 3600_000)]),
         });
         if (!resp.ok) {
           const txt = await resp.text().catch(() => '');
           throw new Error(`HTTP ${resp.status}: ${txt.slice(0, 140)}`);
         }
         const reader = resp.body?.getReader?.();
-        if (reader) {
-          const dec = new TextDecoder();
-          let buf = '';
-          while (true) {
+        if (!reader) throw new Error('Ollama 未返回下载进度');
+        const dec = new TextDecoder();
+        let buf = '';
+        let success = false;
+        try {
+          while (!success) {
             const { value, done } = await reader.read();
-            if (done) break;
-            buf += dec.decode(value, { stream: true });
+            buf += dec.decode(value, { stream: !done });
             const lines = buf.split('\n');
-            buf = lines.pop() || '';
+            buf = done ? '' : lines.pop() || '';
+            if (buf.length > 1024 * 1024) throw new Error('下载进度格式异常');
             for (const line of lines) {
               if (!line.trim()) continue;
-              try {
-                const evt = JSON.parse(line);
-                if (evt.error) throw new Error(evt.error);
-                if (evt.status) ollamaPullJob.status = String(evt.status).slice(0, 80);
-                if (Number(evt.total) > 0) {
-                  ollamaPullJob.totalMB = Math.round(Number(evt.total) / (1024 * 1024));
-                  ollamaPullJob.completedMB = Math.round((Number(evt.completed) || 0) / (1024 * 1024));
-                  ollamaPullJob.pct = Math.max(0, Math.min(100, Math.round((Number(evt.completed || 0) / Number(evt.total)) * 100)));
-                }
-              } catch (parseErr) {
-                if (parseErr?.message && !/JSON/i.test(parseErr.message)) throw parseErr;
+              const evt = JSON.parse(line);
+              if (evt.error) throw new Error(evt.error);
+              if (evt.status) ollamaPullJob.status = String(evt.status).slice(0, 80);
+              if (evt.status === 'success') success = true;
+              if (Number(evt.total) > 0) {
+                ollamaPullJob.totalMB = Math.round(Number(evt.total) / (1024 * 1024));
+                ollamaPullJob.completedMB = Math.round((Number(evt.completed) || 0) / (1024 * 1024));
+                ollamaPullJob.pct = Math.max(0, Math.min(99, Math.round((Number(evt.completed || 0) / Number(evt.total)) * 100)));
               }
             }
+            if (done) break;
           }
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
         }
+        if (!success) throw new Error('下载流提前结束，未收到成功确认');
         ollamaPullJob.active = false;
         ollamaPullJob.pct = 100;
         ollamaPullJob.status = '下载完成';
@@ -1230,10 +1601,37 @@ export function createComputeHub({
     return { ok: true, model };
   }
 
+  function normalizeHfRepoId(raw) {
+    let s = String(raw || '').trim();
+    if (!s) return '';
+    s = s.replace(/^https?:\/\/[^/]+\//i, '').replace(/^hf\.co\//i, '').split(':')[0].replace(/\/+$/, '');
+    if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(s)) return '';
+    return s.split('/').some(seg => seg === '.' || seg === '..') ? '' : s;
+  }
+
+  // Only the binary download endpoint needs signed CDN redirects.
+  async function fetchModelBinary(url, signal) {
+    let current = new URL(url);
+    for (let hop = 0; hop <= 5; hop += 1) {
+      const response = await fetchImpl(current.href, { redirect: 'manual', signal });
+      if (response.status === 200) return response;
+      await response.body?.cancel?.().catch(() => {});
+      const location = response.headers?.get?.('location');
+      if (![301, 302, 303, 307, 308].includes(response.status) || !location) throw new Error(`HTTP ${response.status}`);
+      const next = new URL(location, current);
+      if (next.username || next.password || (next.origin !== current.origin && !isModelCdn(next))) {
+        throw new Error('拒绝跳转至未知模型下载源');
+      }
+      current = next;
+    }
+    throw new Error('模型重定向次数过多');
+  }
+
   async function searchCommunityModels({ query = '', sort = 'downloads', limit = 24 } = {}) {
     const q = String(query || '').trim().slice(0, 80);
     const sortKey = ['downloads', 'likes', 'trendingScore'].includes(sort) ? sort : 'downloads';
     const lim = Math.max(6, Math.min(40, Math.round(Number(limit) || 24)));
+    const mirror = validateHfMirrorUrl(state.hfMirrorUrl);
     const params = new URLSearchParams({
       filter: 'gguf',
       sort: sortKey,
@@ -1241,9 +1639,10 @@ export function createComputeHub({
       limit: String(lim),
     });
     if (q) params.set('search', q);
-    const resp = await fetchImpl(`https://huggingface.co/api/models?${params.toString()}`, {
+    const resp = await fetchImpl(`${mirror}/api/models?${params.toString()}`, {
+      redirect: 'error',
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(8000),
+      signal: AbortSignal.timeout(10_000),
     });
     if (!resp.ok) {
       throw new Error(`HuggingFace 模型库搜索失败 (${resp.status})`);
@@ -1260,14 +1659,233 @@ export function createComputeHub({
         downloads: Number(m?.downloads) || 0,
         likes: Number(m?.likes) || 0,
         tags,
-        hfUrl: `https://huggingface.co/${id}`,
+        hfUrl: `${mirror}/${id}`,
       };
     }).filter((m) => m.id);
-    return { ok: true, query: q, sort: sortKey, models: list };
+    return { ok: true, query: q, sort: sortKey, mirror, models: list };
+  }
+
+  async function listRepoGgufFiles(rawRepo) {
+    const repo = normalizeHfRepoId(rawRepo);
+    if (!repo) throw new Error('无效的 HuggingFace 仓库名（示例：unsloth/Qwen3.5-9B-GGUF）');
+    const mirror = validateHfMirrorUrl(state.hfMirrorUrl);
+    let entries = [];
+    const treeResp = await fetchImpl(`${mirror}/api/models/${repo}/tree/main?recursive=true`, {
+      redirect: 'error',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (treeResp.ok) {
+      const rawTree = await treeResp.json().catch(() => []);
+      if (Array.isArray(rawTree)) {
+        entries = rawTree
+          .filter((item) => item && item.type === 'file' && typeof item.path === 'string')
+          .map((item) => ({
+            path: item.path,
+            sizeBytes: Number(item?.lfs?.size || item?.size || 0),
+          }));
+      }
+    } else {
+      const infoResp = await fetchImpl(`${mirror}/api/models/${repo}?blobs=true`, {
+        redirect: 'error',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(12_000),
+      });
+      if (!infoResp.ok) {
+        throw new Error(`拉取仓库文件列表失败 (${infoResp.status})，可尝试切换 HF 镜像源`);
+      }
+      const info = await infoResp.json().catch(() => ({}));
+      const sibs = Array.isArray(info?.siblings) ? info.siblings : [];
+      entries = sibs
+        .filter((s) => s && typeof s.rfilename === 'string')
+        .map((s) => ({
+          path: s.rfilename,
+          sizeBytes: Number(s?.lfs?.size || s?.size || 0),
+        }));
+    }
+
+    const files = entries
+      .filter((f) => /\.(gguf|strata)$/i.test(f.path))
+      .map((f) => {
+        const name = path.basename(f.path);
+        const low = name.toLowerCase();
+        const isMmproj = low.includes('mmproj');
+        const qMatch = name.match(/(UD-)?(IQ[1-4]_[A-Z0-9]+|Q[2-8]_[0-9A-Z_]+|BF16|F16|FP16|NVFP4|MXFP4)/i);
+        const quant = isMmproj ? 'mmproj' : (qMatch ? qMatch[0].toUpperCase() : '');
+        const sizeGB = f.sizeBytes > 0 ? Math.round((f.sizeBytes / (1024 ** 3)) * 100) / 100 : 0;
+        return {
+          path: f.path,
+          name,
+          sizeBytes: f.sizeBytes,
+          sizeGB,
+          quant,
+          isMmproj,
+        };
+      })
+      .sort((a, b) => {
+        if (a.isMmproj !== b.isMmproj) return a.isMmproj ? 1 : -1;
+        const prio = (q) => {
+          if (/Q4_K_M/i.test(q)) return 1;
+          if (/IQ4_XS/i.test(q)) return 2;
+          if (/Q4_K_S/i.test(q)) return 3;
+          if (/Q5_K_M/i.test(q)) return 4;
+          if (/Q6_K/i.test(q)) return 5;
+          if (/Q8_0/i.test(q)) return 6;
+          return 20;
+        };
+        const dp = prio(a.quant) - prio(b.quant);
+        return dp !== 0 ? dp : a.sizeBytes - b.sizeBytes || a.name.localeCompare(b.name);
+      })
+      .slice(0, 80);
+
+    return { ok: true, repo, mirror, files };
+  }
+
+  async function downloadGgufFile({ repo: rawRepo, filename = '', targetDir = '' } = {}) {
+    const repo = normalizeHfRepoId(rawRepo);
+    if (!repo) throw new Error('无效的 HuggingFace 仓库名');
+    lifecycle.signal.throwIfAborted();
+    const relFile = String(filename || '').trim();
+    if (!/\.(gguf|strata)$/i.test(relFile) || /[\x00-\x1f\\:*?"<>|]/.test(relFile) ||
+        relFile.split('/').some(seg => !seg || /[ .]$/.test(seg) || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(seg))) {
+      throw new Error('文件名无效（仅支持下载 .gguf / .strata 模型文件）');
+    }
+    if (ggufDownloadJob?.active) {
+      throw new Error(`已有模型文件正在下载：${ggufDownloadJob.filename} (${ggufDownloadJob.pct}%)`);
+    }
+    const baseName = path.basename(relFile);
+    const destDirRaw = String(targetDir || state.llamaConfig.modelsDir || state.strataConfig.modelsDir || path.join(String(dataDir || '.'), 'models', 'gguf')).trim();
+    if (!destDirRaw || /[\0\r\n]/.test(destDirRaw) || /^(?:\\\\|\/\/)/.test(destDirRaw) ||
+        !path.isAbsolute(destDirRaw) || destDirRaw.split(/[\\/]/).includes('..')) {
+      throw new Error('目标保存目录无效');
+    }
+    const destDir = path.resolve(destDirRaw);
+    fs.mkdirSync(destDir, { recursive: true });
+    const destDirReal = fs.realpathSync(destDir);
+    const finalPath = path.resolve(destDirReal, baseName);
+    if (path.dirname(finalPath) !== destDirReal) {
+      throw new Error('目标文件路径非法');
+    }
+    if (fs.existsSync(finalPath)) throw new Error('目标模型已存在，请另选目录');
+    const partPath = path.join(destDirReal, `.ac-${randomUUID()}.part`);
+    const mirror = validateHfMirrorUrl(state.hfMirrorUrl);
+    const encodedPath = relFile.split('/').map((seg) => encodeURIComponent(seg)).join('/');
+    const downloadUrl = `${mirror}/${repo}/resolve/main/${encodedPath}?download=true`;
+
+    const ctrl = new AbortController();
+    ggufDownloadAbort = ctrl;
+    const startedAt = nowFn();
+    ggufDownloadJob = {
+      active: true,
+      repo,
+      filename: baseName,
+      relFile,
+      mirror,
+      destDir: destDirReal,
+      finalPath,
+      status: '正在连接下载源…',
+      pct: 0,
+      downloadedMB: 0,
+      totalMB: 0,
+      speedMBs: 0,
+      error: '',
+      startedAt,
+    };
+    pushLog('download', `开始直下模型：${repo}/${baseName} → ${destDirReal}`);
+
+    ggufDownloadTask = (async () => {
+      let file = null;
+      let created = false;
+      const signal = AbortSignal.any([lifecycle.signal, ctrl.signal, AbortSignal.timeout(6 * 3600_000)]);
+      try {
+        const resp = await fetchModelBinary(downloadUrl, signal);
+        const totalBytes = Number(resp.headers?.get?.('content-length')) || 0;
+        ggufDownloadJob.totalMB = totalBytes > 0 ? Math.round(totalBytes / (1024 * 1024)) : 0;
+        ggufDownloadJob.status = '下载中…';
+
+        const reader = resp.body?.getReader?.();
+        if (!reader) throw new Error('下载源未返回文件流');
+        let received = 0;
+        let lastTick = nowFn();
+        let lastBytes = 0;
+
+        try {
+          file = await fs.promises.open(partPath, 'wx');
+          created = true;
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              signal.throwIfAborted();
+              await file.writeFile(value);
+              received += value.byteLength;
+              const now = nowFn();
+              const dt = (now - lastTick) / 1000;
+              if (dt >= 0.4) {
+                ggufDownloadJob.speedMBs = Math.round(((received - lastBytes) / (1024 * 1024) / dt) * 10) / 10;
+                lastTick = now;
+                lastBytes = received;
+              }
+              ggufDownloadJob.downloadedMB = Math.round(received / (1024 * 1024));
+              if (totalBytes > 0) {
+                ggufDownloadJob.pct = Math.max(0, Math.min(99, Math.round((received / totalBytes) * 100)));
+              }
+            }
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+          try { reader.releaseLock(); } catch {}
+        }
+
+        await file.close();
+        file = null;
+        signal.throwIfAborted();
+        if (!received || (totalBytes && !resp.headers?.get?.('content-encoding') && received !== totalBytes)) {
+          throw new Error('模型文件不完整');
+        }
+        // Publish a complete file without replacing a model created while we downloaded.
+        try { await fs.promises.link(partPath, finalPath); }
+        catch (err) {
+          if (!['ENOTSUP', 'EPERM', 'ENOSYS', 'EOPNOTSUPP'].includes(err.code)) throw err;
+          await fs.promises.copyFile(partPath, finalPath, fs.constants.COPYFILE_EXCL);
+        }
+        ggufDownloadJob.active = false;
+        ggufDownloadJob.pct = 100;
+        ggufDownloadJob.status = '下载完成';
+        ggufDownloadJob.speedMBs = 0;
+        if (!state.llamaConfig.modelsDir) {
+          state.llamaConfig.modelsDir = destDirReal;
+          saveState();
+        }
+        cachedStorage = null;
+        pushLog('download', `✅ 模型直下完成：${baseName} (${ggufDownloadJob.downloadedMB} MB)`);
+      } catch (err) {
+        const aborted = ctrl.signal.aborted;
+        ggufDownloadJob.active = false;
+        ggufDownloadJob.speedMBs = 0;
+        ggufDownloadJob.error = aborted ? '已取消下载' : (/^(HTTP \\d{3}|模型文件不完整|拒绝跳转至未知模型下载源|模型重定向次数过多)$/.test(err?.message) ? err.message : '模型下载失败，请检查网络、磁盘空间和文件权限');
+        ggufDownloadJob.status = aborted ? '已取消' : '下载失败';
+        pushLog('download', aborted ? `已取消模型下载：${baseName}` : `模型直下失败 (${baseName})：${ggufDownloadJob.error}`);
+      } finally {
+        if (file) await file.close().catch(() => {});
+        if (created) await fs.promises.unlink(partPath).catch(() => {});
+        if (ggufDownloadAbort === ctrl) ggufDownloadAbort = null;
+      }
+    })();
+
+    return { ok: true, downloadJob: { ...ggufDownloadJob } };
+  }
+
+  async function cancelGgufDownload() {
+    if (ggufDownloadAbort && ggufDownloadJob?.active) {
+      ggufDownloadAbort.abort();
+      return { ok: true, cancelled: true };
+    }
+    return { ok: true, cancelled: false };
   }
 
   async function quickChatTest({ engine = 'ollama', model = '', prompt = '' } = {}) {
-    const eng = engine === 'llama' ? 'llama' : 'ollama';
+    const eng = engine === 'llama' ? 'llama' : (engine === 'strata' ? 'strata' : 'ollama');
     const text = String(prompt || '').trim().slice(0, 1500);
     if (!text) throw new Error('请输入要测试的问题');
     const beforeHw = await systemMonitor.getSnapshot({ force: true }).catch(() => null);
@@ -1310,12 +1928,17 @@ export function createComputeHub({
         : Math.round((evalCount / (elapsedMs / 1000)) * 10) / 10;
       ttftMs = promptNs > 0 ? Math.round(promptNs / 1e6) : elapsedMs;
     } else {
-      const url = validateLoopbackUrl(state.llamaUrl, 'http://127.0.0.1:8080');
+      const isStrata = eng === 'strata';
+      const url = isStrata
+        ? validateLoopbackUrl(state.extraEngines?.strataUrl, `http://127.0.0.1:${state.strataConfig.port || 8081}`)
+        : validateLoopbackUrl(state.llamaUrl, 'http://127.0.0.1:8080');
+      const fallbackModel = isStrata ? (managedStrataModel || 'strata') : (managedLlamaModel || 'local');
+      const label = isStrata ? 'Strata' : 'llama-server';
       const resp = await fetchImpl(`${url}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          model: usedModel || managedLlamaModel || 'local',
+          model: usedModel || fallbackModel,
           messages: [{ role: 'user', content: text }],
           max_tokens: 256,
           stream: false,
@@ -1325,13 +1948,13 @@ export function createComputeHub({
       });
       if (!resp.ok) {
         const errTxt = await resp.text().catch(() => '');
-        throw new Error(`llama-server 对话测试失败 (${resp.status}): ${errTxt.slice(0, 160)}`);
+        throw new Error(`${label} 对话测试失败 (${resp.status}): ${errTxt.slice(0, 160)}`);
       }
       const data = await resp.json();
       const elapsedMs = Math.max(1, nowFn() - t0);
       const msg = data?.choices?.[0]?.message || {};
       reply = String(msg.content || msg.reasoning_content || '').trim();
-      usedModel = String(data?.model || usedModel || managedLlamaModel || 'llama-server');
+      usedModel = String(data?.model || usedModel || fallbackModel);
       evalCount = Number(data?.usage?.completion_tokens || data?.timings?.predicted_n || 0);
       const nativeTps = Number(data?.timings?.predicted_per_second);
       tokensPerSec = Number.isFinite(nativeTps) && nativeTps > 0
@@ -1372,7 +1995,7 @@ export function createComputeHub({
       }
       const rootReal = fs.realpathSync(path.resolve(modelsDir));
       const modelAbs = path.resolve(rootReal, selectedModel);
-      if (!fs.existsSync(modelAbs) || !isInsideRoot(rootReal, modelAbs)) {
+      if (!isInsideRoot(rootReal, modelAbs) || !fs.statSync(modelAbs).isFile()) {
         throw new Error('所选 GGUF 模型不存在或越出模型目录');
       }
 
@@ -1380,24 +2003,32 @@ export function createComputeHub({
       const ngl = Math.max(0, Math.min(999, Math.round(Number(cfg.ngl ?? 99))));
       const ctxSize = Math.max(512, Math.min(262144, Math.round(Number(cfg.ctxSize) || 8192)));
 
-      const args = [
-        '-m', modelAbs,
-        '--host', '127.0.0.1',
-        '--port', String(port),
-        '-ngl', String(ngl),
-        '-c', String(ctxSize),
-      ];
-      if (cfg.disableThinking) {
-        args.push('--reasoning-budget', '0');
+      let mmprojAbs = '';
+      if (cfg.mmprojPath && String(cfg.mmprojPath).trim()) {
+        const rawMm = String(cfg.mmprojPath).trim();
+        const candidate = path.isAbsolute(rawMm) ? path.resolve(rawMm) : path.resolve(rootReal, rawMm);
+        if (!path.isAbsolute(rawMm) && !isInsideRoot(rootReal, candidate)) {
+          throw new Error('mmproj 视觉投影文件路径越出模型目录');
+        }
+        if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+          throw new Error(`找不到 mmproj 文件：${candidate}`);
+        }
+        mmprojAbs = candidate;
       }
 
+      const args = buildLlamaLaunchArgs({ ...cfg, port, ngl, ctxSize, mmprojPath: mmprojAbs }, modelAbs);
+      const extraEnv = parseSafeEnvVars(cfg.envVars);
+      const envKeys = Object.keys(extraEnv);
+
       llamaLogs.length = 0;
-      pushLlamaLog(`启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
+      pushLlamaLog(`${envKeys.length ? `环境变量: ${envKeys.map((k) => `${k}=${extraEnv[k]}`).join(' ')} | ` : ''}启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
       const child = spawnImpl(binPath, args, {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
+        ...(envKeys.length ? { env: { ...process.env, ...extraEnv } } : {}),
       });
       managedLlamaProc = child;
+      managedConfig = { ...cfg };
       managedLlamaModel = path.basename(modelAbs);
       managedLlamaStartedAt = nowFn();
       state.llamaUrl = `http://127.0.0.1:${port}`;
@@ -1424,6 +2055,14 @@ export function createComputeHub({
         }
       });
 
+      if (!child.pid) {
+        await new Promise((resolve, reject) => {
+          const onError = error => { child.off('spawn', onSpawn); reject(error); };
+          const onSpawn = () => { child.off('error', onError); resolve(); };
+          child.once('spawn', onSpawn);
+          child.once('error', onError);
+        });
+      }
       cachedEngines = null;
       pushLog('llama', `已启动 llama-server：${managedLlamaModel} (:${port}, ngl=${ngl}, ctx=${ctxSize})`);
       return { ok: true, model: managedLlamaModel, port, url: state.llamaUrl };
@@ -1499,15 +2138,169 @@ export function createComputeHub({
     return { model: data?.model || managedLlamaModel || 'llama-server', tokensPerSec, evalCount, ttftMs, elapsedMs };
   }
 
+  // ---- Managed Strata Launcher ----
+  async function startStrataServer(override = {}) {
+    if (strataStarting || (managedStrataProc && managedStrataProc.exitCode === null && !managedStrataProc.killed)) {
+      throw new Error('托管的 Strata 引擎正在启动或已在运行中，请先停止后再重新启动');
+    }
+    strataStarting = true;
+    try {
+      const cfg = { ...state.strataConfig, ...override };
+      const binPath = String(cfg.binPath || '').trim();
+      const modelsDir = String(cfg.modelsDir || state.llamaConfig.modelsDir || '').trim();
+      const selectedModel = String(cfg.selectedModel || '').trim();
+      if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) {
+        throw new Error('请先配置有效的 Strata 可执行文件路径');
+      }
+      let modelAbs = '';
+      if (selectedModel) {
+        if (!modelsDir || !fs.existsSync(modelsDir) || !fs.statSync(modelsDir).isDirectory()) {
+          throw new Error('请先配置有效的 Strata 模型目录');
+        }
+        const rootReal = fs.realpathSync(path.resolve(modelsDir));
+        const candidate = path.resolve(rootReal, selectedModel);
+        if (!isInsideRoot(rootReal, candidate) || !fs.existsSync(candidate)) {
+          throw new Error('所选 Strata 模型不存在或越出模型目录');
+        }
+        modelAbs = candidate;
+      } else if (!String(cfg.extraArgs || '').trim()) {
+        throw new Error('请先选择一个模型文件，或在自定义参数中指定模型路径');
+      }
+
+      const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 8081)));
+      const args = buildStrataLaunchArgs({ ...cfg, port }, modelAbs);
+      const extraEnv = parseSafeEnvVars(cfg.envVars);
+      const envKeys = Object.keys(extraEnv);
+
+      strataLogs.length = 0;
+      pushStrataLog(`${envKeys.length ? `环境变量: ${envKeys.map((k) => `${k}=${extraEnv[k]}`).join(' ')} | ` : ''}启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
+      const child = spawnImpl(binPath, args, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...(envKeys.length ? { env: { ...process.env, ...extraEnv } } : {}),
+      });
+      managedStrataProc = child;
+      managedStrataConfig = { ...cfg };
+      managedStrataModel = modelAbs ? path.basename(modelAbs) : 'strata';
+      managedStrataStartedAt = nowFn();
+      state.extraEngines.strataUrl = `http://127.0.0.1:${port}`;
+      saveState();
+
+      child.stdout?.on('data', (d) => pushStrataLog(d.toString('utf8')));
+      child.stderr?.on('data', (d) => pushStrataLog(d.toString('utf8')));
+      child.on('exit', (code, signal) => {
+        pushStrataLog(`Strata 已退出 (code=${code}, signal=${signal || 'none'})`);
+        if (managedStrataProc === child) {
+          managedStrataProc = null;
+          managedStrataModel = '';
+          managedStrataStartedAt = 0;
+          cachedEngines = null;
+        }
+      });
+      child.on('error', (err) => {
+        pushStrataLog(`Strata 进程出错: ${err?.message || err}`);
+        if (managedStrataProc === child) {
+          managedStrataProc = null;
+          managedStrataModel = '';
+          managedStrataStartedAt = 0;
+          cachedEngines = null;
+        }
+      });
+
+      if (!child.pid) {
+        await new Promise((resolve, reject) => {
+          const onError = (error) => { child.off('spawn', onSpawn); reject(error); };
+          const onSpawn = () => { child.off('error', onError); resolve(); };
+          child.once('spawn', onSpawn);
+          child.once('error', onError);
+        });
+      }
+      cachedEngines = null;
+      pushLog('strata', `已启动 Strata：${managedStrataModel} (:${port})`);
+      return { ok: true, model: managedStrataModel, port, url: state.extraEngines.strataUrl };
+    } finally {
+      strataStarting = false;
+    }
+  }
+
+  async function stopStrataServer() {
+    const child = managedStrataProc;
+    if (!child || child.exitCode !== null || child.killed) {
+      managedStrataProc = null;
+      managedStrataModel = '';
+      managedStrataStartedAt = 0;
+      return { ok: true, wasRunning: false };
+    }
+    const stoppedModel = managedStrataModel;
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(killTimer);
+        resolve();
+      };
+      child.once('exit', finish);
+      const killTimer = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+        finish();
+      }, 3000);
+      killTimer.unref?.();
+      try { child.kill('SIGTERM'); } catch { finish(); }
+    });
+    managedStrataProc = null;
+    managedStrataModel = '';
+    managedStrataStartedAt = 0;
+    cachedEngines = null;
+    pushLog('strata', `已停止托管的 Strata${stoppedModel ? ` (${stoppedModel})` : ''}`);
+    return { ok: true, wasRunning: true, stoppedModel };
+  }
+
+  async function benchmarkStrataServer() {
+    const url = validateLoopbackUrl(state.extraEngines?.strataUrl, `http://127.0.0.1:${state.strataConfig.port || 8081}`);
+    const t0 = nowFn();
+    const resp = await fetchImpl(`${url}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: managedStrataModel || 'strata',
+        messages: [{ role: 'user', content: 'Write one short sentence about GPU kernel optimization.' }],
+        max_tokens: 48,
+        temperature: 0.2,
+        stream: false,
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      throw new Error(`Strata 测速失败 (${resp.status}): ${txt.slice(0, 160)}`);
+    }
+    const data = await resp.json();
+    const elapsedMs = Math.max(1, nowFn() - t0);
+    const nativeTps = Number(data?.timings?.predicted_per_second);
+    const evalCount = Number(data?.usage?.completion_tokens || data?.timings?.predicted_n || 0);
+    const tokensPerSec = Number.isFinite(nativeTps) && nativeTps > 0
+      ? Math.round(nativeTps * 10) / 10
+      : Math.round((evalCount / (elapsedMs / 1000)) * 10) / 10;
+    const ttftMs = Number.isFinite(Number(data?.timings?.prompt_ms))
+      ? Math.round(Number(data.timings.prompt_ms))
+      : elapsedMs;
+    pushLog('bench', `Strata 测速：${tokensPerSec} tok/s（首字 ${ttftMs}ms）`);
+    return { model: data?.model || managedStrataModel || 'Strata', tokensPerSec, evalCount, ttftMs, elapsedMs };
+  }
+
   // ---- Phase 1 + 2: VRAM Release ----
   async function releaseVram({ target = 'all', force = false } = {}) {
-    const t = ['all', 'comfy', 'ollama', 'llama'].includes(target) ? target : 'all';
+    if (!['all', 'comfy', 'ollama', 'llama', 'strata'].includes(target)) throw new Error('未知的显存释放目标');
+    const t = target;
     const engines = await probeEngines({ force: true });
     const result = {
       target: t,
       comfy: { attempted: false, ok: false, skipped: '', message: '' },
       ollama: { attempted: false, unloaded: [], failed: [] },
       llama: { attempted: false, stopped: false },
+      strata: { attempted: false, stopped: false },
     };
 
     if (t === 'all' || t === 'comfy') {
@@ -1525,7 +2318,11 @@ export function createComputeHub({
           try {
             const client = getComfyClient?.();
             if (client && typeof client.freeMemory === 'function') {
-              await client.freeMemory({ unloadModels: true, freeMemory: true });
+              const freed = await client.freeMemory({ unloadModels: true, freeMemory: true, onlyIfQueueIdle: !force });
+              if (freed?.skipped) {
+                result.comfy.skipped = 'queue_recheck';
+                throw new Error(freed.reason || '队列已变化，已跳过');
+              }
             } else {
               const resp = await fetchImpl(`${engines.comfy.url}/free`, {
                 method: 'POST',
@@ -1576,12 +2373,21 @@ export function createComputeHub({
       }
     }
 
+    if (t === 'all' || t === 'strata') {
+      if (managedStrataProc && managedStrataProc.exitCode === null && !managedStrataProc.killed) {
+        result.strata.attempted = true;
+        const stopRes = await stopStrataServer();
+        result.strata.stopped = Boolean(stopRes.wasRunning);
+      }
+    }
+
     cachedEngines = null;
     const summaryParts = [];
     if (result.comfy.ok) summaryParts.push('ComfyUI 显存已清');
     else if (result.comfy.skipped) summaryParts.push('ComfyUI 运行中已保护跳过');
     if (result.ollama.unloaded.length) summaryParts.push(`Ollama 已卸载 ${result.ollama.unloaded.length} 个模型`);
     if (result.llama.stopped) summaryParts.push('托管 llama-server 已停止');
+    if (result.strata.stopped) summaryParts.push('托管 Strata 已停止');
     if (!summaryParts.length) summaryParts.push('当前无需释放或引擎未驻留显存');
     pushLog('vram', `显存释放 (${t})：${summaryParts.join('；')}`);
     return result;
@@ -1597,8 +2403,14 @@ export function createComputeHub({
       systemMonitor.getSnapshot({ force: true }),
       probeEngines({ force: true }),
     ]);
-    const primaryGpu = Array.isArray(hw?.gpus) && hw.gpus[0] ? hw.gpus[0] : null;
-    const freeMB = primaryGpu && primaryGpu.memTotalMB !== null && primaryGpu.memUsedMB !== null
+    const gpus = Array.isArray(hw?.gpus) ? hw.gpus.filter(Boolean) : [];
+    const targetIndex = engines.comfy.deviceIndex;
+    // 不用另一块卡的剩余显存决定是否停止当前模型。无卡或多卡无法定位时保留驻留服务。
+    const primaryGpu = targetIndex == null
+      ? (gpus.length === 1 ? gpus[0] : null)
+      : gpus.find(g => g.index === Number(targetIndex));
+    if (!primaryGpu) return { yielded: false, reason: 'gpu_unknown' };
+    const freeMB = primaryGpu && Number.isFinite(primaryGpu.memTotalMB) && Number.isFinite(primaryGpu.memUsedMB)
       ? Math.max(0, primaryGpu.memTotalMB - primaryGpu.memUsedMB)
       : Infinity;
 
@@ -1619,32 +2431,45 @@ export function createComputeHub({
 
     let stoppedLlama = false;
     if (managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed) {
+      resumeConfig = managedConfig;
       const stopRes = await stopLlamaServer();
       stoppedLlama = Boolean(stopRes.wasRunning);
     }
 
-    if (unloadedOllama.length || stoppedLlama) {
+    let stoppedStrata = false;
+    if (managedStrataProc && managedStrataProc.exitCode === null && !managedStrataProc.killed) {
+      resumeStrataConfig = managedStrataConfig;
+      const stopRes = await stopStrataServer();
+      stoppedStrata = Boolean(stopRes.wasRunning);
+    }
+
+    if (unloadedOllama.length || stoppedLlama || stoppedStrata) {
       yieldedState = {
-        ollamaModels: unloadedOllama,
-        llamaWasRunning: stoppedLlama,
+        ollamaModels: [...new Set([...yieldedState.ollamaModels, ...unloadedOllama])],
+        llamaWasRunning: stoppedLlama || yieldedState.llamaWasRunning,
+        strataWasRunning: stoppedStrata || yieldedState.strataWasRunning,
         yieldedAt: nowFn(),
       };
       const parts = [];
       if (unloadedOllama.length) parts.push(`卸载 Ollama (${unloadedOllama.join(', ')})`);
       if (stoppedLlama) parts.push('挂起托管 llama-server');
+      if (stoppedStrata) parts.push('挂起托管 Strata');
       pushLog('orchestrator', `⚡ 出图前自动显存让位：${parts.join(' + ')}`);
-      return { yielded: true, unloadedOllama, stoppedLlama, freeMB };
+      return { yielded: true, unloadedOllama, stoppedLlama, stoppedStrata, freeMB };
     }
     return { yielded: false, reason: 'nothing_to_yield', freeMB };
   }
 
-  async function onComfyIdle() {
+  async function onComfyIdle(epoch) {
+    if (epoch !== renderEpoch) return { acted: false, reason: 'new_render' };
+    renderActive = false;
     const engines = await probeEngines({ force: true });
     const definitelyIdle = engines.comfy.online
       && engines.comfy.queueKnown === true
       && engines.comfy.queueRunning === 0
       && engines.comfy.queuePending === 0;
-    if (engines.comfy.online && !definitelyIdle) {
+    if (epoch !== renderEpoch || lifecycle.signal.aborted) return { acted: false, reason: 'new_render' };
+    if (!definitelyIdle) {
       return { acted: false, reason: engines.comfy.queueKnown ? 'queue_still_active' : 'queue_unknown' };
     }
 
@@ -1654,18 +2479,31 @@ export function createComputeHub({
       freedComfy = Boolean(res.comfy.ok);
     }
 
+    if (epoch !== renderEpoch || lifecycle.signal.aborted) return { acted: false, reason: 'new_render' };
     let restoredLlama = false;
     if (yieldedState.llamaWasRunning && state.vramPolicy.autoRestoreLlamaAfterComfy && state.profile !== 'standby') {
       try {
-        await startLlamaServer();
+        await startLlamaServer(resumeConfig || {});
         restoredLlama = true;
         pushLog('orchestrator', '⚡ 出图结束，已自动拉起此前让位的 llama-server');
       } catch (err) {
         pushLog('orchestrator', `自动恢复 llama-server 失败：${err?.message || err}`);
       }
     }
-    yieldedState = { ollamaModels: [], llamaWasRunning: false, yieldedAt: 0 };
-    return { acted: freedComfy || restoredLlama, freedComfy, restoredLlama };
+    let restoredStrata = false;
+    if (yieldedState.strataWasRunning && state.vramPolicy.autoRestoreLlamaAfterComfy && state.profile !== 'standby') {
+      try {
+        await startStrataServer(resumeStrataConfig || {});
+        restoredStrata = true;
+        pushLog('orchestrator', '⚡ 出图结束，已自动拉起此前让位的 Strata');
+      } catch (err) {
+        pushLog('orchestrator', `自动恢复 Strata 失败：${err?.message || err}`);
+      }
+    }
+    resumeConfig = null;
+    resumeStrataConfig = null;
+    yieldedState = { ollamaModels: [], llamaWasRunning: false, strataWasRunning: false, yieldedAt: 0 };
+    return { acted: freedComfy || restoredLlama || restoredStrata, freedComfy, restoredLlama, restoredStrata };
   }
 
   async function setProfile(profileId) {
@@ -1711,12 +2549,40 @@ export function createComputeHub({
     });
     const alerts = evaluateHardwareGuard(hardware);
     const ggufModels = scanGgufModels(state.llamaConfig.modelsDir);
+    const strataDir = state.strataConfig.modelsDir || state.llamaConfig.modelsDir;
+    const strataModels = scanStrataModels(strataDir);
+    const formatCmd = (bin, fallbackBin, args, envVars) => {
+      const envObj = parseSafeEnvVars(envVars);
+      const envPrefix = Object.entries(envObj).map(([k, v]) => `${k}=${v}`).join(' ');
+      const exe = bin ? path.basename(bin) : fallbackBin;
+      const quotedArgs = args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ');
+      return `${envPrefix ? `${envPrefix} ` : ''}${exe} ${quotedArgs}`.trim();
+    };
+    const llamaPreviewModel = state.llamaConfig.selectedModel
+      ? (state.llamaConfig.modelsDir ? path.join(state.llamaConfig.modelsDir, state.llamaConfig.selectedModel) : state.llamaConfig.selectedModel)
+      : '<model.gguf>';
+    const llamaCmdPreview = formatCmd(
+      state.llamaConfig.binPath,
+      'llama-server',
+      buildLlamaLaunchArgs(state.llamaConfig, llamaPreviewModel),
+      state.llamaConfig.envVars,
+    );
+    const strataPreviewModel = state.strataConfig.selectedModel
+      ? (strataDir ? path.join(strataDir, state.strataConfig.selectedModel) : state.strataConfig.selectedModel)
+      : '';
+    const strataCmdPreview = formatCmd(
+      state.strataConfig.binPath,
+      'strata',
+      buildStrataLaunchArgs(state.strataConfig, strataPreviewModel),
+      state.strataConfig.envVars,
+    );
     return {
       sampledAt: nowFn(),
       profile: state.profile,
       profileMeta: COMPUTE_PROFILES[state.profile] || COMPUTE_PROFILES.balanced,
       profiles: Object.values(COMPUTE_PROFILES),
       profileUpdatedAt: state.profileUpdatedAt,
+      hfMirrorUrl: state.hfMirrorUrl,
       hardware,
       engines,
       vramBreakdown,
@@ -1726,12 +2592,18 @@ export function createComputeHub({
       alerts,
       curatedOllamaModels: CURATED_OLLAMA_MODELS,
       ollamaPullJob: ollamaPullJob ? { ...ollamaPullJob } : null,
+      ggufDownloadJob: ggufDownloadJob ? { ...ggufDownloadJob } : null,
       storage,
       portMatrix,
       extraEngines: { ...state.extraEngines },
       llamaConfig: { ...state.llamaConfig },
       ggufModels,
       llamaLogs: llamaLogs.slice(-25),
+      llamaCmdPreview,
+      strataConfig: { ...state.strataConfig },
+      strataModels,
+      strataLogs: strataLogs.slice(-25),
+      strataCmdPreview,
       vramPolicy: { ...state.vramPolicy },
       orchestrator: { ...yieldedState },
       logs: actionLogs.slice(0, 14),
@@ -1740,24 +2612,53 @@ export function createComputeHub({
 
   return {
     getOverview,
-    setProfile,
-    updateConfig,
-    releaseVram,
-    setGpuPowerLimit,
+    setProfile: serialized(setProfile),
+    updateConfig: serialized(updateConfig),
+    releaseVram: serialized(releaseVram),
+    setGpuPowerLimit: serialized(setGpuPowerLimit),
     scanAiStorage,
     manageCustomModelDir,
-    loadOllamaModel,
-    unloadOllamaModel,
-    benchmarkOllamaModel,
+    loadOllamaModel: requireFreeGpu(loadOllamaModel),
+    unloadOllamaModel: serialized(unloadOllamaModel),
+    benchmarkOllamaModel: requireFreeGpu(benchmarkOllamaModel),
     pullOllamaModel,
-    deleteOllamaModel,
+    deleteOllamaModel: serialized(deleteOllamaModel),
     searchCommunityModels,
-    quickChatTest,
-    startLlamaServer,
-    stopLlamaServer,
-    benchmarkLlamaServer,
-    prepareVramForComfy,
-    onComfyIdle,
+    listRepoGgufFiles,
+    downloadGgufFile,
+    cancelGgufDownload,
+    quickChatTest: requireFreeGpu(quickChatTest),
+    startLlamaServer: requireFreeGpu(startLlamaServer),
+    stopLlamaServer: serialized(() => {
+      resumeConfig = null;
+      yieldedState.llamaWasRunning = false;
+      return stopLlamaServer();
+    }),
+    benchmarkLlamaServer: requireFreeGpu(benchmarkLlamaServer),
+    startStrataServer: requireFreeGpu(startStrataServer),
+    stopStrataServer: serialized(() => {
+      resumeStrataConfig = null;
+      yieldedState.strataWasRunning = false;
+      return stopStrataServer();
+    }),
+    benchmarkStrataServer: requireFreeGpu(benchmarkStrataServer),
+    prepareVramForComfy: (options) => {
+      renderEpoch += 1;
+      return serialize(() => {
+        renderActive = state.profile !== 'chat' && state.vramPolicy.autoYieldOnComfyRun;
+        return prepareVramForComfy(options);
+      });
+    },
+    onComfyIdle: () => {
+      const epoch = renderEpoch;
+      return serialize(() => onComfyIdle(epoch));
+    },
+    dispose: async () => {
+      lifecycle.abort();
+      try { ggufDownloadAbort?.abort(); } catch {}
+      process.off('exit', onHostExit);
+      await Promise.all([stopLlamaServer(), stopStrataServer(), ggufDownloadTask]);
+    },
     getState: () => ({ ...state }),
   };
 }

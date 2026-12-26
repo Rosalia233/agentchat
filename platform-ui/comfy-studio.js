@@ -301,6 +301,29 @@
     await update();
   }
 
+  let pendingStudioFrame = 0;
+  let bootstrapEpoch = 0;
+  function refreshLiveView() {
+    if (!state.open || pendingStudioFrame) return;
+    const update = () => {
+      pendingStudioFrame = 0;
+      if (!state.open) return;
+      const focus = document.activeElement;
+      const editing = document.getElementById('workspace-comfy')?.contains(focus)
+        && (focus?.matches('input, textarea, select') || focus?.isContentEditable);
+      if (editing || document.hidden) {
+        pendingStudioFrame = setTimeout(update, 500);
+        return;
+      }
+      renderBody();
+    };
+    update();
+  }
+
+  function askConfirmStartComfy(message) {
+    return window.confirm(String(message || '本机 ComfyUI 未运行') + '\n是否启动本机 ComfyUI 并继续本次操作？');
+  }
+
   let devicePoll=0,lastActivity='',polling=false;
   function watchDevices(){
     if(devicePoll)return;
@@ -317,7 +340,7 @@
         const job=pickActiveLiveJob(out.jobs);
         if(job&&job.id!==state.activeJob?.id){state.activeJob=job;subscribeJobEvents(job.id)}
         const hasPlayingVideo = [...document.querySelectorAll('#workspace-comfy video')].some((v) => !v.paused && !v.ended);
-        if(state.viewTab==='workbench'&&state.rightTab==='outputs'&&!document.querySelector('dialog[open]')&&!hasPlayingVideo)renderBody();
+        if(state.viewTab==='workbench'&&state.rightTab==='outputs'&&!document.querySelector('dialog[open]')&&!hasPlayingVideo)refreshLiveView();
         else showToast('远程任务有更新，可在成品栏查看','ok');
       }catch{}finally{polling=false}
     },6000);
@@ -2396,7 +2419,7 @@
       }
     }
     return new Promise((resolve) => {
-      openModal('选择成品下载文件夹', `
+      showModal('选择成品下载文件夹', `
         <div class="cs-field">
           <label>输入要保存图片/视频的本机文件夹绝对路径（不存在会自动创建）</label>
           <input id="cs-dl-dir-input" type="text" value="${esc(currentDir || '')}" placeholder="例如 D:\\我的图库\\椿花">
@@ -2411,10 +2434,10 @@
         $('#cs-dl-dir-cancel', modal).onclick = () => { close(); resolve(''); };
         $('#cs-dl-dir-ok', modal).onclick = () => {
           const val = String(inp?.value || '').trim();
-          close();
           resolve(val);
+          close();
         };
-      });
+      }, { onClose: () => resolve('') });
     });
   }
 
@@ -2682,6 +2705,7 @@
   }
 
   async function loadBootstrap(refresh = false, { preferWorkbench = false } = {}) {
+    const epoch = ++bootstrapEpoch;
     state.loading = true;
     const bodyEl = $('#cs-body');
     if (bodyEl && !state.bootstrap) {
@@ -2689,6 +2713,7 @@
     }
     try {
       const data = await comfyApi(`/api/collab/comfy/bootstrap${refresh ? '?refresh=1' : ''}`);
+      if (epoch !== bootstrapEpoch) return;
       state.bootstrap = data;
       applyUserModThemeVars();
       if (!state.tierFilter && data.hardware?.vramTier && data.hardware.vramTier !== 'cpu_or_unknown') {
@@ -2747,11 +2772,14 @@
         tasks.push(loadDrives().catch(() => null));
       }
       const [lorasRes] = await Promise.all(tasks);
+      if (epoch !== bootstrapEpoch) return;
       if (lorasRes?.items) state.lorasCache = lorasRes.items;
       syncDownloadPolling();
     } catch (err) {
+      if (epoch !== bootstrapEpoch) return;
       if (bodyEl) bodyEl.innerHTML = `<div class="cs-hw-warn">连接创作台后端失败：${esc(err.message)}</div>`;
     } finally {
+      if (epoch !== bootstrapEpoch) return;
       state.loading = false;
       updateHeaderPills();
       renderBody();
@@ -3379,20 +3407,22 @@
             state._reviewPollTimer = 0;
             return;
           }
-          if (document.hidden) return;
+          if (document.hidden || state._reviewPollBusy) return;
+          const epoch = bootstrapEpoch;
+          state._reviewPollBusy = true;
           try {
             const res = await comfyApi('/api/collab/comfy/jobs');
-            if (Array.isArray(res?.jobs)) { state.bootstrap.jobs = res.jobs; }
-          } catch {}
+            if (epoch !== bootstrapEpoch || !state.open) return;
+            if (Array.isArray(res?.jobs)) state.bootstrap.jobs = res.jobs;
+          } catch { return; }
+          finally { state._reviewPollBusy = false; }
           const js = Array.isArray(state.bootstrap?.jobs) ? state.bootstrap.jobs : [];
           const still = hasPendingReviewOrActiveJob(js);
           if (!still && state._reviewPollTimer) { clearInterval(state._reviewPollTimer); state._reviewPollTimer = 0; }
           const nextSig = computeReviewJobsSig(js);
           const changed = nextSig !== state._reviewPollLastSig;
           state._reviewPollLastSig = nextSig;
-          const ae = document.activeElement;
-          const isTyping = Boolean(ae && document.getElementById('workspace-comfy')?.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName));
-          if (changed && !isTyping) renderBody();
+          if (changed) refreshLiveView();
         }, 4000);
       } else if (!pending && state._reviewPollTimer) {
         clearInterval(state._reviewPollTimer);
@@ -4213,7 +4243,7 @@
     });
     rememberReading(root,'wb/'+state.selectedWorkflowId);
     $('#cs-cat-pick-ws', root)?.addEventListener('click', () => openWorkspaceModal());
-    $('#cs-cat-link-models-btn', root)?.addEventListener('click', () => openSettingsModal());
+    $('#cs-cat-link-models-btn', root)?.addEventListener('click', () => openConfigModal());
     $('#cs-cat-import-btn', root)?.addEventListener('click', () => openImportJsonModal());
     $('#cs-cat-goto-wb', root)?.addEventListener('click', () => { state.viewTab = 'workbench'; updateHeaderPills(); renderBody(); });
     $('#cs-clear-pending-i2v', root)?.addEventListener('click', () => { state.pendingI2vImage = ''; renderCatalogView(root); });
@@ -8586,7 +8616,7 @@
         $('#cs-pull-overwrite', modal).onclick = (ev) => doPull(false, ev.currentTarget);
       });
     });
-    $('#cs-pol-custom-cfg-btn', root)?.addEventListener('click', () => openSettingsModal());
+    $('#cs-pol-custom-cfg-btn', root)?.addEventListener('click', () => openConfigModal());
     $('#cs-json-copy-btn', root)?.addEventListener('click', async () => {
       const ta = $('#cs-raw-json-editor', root);
       if (!ta) return;
@@ -9899,7 +9929,7 @@
         });
         if (res?.workflow) replaceWorkflowInCache(res.workflow);
         showToast(nextEnabled ? '已开启 LightX2V 极速加速（6 步 · CFG 1.0）' : '已关闭 LightX2V 极速加速并恢复标准步数', 'ok');
-        render();
+        renderBody();
       } catch (err) {
         if (btn) btn.disabled = false;
         showToast(err.message, 'error');
@@ -10430,6 +10460,7 @@
       let buf = '';
       while (true) {
         const { done, value } = await reader.read();
+        if (ac.signal.aborted || state.jobEventSource !== ac || !state.open) return;
         if (done) break;
         buf += decoder.decode(value, { stream: true });
         let splitAt;
@@ -10460,7 +10491,7 @@
             if ((evName === 'job-complete' || evName === 'job-error') && payload.job.comicMeta) {
               loadComicState({ silent: false }).catch(() => {});
             }
-            renderBody();
+            refreshLiveView();
             if (evName === 'job-complete' && !state.bootstrap?.health?.online) {
               loadBootstrap(false).catch(() => {});
             }
@@ -10493,12 +10524,12 @@
               if (mediaBox) {
                 mediaBox.innerHTML = `<img src="${esc(payload.previewDataUrl)}" data-live-preview="1" alt="实时去噪预览"><span class="cs-node-media-badge is-live">实时预览</span>`;
               } else {
-                renderBody();
+                refreshLiveView();
               }
             }
           } else if (evName === 'job-degraded' && state.activeJob) {
             state.activeJob.degradationHistory = payload.degradationHistory;
-            renderBody();
+            refreshLiveView();
           }
         }
       }
@@ -10514,19 +10545,26 @@
     } catch (err) { showToast(err.message, 'error'); }
   }
 
-  function showModal(title, bodyHtml, onMount, { wide = false } = {}) {
-    document.getElementById('cs-modal-backdrop')?.remove();
+  function showModal(title, bodyHtml, onMount, { wide = false, onClose = null } = {}) {
+    return showModalContent(`
+        <div class="cs-modal-head"><b>${esc(title)}</b><button type="button" class="cs-btn sm icon-only" id="cs-modal-x">${csIcon('x', 13)}</button></div>
+        <div class="cs-modal-body">${bodyHtml}</div>`, onMount, { wide, onClose });
+  }
+
+  function showModalContent(markup, onMount, { wide = false, onClose = null } = {}) {
+    const old = document.getElementById('cs-modal-backdrop');
+    if (old) old.querySelector('#cs-modal-x')?.click();
+    old?.remove();
     const backdrop = document.createElement('div');
     backdrop.id = 'cs-modal-backdrop';
     backdrop.className = 'cs-modal-backdrop';
     backdrop.innerHTML = `
       <div class="cs-modal ${wide ? 'is-wide' : ''}" role="dialog" aria-modal="true">
-        <div class="cs-modal-head"><b>${esc(title)}</b><button type="button" class="cs-btn sm icon-only" id="cs-modal-x">${csIcon('x', 13)}</button></div>
-        <div class="cs-modal-body">${bodyHtml}</div>
+        ${markup}
       </div>
     `;
     document.body.appendChild(backdrop);
-    const close = () => backdrop.remove();
+    const close = () => { backdrop.remove(); onClose?.(); };
     $('#cs-modal-x', backdrop).onclick = close;
     backdrop.onclick = (e) => { if (e.target === backdrop) close(); };
     onMount(backdrop, close);
@@ -11316,7 +11354,7 @@
     let catalogItems = [];
     let showImportBox = false;
 
-    openModal(`
+    showModalContent(`
       <div class="cs-modal-head">
         <h3>扩展与魔改广场</h3>
         <button type="button" class="cs-btn sm icon-only" id="cs-modal-x">${csIcon('x', 14)}</button>
@@ -11818,7 +11856,7 @@
     let sortByScore = false;
     let triaging = false;
 
-    openModal(`
+    showModalContent(`
       <div class="cs-modal-head">
         <h3>瀑布流作品墙 · 自动初筛捞金</h3>
         <button type="button" class="cs-btn sm icon-only" id="cs-modal-x">${csIcon('x', 14)}</button>
@@ -12974,7 +13012,7 @@
           renderList();
           if (newlyDone) {
             showToast('Civitai LoRA 已导入完成并写入触发词！', 'ok', 3200);
-            loadBootstrap(true).then(() => loadLoraLibrary().then(() => renderBody())).catch(() => {});
+            loadBootstrap(true).catch(() => {});
           }
         } catch {}
       };
@@ -13014,6 +13052,7 @@
       refreshImports();
       doSearch(false);
       pollTimer = setInterval(() => {
+        if (!modal.isConnected) { clearInterval(pollTimer); pollTimer = null; return; }
         if (activeImports.some((j) => j.status === 'downloading' || j.status === 'verifying')) {
           refreshImports();
         }
@@ -13574,7 +13613,7 @@
       showToast('生图成品库里还没有图片，请先在「生图创作」生成一张主图', 'warn');
       return;
     }
-    openModal('从生图成品选择漫画基准主图', `
+    showModal('从生图成品选择漫画基准主图', `
       <div class="cs-muted" style="font-size:11.5px;margin-bottom:8px;">选定主图后，本地多模态导演会直接「看图」锁定人物、穿搭与场景来扩写整页漫画剧情。</div>
       <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;max-height:420px;overflow-y:auto;padding:2px;" id="cs-comic-anchor-grid">
         ${imgs.map((im) => `
@@ -14554,8 +14593,11 @@
     state._lastDirectorPollSig = directorRunsSignature(runs);
     state.directorPollTimer = setInterval(async () => {
       if (!state.open) { stopDirectorPolling(); return; }
+      if (document.hidden || state._directorBusy) return;
+      state._directorBusy = true;
       try {
         await syncStudioBootstrapQuiet();
+        if (!state.open) return;
         const curRuns = Array.isArray(state.bootstrap?.directorRuns) ? state.bootstrap.directorRuns : [];
         const curJobs = Array.isArray(state.bootstrap?.jobs) ? state.bootstrap.jobs : [];
         // Keep state.activeJob & SSE stream attached to whichever job is actively running on GPU
@@ -14580,9 +14622,9 @@
         const changed = nextSig !== state._lastDirectorPollSig;
         state._lastDirectorPollSig = nextSig;
         if ((changed || switchedActiveJob || !stillActive) && state.viewTab === 'workbench') {
-          renderBody();
+          refreshLiveView();
         }
-      } catch {}
+      } catch {} finally { state._directorBusy = false; }
     }, 2500);
   }
 
@@ -14590,6 +14632,12 @@
     clearInterval(devicePoll);devicePoll=0;lastActivity='';studioHost=null;hostProbe=null;document.querySelector('dialog.cs-devices')?.close();
     stopTrainingPoll();trainUi.observer?.disconnect();
     state.open = false;
+    bootstrapEpoch++;
+    state.loading = false;
+    clearTimeout(pendingStudioFrame);
+    pendingStudioFrame = 0;
+    clearInterval(state._reviewPollTimer);
+    state._reviewPollTimer = 0;
     stopDownloadPolling();
     stopComicPolling();
     stopDirectorPolling();

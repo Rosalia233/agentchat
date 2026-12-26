@@ -345,10 +345,18 @@ export class AccountStore {
   }
   #load() {
     try {
-      const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      if (Array.isArray(data.accounts)) return data;
-    } catch { /* empty account store */ }
-    return { version: 1, accounts: [] };
+      const data = JSON.parse(fs.readFileSync(this.file, 'utf8').replace(/^\uFEFF/, ''));
+      if (!Array.isArray(data?.accounts) || data.accounts.some(a => !a || typeof a !== 'object' || Array.isArray(a))) {
+        throw new Error('账号文件格式异常，已保留原文件');
+      }
+      for (const account of data.accounts) {
+        if (!Array.isArray(account.sessions)) account.sessions = [];
+      }
+      return data;
+    } catch (error) {
+      if (error?.code === 'ENOENT') return { version: 1, accounts: [] };
+      throw new Error('无法读取账号文件，已停止写入以保护原数据');
+    }
   }
   #save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
@@ -474,6 +482,7 @@ export class AccountStore {
     });
   }
   user(session) {
+    if (typeof session !== 'string' || !session) return null;
     const hash = digest(session || '');
     const account = this.accounts.find((a) => (a.sessions || []).includes(hash));
     return account ? { id: account.id, publicId: account.publicId || '', qq: account.qq || '', displayName: account.displayName || '', avatar: account.avatar || '', admin: account.admin === true } : null;

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { shapeReply, hasThoughtLeak } from './platform-reply-shape.js';
 import { beijingDateHour } from './platform-daily-arc.js';
 import { INTIMATE_PRIVACY_RE } from './platform-hippocampus.js';
+import { isLocalModelUp, wakeLocalModel } from './local-model-wake.js';
 
 const PER_BOT_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 const GLOBAL_COOLDOWN_MS = 2 * 60 * 60 * 1000;
@@ -265,12 +266,30 @@ export class ProactiveScheduler {
         messages,
       };
 
-      const res = await fetch(endpoint, {
+      if (/^http:\/\/127\.0\.0\.1:18088\b/i.test(endpoint)) {
+        if (!(await isLocalModelUp())) {
+          if (!force) return ''; // 定时巡检期间模型已休眠省显存，不强行冷启动也不报错刷日志
+          await wakeLocalModel();
+        }
+      }
+      const doPost = () => fetch(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(35000),
+        signal: AbortSignal.timeout(55000),
       });
+      let res;
+      try {
+        res = await doPost();
+      } catch (err) {
+        if (/^http:\/\/127\.0\.0\.1:18088\b/i.test(endpoint) && /ECONNREFUSED|fetch failed/i.test(String(err?.cause?.code || err?.message || ''))) {
+          if (!force) return '';
+          await wakeLocalModel();
+          res = await doPost();
+        } else {
+          throw err;
+        }
+      }
       if (!res.ok) {
         const detail = await res.text().catch(() => '');
         throw new Error(`HTTP ${res.status}: ${detail.slice(0, 160)}`);

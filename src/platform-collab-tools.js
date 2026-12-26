@@ -1790,7 +1790,7 @@ export async function runOpenAiToolLoop({
   blockedWritePaths = null,
   taskAllowedFiles = null,
   maxSpinSteps = 0, // 默认关闭盲目自动熔断，交给监工实时排查 -> 抽鞭子 -> 仍无反应再决定是否单点熔断
-  hardMaxSteps = 140,
+  hardMaxSteps = 0, // 2026-12-26 默认不按步数硬打断，仅当调用方显式传入正数时才启用步数上限
   graceSteps = 40,
   maxSteps = 0, // 0 = 走 hardMaxSteps 兜底上限；仅当调用方显式传入正数 maxSpinSteps 时才启用步数硬熔断
   nudgeEarly = false,

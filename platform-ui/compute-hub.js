@@ -30,6 +30,8 @@
     storeSort: 'popular', // 'popular' | 'fit'
     storeCat: 'all',
     storeQuery: '',
+    llamaAdvExpanded: false,
+    ggufPicker: { repo: '', loading: false, error: '', files: [], mirror: '' },
     hfSearch: { query: 'abliterated', sort: 'downloads', quant: 'Q4_K_M', loading: false, error: '', results: [] },
     sandbox: { engine: 'ollama', model: '', prompt: '用一句话介绍一下你自己。', lastResult: null },
     ledger: { range: '30d', data: null, chatBots: null, loading: false, error: '' },
@@ -74,6 +76,14 @@
     }
   }
 
+  function localBridgeUrl(raw) {
+    try {
+      const url = new URL(raw);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return '';
+      return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ? url.origin : '';
+    } catch { return ''; }
+  }
+
   async function resolveBridge(forceRefresh = false) {
     if (!forceRefresh && state.bridgeHost && state.bridgeToken) {
       return { host: state.bridgeHost, token: state.bridgeToken };
@@ -84,7 +94,7 @@
     if (window.AgentChatDesktop?.collabBridge) {
       try {
         const b = await window.AgentChatDesktop.collabBridge();
-        const rawUrl = String(b?.baseUrl || b?.url || '').replace(/\/$/, '');
+        const rawUrl = localBridgeUrl(b?.baseUrl || b?.url);
         const rawTok = String(b?.token || b?.localToken || '');
         if (rawUrl && rawTok) {
           state.bridgeHost = rawUrl;
@@ -98,7 +108,7 @@
       } catch {}
     }
     try {
-      const savedHost = (localStorage.getItem(LOCAL_HOST_KEY) || '').replace(/\/$/, '');
+      const savedHost = localBridgeUrl(localStorage.getItem(LOCAL_HOST_KEY));
       const savedToken = localStorage.getItem(LOCAL_TOKEN_KEY) || '';
       if (savedHost && savedToken) {
         state.bridgeHost = savedHost;
@@ -117,6 +127,7 @@
         ...(opts.headers || {}),
       },
       cache: 'no-store',
+      signal: opts.signal || AbortSignal.timeout(path.endsWith('/overview') || path.includes('/overview?') ? 20000 : 180000),
     };
 
     const bridge = await resolveBridge(false);
@@ -324,7 +335,7 @@
       { id: 'standby', name: '节能清场', tagline: '释放全部本地 AI 显存，显卡回归低温待机' },
     ];
     const activeProfile = ov?.profile || 'balanced';
-    const gpus = Array.isArray(hw?.gpus) ? hw.gpus : [];
+    const gpus = Array.isArray(hw?.gpus) ? hw.gpus.filter(Boolean) : [];
     const breakdowns = Array.isArray(ov?.vramBreakdown) ? ov.vramBreakdown : [];
     const powerRanges = ov?.gpuPowerRanges || {};
     const gpuProcs = Array.isArray(ov?.gpuProcesses) ? ov.gpuProcesses : [];
@@ -336,12 +347,14 @@
     const comfy = engines?.comfy || { online: false, vramMB: 0, queueRunning: 0, queuePending: 0, version: '' };
     const ollama = engines?.ollama || { online: false, vramMB: 0, loadedModels: [], installedCount: 0 };
     const llama = engines?.llama || { online: false, activeModel: '', managedRunning: false };
+    const strata = engines?.strata || { online: false, activeModel: '', managedRunning: false, url: 'http://127.0.0.1:8081' };
     const logs = Array.isArray(ov?.logs) ? ov.logs : [];
 
     const catLabel = (c) => ({
       'ai-comfy': 'AI 引擎',
       'ai-ollama': 'Ollama',
       'ai-llama': 'llama.cpp',
+      'ai-strata': 'Strata',
       agentchat: 'Agent Chat',
       browser: '浏览器',
       system: '系统',
@@ -467,15 +480,17 @@
 
           <article class="ch-engine-card">
             <div class="ch-engine-head">
-              <span class="ch-engine-name">语音引擎 (TTS / ASR)</span>
-              <span class="ch-status-chip">扩展槽位</span>
+              <span class="ch-engine-name">Strata 引擎</span>
+              <span class="ch-status-chip ${strata.online ? 'online' : ''}">${strata.online ? '在线' : (strata.managedRunning ? '启动中' : '未运行')}</span>
             </div>
             <div class="ch-engine-body">
-              <div>预留接入：<b>GPT-SoVITS / Fish Speech / Faster-Whisper</b></div>
-              <div>将与显存协调管家统一排班，避免多模态显存冲突。</div>
+              <div>监听地址：<b>${esc(strata.url || 'http://127.0.0.1:8081')}</b></div>
+              <div>当前模型：<b>${esc(strata.activeModel || '未加载')}</b></div>
+              <div>各代显卡特调计算内核 · 支持完整自定义参数</div>
             </div>
             <div class="ch-engine-foot">
-              <span class="ch-status-chip">Phase 4 接入</span>
+              <button type="button" class="ch-btn sm" data-ch-tab-jump="engines">Strata 启动器</button>
+              ${strata.managedRunning ? `<button type="button" class="ch-btn sm" id="ch-quick-stop-strata" ${state.busyAction ? 'disabled' : ''}>停止</button>` : ''}
             </div>
           </article>
         </div>
@@ -522,7 +537,7 @@
   }
 
   function scoreModelForDevice(model, hw) {
-    const gpus = Array.isArray(hw?.gpus) ? hw.gpus : [];
+    const gpus = Array.isArray(hw?.gpus) ? hw.gpus.filter(Boolean) : [];
     const totalVramGB = gpus.reduce((s, g) => s + ((Number(g.memTotalMB) || 0) / 1024), 0);
     const ramGB = Number(hw?.ram?.totalGB) || 16;
     const reqGB = Number(model?.vramGB) || estimateModelSizeGB(model?.id || model?.repo || model?.name);
@@ -537,7 +552,7 @@
       return { score: 86, tier: 'tight', label: '显存贴合', color: '#63d28b', reqGB, strataReady };
     }
     if (strataReady && totalVramGB >= 8 && (totalVramGB + ramGB * 0.7) >= reqGB * 0.85) {
-      return { score: 82, tier: 'strata', label: '⚡ Strata 三层推荐', color: '#5b9cf6', reqGB, strataReady: true };
+      return { score: 82, tier: 'strata', label: '⚡ Strata / MoE 推荐', color: '#5b9cf6', reqGB, strataReady: true };
     }
     if ((totalVramGB + ramGB * 0.55) >= reqGB) {
       return { score: isMoe ? 76 : 68, tier: 'hybrid', label: isMoe ? 'MoE 混合卸载' : 'GPU+内存混跑', color: '#e5a93c', reqGB, strataReady };
@@ -548,32 +563,89 @@
   function renderEnginesTab(ov) {
     const ollama = ov?.engines?.ollama || { online: false, url: 'http://127.0.0.1:11434', openaiUrl: 'http://127.0.0.1:11434/v1', models: [] };
     const llama = ov?.engines?.llama || { online: false, url: 'http://127.0.0.1:8080', openaiUrl: 'http://127.0.0.1:8080/v1', managedRunning: false, activeModel: '' };
-    const lc = ov?.llamaConfig || { binPath: '', modelsDir: '', selectedModel: '', port: 8080, ngl: 99, ctxSize: 8192, disableThinking: false };
+    const strata = ov?.engines?.strata || { online: false, url: 'http://127.0.0.1:8081', openaiUrl: 'http://127.0.0.1:8081/v1', managedRunning: false, activeModel: '' };
+    const lc = ov?.llamaConfig || { binPath: '', modelsDir: '', selectedModel: '', mmprojPath: '', port: 8080, ngl: 99, ctxSize: 8192, disableThinking: false, flashAttn: '', cacheTypeK: '', cacheTypeV: '', batchSize: 0, ubatchSize: 0, parallel: 0, threads: 0, nCpuMoe: 0, splitMode: '', tensorSplit: '', mainGpu: '', jinja: false, mlock: false, noMmap: false, extraArgs: '', envVars: '', presets: [] };
+    const sc = ov?.strataConfig || { binPath: '', modelsDir: '', selectedModel: '', port: 8081, ctxSize: 16384, extraArgs: '', envVars: '', presets: [] };
+    const hfMirror = ov?.hfMirrorUrl || 'https://huggingface.co';
     const ggufs = Array.isArray(ov?.ggufModels) ? ov.ggufModels : [];
+    const strataModels = Array.isArray(ov?.strataModels) ? ov.strataModels : [];
     const llamaLogs = Array.isArray(ov?.llamaLogs) ? ov.llamaLogs : [];
+    const strataLogs = Array.isArray(ov?.strataLogs) ? ov.strataLogs : [];
     const curated = Array.isArray(ov?.curatedOllamaModels) ? ov.curatedOllamaModels : [];
     const pullJob = ov?.ollamaPullJob || null;
+    const dlJob = ov?.ggufDownloadJob || null;
     const installedSet = new Set((ollama.models || []).map((m) => m.name));
     const llamaBench = state.benchByKey['llama'];
+    const strataBench = state.benchByKey['strata'];
     const sb = state.sandbox;
-    const sbDefaultModel = sb.model || ollama.models?.[0]?.name || llama.activeModel || '';
+    const sbDefaultModel = sb.model || (sb.engine === 'strata' ? strata.activeModel : (sb.engine === 'llama' ? llama.activeModel : ollama.models?.[0]?.name)) || '';
+    const lcPresets = Array.isArray(lc.presets) ? lc.presets : [];
+    const scPresets = Array.isArray(sc.presets) ? sc.presets : [];
+    const gp = state.ggufPicker;
+
+    const renderGgufPicker = () => {
+      if (!gp.repo) return '';
+      return `
+        <div class="ch-gguf-picker">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div>
+              <b>⬇ 直下模型文件（无需 Ollama）：${esc(gp.repo)}</b>
+              <div style="font-size:11px;color:var(--muted-text,#949494);">将保存到：${esc(lc.modelsDir || sc.modelsDir || '默认 GGUF 目录')} · 下载源：${esc(gp.mirror || hfMirror)}</div>
+            </div>
+            <button type="button" class="ch-btn sm" id="ch-gguf-picker-close">关闭列表</button>
+          </div>
+          ${gp.loading ? '<div class="ch-empty">正在读取仓库内的 .gguf / .strata 文件列表…</div>'
+            : (gp.error ? `<div class="ch-empty">${esc(gp.error)}</div>`
+              : (gp.files.length ? `
+                <div class="ch-gguf-list">
+                  ${gp.files.map((f) => `
+                    <div class="ch-gguf-row">
+                      <div style="min-width:0;overflow:hidden;">
+                        <div style="font-size:12px;font-weight:600;word-break:break-all;">${esc(f.name)}</div>
+                        <div style="display:flex;gap:6px;margin-top:3px;flex-wrap:wrap;">
+                          ${f.quant ? `<span class="ch-proc-tag">${esc(f.quant)}</span>` : ''}
+                          ${f.isMmproj ? '<span class="ch-proc-tag" style="color:#c084fc;">视觉投影 mmproj</span>' : ''}
+                          ${f.sizeGB ? `<span class="ch-proc-tag">${f.sizeGB} GB</span>` : ''}
+                        </div>
+                      </div>
+                      <button type="button" class="ch-btn sm primary" data-ch-gguf-dl="${esc(gp.repo)}|${esc(f.path)}" ${state.busyAction || dlJob?.active ? 'disabled' : ''}>⬇ 直下</button>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : '<div class="ch-empty">该仓库未发现 .gguf 或 .strata 文件。</div>'))}
+        </div>
+      `;
+    };
 
     return `
       <section class="ch-card">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
-            <span class="ch-gpu-idx">OLLAMA</span>
-            <span class="ch-gpu-name">Ollama 本地模型库 & 商店</span>
-            <span class="ch-status-chip ${ollama.online ? 'online' : ''}">${ollama.online ? `在线 · ${ollama.models?.length || 0} 个模型` : '未检测到服务'}</span>
+            <span class="ch-gpu-idx">MODEL HUB</span>
+            <span class="ch-gpu-name">本地模型商店（GGUF 直下 + Ollama 管理）</span>
+            <span class="ch-status-chip ${ollama.online ? 'online' : ''}">${ollama.online ? `Ollama 在线 · ${ollama.models?.length || 0} 个` : '支持免 Ollama 直下 GGUF'}</span>
           </div>
           <div class="ch-gpu-meta">
             <span>OpenAI 兼容地址 <b>${esc(ollama.openaiUrl || 'http://127.0.0.1:11434/v1')}</b></span>
           </div>
         </div>
+        ${dlJob ? `
+          <div class="ch-pull-bar" style="border-color:rgba(91,156,246,0.42);">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span>⬇ 直下 GGUF：<b>${esc(dlJob.filename)}</b> · ${esc(dlJob.status || '')}${dlJob.speedMBs ? ` (${dlJob.speedMBs} MB/s)` : ''}${dlJob.error ? `（${esc(dlJob.error)}）` : ''}</span>
+              <div style="display:inline-flex;align-items:center;gap:8px;">
+                <b>${dlJob.pct}%${dlJob.totalMB ? ` (${fmtGB(dlJob.downloadedMB)} / ${fmtGB(dlJob.totalMB)})` : (dlJob.downloadedMB ? ` (${fmtGB(dlJob.downloadedMB)})` : '')}</b>
+                ${dlJob.active ? '<button type="button" class="ch-btn sm" id="ch-gguf-dl-cancel">取消</button>' : ''}
+              </div>
+            </div>
+            <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${dlJob.pct}%;background:#5b9cf6;"></div></div>
+            <div style="font-size:11px;color:var(--muted-text,#949494);">保存路径：${esc(dlJob.finalPath || dlJob.destDir || '')}</div>
+          </div>
+        ` : ''}
         ${pullJob ? `
           <div class="ch-pull-bar">
             <div style="display:flex;justify-content:space-between;gap:8px;">
-              <span>正在拉取 <b>${esc(pullJob.model)}</b> · ${esc(pullJob.status || '')}${pullJob.error ? `（${esc(pullJob.error)}）` : ''}</span>
+              <span>Ollama 拉取：<b>${esc(pullJob.model)}</b> · ${esc(pullJob.status || '')}${pullJob.error ? `（${esc(pullJob.error)}）` : ''}</span>
               <b>${pullJob.pct}%${pullJob.totalMB ? ` (${fmtGB(pullJob.completedMB)} / ${fmtGB(pullJob.totalMB)})` : ''}</b>
             </div>
             <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${pullJob.pct}%"></div></div>
@@ -604,29 +676,34 @@
               </div>
             `;
           }).join('')}</div>`
-          : `<div class="ch-empty">${ollama.online ? 'Ollama 已在线，但本机尚未拉取任何模型，可在下方精选商店一键下载。' : `未检测到本机 Ollama（默认 ${esc(ollama.url)}），启动 Ollama 后即可一键拉取和管理模型。`}</div>`}
+          : `<div class="ch-empty">${ollama.online ? 'Ollama 已在线，但尚未拉取模型。展开下方商店可直接直下 .gguf 文件给 llama.cpp / Strata，或通过 Ollama 拉取。' : '未运行 Ollama 也能直接用！展开下方模型商店，点「⬇ 直下 GGUF」即可直接下载 .gguf 模型到本地给 llama.cpp / Strata 运行。'}</div>`}
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line,rgba(255,255,255,0.07));">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <b style="font-size:13px;">本地模型商店（精选魔改 ${curated.length} 款 · 支持全网搜 10万+ HuggingFace GGUF）</b>
+            <b style="font-size:13px;">本地模型商店（精选 ${curated.length} 款 · 支持免 Ollama 直下 .gguf & HF 镜像源）</b>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;">
-            <input type="text" class="ch-input" id="ch-ollama-pull-input" style="width:240px;height:28px;" placeholder="直接输模型名 / hf.co 拉取…" />
-            <button type="button" class="ch-btn sm primary" id="ch-ollama-pull-btn" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>⬇ 拉取</button>
-            <button type="button" class="ch-btn sm" id="ch-store-toggle">${state.storeExpanded ? '收起商店 ▴' : '展开商店 ▾'}</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <select class="ch-select" id="ch-hf-mirror-sel" style="height:28px;font-size:12px;" title="HuggingFace 搜索与 GGUF 直下镜像源">
+              <option value="https://huggingface.co" ${hfMirror === 'https://huggingface.co' ? 'selected' : ''}>源：huggingface.co</option>
+              <option value="https://hf-mirror.com" ${hfMirror === 'https://hf-mirror.com' ? 'selected' : ''}>源：hf-mirror.com (国内镜像)</option>
+            </select>
+            <input type="text" class="ch-input" id="ch-ollama-pull-input" style="width:210px;height:28px;" placeholder="Ollama 拉取名 / hf.co…" />
+            <button type="button" class="ch-btn sm" id="ch-ollama-pull-btn" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>Ollama 拉取</button>
+            <button type="button" class="ch-btn sm primary" id="ch-store-toggle">${state.storeExpanded ? '收起商店 ▴' : '展开商店 ▾'}</button>
           </div>
         </div>
 
         ${state.storeExpanded ? (() => {
           const hw = ov?.hardware;
-          const gpus = Array.isArray(hw?.gpus) ? hw.gpus : [];
+          const gpus = Array.isArray(hw?.gpus) ? hw.gpus.filter(Boolean) : [];
           const totalVramGB = gpus.reduce((s, g) => s + ((Number(g.memTotalMB) || 0) / 1024), 0);
           const ramGB = Number(hw?.ram?.totalGB) || 0;
           const gpuName = gpus[0]?.name ? gpus[0].name.replace(/^NVIDIA\s+GeForce\s+/i, '') : 'CPU 模式';
           return `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 12px;border-radius:9px;background:rgba(70,191,114,0.07);border:1px solid rgba(70,191,114,0.24);font-size:12px;">
-          <span>🖥️ 已识别本机算力：<b>${esc(gpuName)} (${totalVramGB.toFixed(1)} GB 显存)</b> + <b>${ramGB.toFixed(0)} GB 内存</b> · 全显存直跑建议 ≤ ${Math.max(4, Math.floor(totalVramGB * 1.15))}B，启用 <b>Strata 三层架构</b> 可跨级运行 35B~125B 大参数 MoE！</span>
+          <span>🖥️ 已识别本机算力：<b>${esc(gpuName)} (${totalVramGB.toFixed(1)} GB 显存)</b> + <b>${ramGB.toFixed(0)} GB 内存</b> · 全显存直跑建议 ≤ ${Math.max(4, Math.floor(totalVramGB * 1.15))}B，使用 <b>llama.cpp (--n-cpu-moe) / Strata 特调内核</b> 可流畅跑 35B~125B MoE！</span>
         </div>
+        ${renderGgufPicker()}
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
           <div class="ch-tabs">
             <button type="button" class="ch-tab-btn ${state.storeMode === 'curated' ? 'active' : ''}" data-ch-store-mode="curated">🔥 精选魔改 & 热门 (${curated.length})</button>
@@ -645,7 +722,7 @@
             ['all', `全部 (${curated.length})`],
             ['mod', '🔥 社区魔改/解限'],
             ['rp', '🎭 酒馆 RP/写作'],
-            ['strata', '⚡ Strata 大模推荐'],
+            ['strata', '⚡ Strata / MoE 推荐'],
             ['general', '全能主力'],
             ['reasoning', '深度推理'],
             ['coding', '代码编程'],
@@ -678,6 +755,7 @@
             <div class="ch-store-grid">
               ${scored.length ? scored.map((c) => {
                 const has = installedSet.has(c.id);
+                const hfRepo = /^hf\.co\//i.test(c.id) ? c.id.replace(/^hf\.co\//i, '').split(':')[0] : '';
                 return `
                   <div class="ch-store-card">
                     <div>
@@ -691,9 +769,12 @@
                       </div>
                       <div class="ch-store-desc">${esc(c.desc)}</div>
                     </div>
-                    <div class="ch-engine-foot" style="justify-content:space-between;">
-                      <code style="font-size:10.5px;color:var(--muted-text,#949494);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:170px;" title="${esc(c.id)}">${esc(c.id)}</code>
-                      <button type="button" class="ch-btn sm ${has ? '' : 'primary'}" data-ch-ollama-pull="${esc(c.id)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>${has ? '已安装 (重拉)' : '⬇ 一键下载'}</button>
+                    <div class="ch-engine-foot" style="justify-content:space-between;flex-wrap:wrap;">
+                      <code style="font-size:10.5px;color:var(--muted-text,#949494);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;" title="${esc(c.id)}">${esc(c.id)}</code>
+                      <div style="display:inline-flex;gap:5px;">
+                        ${hfRepo ? `<button type="button" class="ch-btn sm primary" data-ch-gguf-pick="${esc(hfRepo)}">⬇ 直下 GGUF</button>` : ''}
+                        <button type="button" class="ch-btn sm ${!hfRepo && !has ? 'primary' : ''}" data-ch-ollama-pull="${esc(c.id)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>${has ? 'Ollama 重拉' : 'Ollama 拉取'}</button>
+                      </div>
                     </div>
                   </div>
                 `;
@@ -728,7 +809,7 @@
                 <option value="likes" ${hs.sort === 'likes' ? 'selected' : ''}>按点赞最多</option>
               </select>
               <select class="ch-select" id="ch-hf-quant" style="height:32px;" title="Ollama 拉取 HuggingFace GGUF 时默认选用的量化精度">
-                ${['Q4_K_M', 'Q5_K_M', 'Q6_K', 'Q8_0', 'UD-Q4_K_XL'].map((q) => `<option value="${q}" ${hs.quant === q ? 'selected' : ''}>量化: ${q}</option>`).join('')}
+                ${['Q4_K_M', 'Q5_K_M', 'Q6_K', 'Q8_0', 'UD-Q4_K_XL'].map((q) => `<option value="${q}" ${hs.quant === q ? 'selected' : ''}>Ollama量化: ${q}</option>`).join('')}
               </select>
               <button type="button" class="ch-btn sm primary" id="ch-hf-go" ${hs.loading ? 'disabled' : ''}>${hs.loading ? '搜索中…' : '🔍 实时搜索'}</button>
             </div>
@@ -749,9 +830,12 @@
                         </div>
                         <div class="ch-store-desc">⬇ ${esc(fmtDl(m.downloads))} · 作者 <b>${esc(m.author)}</b> · ♥ ${m.likes}</div>
                       </div>
-                      <div class="ch-engine-foot" style="justify-content:space-between;">
-                        <a href="${esc(m.hfUrl)}" target="_blank" rel="noopener" class="ch-btn sm" style="text-decoration:none;">HF 主页 ↗</a>
-                        <button type="button" class="ch-btn sm primary" data-ch-ollama-pull="${esc(pullTag)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>⬇ 拉取 (${esc(hs.quant)})</button>
+                      <div class="ch-engine-foot" style="justify-content:space-between;flex-wrap:wrap;">
+                        <a href="${esc(m.hfUrl)}" target="_blank" rel="noopener" class="ch-btn sm" style="text-decoration:none;">HF ↗</a>
+                        <div style="display:inline-flex;gap:5px;">
+                          <button type="button" class="ch-btn sm primary" data-ch-gguf-pick="${esc(m.id)}">⬇ 直下 GGUF</button>
+                          <button type="button" class="ch-btn sm" data-ch-ollama-pull="${esc(pullTag)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>Ollama</button>
+                        </div>
                       </div>
                     </div>
                   `;
@@ -778,11 +862,12 @@
             <select class="ch-select" id="ch-sb-engine">
               <option value="ollama" ${sb.engine === 'ollama' ? 'selected' : ''}>Ollama (${ollama.online ? '在线' : '离线'})</option>
               <option value="llama" ${sb.engine === 'llama' ? 'selected' : ''}>llama-server (${llama.online ? '在线' : '离线'})</option>
+              <option value="strata" ${sb.engine === 'strata' ? 'selected' : ''}>Strata (${strata.online ? '在线' : '离线'})</option>
             </select>
           </label>
           <label class="ch-field">
             <span>目标模型名</span>
-            <input type="text" class="ch-input" id="ch-sb-model" value="${esc(sbDefaultModel)}" placeholder="例如 qwen3:8b 或留空使用 llama-server 当前模型" />
+            <input type="text" class="ch-input" id="ch-sb-model" value="${esc(sbDefaultModel)}" placeholder="例如 qwen3:8b 或留空使用当前加载模型" />
           </label>
           <label class="ch-field full">
             <span>测试问题</span>
@@ -809,7 +894,7 @@
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
             <span class="ch-gpu-idx">LLAMA.CPP</span>
-            <span class="ch-gpu-name">llama-server 可视化启动器</span>
+            <span class="ch-gpu-name">llama-server 硬核启动器（全参数 & 多卡/MoE 调优）</span>
             <span class="ch-status-chip ${llama.online ? 'online' : ''}">${llama.online ? `在线 · ${esc(llama.activeModel || '运行中')}` : (llama.managedRunning ? '启动中…' : '未运行')}</span>
             ${llamaBench ? `<span class="ch-status-chip online">⚡ ${llamaBench.tokensPerSec} tok/s · ${llamaBench.ttftMs}ms</span>` : ''}
           </div>
@@ -820,13 +905,24 @@
           </div>
         </div>
 
+        <div class="ch-preset-bar">
+          <select class="ch-select" id="ch-lc-preset-sel" style="height:28px;min-width:170px;">
+            <option value="">-- 启动参数预设 (${lcPresets.length}) --</option>
+            ${lcPresets.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
+          </select>
+          <button type="button" class="ch-btn sm" id="ch-lc-preset-load" ${!lcPresets.length ? 'disabled' : ''}>载入预设</button>
+          <button type="button" class="ch-btn sm" id="ch-lc-preset-del" ${!lcPresets.length ? 'disabled' : ''}>删除</button>
+          <input type="text" class="ch-input" id="ch-lc-preset-name" style="height:28px;width:160px;margin-left:auto;" placeholder="新预设名（如 双卡MoE）" />
+          <button type="button" class="ch-btn sm" id="ch-lc-preset-save" ${state.busyAction ? 'disabled' : ''}>+ 存为预设</button>
+        </div>
+
         <div class="ch-form-grid">
           <label class="ch-field full">
             <span>llama-server 可执行文件路径</span>
             <input type="text" class="ch-input" id="ch-lc-bin" value="${esc(lc.binPath || '')}" placeholder="例如 D:\\llama.cpp\\llama-server.exe" />
           </label>
           <label class="ch-field full">
-            <span>GGUF 模型目录（保存后自动扫描 .gguf）</span>
+            <span>GGUF 模型目录（保存后自动扫描 .gguf，也是商店直下默认目录）</span>
             <input type="text" class="ch-input" id="ch-lc-dir" value="${esc(lc.modelsDir || '')}" placeholder="例如 D:\\Models\\GGUF" />
           </label>
           <label class="ch-field full">
@@ -851,9 +947,97 @@
           <div class="ch-field" style="justify-content:flex-end;">
             <label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;height:34px;color:var(--text,#ededed);">
               <input type="checkbox" id="ch-lc-nothink" ${lc.disableThinking ? 'checked' : ''} />
-              <span>关闭思考输出 (--reasoning-budget 0，适合 Qwen3/R1 进协作室)</span>
+              <span>关闭思考输出 (--reasoning-budget 0)</span>
             </label>
           </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;border-top:1px solid var(--line,rgba(255,255,255,0.06));">
+          <span style="font-size:12px;color:var(--muted-text,#949494);">高级参数：Flash Attention (-fa)、KV Cache 量化 (-ctk/-ctv)、MoE 卸载 (--n-cpu-moe)、多卡切分 (-sm/-ts)、mmproj、自定义 CLI & 环境变量</span>
+          <button type="button" class="ch-btn sm" id="ch-lc-adv-toggle">${state.llamaAdvExpanded ? '收起高级参数 ▴' : '展开高级参数 ▾'}</button>
+        </div>
+
+        <div class="ch-form-grid" style="${state.llamaAdvExpanded ? '' : 'display:none;'}">
+          <label class="ch-field">
+            <span>Flash Attention (-fa)</span>
+            <select class="ch-select" id="ch-lc-fa">
+              <option value="" ${!lc.flashAttn ? 'selected' : ''}>默认</option>
+              <option value="auto" ${lc.flashAttn === 'auto' ? 'selected' : ''}>auto</option>
+              <option value="on" ${lc.flashAttn === 'on' ? 'selected' : ''}>on (强制开启)</option>
+              <option value="off" ${lc.flashAttn === 'off' ? 'selected' : ''}>off</option>
+            </select>
+          </label>
+          <label class="ch-field">
+            <span>KV Cache K 量化 (-ctk)</span>
+            <select class="ch-select" id="ch-lc-ctk">
+              ${['', 'f16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl'].map((v) => `<option value="${v}" ${lc.cacheTypeK === v ? 'selected' : ''}>${v || '默认 (f16)'}</option>`).join('')}
+            </select>
+          </label>
+          <label class="ch-field">
+            <span>KV Cache V 量化 (-ctv)</span>
+            <select class="ch-select" id="ch-lc-ctv">
+              ${['', 'f16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl'].map((v) => `<option value="${v}" ${lc.cacheTypeV === v ? 'selected' : ''}>${v || '默认 (f16)'}</option>`).join('')}
+            </select>
+          </label>
+          <label class="ch-field">
+            <span>MoE CPU 卸载层数 (--n-cpu-moe，0=关闭)</span>
+            <input type="number" class="ch-input" id="ch-lc-ncpumoe" value="${esc(lc.nCpuMoe || 0)}" min="0" max="256" />
+          </label>
+          <label class="ch-field">
+            <span>Batch (-b，0=默认)</span>
+            <input type="number" class="ch-input" id="ch-lc-b" value="${esc(lc.batchSize || 0)}" min="0" max="32768" step="128" />
+          </label>
+          <label class="ch-field">
+            <span>uBatch (-ub，0=默认)</span>
+            <input type="number" class="ch-input" id="ch-lc-ub" value="${esc(lc.ubatchSize || 0)}" min="0" max="32768" step="128" />
+          </label>
+          <label class="ch-field">
+            <span>并发槽数 (-np，0=默认)</span>
+            <input type="number" class="ch-input" id="ch-lc-np" value="${esc(lc.parallel || 0)}" min="0" max="64" />
+          </label>
+          <label class="ch-field">
+            <span>CPU 线程数 (-t，0=自动)</span>
+            <input type="number" class="ch-input" id="ch-lc-t" value="${esc(lc.threads || 0)}" min="0" max="256" />
+          </label>
+          <label class="ch-field">
+            <span>多卡切分模式 (-sm)</span>
+            <select class="ch-select" id="ch-lc-sm">
+              <option value="" ${!lc.splitMode ? 'selected' : ''}>默认</option>
+              <option value="layer" ${lc.splitMode === 'layer' ? 'selected' : ''}>layer (按层切分)</option>
+              <option value="row" ${lc.splitMode === 'row' ? 'selected' : ''}>row (张量并行)</option>
+              <option value="none" ${lc.splitMode === 'none' ? 'selected' : ''}>none (单卡)</option>
+            </select>
+          </label>
+          <label class="ch-field">
+            <span>多卡显存比例 (-ts，如 12,12)</span>
+            <input type="text" class="ch-input" id="ch-lc-ts" value="${esc(lc.tensorSplit || '')}" placeholder="例如 24,12 或留空" />
+          </label>
+          <label class="ch-field">
+            <span>主卡索引 (-mg，留空=默认)</span>
+            <input type="text" class="ch-input" id="ch-lc-mg" value="${esc(lc.mainGpu || '')}" placeholder="0 / 1" />
+          </label>
+          <label class="ch-field">
+            <span>视觉投影文件 (--mmproj，多模态识图)</span>
+            <input type="text" class="ch-input" id="ch-lc-mmproj" value="${esc(lc.mmprojPath || '')}" placeholder="相对模型目录名或绝对路径" />
+          </label>
+          <div class="ch-field full" style="flex-direction:row;gap:18px;flex-wrap:wrap;align-items:center;">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);"><input type="checkbox" id="ch-lc-jinja" ${lc.jinja ? 'checked' : ''} /><span>--jinja (模板引擎)</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);"><input type="checkbox" id="ch-lc-mlock" ${lc.mlock ? 'checked' : ''} /><span>--mlock (锁内存)</span></label>
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);"><input type="checkbox" id="ch-lc-nommap" ${lc.noMmap ? 'checked' : ''} /><span>--no-mmap</span></label>
+          </div>
+          <label class="ch-field full">
+            <span>自由附加 CLI 参数（支持引号，如 --temp 0.7 --top-p 0.9 --cache-reuse 256）</span>
+            <input type="text" class="ch-input" id="ch-lc-extra" value="${esc(lc.extraArgs || '')}" placeholder="任意 llama-server 原生启动参数，按空格/引号安全解析" />
+          </label>
+          <label class="ch-field full">
+            <span>自定义环境变量（KEY=VALUE 空格或换行分隔，如 CUDA_VISIBLE_DEVICES=0,1）</span>
+            <input type="text" class="ch-input" id="ch-lc-env" value="${esc(lc.envVars || '')}" placeholder="例如 CUDA_VISIBLE_DEVICES=0 GGML_CUDA_ENABLE_UNIFIED_MEMORY=1" />
+          </label>
+        </div>
+
+        <div class="ch-cmd-preview">
+          <code id="ch-lc-cmd-text">${esc(ov?.llamaCmdPreview || 'llama-server ...')}</code>
+          <button type="button" class="ch-btn sm" data-ch-copy-text="${esc(ov?.llamaCmdPreview || '')}">📋 复制命令</button>
         </div>
 
         <div class="ch-engine-foot">
@@ -868,31 +1052,100 @@
       <section class="ch-card">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
-            <span class="ch-gpu-idx" style="background:rgba(91,156,246,0.16);border-color:rgba(91,156,246,0.42);color:#7cb3ff;">STRATA 3-TIER</span>
-            <span class="ch-gpu-name">Strata 三层异构推理引擎（VRAM + 内存 + NVMe SSD）</span>
+            <span class="ch-gpu-idx" style="background:rgba(91,156,246,0.16);border-color:rgba(91,156,246,0.42);color:#7cb3ff;">STRATA ENGINE</span>
+            <span class="ch-gpu-name">Strata 托管启动器（各代显卡特调内核）</span>
+            <span class="ch-status-chip ${strata.online ? 'online' : ''}">${strata.online ? `在线 · ${esc(strata.activeModel || '运行中')}` : (strata.managedRunning ? '启动中…' : '未运行')}</span>
+            ${strataBench ? `<span class="ch-status-chip online">⚡ ${strataBench.tokensPerSec} tok/s · ${strataBench.ttftMs}ms</span>` : ''}
           </div>
-          <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener" class="ch-btn sm" style="text-decoration:none;">GitHub 项目主页 ↗</a>
+          <div class="ch-engine-foot">
+            <a href="https://github.com/Niko1221/Strata" target="_blank" rel="noopener" class="ch-btn sm" style="text-decoration:none;">GitHub ↗</a>
+            ${strata.online ? `<button type="button" class="ch-btn sm" id="ch-strata-bench" ${state.busyAction ? 'disabled' : ''}>⚡ 测速</button>` : ''}
+            ${strata.online ? `<button type="button" class="ch-btn sm primary" data-ch-inject-bot="${esc(strata.openaiUrl || 'http://127.0.0.1:8081/v1')}" data-ch-inject-model="${esc(strata.activeModel || 'strata')}">一键建 Bot</button>` : ''}
+            ${strata.online ? `<button type="button" class="ch-btn sm" data-ch-copy-endpoint="${esc(strata.openaiUrl || 'http://127.0.0.1:8081/v1')}" data-ch-copy-model="${esc(strata.activeModel || 'strata')}">复制配置</button>` : ''}
+          </div>
         </div>
         <div class="ch-store-desc" style="font-size:12.5px;line-height:1.6;">
-          <b>为什么 Strata 很强？</b>它把巨型 MoE 模型（如 <b>Qwen4-35B-A3B / Qwen3.8-Flash-Next 125B / Gemma-4-26B-A4B</b>）拆成三层：<b>高频专家 + 注意力 + KV Cache 驻留 GPU 显存</b>、<b>冷门专家放系统内存 RAM</b>、<b>路由/嵌入表放 NVMe SSD</b>，让 12G 消费级显卡也能流畅跑 35B~125B 大参数模型！
+          <b>Strata 核心优势：</b>针对 <b>Turing (20系) / Ampere (30系) / Ada (40系) / Blackwell (50系)</b> 各代显卡深度特调的计算内核与高效 MoE 推理（专家路由常驻显存高速执行），与 llama-server 同等提供完整可执行路径、自定义 CLI 参数、环境变量与预设管理。
+        </div>
+
+        <div class="ch-preset-bar">
+          <select class="ch-select" id="ch-sc-preset-sel" style="height:28px;min-width:170px;">
+            <option value="">-- Strata 参数预设 (${scPresets.length}) --</option>
+            ${scPresets.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('')}
+          </select>
+          <button type="button" class="ch-btn sm" id="ch-sc-preset-load" ${!scPresets.length ? 'disabled' : ''}>载入预设</button>
+          <button type="button" class="ch-btn sm" id="ch-sc-preset-del" ${!scPresets.length ? 'disabled' : ''}>删除</button>
+          <input type="text" class="ch-input" id="ch-sc-preset-name" style="height:28px;width:160px;margin-left:auto;" placeholder="新预设名（如 5090特调）" />
+          <button type="button" class="ch-btn sm" id="ch-sc-preset-save" ${state.busyAction ? 'disabled' : ''}>+ 存为预设</button>
+        </div>
+
+        <div class="ch-form-grid">
+          <label class="ch-field full">
+            <span>Strata 可执行文件路径</span>
+            <input type="text" class="ch-input" id="ch-sc-bin" value="${esc(sc.binPath || '')}" placeholder="例如 D:\\Strata\\strata.exe" />
+          </label>
+          <label class="ch-field full">
+            <span>Strata 模型目录（留空则自动共享 llama-server 的 GGUF 目录）</span>
+            <input type="text" class="ch-input" id="ch-sc-dir" value="${esc(sc.modelsDir || '')}" placeholder="留空共享上方 GGUF 目录，或填写独立模型目录" />
+          </label>
+          <label class="ch-field full">
+            <span>选择模型（已发现 ${strataModels.length} 个 .gguf / .strata）</span>
+            <select class="ch-select" id="ch-sc-model">
+              <option value="">-- 请选择模型（或通过下方自由参数指定） --</option>
+              ${strataModels.map((g) => `<option value="${esc(g.relPath)}" ${sc.selectedModel === g.relPath ? 'selected' : ''}>${esc(g.relPath)} (${esc(fmtGB(g.sizeMB))})</option>`).join('')}
+            </select>
+          </label>
+          <label class="ch-field">
+            <span>监听端口 (--port)</span>
+            <input type="number" class="ch-input" id="ch-sc-port" value="${esc(sc.port || 8081)}" min="1024" max="65535" />
+          </label>
+          <label class="ch-field">
+            <span>上下文长度 (--ctx-size，0=默认)</span>
+            <input type="number" class="ch-input" id="ch-sc-ctx" value="${esc(sc.ctxSize ?? 16384)}" min="0" max="262144" step="512" />
+          </label>
+          <label class="ch-field full">
+            <span>自由附加 CLI 参数（完整释放 Strata 原生启动参数与特调内核选项）</span>
+            <input type="text" class="ch-input" id="ch-sc-extra" value="${esc(sc.extraArgs || '')}" placeholder="例如 --gpu-layers 99 --flash-attn 或任意 Strata CLI 选项" />
+          </label>
+          <label class="ch-field full">
+            <span>自定义环境变量（KEY=VALUE，如 CUDA_VISIBLE_DEVICES=0）</span>
+            <input type="text" class="ch-input" id="ch-sc-env" value="${esc(sc.envVars || '')}" placeholder="例如 CUDA_VISIBLE_DEVICES=0,1" />
+          </label>
+        </div>
+
+        <div class="ch-cmd-preview">
+          <code id="ch-sc-cmd-text">${esc(ov?.strataCmdPreview || 'strata ...')}</code>
+          <button type="button" class="ch-btn sm" data-ch-copy-text="${esc(ov?.strataCmdPreview || '')}">📋 复制命令</button>
+        </div>
+
+        <div class="ch-engine-foot">
+          <button type="button" class="ch-btn" id="ch-sc-save" ${state.busyAction ? 'disabled' : ''}>保存 Strata 配置</button>
+          <button type="button" class="ch-btn primary" id="ch-sc-start" ${state.busyAction || strata.managedRunning ? 'disabled' : ''}>▶ 启动 Strata</button>
+          <button type="button" class="ch-btn" id="ch-sc-stop" ${state.busyAction || !strata.managedRunning ? 'disabled' : ''}>■ 停止</button>
+        </div>
+
+        ${strataLogs.length ? `<div class="ch-console">${esc(strataLogs.join('\n'))}</div>` : ''}
+      </section>
+
+      <section class="ch-card">
+        <div class="ch-gpu-head">
+          <div class="ch-gpu-name-wrap">
+            <span class="ch-gpu-idx">VOICE / ASR</span>
+            <span class="ch-gpu-name">本地语音与多模态端点健康监测</span>
+          </div>
         </div>
         <div class="ch-form-grid">
-          <label class="ch-field">
-            <span>Strata OpenAI 兼容服务地址</span>
-            <input type="text" class="ch-input" id="ch-ee-strata" value="${esc(ov?.extraEngines?.strataUrl || 'http://127.0.0.1:8081')}" placeholder="http://127.0.0.1:8081" />
-          </label>
           <label class="ch-field">
             <span>本地 TTS 地址（GPT-SoVITS / Fish Speech）</span>
             <input type="text" class="ch-input" id="ch-ee-tts" value="${esc(ov?.extraEngines?.ttsUrl || 'http://127.0.0.1:9880')}" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field">
             <span>本地 Whisper ASR 地址</span>
             <input type="text" class="ch-input" id="ch-ee-whisper" value="${esc(ov?.extraEngines?.whisperUrl || 'http://127.0.0.1:8000')}" />
           </label>
         </div>
         <div class="ch-engine-foot">
-          <button type="button" class="ch-btn sm primary" id="ch-ee-save" ${state.busyAction ? 'disabled' : ''}>保存 Strata / 语音端点</button>
-          <button type="button" class="ch-btn sm" data-ch-inject-bot="${esc((ov?.extraEngines?.strataUrl || 'http://127.0.0.1:8081').replace(/\/$/, '') + '/v1')}" data-ch-inject-model="strata-moe">一键将 Strata 接为聊天 Bot</button>
+          <button type="button" class="ch-btn sm primary" id="ch-ee-save" ${state.busyAction ? 'disabled' : ''}>保存语音端点</button>
         </div>
       </section>
     `;
@@ -1043,7 +1296,7 @@
       <section class="ch-log-card">
         <div class="ch-sec-head" style="margin-bottom:0;">
           <span class="ch-sec-title">当前协调状态与历史日志 · LIVE ORCHESTRATOR</span>
-          <span class="ch-status-chip">${(orch.ollamaModels?.length || orch.llamaWasRunning) ? '存在挂起待恢复引擎' : '全部引擎就绪'}</span>
+          <span class="ch-status-chip">${(orch.ollamaModels?.length || orch.llamaWasRunning || orch.strataWasRunning) ? '存在挂起待恢复引擎' : '全部引擎就绪'}</span>
         </div>
         <div class="ch-log-list">
           ${logs.length
@@ -1241,7 +1494,7 @@
     const healthCls = health.level === 'critical'
       ? 'is-critical'
       : (health.level === 'warm' ? 'is-warm' : (hw ? '' : 'is-offline'));
-    const gpus = Array.isArray(hw?.gpus) ? hw.gpus : [];
+    const gpus = Array.isArray(hw?.gpus) ? hw.gpus.filter(Boolean) : [];
     const totalPowerW = gpus.reduce((s, g) => s + (Number(g.powerDrawW) || 0), 0);
     const totalLimitW = gpus.reduce((s, g) => s + (Number(g.powerLimitW) || 0), 0);
     const maxTempC = gpus.reduce((m, g) => (g.tempC !== null && (m === null || g.tempC > m) ? g.tempC : m), null);
@@ -1328,15 +1581,47 @@
       binPath: state.root.querySelector('#ch-lc-bin')?.value?.trim() || '',
       modelsDir: state.root.querySelector('#ch-lc-dir')?.value?.trim() || '',
       selectedModel: state.root.querySelector('#ch-lc-model')?.value?.trim() || '',
+      mmprojPath: state.root.querySelector('#ch-lc-mmproj')?.value?.trim() || '',
       port: Number(state.root.querySelector('#ch-lc-port')?.value) || 8080,
       ngl: Number(state.root.querySelector('#ch-lc-ngl')?.value ?? 99),
       ctxSize: Number(state.root.querySelector('#ch-lc-ctx')?.value) || 8192,
       disableThinking: Boolean(state.root.querySelector('#ch-lc-nothink')?.checked),
+      flashAttn: state.root.querySelector('#ch-lc-fa')?.value || '',
+      cacheTypeK: state.root.querySelector('#ch-lc-ctk')?.value || '',
+      cacheTypeV: state.root.querySelector('#ch-lc-ctv')?.value || '',
+      nCpuMoe: Number(state.root.querySelector('#ch-lc-ncpumoe')?.value) || 0,
+      batchSize: Number(state.root.querySelector('#ch-lc-b')?.value) || 0,
+      ubatchSize: Number(state.root.querySelector('#ch-lc-ub')?.value) || 0,
+      parallel: Number(state.root.querySelector('#ch-lc-np')?.value) || 0,
+      threads: Number(state.root.querySelector('#ch-lc-t')?.value) || 0,
+      splitMode: state.root.querySelector('#ch-lc-sm')?.value || '',
+      tensorSplit: state.root.querySelector('#ch-lc-ts')?.value?.trim() || '',
+      mainGpu: state.root.querySelector('#ch-lc-mg')?.value?.trim() || '',
+      jinja: Boolean(state.root.querySelector('#ch-lc-jinja')?.checked),
+      mlock: Boolean(state.root.querySelector('#ch-lc-mlock')?.checked),
+      noMmap: Boolean(state.root.querySelector('#ch-lc-nommap')?.checked),
+      extraArgs: state.root.querySelector('#ch-lc-extra')?.value?.trim() || '',
+      envVars: state.root.querySelector('#ch-lc-env')?.value?.trim() || '',
+    };
+  }
+
+  function readStrataForm() {
+    if (!state.root) return {};
+    return {
+      binPath: state.root.querySelector('#ch-sc-bin')?.value?.trim() || '',
+      modelsDir: state.root.querySelector('#ch-sc-dir')?.value?.trim() || '',
+      selectedModel: state.root.querySelector('#ch-sc-model')?.value?.trim() || '',
+      port: Number(state.root.querySelector('#ch-sc-port')?.value) || 8081,
+      ctxSize: Number(state.root.querySelector('#ch-sc-ctx')?.value) || 0,
+      extraArgs: state.root.querySelector('#ch-sc-extra')?.value?.trim() || '',
+      envVars: state.root.querySelector('#ch-sc-env')?.value?.trim() || '',
     };
   }
 
   async function runAction(fn, okMsg = '') {
     if (state.busyAction) return;
+    overviewEpoch++;
+    overviewLoading = false;
     state.busyAction = true;
     render();
     try {
@@ -1381,13 +1666,69 @@
       runAction(() => computeApi('/api/collab/comfy/compute/storage/scan', { method: 'POST', body: '{}' }), '磁盘模型库扫描完成');
     });
     state.root.querySelector('#ch-ee-save')?.addEventListener('click', () => {
-      const strataUrl = state.root.querySelector('#ch-ee-strata')?.value?.trim() || 'http://127.0.0.1:8081';
       const ttsUrl = state.root.querySelector('#ch-ee-tts')?.value?.trim() || 'http://127.0.0.1:9880';
       const whisperUrl = state.root.querySelector('#ch-ee-whisper')?.value?.trim() || 'http://127.0.0.1:8000';
       runAction(() => computeApi('/api/collab/comfy/compute/config', {
         method: 'POST',
-        body: JSON.stringify({ extraEngines: { strataUrl, ttsUrl, whisperUrl } }),
-      }), 'Strata 与本地语音引擎端点已保存');
+        body: JSON.stringify({ extraEngines: { ttsUrl, whisperUrl } }),
+      }), '本地语音引擎端点已保存');
+    });
+    state.root.querySelector('#ch-quick-stop-strata')?.addEventListener('click', () => {
+      runAction(() => computeApi('/api/collab/comfy/compute/strata/stop', { method: 'POST', body: '{}' }), '已停止 Strata 引擎');
+    });
+    state.root.querySelectorAll('[data-ch-copy-text]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const text = btn.getAttribute('data-ch-copy-text') || '';
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast('已复制完整启动命令');
+        } catch {
+          showToast(text);
+        }
+      });
+    });
+    state.root.querySelector('#ch-hf-mirror-sel')?.addEventListener('change', (e) => {
+      const hfMirrorUrl = e.target.value || 'https://huggingface.co';
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ hfMirrorUrl }),
+      }), `已切换下载源：${hfMirrorUrl}`);
+    });
+    state.root.querySelector('#ch-gguf-dl-cancel')?.addEventListener('click', () => {
+      runAction(() => computeApi('/api/collab/comfy/compute/models/download-cancel', { method: 'POST', body: '{}' }), '已取消 GGUF 下载');
+    });
+    state.root.querySelector('#ch-gguf-picker-close')?.addEventListener('click', () => {
+      state.ggufPicker = { repo: '', loading: false, error: '', files: [], mirror: '' };
+      render();
+    });
+    state.root.querySelectorAll('[data-ch-gguf-pick]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const repo = btn.getAttribute('data-ch-gguf-pick') || '';
+        if (!repo) return;
+        state.ggufPicker = { repo, loading: true, error: '', files: [], mirror: state.overview?.hfMirrorUrl || '' };
+        render();
+        try {
+          const res = await computeApi(`/api/collab/comfy/compute/models/files?repo=${encodeURIComponent(repo)}`);
+          state.ggufPicker = { repo: res.repo || repo, loading: false, error: '', files: Array.isArray(res.files) ? res.files : [], mirror: res.mirror || '' };
+        } catch (err) {
+          state.ggufPicker = { repo, loading: false, error: err?.message || '获取仓库文件列表失败', files: [], mirror: '' };
+        }
+        render();
+      });
+    });
+    state.root.querySelectorAll('[data-ch-gguf-dl]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const raw = btn.getAttribute('data-ch-gguf-dl') || '';
+        const sep = raw.indexOf('|');
+        if (sep < 0) return;
+        const repo = raw.slice(0, sep);
+        const filename = raw.slice(sep + 1);
+        runAction(() => computeApi('/api/collab/comfy/compute/models/download-gguf', {
+          method: 'POST',
+          body: JSON.stringify({ repo, filename }),
+        }), `已开始后台直下 ${filename}`);
+      });
     });
     state.root.querySelectorAll('[data-ch-ledger-range]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1541,7 +1882,41 @@
       });
     });
 
-    // Phase 2: llama-server controls
+    // Phase 2: llama-server controls (including advanced toggle & presets)
+    state.root.querySelector('#ch-lc-adv-toggle')?.addEventListener('click', () => {
+      state.llamaAdvExpanded = !state.llamaAdvExpanded;
+      render();
+    });
+    state.root.querySelector('#ch-lc-preset-save')?.addEventListener('click', () => {
+      const name = state.root.querySelector('#ch-lc-preset-name')?.value?.trim() || '';
+      if (!name) { showToast('请输入预设名称', true); return; }
+      const curCfg = readLlamaForm();
+      const existing = Array.isArray(state.overview?.llamaConfig?.presets) ? state.overview.llamaConfig.presets : [];
+      const presets = [...existing.filter((p) => p.name !== name), { id: `lc_${Date.now().toString(36)}`, name, config: curCfg }];
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ llamaConfig: { ...curCfg, presets } }),
+      }), `已保存 llama-server 预设「${name}」`);
+    });
+    state.root.querySelector('#ch-lc-preset-load')?.addEventListener('click', () => {
+      const id = state.root.querySelector('#ch-lc-preset-sel')?.value || '';
+      const presets = Array.isArray(state.overview?.llamaConfig?.presets) ? state.overview.llamaConfig.presets : [];
+      const hit = presets.find((p) => p.id === id);
+      if (!hit) { showToast('请先选择一个预设', true); return; }
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ llamaConfig: hit.config }),
+      }), `已载入预设「${hit.name}」`);
+    });
+    state.root.querySelector('#ch-lc-preset-del')?.addEventListener('click', () => {
+      const id = state.root.querySelector('#ch-lc-preset-sel')?.value || '';
+      if (!id) { showToast('请先选择要删除的预设', true); return; }
+      const presets = (Array.isArray(state.overview?.llamaConfig?.presets) ? state.overview.llamaConfig.presets : []).filter((p) => p.id !== id);
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ llamaConfig: { presets } }),
+      }), '已删除预设');
+    });
     state.root.querySelector('#ch-lc-save')?.addEventListener('click', () => {
       const llamaConfig = readLlamaForm();
       runAction(() => computeApi('/api/collab/comfy/compute/config', {
@@ -1570,6 +1945,69 @@
       if (res?.benchmark) {
         state.benchByKey['llama'] = res.benchmark;
         showToast(`⚡ llama-server：${res.benchmark.tokensPerSec} tok/s（首字 ${res.benchmark.ttftMs}ms）`);
+        render();
+      }
+    });
+
+    // Strata managed launcher controls & presets
+    state.root.querySelector('#ch-sc-preset-save')?.addEventListener('click', () => {
+      const name = state.root.querySelector('#ch-sc-preset-name')?.value?.trim() || '';
+      if (!name) { showToast('请输入 Strata 预设名称', true); return; }
+      const curCfg = readStrataForm();
+      const existing = Array.isArray(state.overview?.strataConfig?.presets) ? state.overview.strataConfig.presets : [];
+      const presets = [...existing.filter((p) => p.name !== name), { id: `sc_${Date.now().toString(36)}`, name, config: curCfg }];
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ strataConfig: { ...curCfg, presets } }),
+      }), `已保存 Strata 预设「${name}」`);
+    });
+    state.root.querySelector('#ch-sc-preset-load')?.addEventListener('click', () => {
+      const id = state.root.querySelector('#ch-sc-preset-sel')?.value || '';
+      const presets = Array.isArray(state.overview?.strataConfig?.presets) ? state.overview.strataConfig.presets : [];
+      const hit = presets.find((p) => p.id === id);
+      if (!hit) { showToast('请先选择一个 Strata 预设', true); return; }
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ strataConfig: hit.config }),
+      }), `已载入 Strata 预设「${hit.name}」`);
+    });
+    state.root.querySelector('#ch-sc-preset-del')?.addEventListener('click', () => {
+      const id = state.root.querySelector('#ch-sc-preset-sel')?.value || '';
+      if (!id) { showToast('请先选择要删除的预设', true); return; }
+      const presets = (Array.isArray(state.overview?.strataConfig?.presets) ? state.overview.strataConfig.presets : []).filter((p) => p.id !== id);
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ strataConfig: { presets } }),
+      }), '已删除 Strata 预设');
+    });
+    state.root.querySelector('#ch-sc-save')?.addEventListener('click', () => {
+      const strataConfig = readStrataForm();
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ strataConfig }),
+      }), 'Strata 配置已保存');
+    });
+    state.root.querySelector('#ch-sc-start')?.addEventListener('click', () => {
+      const strataConfig = readStrataForm();
+      runAction(() => computeApi('/api/collab/comfy/compute/strata/start', {
+        method: 'POST',
+        body: JSON.stringify(strataConfig),
+      }), '已启动托管 Strata 引擎');
+    });
+    state.root.querySelector('#ch-sc-stop')?.addEventListener('click', () => {
+      runAction(() => computeApi('/api/collab/comfy/compute/strata/stop', {
+        method: 'POST',
+        body: '{}',
+      }), '已停止托管 Strata 引擎');
+    });
+    state.root.querySelector('#ch-strata-bench')?.addEventListener('click', async () => {
+      const res = await runAction(() => computeApi('/api/collab/comfy/compute/strata/benchmark', {
+        method: 'POST',
+        body: '{}',
+      }));
+      if (res?.benchmark) {
+        state.benchByKey['strata'] = res.benchmark;
+        showToast(`⚡ Strata：${res.benchmark.tokensPerSec} tok/s（首字 ${res.benchmark.ttftMs}ms）`);
         render();
       }
     });
@@ -1625,17 +2063,13 @@
       btn.addEventListener('click', () => {
         const idx = Number(btn.getAttribute('data-ch-pl-apply'));
         const defW = Number(btn.getAttribute('data-ch-pl-def')) || 0;
-        const slider = state.root.querySelector(`[data-ch-pl-slider="${idx}"]`);
-        const watts = Math.round(Number(state.powerDraftByGpu[idx] ?? slider?.value ?? 0));
-        if (defW > 0 && (watts < defW * 0.72 || watts > defW)) {
-          if (!confirm(`确认将 GPU #${idx} 功耗墙修改为 ${watts}W（出厂默认 ${defW}W）？\n过低功耗可能导致重负载出图变慢或不稳定，确认后立即生效。`)) {
-            return;
-          }
-        }
+        const watts = state.powerDraftByGpu[idx];
+        if (!Number.isSafeInteger(idx) || !Number.isSafeInteger(watts)) return;
+        if (!confirm(`确认将 GPU #${idx} 功耗墙修改为 ${watts}W？${defW ? '（默认 ' + defW + 'W）' : ''}`)) return;
         runAction(async () => {
           const r = await computeApi('/api/collab/comfy/compute/gpu/power-limit', {
             method: 'POST',
-            body: JSON.stringify({ gpuIndex: idx, watts }),
+            body: JSON.stringify({ gpuIndex: idx, watts, confirmed: true }),
           });
           delete state.powerDraftByGpu[idx];
           return r;
@@ -1763,21 +2197,36 @@
     });
   }
 
+  let overviewEpoch = 0;
+  let overviewLoading = false;
+  function editingForm() {
+    const focus = document.activeElement;
+    if (state.root?.contains(focus) && (focus.matches('input,select,textarea') || focus.isContentEditable)) return true;
+    return [...(state.root?.querySelectorAll('input:not([type=range]),textarea,select') || [])].some(el => {
+      if (el.matches('select')) {
+        const saved = [...el.options].findIndex(o => o.defaultSelected);
+        return el.selectedIndex >= 0 && el.selectedIndex !== Math.max(0, saved);
+      }
+      return el.matches('[type=checkbox],[type=radio]') ? el.checked !== el.defaultChecked : el.value !== el.defaultValue;
+    });
+  }
+
   async function loadOverview(force = false, forceRender = false) {
-    if (!state.open) return;
+    if (!state.open || state.busyAction || (overviewLoading && !force)) return;
+    const epoch = ++overviewEpoch;
+    overviewLoading = true;
     try {
       const data = await computeApi(`/api/collab/comfy/compute/overview${force ? '?force=1' : ''}`);
+      if (epoch !== overviewEpoch || !state.open) return;
       state.overview = data.overview;
       state.error = '';
     } catch (err) {
+      if (epoch !== overviewEpoch || !state.open) return;
       state.error = err?.message || '无法连接本机算力服务';
+    } finally {
+      if (epoch === overviewEpoch) overviewLoading = false;
     }
-    // Avoid clobbering form inputs while user is editing in engines/orchestrator tabs
-    const activeTag = document.activeElement?.tagName;
-    const userTyping = (activeTag === 'INPUT' || activeTag === 'SELECT' || activeTag === 'TEXTAREA') && state.root?.contains(document.activeElement);
-    if (forceRender || state.activeTab === 'overview' || !userTyping) {
-      render();
-    }
+    if (!editingForm()) render();
   }
 
   function startPolling() {
@@ -1810,11 +2259,13 @@
       show(sec) {
         state.root = sec;
         state.open = true;
-        loadOverview(true, true);
+        if (!overviewLoading) loadOverview(true, true);
         startPolling();
       },
       hide() {
         state.open = false;
+        overviewEpoch++;
+        overviewLoading = false;
         stopPolling();
       },
     });

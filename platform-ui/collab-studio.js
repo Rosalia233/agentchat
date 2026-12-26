@@ -3477,6 +3477,7 @@
       r.assistantThread?.running ? 1 : 0,
       r.comfyStudioEnabled ? 1 : 0,
       r.comfyWorkflowId || '',
+      r.assistantComfyPermission || 'observe',
     ].join('|');
   }
 
@@ -7696,7 +7697,10 @@
           studio.currentRoom = res.room;
           const idx = studio.rooms.findIndex((x) => x.id === res.room.id);
           if (idx >= 0) studio.rooms[idx] = res.room;
-          renderAll();
+          renderRoomHeader();
+          renderRosterBar();
+          renderInspectorBody();
+          renderRoomsList();
         }
         const promotedCount = Number(res?.promotedCount) || 0;
         showToast(
@@ -16078,7 +16082,7 @@
       <header class="cm-header">
         <div>
           <h2>⬆️ 上传文件到协作组共享文件夹</h2>
-          <p class="cm-intro">单文件上限 20MB，上传后双方离线/手机端均可下载或一键拉入各自 `.collab-shared/` 目录（自动拦截 `.env` / 密钥文件）。</p>
+          <p class="cm-intro">单文件上限 20MB，上传后双方离线/手机端均可下载或一键拉入各自 <code>.collab-shared/</code> 目录（自动拦截 <code>.env</code> / 密钥文件）。</p>
         </div>
         <button type="button" class="collab-btn sm" id="cgu-close">✕ 关闭</button>
       </header>
@@ -18321,9 +18325,9 @@
         link.href = '/comfy-studio.css?v=local';
         document.head.appendChild(link);
       }
-      if (!window.__agentChatComfyStudioLoaded && !document.querySelector('script[src*="comfy-studio.js"]')) {
+      if (!window.__agentChatComfyStudioLoaded && !document.querySelector('script[src*="comfy-studio.js"],script[src*="comfy-studio.min.js"]')) {
         const script = document.createElement('script');
-        script.src = '/comfy-studio.js?v=local';
+        script.src = '/comfy-studio.js?v=h74daa56c';
         script.defer = true;
         document.head.appendChild(script);
       }

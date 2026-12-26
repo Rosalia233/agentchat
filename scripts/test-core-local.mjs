@@ -1,0 +1,64 @@
+// Run with ..\runtime\node.exe scripts\test-core-local.mjs from the app repository.
+// All fixtures, including the browser profile and the temporary Git repos, stay under evidence/.
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const root = path.resolve(import.meta.dirname, '..');
+const tests = [
+  "src/comfy-studio/core-regression.test.mjs",
+  "src/comfy-studio/comfy-studio.test.mjs",
+  "src/comfy-studio/creative-collab.test.mjs",
+  "src/comfy-studio/device-hub.test.mjs",
+  "src/comfy-studio/comic-manager.test.mjs",
+  "src/comfy-studio/prompt-polisher.test.mjs",
+  "src/comfy-studio/polisher-log.test.mjs",
+  "src/platform-collab-dispatch-summary.test.mjs",
+  "src/platform-collab-process-tree.test.mjs",
+  "src/platform-collab-workflow.test.mjs",
+  "src/platform-collab-workspace-files.test.mjs",
+  "src/platform-collab-dual-e2e.test.mjs",
+  "src/platform-collab-update.test.mjs",
+  "electron/compute-ui.test.mjs",
+  "electron/platform-desktop-regressions.test.mjs"
+];
+const out = path.join(root, 'evidence', 'core-local');
+fs.mkdirSync(out, { recursive: true });
+const temp = fs.mkdtempSync(path.join(out, 'run-'));
+const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp,
+  GIT_CEILING_DIRECTORIES: temp, QQA_PLATFORM_DATA_DIR: path.join(temp, 'platform'),
+  QQA_PLATFORM_AUTO_TUNNEL: '0', AGENTCHAT_TEST_COMFY_DIR: '' };
+const pathKey = Object.keys(env).find(k => k.toUpperCase() === 'PATH') || 'PATH';
+env[pathKey] = path.dirname(process.execPath) + path.delimiter + (env[pathKey] || '');
+for (const key of Object.keys(env)) {
+  if (/^(?:NODE_OPTIONS|GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE)$/i.test(key) ||
+      /(?:API_?KEY|ACCESS_?KEY|TOKEN|BEARER|PASSWORD|SECRET|COOKIE)/i.test(key)) delete env[key];
+}
+
+try {
+  const result = spawnSync(process.execPath, [
+    '--import', './scripts/core-local-only.mjs', '--test', '--test-concurrency=2',
+    '--test-reporter=tap', '--test-timeout=90000', ...tests
+  ], { cwd: root, env, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024 });
+  // Diagnostics can contain request payloads. Report only counters and known test locations.
+  const tap = result.stdout || '';
+  const counts = Object.fromEntries([...tap.matchAll(/^# (tests|pass|fail|cancelled|skipped|todo|duration_ms) ([\d.]+)/gm)]
+    .map(([, name, amount]) => [name, Number(amount)]));
+  const failures = [];
+  for (const line of tap.split(/^not ok /m).slice(1)) {
+    const location = line.match(/^\s+location: (.+)$/m)?.[1]?.replaceAll('\\', '/') || '';
+    const test = tests.find(file => location.includes(file));
+    failures.push(test ? test + (location.match(/:\d+:\d+/)?.[0] || '') : 'case ' + (line.match(/^\d+/)?.[0] || '?'));
+  }
+  const passed = result.status === 0 && !result.error && counts.tests >= tests.length &&
+    counts.pass === counts.tests && ['fail','cancelled','skipped','todo'].every(k => counts[k] === 0);
+  const summary = { passed, completedAt: new Date().toISOString(), node: process.version,
+    files: tests.length, ...counts, failures, exitCode: result.status, error: result.error?.code };
+  fs.writeFileSync(path.join(out, 'latest.json'), JSON.stringify(summary, null, 2) + '\n');
+  console.log(passed ? 'PASS' : 'FAIL', JSON.stringify(summary));
+  if (!passed) process.exitCode = 1;
+} finally {
+  if (path.dirname(temp) === out && path.basename(temp).startsWith('run-')) {
+    fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  }
+}

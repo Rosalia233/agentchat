@@ -11,6 +11,8 @@ import {
   resolveGroupDpoTarget,
   buildGroupDpoSampleContext,
 } from './platform-dpo-feedback.js';
+import { GroupTimelineLedger } from './platform-group-timeline.js';
+import { isLocalModelUp, wakeLocalModel } from './local-model-wake.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -64,10 +66,32 @@ async function hydrateRemoteImages(attachments, cloudBase) {
 
 // The local service connects outward. Model keys and QQA files never go to the relay.
 export function startNativeGroupRelays({dataDir,apiBots,safetyGuard=null,cloudBase='https://agent-chat.top',isEmbodied=()=>false,log=console.log,intervalMs=20000,heartbeatMs=25000,reconnectMs=2500}) {
-  const connections=new Map(),seen=new Set(),contexts=new Map(),handledDpoCmdIds=new Set(),handledRevokeIds=new Set(),recentPrivateScopes=new Map();let stopped=false,syncing=false,catchupTimer=null;
+  const connections=new Map(),seen=new Set(),contexts=new Map(),handledDpoCmdIds=new Set(),handledRevokeIds=new Set(),recentPrivateScopes=new Map();let stopped=false,syncing=false,catchupTimer=null,proactiveTickRunning=false;
   const privateCoordinator=createPrivateGroupCoordinator({idleFollowMs:12000});
+  const timelineLedger=new GroupTimelineLedger({dataDir});
   const remoteOriginHash=crypto.createHash('sha256').update(cloudBase).digest('hex').slice(0,10);
   const secretsFile=path.join(dataDir,'native-group-relays.json');let secrets={};try{secrets=JSON.parse(fs.readFileSync(secretsFile,'utf8').replace(/^\uFEFF/,''));}catch{}
+  const scopesFile=path.join(dataDir,'private-group-scopes.json');
+  function loadSavedScopes(){
+    try{
+      const saved=JSON.parse(fs.readFileSync(scopesFile,'utf8').replace(/^\uFEFF/,''));
+      if(saved&&typeof saved==='object'){
+        for(const [k,s] of Object.entries(saved)){
+          if(s&&s.groupId&&s.ownerId&&Array.isArray(s.groupBots))recentPrivateScopes.set(k,{...s});
+        }
+      }
+    }catch{}
+  }
+  function saveScopes(){
+    try{
+      const out={};
+      for(const [k,s] of recentPrivateScopes.entries()){
+        out[k]={groupId:s.groupId,channelId:s.channelId||'',groupName:s.groupName||'',ownerId:s.ownerId,ownerName:s.ownerName||'主人',ownerPublicId:s.ownerPublicId||'',groupBots:s.groupBots||[]};
+      }
+      fs.writeFileSync(scopesFile,JSON.stringify(out,null,2),'utf8');
+    }catch{}
+  }
+  loadSavedScopes();
   function readCloudToken(){
     try{return String(JSON.parse(fs.readFileSync(path.join(dataDir,'platform-session.json'),'utf8').replace(/^\uFEFF/,'')).token||'').trim();}catch{return '';}
   }
@@ -361,11 +385,223 @@ export function startNativeGroupRelays({dataDir,apiBots,safetyGuard=null,cloudBa
           if(!rawPrivateText.trim()&&!baseAttachments.length)continue;
           log('[native-groups] 重连补拉漏接群消息:',rawPrivateText.slice(0,30)||privateAttachTag);
           const fakeMsg={...missed,groupId:scope.groupId,channelId:scope.channelId||'',groupName:scope.groupName||'',ownerName:scope.ownerName||missed.senderName||'主人',groupBots:scope.groupBots,attachments:baseAttachments,text:rawPrivateText};
-          scope.dispatch(fakeMsg,missedId,rawPrivateText,privateAttachTag,baseAttachments,candidates,aliasMap,cloudGroupKey);
+          dispatchOwnerPrivateGroup(scope,fakeMsg,missedId,rawPrivateText,privateAttachTag,baseAttachments,candidates,aliasMap,cloudGroupKey);
         }catch{}
       }
     },900);
     catchupTimer.unref?.();
+  }
+  function resolveScopeCandidates(groupBotsList, { requireVerified = false } = {}) {
+    const candidates=[];const aliasMap=new Map();
+    for(const gb of (Array.isArray(groupBotsList)?groupBotsList:[])){
+      const bid=String(gb?.id||'');const b=apiBots.bots.get(bid);const conn=connections.get(bid);
+      if(!bid||!b||!conn||(requireVerified&&!conn.verified)||isEmbodied(b))continue;
+      const cleanName=String(b.name||gb.name||bid).trim();
+      candidates.push({id:bid,name:cleanName});
+      aliasMap.set(bid,extractBotAliases({...b,name:cleanName},apiBots.sisterPromptsFor?.(bid)?.everydayPrompt||''));
+    }
+    return {candidates,aliasMap};
+  }
+  function makeScopeCallbacks({groupId,channelId,groupName,ownerId,ownerName,ownerPublicId,cands,gKey,mObj=null,mText='',mAtts=[]}){
+    const replyOwnerId=String(ownerId||'');
+    const resolvePublicId=()=>ownerPublicId||connections.get(cands[0]?.id)?.ownerPublicId||'';
+    return {
+      readInitialHistory:async()=>{
+        const rows=(await readRemoteGroupInitialHistory(groupId,channelId||'',replyOwnerId,cands))
+          .map(row=>row.role==='human'&&resolvePublicId()&&row.senderId===resolvePublicId()
+            ? {...row,senderId:replyOwnerId} : row);
+        timelineLedger.seedTimeline(gKey,rows);
+        return rows;
+      },
+      onTimelineEntry:(entry)=>{
+        timelineLedger.observeMessage(gKey,entry);
+        const remoteGroupId=`remote_${remoteOriginHash}_${groupId}`;
+        const body=entry.quotePrefix?`${entry.quotePrefix} ${entry.text}`:entry.text;
+        const line=`[${entry.senderName}] ${body}`;
+        const attachments=entry.role==='human'&&Array.isArray(entry.attachments)&&entry.attachments.length
+          ?entry.attachments.filter(a=>a&&a.url&&(!a.kind||a.kind==='image'||a.kind==='sticker')).slice(0,4).map(({url,kind,name})=>({url,kind,name}))
+          :undefined;
+        const targets=entry.role==='human'?cands:cands.filter(x=>x.id!==entry.agentId);
+        for(const target of targets){
+          const targetOwner=apiBots.bots.get(target.id)?.ownerId||replyOwnerId;
+          try{apiBots.recordGroupMessage(targetOwner,target.id,remoteGroupId,line,{at:entry.at,msgId:entry.id,...(attachments?.length?{attachments}:{})});}catch{}
+        }
+      },
+      invokeBot:async(step,ctx)=>{
+        const latest=apiBots.bots.get(step.id),conn=connections.get(step.id);
+        if(stopped||!conn||!latest||isEmbodied(latest)||apiBots.groupInferencePaused())return null;
+        const deadline=Date.now()+45000;
+        while(apiBots.busy.has(step.id)&&Date.now()<deadline)await new Promise(r=>setTimeout(r,200));
+        if(stopped||apiBots.busy.has(step.id)||apiBots.groupInferencePaused())return null;
+        const effectiveAttachments=!step.isFollowUp&&Array.isArray(ctx.turnAttachments)?ctx.turnAttachments:[];
+        const canSee=effectiveAttachments.length>0?((await apiBots.botSupportsVision?.(step.id))??true):false;
+        const {images:grpAttachments,map:imageDataByUrl}=canSee&&effectiveAttachments.length>0?await hydrateRemoteImages(effectiveAttachments,cloudBase):{images:[],map:undefined};
+        if(ctx.currentSenderIsOwner&&!mText.trim()&&mAtts.length>0&&(!canSee||!imageDataByUrl?.size)){
+          return {silent:true,text:''};
+        }
+        const input=[...(ctx.groupHistory||[]),{role:'user',content:`[${ctx.currentSenderName}] ${ctx.currentPromptText}`}];
+        const timelineHint=timelineLedger.formatPromptNote(gKey,Date.now());
+        return apiBots.chatGroup(latest.ownerId,step.id,input,{
+          groupId,channelId:channelId||'',groupName:groupName||'',ownerName:ownerName||(mObj?.senderName||''),
+          senderIsOwner:ctx.currentSenderIsOwner,fromBot:ctx.fromBot===true,
+          rootOwnerText:ctx.rootOwnerText||'',scopedOwnerText:ctx.scopedOwnerText,
+          isDirectlyTouchedNow:ctx.isDirectlyTouchedNow,ownerPrivateGroup:true,
+          allowSilent:step.allowSilent===true,groupTurnHint:ctx.groupTurnHint||'',
+          groupTimelineHint:timelineHint,proactiveGroupTurn:ctx.proactiveGroupTurn===true,
+          skipUserRecord:ctx.skipUserRecord===true,groupOrigin:cloudBase,
+          groupBotNames:cands.map(x=>x.name),sharedMemories:mObj?.sharedMemories||[],
+          attachments:grpAttachments,imageDataByUrl,
+          messageId:ctx.currentSenderIsOwner?(mObj?.id||''):(ctx.currentMessageId||`gf_${Date.now()}_${step.id}`),
+          senderId:ctx.currentSenderIsOwner?(mObj?.userId||replyOwnerId):step.triggerSenderName,
+          senderName:ctx.currentSenderName,moodText:ctx.currentPromptText,
+          addressed:!step.allowSilent,signal:ctx.signal,canCommit:ctx.canCommit,
+        });
+      },
+      onBotReply:async(step,result)=>{
+        let latest=apiBots.bots.get(step.id),conn=connections.get(step.id);
+        if(!latest||!conn||apiBots.groupInferencePaused()||isEmbodied(latest))return null;
+        if(conn.socket?.readyState!==WebSocket.OPEN){
+          const waitEnd=Date.now()+4000;
+          while(!stopped&&Date.now()<waitEnd){
+            conn=connections.get(step.id);
+            if(!conn||conn.socket?.readyState===WebSocket.OPEN)break;
+            await new Promise(r=>setTimeout(r,200));
+          }
+        }
+        latest=apiBots.bots.get(step.id);conn=connections.get(step.id);
+        if(!latest||!conn||apiBots.groupInferencePaused()||isEmbodied(latest)||conn.socket?.readyState!==WebSocket.OPEN)return null;
+        if(stopped||!conn.verified||step.turnValid?.()===false)return null;
+        const replyAt=Date.now(),replyText=String(result?.text||'').trim();
+        if(!replyText)return null;
+        const innerThought=typeof result?.innerThought==='string'?result.innerThought.trim().slice(0,220):'';
+        const replyMsgId=result?.msgId||('ng_'+crypto.randomUUID());
+        conn.socket.send(JSON.stringify({
+          type:'group-reply',
+          ...(mObj?.id?{replyToId:mObj.id}:{}),
+          groupId,channelId:channelId||'',text:replyText,
+          ...(innerThought?{innerThought}:{}),id:replyMsgId,at:replyAt,
+        }));
+        const senderName=cands.find(x=>x.id===step.id)?.name||latest.name;
+        return {id:replyMsgId,at:replyAt,text:replyText,senderName,mode:result.mode||'everyday'};
+      },
+    };
+  }
+  function dispatchOwnerPrivateGroup(scope,mObj,mId,mText,mTag,mAtts,cands,aMap,gKey){
+    const ownerId=String(scope.ownerId||'');
+    const cbs=makeScopeCallbacks({
+      groupId:mObj.groupId,channelId:mObj.channelId||'',groupName:mObj.groupName||scope.groupName||'',
+      ownerId,ownerName:mObj.ownerName||scope.ownerName||mObj.senderName||'主人',
+      ownerPublicId:scope.ownerPublicId||'',cands,gKey,mObj,mText,mAtts,
+    });
+    privateCoordinator.handleHumanMessage({
+      groupKey:gKey,
+      message:{id:mId||`cg_${mObj.groupId}_${mObj.at||Date.now()}`,userId:ownerId,senderName:mObj.senderName||'主人',text:mText,quotePrefix:formatQuotePrefix(mObj.quote),attachmentTag:mTag,attachments:mAtts,mentions:mObj.mentions||[],quote:mObj.quote||null,at:Number(mObj.at||mObj.ts||0)||Date.now()},
+      ownerId,
+      candidates:cands,
+      aliasMap:aMap,
+      readInitialHistory:cbs.readInitialHistory,
+      beforeTurn:async(coordState)=>{
+        if(mAtts.length>0)return;
+        const recentAttEntries=(coordState?.timeline||[]).filter(e=>e&&e.role==='human'&&Array.isArray(e.attachments)&&e.attachments.length>0&&(Date.now()-(Number(e.at)||0))<=5*60*1000);
+        if(!recentAttEntries.length)return;
+        const token=readCloudToken();
+        if(!token)return;
+        try{
+          const chatKey=`group:${mObj.groupId}${mObj.channelId?':'+mObj.channelId:''}`;
+          const url=new URL('/api/history?'+new URLSearchParams({chat:chatKey,limit:'24'}),cloudBase);
+          const res=await fetch(url,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(1500)});
+          if(!res.ok)return;
+          const payload=await res.json();
+          const list=Array.isArray(payload?.messages)?payload.messages:(Array.isArray(payload?.items)?payload.items:[]);
+          const revokedSet=new Set(list.filter(m=>m&&m.revoked===true&&m.id).map(m=>String(m.id)));
+          if(!revokedSet.size)return;
+          const remoteGroupId=`remote_${remoteOriginHash}_${mObj.groupId}`;
+          for(const item of recentAttEntries){
+            if(!revokedSet.has(String(item.id)))continue;
+            coordState.timeline=coordState.timeline.filter(e=>!e||String(e.id||'')!==String(item.id));
+            for(const cand of cands){
+              const targetOwner=apiBots.bots.get(cand.id)?.ownerId||ownerId;
+              try{apiBots.removeGroupMessageById?.(targetOwner,cand.id,remoteGroupId,item.id);}catch{}
+            }
+          }
+        }catch{}
+      },
+      onTimelineEntry:cbs.onTimelineEntry,
+      invokeBot:cbs.invokeBot,
+      onBotReply:cbs.onBotReply,
+      onError:(...args)=>log('[native-groups]',...args),
+    });
+  }
+  async function runProactiveGroupTick(){
+    if(stopped||proactiveTickRunning||apiBots.groupInferencePaused()||!recentPrivateScopes.size)return;
+    proactiveTickRunning=true;
+    try{
+      for(const [gKey,scope] of recentPrivateScopes.entries()){
+        if(stopped||apiBots.groupInferencePaused())break;
+        const {candidates}=resolveScopeCandidates(scope.groupBots,{requireVerified:true});
+        if(candidates.length<2)continue;
+        const st=privateCoordinator.getState(gKey);
+        if(st?.activeAbort)continue;
+        const cbs=makeScopeCallbacks({
+          groupId:scope.groupId,channelId:scope.channelId||'',groupName:scope.groupName||'',
+          ownerId:scope.ownerId,ownerName:scope.ownerName||'主人',ownerPublicId:scope.ownerPublicId||'',
+          cands:candidates,gKey,
+        });
+        if(!st?.hydrated){
+          try{
+            const seed=await cbs.readInitialHistory();
+            if(st&&Array.isArray(seed)){
+              st.hydrated=true;
+              for(const raw of seed.slice(-24)){
+                if(!raw||!raw.text)continue;
+                if(!st.timeline.some(e=>raw.id&&e.id===raw.id))st.timeline.push(raw);
+              }
+              if(st.timeline.length>40)st.timeline=st.timeline.slice(-40);
+            }
+          }catch{}
+        }
+        const trigger=timelineLedger.evaluateProactiveTrigger(gKey,Date.now());
+        if(!trigger)continue;
+        const needsLocalModel=candidates.some(c=>{
+          const b=apiBots.bots.get(c.id);
+          return b?.localProfile&&/:18088\b/.test(String(b.baseUrl||''));
+        });
+        if(needsLocalModel&&!(await isLocalModelUp())){
+          const woke=await wakeLocalModel({timeoutMs:90000});
+          if(!woke||stopped)continue;
+        }
+        log(`[native-groups] 触发群主动推进(${trigger.reason}) group=${scope.groupName||scope.groupId}`);
+        await privateCoordinator.runProactiveGroupBurst({
+          groupKey:gKey,
+          ownerId:scope.ownerId,
+          candidates,
+          reason:trigger.reason,
+          isReturnPhase:trigger.isReturnPhase===true,
+          elapsedMs:trigger.elapsedMs,
+          lastStarterId:trigger.lastStarterId||'',
+          readInitialHistory:cbs.readInitialHistory,
+          onVerifyReady:(coordState)=>{
+            timelineLedger.seedTimeline(gKey,coordState.timeline);
+            return Boolean(timelineLedger.evaluateProactiveTrigger(gKey,Date.now()));
+          },
+          onTimelineEntry:cbs.onTimelineEntry,
+          onPublished:(entry,{isStarterHop})=>{
+            timelineLedger.recordProactiveMessage(gKey,entry,{reason:trigger.reason,isMilestonePrimary:Boolean(isStarterHop)});
+          },
+          onBurstComplete:({aborted,starterId})=>{
+            timelineLedger.markBurstCompleted(gKey,{reason:trigger.reason,starterId,at:Date.now(),aborted});
+          },
+          invokeBot:cbs.invokeBot,
+          onBotReply:cbs.onBotReply,
+          onError:(...args)=>log('[native-groups]',...args),
+        });
+        break;
+      }
+    }catch(err){
+      log('[native-groups] 群主动时间线检查异常:',err?.message||err);
+    }finally{
+      proactiveTickRunning=false;
+    }
   }
   function connect(bot,secret){
     const c={secret,tail:Promise.resolve(),pending:0,socket:null,retry:null,heartbeat:null,missedPongs:0,wasReady:false};connections.set(bot.id,c);
@@ -473,113 +709,18 @@ export function startNativeGroupRelays({dataDir,apiBots,safetyGuard=null,cloudBa
         const current=apiBots.bots.get(bot.id);if(!current||isEmbodied(current))return;
         if(!msg.muted&&isFreshRelayMessage(msg,{allowFreshReplay:true})&&isOwnerPrivateCloudGroup(msg,bot.ownerId,apiBots)){
           const groupBotsList=Array.isArray(msg.groupBots)?msg.groupBots:[];
-          const candidates=[];const aliasMap=new Map();
-          for(const gb of groupBotsList){
-            const bid=String(gb?.id||'');const b=apiBots.bots.get(bid);const conn=connections.get(bid);
-            if(!bid||!b||!conn||isEmbodied(b))continue;
-            const cleanName=String(b.name||gb.name||bid).trim();
-            candidates.push({id:bid,name:cleanName});
-            aliasMap.set(bid,extractBotAliases({...b,name:cleanName},apiBots.sisterPromptsFor?.(bid)?.everydayPrompt||''));
-          }
+          const {candidates,aliasMap}=resolveScopeCandidates(groupBotsList);
           if(candidates.length>=2){
             const baseAttachments=extractAttachments(msg);
             const rawPrivateText=typeof msg.text==='string'?msg.text:'';
             const privateAttachTag=describeNonTextAttachments(baseAttachments);
             const cloudGroupKey=`cloud|${msg.groupId}|${msg.channelId||''}`;
-            const dispatchOwnerPrivateGroup=(mObj,mId,mText,mTag,mAtts,cands,aMap,gKey)=>{
-              const botConn=connections.get(bot.id);
-              privateCoordinator.handleHumanMessage({
-                groupKey:gKey,
-                message:{id:mId||`cg_${mObj.groupId}_${mObj.at||Date.now()}`,userId:bot.ownerId,senderName:mObj.senderName||'主人',text:mText,quotePrefix:formatQuotePrefix(mObj.quote),attachmentTag:mTag,attachments:mAtts,mentions:mObj.mentions||[],quote:mObj.quote||null,at:Number(mObj.at||mObj.ts||0)||Date.now()},
-                ownerId:bot.ownerId,
-                candidates:cands,
-                aliasMap:aMap,
-                readInitialHistory:async()=> (await readRemoteGroupInitialHistory(mObj.groupId,mObj.channelId||'',bot.ownerId,cands))
-                  .map(row=>row.role==='human' && botConn?.ownerPublicId && row.senderId===botConn.ownerPublicId
-                    ? {...row,senderId:bot.ownerId} : row),
-                beforeTurn:async(coordState)=>{
-                  if(mAtts.length>0)return;
-                  const recentAttEntries=(coordState?.timeline||[]).filter(e=>e&&e.role==='human'&&Array.isArray(e.attachments)&&e.attachments.length>0&&(Date.now()-(Number(e.at)||0))<=5*60*1000);
-                  if(!recentAttEntries.length)return;
-                  const token=readCloudToken();
-                  if(!token)return;
-                  try{
-                    const chatKey=`group:${mObj.groupId}${mObj.channelId?':'+mObj.channelId:''}`;
-                    const url=new URL('/api/history?'+new URLSearchParams({chat:chatKey,limit:'24'}),cloudBase);
-                    const res=await fetch(url,{headers:{authorization:'Bearer '+token},signal:AbortSignal.timeout(1500)});
-                    if(!res.ok)return;
-                    const payload=await res.json();
-                    const list=Array.isArray(payload?.messages)?payload.messages:(Array.isArray(payload?.items)?payload.items:[]);
-                    const revokedSet=new Set(list.filter(m=>m&&m.revoked===true&&m.id).map(m=>String(m.id)));
-                    if(!revokedSet.size)return;
-                    const remoteGroupId=`remote_${remoteOriginHash}_${mObj.groupId}`;
-                    for(const item of recentAttEntries){
-                      if(!revokedSet.has(String(item.id)))continue;
-                      coordState.timeline=coordState.timeline.filter(e=>!e||String(e.id||'')!==String(item.id));
-                      for(const cand of cands){
-                        const targetOwner=apiBots.bots.get(cand.id)?.ownerId||bot.ownerId;
-                        try{apiBots.removeGroupMessageById?.(targetOwner,cand.id,remoteGroupId,item.id);}catch{}
-                      }
-                    }
-                  }catch{}
-                },
-                onTimelineEntry:(entry)=>{
-                  const remoteGroupId=`remote_${remoteOriginHash}_${mObj.groupId}`;
-                  const body=entry.quotePrefix?`${entry.quotePrefix} ${entry.text}`:entry.text;
-                  const line=`[${entry.senderName}] ${body}`;
-                  const attachments=entry.role==='human'&&Array.isArray(entry.attachments)&&entry.attachments.length
-                    ?entry.attachments.filter(a=>a&&a.url&&(!a.kind||a.kind==='image'||a.kind==='sticker')).slice(0,4).map(({url,kind,name})=>({url,kind,name}))
-                    :undefined;
-                  const targets=entry.role==='human'?cands:cands.filter(x=>x.id!==entry.agentId);
-                  for(const target of targets){
-                    const targetOwner=apiBots.bots.get(target.id)?.ownerId||bot.ownerId;
-                    try{apiBots.recordGroupMessage(targetOwner,target.id,remoteGroupId,line,{at:entry.at,msgId:entry.id,...(attachments?.length?{attachments}:{})});}catch{}
-                  }
-                },
-                invokeBot:async(step,ctx)=>{
-                  const latest=apiBots.bots.get(step.id),conn=connections.get(step.id);
-                  if(stopped||!conn||!latest||isEmbodied(latest)||apiBots.groupInferencePaused())return null;
-                  const deadline=Date.now()+45000;
-                  while(apiBots.busy.has(step.id)&&Date.now()<deadline)await new Promise(r=>setTimeout(r,200));
-                  if(stopped||apiBots.busy.has(step.id)||apiBots.groupInferencePaused())return null;
-                  const effectiveAttachments=!step.isFollowUp&&Array.isArray(ctx.turnAttachments)?ctx.turnAttachments:[];
-                  const canSee=effectiveAttachments.length>0?((await apiBots.botSupportsVision?.(step.id))??true):false;
-                  const {images:grpAttachments,map:imageDataByUrl}=canSee&&effectiveAttachments.length>0?await hydrateRemoteImages(effectiveAttachments,cloudBase):{images:[],map:undefined};
-                  if(ctx.currentSenderIsOwner&&!mText.trim()&&mAtts.length>0&&(!canSee||!imageDataByUrl?.size)){
-                    return {silent:true,text:''};
-                  }
-                  const input=[...(ctx.groupHistory||[]),{role:'user',content:`[${ctx.currentSenderName}] ${ctx.currentPromptText}`}];
-                  return apiBots.chatGroup(latest.ownerId,step.id,input,{groupId:mObj.groupId,channelId:mObj.channelId,groupName:mObj.groupName,ownerName:mObj.ownerName||mObj.senderName||'',senderIsOwner:ctx.currentSenderIsOwner,fromBot:ctx.fromBot===true,rootOwnerText:ctx.rootOwnerText||'',scopedOwnerText:ctx.scopedOwnerText,isDirectlyTouchedNow:ctx.isDirectlyTouchedNow,ownerPrivateGroup:true,allowSilent:step.allowSilent===true,groupTurnHint:ctx.groupTurnHint||'',groupOrigin:cloudBase,groupBotNames:cands.map(x=>x.name),sharedMemories:mObj.sharedMemories||[],attachments:grpAttachments,imageDataByUrl,messageId:ctx.currentSenderIsOwner?(mObj.id||''):(ctx.currentMessageId||`gf_${Date.now()}_${step.id}`),senderId:ctx.currentSenderIsOwner?(mObj.userId||''):step.triggerSenderName,senderName:ctx.currentSenderName,moodText:ctx.currentPromptText,addressed:!step.allowSilent,signal:ctx.signal,canCommit:ctx.canCommit});
-                },
-                onBotReply:async(step,result)=>{
-                  let latest=apiBots.bots.get(step.id),conn=connections.get(step.id);
-                  if(!latest||!conn||apiBots.groupInferencePaused()||isEmbodied(latest))return null;
-                  if(conn.socket?.readyState!==WebSocket.OPEN){
-                    const waitEnd=Date.now()+4000;
-                    while(!stopped&&Date.now()<waitEnd){
-                      conn=connections.get(step.id);
-                      if(!conn||conn.socket?.readyState===WebSocket.OPEN)break;
-                      await new Promise(r=>setTimeout(r,200));
-                    }
-                  }
-                  latest=apiBots.bots.get(step.id);conn=connections.get(step.id);
-                  if(!latest||!conn||apiBots.groupInferencePaused()||isEmbodied(latest)||conn.socket?.readyState!==WebSocket.OPEN)return null;
-                  if(stopped||!conn.verified||step.turnValid?.()===false)return null;
-                  const replyAt=Date.now(),replyText=String(result?.text||'').trim();
-                  if(!replyText)return null;
-                  const innerThought=typeof result?.innerThought==='string'?result.innerThought.trim().slice(0,220):'';
-                  const replyMsgId=result?.msgId||('ng_'+crypto.randomUUID());
-                  conn.socket.send(JSON.stringify({type:'group-reply',replyToId:mObj.id,groupId:mObj.groupId,channelId:mObj.channelId||'',text:replyText,...(innerThought?{innerThought}:{}),id:replyMsgId,at:replyAt}));
-                  const senderName=cands.find(x=>x.id===step.id)?.name||latest.name;
-                  return {id:replyMsgId,at:replyAt,text:replyText,senderName,mode:result.mode||'everyday'};
-                },
-                onError:(...args)=>log('[native-groups]',...args),
-              });
+            const scopeObj={
+              groupId:msg.groupId,channelId:msg.channelId||'',groupName:msg.groupName||'',ownerId:bot.ownerId,ownerName:msg.ownerName||msg.senderName||'主人',ownerPublicId:c.ownerPublicId||'',groupBots:groupBotsList,
             };
-            recentPrivateScopes.set(cloudGroupKey,{
-              groupId:msg.groupId,channelId:msg.channelId||'',groupName:msg.groupName||'',ownerId:bot.ownerId,ownerName:msg.ownerName||msg.senderName||'主人',ownerPublicId:c.ownerPublicId||'',groupBots:groupBotsList,dispatch:dispatchOwnerPrivateGroup,
-            });
-            dispatchOwnerPrivateGroup(msg,msg.id,rawPrivateText,privateAttachTag,baseAttachments,candidates,aliasMap,cloudGroupKey);
+            recentPrivateScopes.set(cloudGroupKey,scopeObj);
+            saveScopes();
+            dispatchOwnerPrivateGroup(scopeObj,msg,msg.id,rawPrivateText,privateAttachTag,baseAttachments,candidates,aliasMap,cloudGroupKey);
             return;
           }
         }
@@ -655,5 +796,7 @@ export function startNativeGroupRelays({dataDir,apiBots,safetyGuard=null,cloudBa
     }catch{log('[native-groups] 群聊连接暂不可用，将自动重试');}finally{syncing=false;}
   }
   const timer=setInterval(sync,intervalMs);timer.unref?.();const first=setTimeout(sync,500);first.unref?.();
-  return{sync,clearPrivateSession(id){const c=connections.get(id);if(c)c.privateSession=null;},stop(){stopped=true;clearInterval(timer);clearTimeout(first);for(const id of connections.keys())close(id);}};
+  const proactiveTimer=setInterval(runProactiveGroupTick,60000);proactiveTimer.unref?.();
+  const proactiveFirst=setTimeout(runProactiveGroupTick,15000);proactiveFirst.unref?.();
+  return{sync,runProactiveGroupTick,clearPrivateSession(id){const c=connections.get(id);if(c)c.privateSession=null;},stop(){stopped=true;clearInterval(timer);clearTimeout(first);clearInterval(proactiveTimer);clearTimeout(proactiveFirst);for(const id of connections.keys())close(id);}};
 }
