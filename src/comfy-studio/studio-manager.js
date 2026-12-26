@@ -2134,6 +2134,181 @@ async function polishForStudio(ownerId,wf,input) {
       },
       {
         method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/upsert',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.upsertFleetSlot(input || {});
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/delete',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.deleteFleetSlot(input?.id);
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/start',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.startFleetSlot(input?.id, input?.override || {});
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/stop',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.stopFleetSlot(input?.id);
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/restart',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.restartFleetSlot(input?.id, input?.override || {});
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/squad',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.manageFleetSquad(input || {});
+          const overview = await computeHub.getOverview({ force: true });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/pipeline/save',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.saveFleetPipeline(input || {});
+          const overview = await computeHub.getOverview({ force: false });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/pipeline/delete',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.deleteFleetPipeline(input?.id);
+          const overview = await computeHub.getOverview({ force: false });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/pipeline/test',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          let input;
+          try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const resData = await computeHub.runFleetPipelineTest(input || {});
+          const overview = await computeHub.getOverview({ force: false });
+          json(200, { ok: true, ...resData, overview });
+        },
+      },
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/compute/fleet/v1/models',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: true,
+        handler: async ({ json }) => {
+          json(200, { object: 'list', data: computeHub.listFleetGatewayModels() });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/compute/fleet/v1/chat/completions',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json, res }) => {
+          let input;
+          try { input = await readBody(512 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          const result = await computeHub.executeFleetGroupChat(input || {});
+          if (input?.stream === true && res) {
+            if (res.writableEnded || res.destroyed) return;
+            res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+            const text = result.choices?.[0]?.message?.content || '';
+            const chunk = {
+              id: result.id,
+              object: 'chat.completion.chunk',
+              created: result.created,
+              model: result.model,
+              choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }],
+            };
+            const doneChunk = {
+              id: result.id,
+              object: 'chat.completion.chunk',
+              created: result.created,
+              model: result.model,
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+            };
+            if (!res.writableEnded && !res.destroyed) {
+              res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+              res.write(`data: ${JSON.stringify(doneChunk)}\n\n`);
+              res.write('data: [DONE]\n\n');
+              res.end();
+            }
+            return;
+          }
+          json(200, result);
+        },
+      },
+      {
+        method: 'POST',
         path: '/api/collab/comfy/compute/ollama/delete',
         actionType: 'config',
         localOnly: true,

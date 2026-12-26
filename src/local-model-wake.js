@@ -1,3 +1,5 @@
+import { localPaths } from './platform-local-paths.js';
+import path from 'node:path';
 /**
  * 本地模型冷启动（src/local-model-wake.js）
  *
@@ -5,15 +7,14 @@
  * （聊天 bot、智能精修的看图审图）在连接被拒时调用这里，把它拉起来。
  *
  * 并发安全：同时有多个调用只触发一次拉起（共享一个 Promise）。
- * 启动方式：cmd /c start "" /b —— 从代理会话直接 spawn 的长驻进程会在
- * 20~40 秒内被系统收走，必须脱离父进程启动。
+ * 以隐藏、独立进程启动，沿用 Windows 开发机的 start 启动方式。
  */
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 
 export const LOCAL_MODEL_URL = 'http://127.0.0.1:18088';
-export const LOCAL_MODEL_HOLDER = 'D:/deepseek/_scratch/hold-llama.mjs';
-const LOCAL_MODEL_LOCK = 'D:/deepseek/_scratch/hold-llama.lock';
+export const LOCAL_MODEL_HOLDER = path.join(localPaths.scratch, 'hold-llama.mjs');
+const LOCAL_MODEL_LOCK = path.join(localPaths.scratch, 'hold-llama.lock');
 
 let wakePromise = null;
 
@@ -33,6 +34,7 @@ export async function wakeLocalModel({ timeoutMs = 120000 } = {}) {
   wakePromise = (async () => {
     try {
       if (await isLocalModelUp()) return true;
+      if (!fs.existsSync(LOCAL_MODEL_HOLDER)) return false;
 
       // 陈旧锁会让 holder 直接退出，先清掉（只在持锁进程确实不在了才删）
       try {
@@ -49,12 +51,19 @@ export async function wakeLocalModel({ timeoutMs = 120000 } = {}) {
         }
       } catch { /* best effort */ }
 
-      spawn('cmd.exe', ['/c', 'start', '""', '/b', process.execPath, LOCAL_MODEL_HOLDER], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        shell: false,
-      }).unref();
+      const useStart = process.platform === 'win32' && !process.versions.electron &&
+        !/[&|<>^%!"()]/.test(process.execPath + LOCAL_MODEL_HOLDER);
+      const holder = spawn(useStart ? 'cmd.exe' : process.execPath,
+        useStart ? ['/d', '/c', 'start', '""', '/b', process.execPath, LOCAL_MODEL_HOLDER] : [LOCAL_MODEL_HOLDER], {
+        detached: true, windowsHide: true, stdio: 'ignore',
+        env: process.versions.electron ? { ...process.env, ELECTRON_RUN_AS_NODE: '1' } : process.env,
+      });
+      const started = await new Promise(resolve => {
+        holder.once('error', () => resolve(false));
+        holder.once('spawn', () => resolve(true));
+      });
+      if (!started) return false;
+      holder.unref();
 
       const t0 = Date.now();
       while (Date.now() - t0 < timeoutMs) {

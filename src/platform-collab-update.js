@@ -1,3 +1,4 @@
+import { localPaths } from './platform-local-paths.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -19,8 +20,8 @@ export const MEMORY_PHASE1_FILES = Object.freeze([
   'src/platform-collab-memory-ui.test.mjs',
   ...UI_FILES,
 ]);
-const DEFAULT_APP = 'D:/AgentChat-LocalBots/agentchat-app';
-const DEFAULT_DATA = 'D:/AgentChat-LocalBots/platform';
+const DEFAULT_APP = localPaths.app;
+const DEFAULT_DATA = localPaths.data;
 const DEFAULT_MIRRORS = Object.freeze([
   'D:/AgentChat-LocalBots/agentchat-v3-staging',
   'D:/AgentChat-BugFix',
@@ -33,11 +34,8 @@ const AUTO_UPDATE_SKIP_REASONS = new Set([
   'RUN_SNAPSHOT_MISSING',
   'MIRROR_GIT_REQUIRED',
 ]);
-const DEFAULT_NODE = 'D:/AgentChat-LocalBots/runtime/node.exe';
-const DEFAULT_TARGETS = [
-  path.join(process.env.APPDATA || 'C:/Users/Administrator/AppData/Roaming', 'Agent Chat/platform/ui-override'),
-  'D:/AgentChat-LocalBots/platform/ui-override',
-];
+const DEFAULT_NODE = localPaths.node;
+const DEFAULT_TARGETS = [localPaths.profile, localPaths.data].map(root => path.join(root, 'ui-override'));
 const FIXED_TEST_FILES = Object.freeze([
   'src/platform-collab-memory-ui.test.mjs',
   'src/platform-collab-memory.test.mjs',
@@ -114,6 +112,9 @@ export function createCollabUpdateManager({
   allowAnyMirrorRoot = false,
 } = {}) {
   const app = path.resolve(appRoot);
+  const readOnlyArchive = /(?:^|[\\/])app\.asar(?:[\\/]|$)/i.test(app);
+  const nodeExec = (bin, args, opts) => execFileAsync(bin, args, process.versions.electron && bin === process.execPath
+    ? { ...opts, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } } : opts);
   const data = path.resolve(runtimeRoot || dataRoot);
   const trustedMirrors = (Array.isArray(mirrorRoots) && mirrorRoots.length
     ? mirrorRoots
@@ -154,13 +155,13 @@ export function createCollabUpdateManager({
   async function fixedTests(sourceRoot, changedFiles = UI_FILES) {
     const jsFiles = changedFiles.filter(file => file.endsWith('.js'));
     for (const file of jsFiles) {
-      await execFileAsync(nodeBin, ['--check', inside(sourceRoot, file)], { cwd: sourceRoot, windowsHide: true, timeout: 30000 });
+      await nodeExec(nodeBin, ['--check', inside(sourceRoot, file)], { cwd: sourceRoot, windowsHide: true, timeout: 30000 });
     }
     const logs = [];
     for (const file of FIXED_TEST_FILES) {
       const testFile = inside(sourceRoot, file);
       if (!fs.existsSync(testFile)) fail('REQUIRED_TEST_MISSING', file);
-      const { stdout } = await execFileAsync(nodeBin, ['--test', testFile], { cwd: sourceRoot, windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+      const { stdout } = await nodeExec(nodeBin, ['--test', testFile], { cwd: sourceRoot, windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
       logs.push({ file, stdout: String(stdout || '').slice(-4000) });
     }
     return { syntaxFiles: jsFiles, tests: logs };
@@ -274,6 +275,7 @@ export function createCollabUpdateManager({
   }
 
   async function applyLocalUi({ room, beforeSnapshot, beforeSnapshotError = '', reviewPassed }) {
+    if (readOnlyArchive) return { applied: false, skipped: true, reason: 'PACKAGED_READ_ONLY' };
     if (room?.autoApplyLocalUi !== true) return { applied: false, skipped: true, reason: 'AUTO_UPDATE_DISABLED' };
     if (!reviewPassed || room.enableReview !== true) return { applied: false, skipped: true, reason: 'REVIEW_NOT_PASSED' };
     if (!Array.isArray(room.tasks) || room.tasks.some(task => task.status !== 'done')) return { applied: false, skipped: true, reason: 'TASKS_NOT_COMPLETE' };
@@ -443,6 +445,7 @@ export function createCollabUpdateManager({
   }
 
   async function applyExplicitMemoryPlan({ room, ownerId, planId = '', plan: passedPlan = null, confirmation }) {
+    if (readOnlyArchive) fail('PACKAGED_READ_ONLY', '打包客户端不支持直接写入应用归档');
     if (confirmation !== 'APPLY MEMORY PHASE 1 TO THIS DEVICE') fail('EXPLICIT_CONFIRMATION_REQUIRED');
     if (String(room?.ownerId) !== String(ownerId) || room?.running) fail('ROOM_BUSY_OR_FORBIDDEN');
     const lookupId = String(planId || passedPlan?.id || '');
@@ -464,7 +467,10 @@ export function createCollabUpdateManager({
     for (const file of MEMORY_UI_TESTS) {
       const test = inside(root, file);
       if (!fs.existsSync(test)) fail('REQUIRED_TEST_MISSING', file);
-      await execFileAsync(nodeBin, ['--test', test], { cwd: root, windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+      await nodeExec(nodeBin, ['--test', test], { cwd: root, windowsHide: true, timeout: 180000, maxBuffer: 8 * 1024 * 1024 });
+    }
+    if (plan.files.some(row => /^src\//.test(row.path)) && !fs.existsSync(localPaths.helper)) {
+      fail('RESTART_HELPER_MISSING', '此安装缺少本机重载助手，未改动文件');
     }
     const key = `memory:${room.id}`;
     if (updateLock.has(key)) fail('UPDATE_ALREADY_RUNNING');
@@ -485,8 +491,8 @@ export function createCollabUpdateManager({
       const restartRequired = plan.files.some(row => ['src/platform-collab.js', 'src/platform-collab-memory.js', 'src/platform-collab-tools.js', 'src/platform-collab-update.js'].includes(row.path));
       if (restartRequired) {
         writeResumeTicket(data, room.id, `显式批准应用记忆 Phase 1 后续跑：${plan.files.map(row => row.path).join(', ')}。若续跑开始产生改动，先勿覆盖或重复合并。`);
-        const helper = path.resolve('D:/AgentChat-LocalBots/scripts/collab-restart-helper.mjs');
-        await execFileAsync(nodeBin, [helper, '--target', 'collab-3323', '--room', room.id, '--note', `显式批准应用记忆 Phase 1：${plan.files.map(row => row.path).join(', ')}`], { cwd: path.dirname(helper), windowsHide: true, timeout: 150000, maxBuffer: 2 * 1024 * 1024 });
+        const helper = localPaths.helper;
+        await nodeExec(nodeBin, [helper, '--target', 'collab-3323', '--room', room.id, '--note', `显式批准应用记忆 Phase 1：${plan.files.map(row => row.path).join(', ')}`], { cwd: path.dirname(helper), windowsHide: true, timeout: 150000, maxBuffer: 2 * 1024 * 1024 });
       }
       const health = await fetchImpl('http://127.0.0.1:3323/api/collab-health', { cache: 'no-store' });
       if (!health.ok) fail('COLLAB_HEALTH_FAILED', String(health.status));
@@ -497,8 +503,8 @@ export function createCollabUpdateManager({
       if (saved.length) {
         try {
           writeResumeTicket(data, room.id, `自动回滚后恢复 3323：${cause.code || cause.message}`);
-          const helper = path.resolve('D:/AgentChat-LocalBots/scripts/collab-restart-helper.mjs');
-          await execFileAsync(nodeBin, [helper, '--target', 'collab-3323', '--room', room.id, '--note', `记忆应用失败已回滚并需恢复旧服务源码：${cause.code || cause.message}`], { cwd: path.dirname(helper), windowsHide: true, timeout: 150000, maxBuffer: 2 * 1024 * 1024 });
+          const helper = localPaths.helper;
+          await nodeExec(nodeBin, [helper, '--target', 'collab-3323', '--room', room.id, '--note', `记忆应用失败已回滚并需恢复旧服务源码：${cause.code || cause.message}`], { cwd: path.dirname(helper), windowsHide: true, timeout: 150000, maxBuffer: 2 * 1024 * 1024 });
         } catch (restartError) { rollbackErrors.push(`3323 rollback reload failed: ${restartError.message}`); }
       }
       return { applied: false, rolledBack: true, reason: cause.code || cause.message, rollbackErrors, backupRoot };

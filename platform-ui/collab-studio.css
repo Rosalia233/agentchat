@@ -9854,3 +9854,6 @@ mark.collab-search-hit.is-current {
   background: var(--lx-hover);
   color: var(--lx-ink);
 }
+
+html[data-theme="light"] #workspace-collab .pa-hero-sub,
+html[data-theme="light"] #workspace-collab .pa-hero-sub b { color: #52647b; }

@@ -274,7 +274,7 @@
     item.promise=new Promise(done=>item.done=done).finally(()=>{if(mediaPending.get(url)===item)mediaPending.delete(url)});
     mediaPending.set(url,item);mediaQueue.push(item);pumpMedia();return item.promise;
   }
-  let galleryObserver;
+  let galleryObserver, graphObserver;
   function observeCard(slot,fn){
     if(!slot||!window.IntersectionObserver)return void fn();
     galleryObserver??=new IntersectionObserver(entries=>{
@@ -3470,6 +3470,7 @@
       }
     }
     state._lastRenderViewKey = nextViewKey;galleryObserver?.disconnect();
+    graphObserver?.disconnect(); graphObserver = null;
 
     const isComicMode = state.studioMode === 'comic';
     bodyEl.classList.toggle('is-workbench', !isComicMode && state.viewTab === 'workbench');
@@ -5700,7 +5701,8 @@
     });
 
     if (typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => {
+      graphObserver?.disconnect();
+      const ro = graphObserver = new ResizeObserver(() => {
         if (!viewport.isConnected) { ro.disconnect(); return; }
         drawWires();
       });
@@ -14527,6 +14529,7 @@
 
   async function openStudio({ workflowId = '' } = {}) {
     if (!ensureNavAndSection()) return;
+    window.AiryShell?.close?.({ silent: true });
     if (window.AgentChatCollab?.isOpen?.()) {
       window.AgentChatCollab.close({ clearWorkspaceFlag: false, immediate: true });
     }
@@ -14629,6 +14632,7 @@
   }
 
   function closeStudio({ clearWorkspaceFlag = true } = {}) {
+    graphObserver?.disconnect(); graphObserver = null;
     clearInterval(devicePoll);devicePoll=0;lastActivity='';studioHost=null;hostProbe=null;document.querySelector('dialog.cs-devices')?.close();
     stopTrainingPoll();trainUi.observer?.disconnect();
     state.open = false;

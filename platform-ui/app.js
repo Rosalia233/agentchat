@@ -7028,7 +7028,10 @@ function voiceReset() {
   $('voice-hint').textContent = '正在录音';
   $('voice-send').classList.add('hidden');
 }
-function voiceTick() { $('voice-time').textContent = voiceElapsed(); }
+function voiceTick() {
+  $('voice-time').textContent = voiceElapsed();
+  if ((voice.native || voice.recorder) && Date.now() - voice.startedAt >= 59000) stopVoice();
+}
 async function startVoice() {
   if (voice.recorder || voice.native) return;
   if (!voiceSupported()) { show('status', '这个环境不支持录音，用 ＋ 选一个音频文件吧'); return; }
@@ -7199,9 +7202,6 @@ if ($('voice-button')) {
   };
   $('voice-send').onclick = sendVoice;
   // 60 秒自动收尾，别让用户录一条 5 分钟的。
-  setInterval(() => {
-    if ((voice.native || voice.recorder) && Date.now() - voice.startedAt >= 59000) stopVoice();
-  }, 1000);
 }
 
 async function addFiles(files) {
@@ -7835,8 +7835,14 @@ function renderServerBadge(data) {
 let serverBadgeTimer = null;
 function startServerBadgeRefresh() {
   if (serverBadgeTimer) clearInterval(serverBadgeTimer);
-  serverBadgeTimer = setInterval(() => {
-    api('/api/whoami-server').then(renderServerBadge).catch(() => {});
+  let loading = false;
+  serverBadgeTimer = setInterval(async () => {
+    if (document.hidden || loading || $('home')?.classList.contains('hidden')) return;
+    loading = true;
+    try {
+      const data = await api('/api/whoami-server');
+      if (!$('home')?.classList.contains('hidden')) renderServerBadge(data);
+    } catch {} finally { loading = false; }
   }, 90000);
 }
 // 消息提醒设置：开关都即时生效，写进 localStorage。
@@ -9835,6 +9841,7 @@ function bootSplashDone() {
   } catch {}
 }
 function showAuthScreen(message = '') {
+  clearInterval(serverBadgeTimer); serverBadgeTimer = null;
   bootSplashDone();
   $('auth').classList.remove('hidden');
   if (message) show('auth-status', message);
@@ -11065,6 +11072,7 @@ let lastWindowExpand = 0;
 $('jump-bottom').onclick = () => $('chat').scrollTo({ top: $('chat').scrollHeight, behavior: 'smooth' });
 function syncWorkspace() {
   // 2026-11-11：加了「插件」页
+  if (state.view !== 'memory') window.AgentChatMemoryHub?.suspend();
   const active = ['market', 'memory', 'apibots', 'space', 'plugins', 'usage'].includes(state.view);
   document.body.classList.toggle('workspace-open', active);
   document.querySelector('.conversation').classList.toggle('has-workspace', active);
@@ -11711,6 +11719,7 @@ async function openApiBotEditById(id) {
       // 只在「变矮」（键盘弹出）时补滚；变高（键盘收起）也补一次
       setTimeout(() => {
         scheduled = false;
+      if (!chatEl.isConnected || !chatEl.clientHeight || document.hidden) return;
         if (state.userNearBottom === false) return;
         chatEl.scrollTop = chatEl.scrollHeight;
         requestAnimationFrame(() => {

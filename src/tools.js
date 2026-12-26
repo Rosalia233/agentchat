@@ -1,3 +1,7 @@
+import { pathToFileURL as localPluginUrl } from 'node:url';
+import { existsSync as pluginExists } from 'node:fs';
+import { join as pluginPath } from 'node:path';
+import { localPaths } from './platform-local-paths.js';
 // 原生工具集（OpenAI function calling 格式）。
 // 与原版 MCP 工具的关键区别：每个工具自动绑定本次运行对应的会话（chatKey），
 // 不再需要 key/token 参数 —— 模型物理上无法把消息发到别的群/私聊，安全性反而更强。
@@ -523,8 +527,9 @@ export function buildToolDefs() {
           const idc = (c.plugins?.imageDraw) || {};
           if (idc.enabled === false) return err('画图功能已在设置里关闭。');
           // image-draw 插件的同款构造器（人设特征词重组，绝不"画个莫名其妙的机器人"）
-          const PLUGIN = 'D:/deepseek/QQ Agent/resources/app/plugins/image-draw/index.js';
-          const idraw = await import('file:///' + PLUGIN.replace(/ /g, '%20') + '?v=' + Math.floor(Date.now() / 60000)).catch(() => null);
+          const PLUGIN = [pluginPath(localPaths.app, 'plugins', 'image-draw', 'index.js'),
+            ...(!localPaths.packed ? ['D:/deepseek/QQ Agent/resources/app/plugins/image-draw/index.js'] : [])].find(pluginExists);
+          const idraw = PLUGIN ? await import(localPluginUrl(PLUGIN).href + '?v=' + Math.floor(Date.now() / 60000)).catch(() => null) : null;
           if (!idraw) return err('画图插件不可用（image-draw 未安装）。');
           const kind = String(args.kind || 'custom').trim().toLowerCase();
           const roleText = String(c.persona?.roleText || '');

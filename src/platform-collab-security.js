@@ -796,7 +796,7 @@ export function createRoomEventSequencer(maxHistory = 200) {
     const key = String(roomId || '');
     let st = streams.get(key);
     if (!st) {
-      st = { seq: 0, events: [] };
+      st = { seq: 0, events: [], sizes: [], bytes: 0 };
       streams.set(key, st);
     }
     return st;
@@ -814,9 +814,13 @@ export function createRoomEventSequencer(maxHistory = 200) {
           : payload,
         at: Date.now(),
       };
+      const cost = Buffer.byteLength(JSON.stringify(item));
       st.events.push(item);
-      if (st.events.length > limit) {
-        st.events.splice(0, st.events.length - limit);
+      st.sizes.push(cost);
+      st.bytes += cost;
+      while (st.events.length > limit || (st.bytes > 2 * 1024 * 1024 && st.events.length > 1)) {
+        st.events.shift();
+        st.bytes -= st.sizes.shift();
       }
       return item;
     },

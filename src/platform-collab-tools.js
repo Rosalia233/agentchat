@@ -5,9 +5,10 @@
  * file/search/command tools scoped strictly inside the room's workspaceDir,
  * supporting both standard OpenAI `tool_calls` and inline DSML / `<tool_call>` blocks.
  */
+import { boundToolContext } from './collab/tool-context.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { isSensitivePath, isSensitiveReadCommand, redactSecrets } from './platform-collab-security.js';
 import { isPathBlockedByPeerScope } from './collab/delivery-gate.js';
 
@@ -880,51 +881,46 @@ async function executeWorkspaceCommand(rawCmd, { workspaceDir, timeoutSec, signa
           if (err && child.exitCode === null && !child.signalCode) child.kill();
         });
     }
-    const child = execFile(
-      spawnBin,
-      spawnArgs,
-      {
-        cwd: spawnCwd,
-        env: spawnEnv,
-        windowsVerbatimArguments: spawnVerbatim,
-        timeout: win ? 0 : timeoutMs,
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-        signal: win ? undefined : signal,
-      },
-      (err, stdout, stderr) => {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort',abort);
-        if (stopped) {
-          recordExit(null, stopped);
-          const header = stopped === 'timeout'
-            ? `[exit 1] 命令超时（${timeoutMs}ms），已请求终止进程树。请检查阻塞原因，不要重复启动相同命令。`
-            : '[exit 1] 命令已取消';
-          const out = String(stdout || '').trim();
-          const errTxt = String(stderr || '').trim();
-          const parts = [header];
-          if (out) parts.push(`STDOUT（中止前已输出）:\n${out}`);
-          if (errTxt) parts.push(`STDERR（中止前已输出）:\n${errTxt}`);
-          const combined = parts.join('\n\n');
-          resolve(combined.length > MAX_CMD_OUTPUT
-            ? combined.slice(0, MAX_CMD_OUTPUT) + '\n…[输出过长已截断]'
-            : combined);
-          return;
-        }
-        recordExit(err ? (Number.isInteger(err.code) ? err.code : null) : 0);
-        const out = String(stdout || '').trim();
-        const errTxt = String(stderr || '').trim();
-        const code = err && typeof err.code === 'number' ? err.code : (err ? 1 : 0);
-        const parts = [`[exit ${code}]`];
-        if (out) parts.push(`STDOUT:\n${out}`);
-        if (errTxt) parts.push(`STDERR:\n${errTxt}`);
-        if (err && !errTxt && err.message && code !== 0) parts.push(`ERROR: ${err.message}`);
-        const combined = parts.join('\n\n');
-        resolve(combined.length > MAX_CMD_OUTPUT
-          ? combined.slice(0, MAX_CMD_OUTPUT) + '\n…[输出过长已截断]'
-          : combined);
-      }
-    );
+    // Drain both pipes until close. execFile's maxBuffer used to terminate an
+    // otherwise healthy command after 4 MiB, and slice(0, ...) dropped its verdict.
+    const child = spawn(spawnBin, spawnArgs, {
+      cwd: spawnCwd, env: spawnEnv, windowsVerbatimArguments: spawnVerbatim,
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+      timeout: win ? 0 : timeoutMs, signal: win ? undefined : signal,
+    });
+    const capture = stream => {
+      let first = '', tail = '', total = 0, evidence = '';
+      stream.setEncoding('utf8');
+      stream.on('data', chunk => {
+        total += chunk.length;
+        if (first.length < MAX_CMD_OUTPUT) first += chunk.slice(0, MAX_CMD_OUTPUT - first.length);
+        tail = (tail + chunk).slice(-MAX_CMD_OUTPUT);
+        const lines = chunk.match(/^(?:# (?:tests|pass|fail)|not ok |FAIL |.*?\berror[: ]|[^\n]{0,100}\.[jt]s:\d+)[^\n]{0,220}/gim);
+        if (lines) evidence = (evidence + '\n' + lines.slice(-5).join('\n')).slice(-1100);
+      });
+      return limit => total <= limit ? first.slice(0, total) :
+        first.slice(0, Math.floor(limit * .25)) + '\n…[输出过长已截断]…' +
+        evidence.slice(-Math.floor(limit * .18)) + '\n' + tail.slice(-Math.floor(limit * .55));
+    };
+    const stdout = capture(child.stdout), stderr = capture(child.stderr);
+    let spawnError;
+    child.once('error', err => { spawnError = err; });
+    child.once('close', code => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      if (signal?.aborted) stopped ||= 'abort';
+      recordExit(stopped || spawnError ? null : code, stopped);
+      const header = stopped === 'timeout'
+        ? `[exit 1] 命令超时（${timeoutMs}ms），已请求终止进程树。请检查阻塞原因，不要重复启动相同命令。`
+        : stopped ? '[exit 1] 命令已取消' : `[exit ${spawnError ? 1 : (code ?? 1)}]`;
+      const parts = [header];
+      const errTxt = stderr(3100).trim();
+      const out = stdout(MAX_CMD_OUTPUT - (errTxt ? 3300 : 180)).trim();
+      if (out) parts.push(`STDOUT:\n${out}`);
+      if (errTxt) parts.push(`STDERR:\n${errTxt}`);
+      if (spawnError && !stopped) parts.push('ERROR: ' + String(spawnError.message || '').slice(0, 140));
+      resolve(parts.join('\n\n'));
+    });
     if (win) {
       timer=setTimeout(()=>stop('timeout'),timeoutMs);
       signal?.addEventListener('abort',abort,{once:true});
@@ -1022,29 +1018,47 @@ function runSearchText(workspaceDir, { query, path: relPath = '.', maxResults = 
   return hits.length ? hits.join('\n') : `未找到匹配 "${q}" 的内容`;
 }
 
-function runReadFile(workspaceDir, { path: relPath, startLine = 1, endLine }, { allowOutside = false, strictSandbox = false } = {}) {
+async function runReadFile(workspaceDir, { path: relPath, startLine = 1, endLine }, { allowOutside = false, strictSandbox = false, signal } = {}) {
   if (!relPath) return '错误：path 不能为空';
   const full = resolveInsideWorkspace(workspaceDir, relPath, { allowOutside, strictSandbox });
-  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
-    return `错误：文件不存在：${relPath}`;
-  }
-  const raw = fs.readFileSync(full, 'utf8');
-  const lines = raw.split(/\r?\n/);
-  const s = Math.max(1, Number(startLine) || 1);
-  const requestedEnd = Number(endLine) || (s + 199);
-  const e = Math.min(lines.length, Math.max(s, Math.min(requestedEnd, s + 299)));
+  const stat = await fs.promises.stat(full).catch(() => null);
+  if (!stat?.isFile()) return `错误：文件不存在：${relPath}`;
+  const s = Math.max(1, Math.floor(Number(startLine) || 1));
+  const end = Math.max(s, Math.min(Math.floor(Number(endLine) || (s + 199)), s + 299));
+  let line = 1, pending = '', used = 0, clipped = false, more = false;
   const body = [];
-  let charCount = 0;
-  for (let i = s; i <= e; i += 1) {
-    const row = `${i}: ${lines[i - 1]}`;
-    if (charCount + row.length > MAX_READ_CHARS) {
-      body.push(`…[已达 ${MAX_READ_CHARS} 字读取上限，共 ${lines.length} 行，可用 startLine=${i} 继续读取]`);
-      break;
+  const emit = () => {
+    if (line < s) return;
+    const row = `${line}: ${pending.replace(/\r$/, '')}`;
+    if (used + row.length > MAX_READ_CHARS) {
+      if (!body.length) body.push(row.slice(0, MAX_READ_CHARS) + '\n…[单行过长，已截断]');
+      else body.push(`…[已达 ${MAX_READ_CHARS} 字读取上限，可用 startLine=${line} 继续读取]`);
+      clipped = true;
+    } else {
+      body.push(row);
+      used += row.length + 1;
     }
-    body.push(row);
-    charCount += row.length + 1;
+  };
+  // Limit retained data even for a bundle with no newlines. Closing the iterator
+  // also closes its fd when the requested range ends or a command is cancelled.
+  const stream = fs.createReadStream(full, { encoding: 'utf8', signal: signal || undefined });
+  outer: for await (const chunk of stream) {
+    let pos = 0;
+    while (pos < chunk.length) {
+      const cut = chunk.indexOf('\n', pos);
+      const next = cut === -1 ? chunk.length : cut;
+      if (line >= s && pending.length <= MAX_READ_CHARS) pending += chunk.slice(pos, Math.min(next, pos + MAX_READ_CHARS + 1 - pending.length));
+      if (cut === -1) break;
+      emit();
+      pending = '';
+      line++;
+      if (clipped || line > end) { more = true; break outer; }
+      pos = cut + 1;
+    }
   }
-  return `文件 ${path.relative(workspaceDir, full) || full}（第 ${s}-${e} 行，共 ${lines.length} 行）：\n${body.join('\n')}`;
+  if (!more) emit();
+  const last = more ? line - 1 : line;
+  return `文件 ${path.relative(workspaceDir, full) || full}（第 ${s}-${last} 行，${more ? '后续可分段读取' : '共 ' + line + ' 行'}）：\n${body.join('\n')}`;
 }
 
 function countExactOccurrences(haystack, needle) {
@@ -1349,7 +1363,7 @@ export async function executeCollabTool(rawName, rawArgs, { workspaceDir, signal
       case 'list_dir': return finalizeOut(runListDir(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict }));
       case 'search_text': return finalizeOut(runSearchText(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict }));
       case 'read_file': {
-        const out = runReadFile(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict });
+        const out = await runReadFile(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict, signal });
         if (writeGuard && actorName && args.path && !out.startsWith('错误：')) {
           try { writeGuard.recordRead(resolveInsideWorkspace(workspaceDir, args.path, { allowOutside, strictSandbox: effectiveStrict }), actorName); } catch {}
         }
@@ -1534,14 +1548,13 @@ function estimateMsgTokens(messages) {
  * Once over softLimit, compacts older messages while keeping the newest two assistant round-trips intact.
  */
 export function compactToolHistory(messages, contextWindow, roomCapTokens = 0, options = {}) {
-  if (!Array.isArray(messages) || messages.length <= 4) return;
+  if (!Array.isArray(messages) || messages.length < 3) return;
   const win = Number(contextWindow) || 64000;
   const cap = Number(roomCapTokens) >= 4096 ? Math.round(Number(roomCapTokens)) : 0;
   const softCapTokens = Number(options?.softCapTokens) || 0;
   const compactRunCommands = Boolean(options?.compactRunCommands);
-  const protectedUserIdx = Number.isInteger(options?.protectedUserIdx) && options.protectedUserIdx >= 1
-    ? options.protectedUserIdx
-    : 1;
+  const requested = options?.protectedUser ? messages.indexOf(options.protectedUser) : options?.protectedUserIdx;
+  const protectedUserIdx = Number.isInteger(requested) && requested >= 1 && requested < messages.length ? requested : 1;
   const maxSoftLimit = softCapTokens >= 4096 ? Math.round(softCapTokens) : 16000;
   const softLimit = cap > 0
     ? Math.max(4096, Math.min(Math.floor(Math.min(win, cap) * 0.55), maxSoftLimit))
@@ -1621,25 +1634,8 @@ export function compactToolHistory(messages, contextWindow, roomCapTokens = 0, o
     }
   }
 
-  if (estimateMsgTokens(messages) <= softLimit) return;
-
-  for (let i = 2; i < protectedFrom && estimateMsgTokens(messages) > softLimit; i += 1) {
-    if (i === protectedUserIdx) continue;
-    const m = messages[i];
-    if (Array.isArray(m.tool_calls)) {
-      m.tool_calls = m.tool_calls.map((call) => ({
-        ...call,
-        function: { ...call.function, arguments: '{"_history":"Earlier tool call; result follows"}' },
-      }));
-    }
-    if ((m.role === 'tool' || (m.role === 'user' && String(m.content || '').startsWith('[工具执行结果'))) && typeof m.content === 'string' && m.content.length > 220) {
-      const head = m.content.slice(0, 120);
-      const tail = m.content.slice(-80);
-      m.content = `${head}\n…[早期工具结果已压缩；请基于已掌握证据继续推进或收尾，勿反复重读未修改文件]…\n${tail}`;
-    } else if (m.role === 'assistant' && typeof m.content === 'string' && m.content.length > 500) {
-      m.content = `${m.content.slice(0, 240)}\n…[早期分析已压缩]…\n${m.content.slice(-160)}`;
-    }
-  }
+  const budget = options?.strict ? Math.min(softLimit, Math.floor(win * 0.55), options.retryLimit || Infinity) : softLimit;
+  boundToolContext(messages, protectedUserIdx, protectedFrom, Math.floor(budget * 2.6), options?.strict);
 }
 
 function formatToolProgress(toolLogs) {
@@ -1670,7 +1666,7 @@ export function isProgressPreambleOnly(text) {
 }
 
 function isTransientToolStepError(err) {
-  if (!err) return false;
+  if (!err || err.isQuotaExhausted) return false;
   if (err.code === 'QQA_CLOUD_EMPTY_REPLY' || err.code === 'QQA_CLOUD_TRUNCATED_TOOL_REPLY') return true;
   const st = Number(err.providerStatus || err.status);
   if (st === 429 && !err.isQuotaExhausted) return true;
@@ -1726,6 +1722,10 @@ function classifyToolOutputStatus(toolOut) {
   return { status: failed ? 'error' : 'done', exitCode: null };
 }
 
+function argsPath(raw) {
+  try { return (typeof raw === 'string' ? JSON.parse(raw) : raw)?.path || ''; } catch { return ''; }
+}
+
 async function runObservedToolStep({ fnName, rawArgs, argPreview, execCtx, onToolEvent }) {
   const evId = `sb_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   const startedAt = Date.now();
@@ -1751,6 +1751,7 @@ async function runObservedToolStep({ fnName, rawArgs, argPreview, execCtx, onToo
       status,
       durationMs: Math.max(0, Date.now() - startedAt),
       exitCode,
+      ...(fnName.endsWith('_file') ? { path: argsPath(rawArgs) } : {}),
       outputPreview: String(toolOut || '').slice(0, 600),
       urls: extractLocalPreviewUrls(toolOut),
     });
@@ -1847,7 +1848,7 @@ export async function runOpenAiToolLoop({
       : buildToolLoopSystemAddendum(workspaceDir)}\n${permNote}`,
   };
   const sanitizedHistory = Array.isArray(initialHistory) && initialHistory.length
-    ? initialHistory.filter((m) => m && typeof m === 'object' && ['user', 'assistant', 'tool'].includes(m.role))
+    ? initialHistory.filter((m) => m && typeof m === 'object' && ['user', 'assistant', 'tool'].includes(m.role)).map(m => ({ ...m }))
     : [];
   const messages = [
     sysMsg,
@@ -2094,7 +2095,8 @@ export async function runOpenAiToolLoop({
   const compactOptions = {
     softCapTokens: compactSoftCapTokens,
     compactRunCommands,
-    protectedUserIdx: 1 + sanitizedHistory.length,
+    protectedUser: messages[1 + sanitizedHistory.length],
+    strict: true,
   };
   const maybeStepNudge = () => {
     const firstNudge = Number(nudgeFirst) > 0 ? Number(nudgeFirst) : (nudgeEarly ? 8 : 12);
@@ -2135,7 +2137,7 @@ export async function runOpenAiToolLoop({
       });
     }
     if (signal?.aborted) throw new Error('协作已被用户停止');
-    if (step > 0) compactToolHistory(messages, contextWindow, roomCapTokens, compactOptions);
+    compactToolHistory(messages, contextWindow, roomCapTokens, compactOptions);
 
     const progressPrefix = formatToolProgress(toolLogs);
     const desiredChoice = nextToolChoice;
@@ -2149,9 +2151,10 @@ export async function runOpenAiToolLoop({
         }
       },
     });
-    const inPlaceRetries = !fileReadsOnly && (step > 0 || toolLogs.length > 0) ? 1 : 0;
+    const inPlaceRetries = fileReadsOnly ? 0 : 1;
     let res;
     let pushedTruncatedHint = false;
+    let retriedContext = false;
     for (let attempt = 0; ; attempt += 1) {
       try {
         try {
@@ -2160,13 +2163,21 @@ export async function runOpenAiToolLoop({
           if (desiredChoice === 'required' && !signal?.aborted && err?.collabPreDispatchValidation !== true && /tool_choice|required|unsupported|request illegal|workbuddy_request_illegal/i.test(String(err?.message || ''))) {
             res = await callInvokeModel(messages, callOptions('auto'));
           } else {
-            if (toolLogs.length) err.collabSideEffectsPossible = true;
+            if (toolLogs.length) err.collabSideEffectsPossible = !inspectedOnly;
             throw err;
           }
         }
         break;
       } catch (err) {
         const errStatus = Number(err?.providerStatus || err?.status);
+        if (!retriedContext && !signal?.aborted &&
+            /context_length_exceeded|maximum context length|context window.*exceed|上下文长度超限/i.test(String(err?.code || '') + ' ' + String(err?.message || ''))) {
+          const before = estimateMsgTokens(messages);
+          compactOptions.retryLimit = Math.max(512, Math.floor(before * 0.6));
+          compactToolHistory(messages, contextWindow, roomCapTokens, compactOptions);
+          retriedContext = true;
+          if (estimateMsgTokens(messages) < before) continue;
+        }
         const isRateLimit429 = !err?.isQuotaExhausted
           && (errStatus === 429 || /请求过于频繁|触发限流/i.test(String(err?.message || '')));
         const maxStepRetries = isRateLimit429 ? Math.max(inPlaceRetries, 3) : inPlaceRetries;
@@ -2188,6 +2199,7 @@ export async function runOpenAiToolLoop({
           await waitStepRetry(sleepMs, signal);
           continue;
         }
+        if (err && typeof err === 'object' && isTransientToolStepError(err)) err.collabTransient = true;
         throw err;
       }
     }

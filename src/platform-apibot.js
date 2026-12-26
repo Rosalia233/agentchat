@@ -1,3 +1,4 @@
+import { localPaths } from './platform-local-paths.js';
 import { deriveGroupScene, reviewGroupReply, groupPerspective, lookupGroupStatement, recentGroupQuestion, restoreOwnGroupVoice } from './platform-group-perspective.js';
 import { memoryFeature, withBotMemory } from './platform-memory-features.js';
 import {findEventDateEvidence,withEventDateEvidence} from './platform-memory-event-date.js';
@@ -77,10 +78,16 @@ import { buildComputerTools } from './tools-computer.js';
 import { capabilityInfo, runCapability } from './local-bots/agentchat-local-capabilities.mjs';
 // Independent tool trace: the daemon spawns the server with stdio 'ignore', so console
 // output is lost. Write dispatch records to a dedicated file instead.
-const TOOL_TRACE_FILE = process.env.QQA_TOOL_TRACE || 'D:/AgentChat-LocalBots/logs/tool-trace.jsonl';
+const TOOL_TRACE_FILE = process.env.QQA_TOOL_TRACE || '';
+const modelDebugDir = path.join(localPaths.data, 'logs');
+function saveModelDebug(name, text) {
+  fs.mkdirSync(modelDebugDir, { recursive: true });
+  fs.writeFileSync(path.join(modelDebugDir, name), text, { encoding: 'utf8', mode: 0o600 });
+}
 function traceToolCall(record) {
   try {
-    fs.mkdirSync('D:/AgentChat-LocalBots/logs', { recursive: true });
+    if (!TOOL_TRACE_FILE) return;
+    fs.mkdirSync(path.dirname(TOOL_TRACE_FILE), { recursive: true });
     fs.appendFileSync(TOOL_TRACE_FILE, JSON.stringify({ at: new Date().toISOString(), ...record }) + '\n', 'utf8');
   } catch { /* never break a turn for logging */ }
 }
@@ -2939,12 +2946,12 @@ export class ApiBotStore {
       const bodyText = JSON.stringify(payload);
       // 命令模式下把 payload 存下来，方便对比"为什么模型不调工具"
       if (process.env.QQA_DEBUG_MODEL === '1' && Array.isArray(options.tools) && options.tools.length) {
-        try { fs.writeFileSync('D:/deepseek/_cmd-payload.json', bodyText, 'utf8'); } catch {}
+        try { saveModelDebug('_cmd-payload.json', bodyText); } catch {}
       }
       if (process.env.QQA_DEBUG_MODEL === '1') {
         // 把完整 payload 存到文件，失败时可以原样重放
         try {
-          fs.writeFileSync('D:/deepseek/_last-payload.json', bodyText, 'utf8');
+          saveModelDebug('_last-payload.json', bodyText);
           console.log('[model] payload saved:', bodyText.length, 'bytes | messages:', messages.length);
         } catch (e) { console.log('[model] save failed:', e.message); }
       }

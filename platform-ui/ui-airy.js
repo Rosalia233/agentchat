@@ -3759,7 +3759,8 @@
     function open(key, arg) {
       const def = registry.get(key);
       if (!def) return false;
-      if (current && current !== key) close({ silent: true });
+      if (current === key) return true;
+      if (current) close({ silent: true });
       if (root.classList.contains('airy-collab-open')) {
         try { window.closeCollabStudio?.({ immediate: true, preserveWorkspaceSelection: true }); } catch {}
       }
@@ -4038,5 +4039,14 @@
  window.addEventListener('message',e=>{if(e.origin===location.origin&&frame&&e.source===frame.contentWindow&&e.data==='ac-studio-close')close()});
  window.addEventListener('storage',check);window.addEventListener('agent-chat-login',()=>{next=0;check()});
  window.addEventListener('pagehide',close);document.addEventListener('visibilitychange',check);
- window.ACStudioAccount={ready:()=>visible&&!local(),matches:t=>!!t&&t===session(),open,close};setInterval(check,1000);check();
+ window.ACStudioAccount={ready:()=>visible&&!local(),matches:t=>!!t&&t===session(),open,close};let refreshTimer;
+ function scheduleCheck(){
+   clearTimeout(refreshTimer);
+   if(document.hidden)return;
+   void check().finally(()=>{if(!document.hidden){clearTimeout(refreshTimer);refreshTimer=setTimeout(scheduleCheck,Math.max(5000,Math.min(30000,next-Date.now())))}})
+ }
+ window.addEventListener('pagehide',()=>clearTimeout(refreshTimer));
+ window.addEventListener('pageshow',scheduleCheck);
+ document.addEventListener('visibilitychange',scheduleCheck);
+ scheduleCheck();
 })();

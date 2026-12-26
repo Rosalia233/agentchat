@@ -1,3 +1,5 @@
+import { recoverAttempts } from './collab/attempt-leases.js';
+import { startRecovery, recordStep, recoverInterrupted, resumeNote } from './collab/run-recovery.js';
 /**
  * AgentChat 集成式多 Agent 协作室引擎（platform-collab.js）
  *
@@ -6779,6 +6781,7 @@ export function createCollabRoutes({
     const bootNow = Date.now();
     for (const r of rooms) {
       if (!r || typeof r !== 'object') continue;
+      if (recoverInterrupted(r, bootNow)) recoveredStaleRuns = true;
       if (Array.isArray(r.tasks)) {
         for (const t of r.tasks) {
           if (t && t.status === 'running') {
@@ -6855,6 +6858,17 @@ export function createCollabRoutes({
     saveRoomsTimer.unref?.();
   }
 
+  function serializeRoomsForDisk() {
+    for (const room of rooms) {
+      const run = room?.runRecovery && activeRuns.get(room.id);
+      if (!run || room.runRecovery.originalRunId !== run.runId) continue;
+      room.runRecovery.hasCurrentTasks = Boolean(run.tasks?.length);
+      room.runRecovery.priorUsageCollector = run.usageCollector || room.runRecovery.priorUsageCollector;
+      room.runRecovery.notes = run.notes || [];
+    }
+    return JSON.stringify(rooms);
+  }
+
   function flushRoomsSync() {
     if (saveRoomsTimer) {
       clearTimeout(saveRoomsTimer);
@@ -6865,7 +6879,7 @@ export function createCollabRoutes({
     try {
       ensureDirs();
       const tmp = `${roomsFile}.${process.pid}.${++saveRoomsSeq}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(rooms), 'utf8');
+      fs.writeFileSync(tmp, serializeRoomsForDisk(), { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(tmp, roomsFile);
       saveRoomsFailCount = 0;
     } catch (err) {
@@ -6886,7 +6900,7 @@ export function createCollabRoutes({
         let tmp = '';
         try {
           ensureDirs();
-          const payload = JSON.stringify(rooms);
+          const payload = serializeRoomsForDisk();
           tmp = `${roomsFile}.${process.pid}.${++saveRoomsSeq}.tmp`;
           await fs.promises.writeFile(tmp, payload, 'utf8');
           if (myEpoch !== saveRoomsEpoch) {
@@ -7019,6 +7033,10 @@ export function createCollabRoutes({
   }
 
   const migratedLegacySecrets = loadStore();
+  const recoveryReady = recoverAttempts(collabDir, rooms.map(r => r?.workspaceDir)).then(records => {
+    const preserved = records.filter(r => r.preserved).length;
+    if (preserved) console.warn('[collab] 已保留尚未合并的恢复工作区数量', preserved);
+  }).catch(() => {});
   for (const r of rooms) {
     if (r?.comfyStudioEnabled === true && r.workspaceDir) {
       try {
@@ -7107,10 +7125,12 @@ export function createCollabRoutes({
     return next;
   }
 
+  const pendingRelaySnapshots = new Map();
   function enqueueRelayPush(roomId, taskFn) {
     const prev = roomRelayPushChain.get(roomId) || Promise.resolve();
     const next = prev.then(() => taskFn()).catch(() => {});
     roomRelayPushChain.set(roomId, next);
+    next.then(() => { if (roomRelayPushChain.get(roomId) === next) roomRelayPushChain.delete(roomId); });
     return next;
   }
 
@@ -7147,7 +7167,18 @@ export function createCollabRoutes({
           body.snapshot = sanitizeRoomForClient(r, 'co-commander');
           body.artifacts = (r.sharedArtifacts || []).map(({ localPath, storedRelPath, ...pub }) => pub);
         }
-        enqueueRelayPush(rid, () => relayBridge.pushSync(body));
+        // Coalesce snapshots while the bridge is slow, retaining recent events in order.
+        const queued = pendingRelaySnapshots.get(rid);
+        if (queued) {
+          const recent = queued.events.concat(body.events).slice(-160);
+          Object.assign(queued, body, { events: recent });
+        } else {
+          pendingRelaySnapshots.set(rid, body);
+          enqueueRelayPush(rid, () => {
+            pendingRelaySnapshots.delete(rid);
+            return relayBridge.pushSync(body);
+          });
+        }
       }
     }, 350);
     relayFlushTimer.unref?.();
@@ -7202,6 +7233,11 @@ export function createCollabRoutes({
       const frame = `event: ${event}\ndata: ${JSON.stringify(seqEv.payload)}\n\n`;
       for (const res of [...set]) {
         try {
+          if (res.destroyed || res.writableEnded || res.writableLength > 1024 * 1024) {
+            set.delete(res);
+            res.destroy?.();
+            continue;
+          }
           res.write(frame);
         } catch {
           set.delete(res);
@@ -8400,6 +8436,7 @@ export function createCollabRoutes({
       : undefined;
     return stripPrivateSessionFields({
       ...room,
+      runRecovery: undefined,
       ...(assistantThread !== undefined ? { assistantThread } : {}),
       leadSessionMeta: summarizeLeadSessionMeta(room),
       hostUserId: room.hostUserId || room.ownerId,
@@ -10042,7 +10079,10 @@ export function createCollabRoutes({
             ...(maxSameFileReads > 0 ? { maxSameFileReads } : {}),
             ...(maxZeroWriteSteps > 0 ? { maxZeroWriteSteps } : {}),
             feedbackFocus,
-            onToolEvent: (entry) => emitSandbox(entry),
+            onToolEvent: (entry) => {
+              if (recordStep(room, run, entry)) saveRooms();
+              emitSandbox(entry);
+            },
             writeGuard,
             planScopeGuard,
             blockedWritePaths,
@@ -11255,7 +11295,7 @@ export function createCollabRoutes({
     if (!enforceReadOnly && canUseTools && Boolean(task) && (room.useWorktree || forcePlanWorktree || (task?.forceWorktree === true && room.useWorktree !== false)) && ((member.role !== 'reviewer' && !task?.noWorktree) || forcePlanWorktree) && room.workspaceDir && await isGitRepo(room.workspaceDir)) {
       try {
         const wtKey = task?.id ? `${member.id}_${task.id}` : member.id;
-        tempWtDir = await createTempWorktree(room.workspaceDir, runId, wtKey);
+        tempWtDir = await createTempWorktree(room.workspaceDir, runId, wtKey, collabDir);
         execCwd = tempWtDir;
         if (taskMonitor) {
           taskMonitor.worktreeDir = tempWtDir;
@@ -11316,7 +11356,7 @@ export function createCollabRoutes({
     };
 
     try {
-      if (canUseTools && !enforceReadOnly && room.workspaceDir) scratch = createAttemptScratch(execCwd);
+      if (canUseTools && !enforceReadOnly && room.workspaceDir) scratch = createAttemptScratch(execCwd, collabDir);
       const scratchRel = scratch ? path.relative(execCwd, scratch) : '';
       const scratchNote = scratch
         ? `\n\n【临时验证文件】临时自测脚本（*.test.mjs / *.spec.mjs / test-*.mjs / verify-*.mjs）请放 ${scratchRel} 下运行，结束后自动清理；勿留根目录。`
@@ -12319,6 +12359,7 @@ export function createCollabRoutes({
       const seenFailover = new Set([member.id]);
       const quotaBlocked = isUsageLimitError(err);
       const activeRunRef = activeRuns.get(room.id);
+      if (err?.collabTransient && activeRunRef?.runId === runId) activeRunRef.transportInterrupted = true;
       if (quotaBlocked) {
         if (task) task.quotaBlocked = true;
         if (activeRunRef && activeRunRef.runId === runId) {
@@ -12721,18 +12762,35 @@ export function createCollabRoutes({
       }
       await waitForPriorRunCleanup(room.id, 6000);
       if (controller.signal.aborted) return null;
+      await recoveryReady;
+      if (controller.signal.aborted) return null;
+      startRecovery(room, runInfo, promptText);
+      saveRooms();
       return executeCollaborationRun(room, promptText, controller, { skipUserMessage, runInfo, resumeFrom });
     })();
     runInfo.donePromise = runPromise;
     if (runInfo.externalRecord) runPromise.then(() => {
       runInfo.externalRecord.status = controller.signal.aborted ? 'stopped' : runInfo.failed ? 'failed' : 'done';
     }, () => { runInfo.externalRecord.status = 'failed'; });
+    const finishRecovery = interrupted => {
+      if (activeRuns.get(room.id) !== runInfo || room.runRecovery?.originalRunId !== runInfo.runId) return;
+      if (interrupted && !controller.signal.aborted) {
+        const info = room.runRecovery;
+        info.hasCurrentTasks = Boolean(runInfo.tasks?.length);
+        info.priorUsageCollector = runInfo.usageCollector || info.priorUsageCollector;
+        info.workspaceFingerprint = buildWorkspaceFingerprint(room.workspaceDir, { bypassCache: true });
+        recoverInterrupted(room);
+      } else delete room.runRecovery;
+      saveRooms({ immediate: true });
+    };
     runPromise
       .then((runUsage) => {
         if (controller.signal.aborted) return;
         const ok = !runInfo.failed;
+        finishRecovery(!ok && runInfo.transportInterrupted);
         emitEvent(room.id, 'run-end', {
           ok,
+          ...(room.pausedRun ? { paused: true, pausedRun: sanitizeRoomForClient(room).pausedRun } : {}),
           ...(runInfo.testGate ? { testGate: runInfo.testGate } : {}),
           reviewPassed: runInfo.failed ? false : (room.enableReview ? runInfo.reviewPassed === true : null),
           review: runInfo.review || room.deliverable?.review || null,
@@ -12758,6 +12816,7 @@ export function createCollabRoutes({
             if (crashedUsage) room.lastRunUsage = crashedUsage;
           } catch {}
         }
+        finishRecovery(err?.collabTransient || runInfo.transportInterrupted);
         settleStuckStreamingMessages(room, err.message);
         settleSupervisorStateOnStopOrFail(room, { stopped: false, errorMsg: err.message });
         const summary = buildRunStopOrFailSummary(room, runInfo, `执行失败：${err.message}`);
@@ -12765,6 +12824,7 @@ export function createCollabRoutes({
         emitEvent(room.id, 'error', { message: err.message, summary });
         emitEvent(room.id, 'run-end', {
           ok: false,
+          ...(room.pausedRun ? { paused: true, pausedRun: sanitizeRoomForClient(room).pausedRun } : {}),
           error: err.message,
           summary,
           diagnostics: room.lastRunDiagnostics || null,
@@ -13213,7 +13273,7 @@ export function createCollabRoutes({
       const targetMember = mentionHit.member;
       if (targetMember) {
         const userBody = mentionHit.body;
-        const directedInstruction = quotePrefix ? `${quotePrefix}\n\n${userBody}` : userBody;
+        const directedInstruction = (quotePrefix ? `${quotePrefix}\n\n${userBody}` : userBody) + resumeNote(resumeFrom);
         emitEvent(room.id, 'phase', { phase: 'direct', label: `定向呼叫 @${targetMember.name}` });
         // 直聊分支不经过主流程 emitSupervisorState，这里内联上报顶部进度条（开始 15%）。
         room.supervisorState = {
@@ -20928,6 +20988,10 @@ export function createCollabRoutes({
       room.lastRunUsage = aggregateRunUsage(priorUsageCollector);
     }
     room.pausedRun = {
+      toolsCompleted: room.runRecovery?.toolsCompleted || 0,
+      recentFiles: [...(room.runRecovery?.recentFiles || [])],
+      recoveryPending: Boolean(room.runRecovery?.pending?.length),
+      triggeredBy: running.triggeredBy, localExecution: running.localExecution,
       originalRunId: running.runId || '',
       ...(running.assistantDispatch ? { assistantDispatch: running.assistantDispatch } : {}),
       priorUsageCollector,
@@ -20940,8 +21004,9 @@ export function createCollabRoutes({
       stage: room.supervisorState?.stage || '执行阶段',
       percent: room.supervisorState?.percent || 0,
       pausedAt: Date.now(),
-      workspaceFingerprint: buildWorkspaceFingerprint(room.workspaceDir),
+      workspaceFingerprint: buildWorkspaceFingerprint(room.workspaceDir, { bypassCache: true }),
     };
+    delete room.runRecovery;
     running.paused = true;
     activeRuns.delete(room.id);
     // Keep workspaceWriteLocks held until launchCollaborationRun's finally block confirms in-flight writes stopped.
@@ -20969,7 +21034,7 @@ export function createCollabRoutes({
     const prefix = actorLabel === '总指挥' ? '已暂停' : `${actorLabel}已暂停`;
     const pausedSummary = `⏸ **${prefix}本轮协作并保存断点**（已完成 ${doneCount}/${totalCount} 项子任务）；点底部「▶️ 继续续跑」可${resumePhrase}。`;
     pushRoomMessage(room, { type: 'system', senderName: '断点暂存', text: pausedSummary, status: 'done' });
-    saveRooms();
+    saveRooms({ immediate: true });
     const pubPaused = sanitizeRoomForClient(room, viewerRole).pausedRun;
     emitEvent(room.id, 'run-end', { ok: false, paused: true, pausedRun: pubPaused, summary: pausedSummary });
     notifyAssistantWorkflowFinished(room, running, {
@@ -20999,7 +21064,9 @@ export function createCollabRoutes({
     }
     // 立即释放运行锁，避免用户在进程树收尾的 1~6 秒内发起新一轮任务时误报 409。
     activeRuns.delete(room.id);
-    releaseWorkspaceWriteLock(room, running);
+    delete room.runRecovery;
+    // The command tree may still be draining. The launch finalizer owns lock release.
+    if (!running.donePromise) releaseWorkspaceWriteLock(room, running);
     markRunStopped(room.id, running);
     running.controller.abort();
     commitAndRecordUsage(room, running, running.usageCollector);
@@ -21040,6 +21107,10 @@ export function createCollabRoutes({
       return { status: 400, body: { ok: false, error: wsCheck.error } };
     }
     const resumeSnap = room.pausedRun;
+    if (resumeSnap.recoveryPending || resumeSnap.attachmentsRequired ||
+        (resumeSnap.workspaceDir && resumeSnap.workspaceDir !== (room.workspaceDir || ''))) {
+      return { status: 409, body: { ok: false, error: '断点有未确认的操作、附件或工作目录已变化。请先核对现场并重新派发剩余任务。' } };
+    }
     if (unsafeResume(resumeSnap)) { return { status:409, body:{ ok:false, error:'断点包含可能已产生副作用的中断操作。请先核对现场，再新建剩余任务，避免重复执行。' } }; }
     const resumeBudget = Number(room.runTokenBudget) || 0;
     if (resumeBudget > 0) {
@@ -21081,10 +21152,10 @@ export function createCollabRoutes({
       runId,
       controller,
       startedAt: Date.now(),
-      localExecution: Boolean(resumeSnap.guidance?.localExecution ?? true) && localExecution,
+      localExecution: Boolean(resumeSnap.guidance?.localExecution ?? resumeSnap.localExecution ?? true) && localExecution,
       prompt: effectivePrompt,
       rootPrompt: resumeSnap.rootPrompt || effectivePrompt,
-      triggeredBy: resumeSnap.guidance?.triggeredBy || (
+      triggeredBy: resumeSnap.guidance?.triggeredBy || resumeSnap.triggeredBy || (
         role === 'owner'
           ? { userId, displayName: displayName || '总指挥', role: 'owner' }
           : { userId, displayName: displayName || userId, role: 'co-commander' }
@@ -21102,9 +21173,14 @@ export function createCollabRoutes({
       return { status: 409, body: { ok: false, code: resumeWsLock.code, error: resumeWsLock.error } };
     }
     room.pausedRun = null;
+    startRecovery(room, runInfo, effectivePrompt);
     const savedPauseFp = String(resumeSnap.workspaceFingerprint || '').trim();
-    const currentPauseFp = buildWorkspaceFingerprint(room.workspaceDir);
-    if (savedPauseFp && currentPauseFp && savedPauseFp !== currentPauseFp) {
+    const currentPauseFp = buildWorkspaceFingerprint(room.workspaceDir, { bypassCache: true });
+    if ((resumeSnap.recovered && !savedPauseFp) || (savedPauseFp && savedPauseFp !== currentPauseFp)) {
+      for (const task of resumeSnap.tasks || []) {
+        for (const test of Object.values(task?.testResults || {})) if (test && typeof test === 'object') test.stale = true;
+        if (task) delete task.feedbackTestFingerprint;
+      }
       invalidateRoomSessions(room, { reason: 'paused_run_workspace_changed' });
     }
     clearStalePausedSupervisorState(room, { forNewRun: true, stage: '正在从断点续跑…' });
@@ -24451,6 +24527,13 @@ export function createCollabRoutes({
         try { collabGroupManager.detachWorkflow(room.groupId, ownerId, room.id); } catch { /* ignore if unlinked */ }
       }
       rooms = rooms.filter((r) => r.id !== room.id);
+      eventSequencer.clear(room.id);
+      sandboxStateByRoom.delete(room.id);
+      latestRunByRoom.delete(room.id);
+      lastRelaySnapshotAt.delete(room.id);
+      pendingRelayEvents.delete(room.id);
+      for (const res of sseClients.get(room.id) || []) res.end?.();
+      sseClients.delete(room.id);
       saveSecrets();
       saveRooms();
       relayBridge.removeRoom(room.id).catch(() => {});
@@ -24918,13 +25001,22 @@ export function createCollabRoutes({
       res._collabViewerUserId = String(ownerId || '');
       res._collabViewerRole = String(access.role || 'owner');
       clients.add(res);
-      const ping = setInterval(() => {
-        try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
-      }, 20000);
-      req.on('close', () => {
+      const detach = () => {
         clearInterval(ping);
         clients.delete(res);
-      });
+        if (!clients.size && sseClients.get(room.id) === clients) sseClients.delete(room.id);
+        res.off?.('close', detach);
+        res.off?.('error', detach);
+        req.off?.('aborted', detach);
+      };
+      const ping = setInterval(() => {
+        if (res.destroyed || res.writableEnded) return detach();
+        try { if (!res.writableNeedDrain) res.write(': ping\n\n'); } catch { detach(); }
+      }, 20000);
+      ping.unref?.();
+      if (res.once) { res.once('close', detach); res.once('error', detach); }
+      else req.on('close', detach);
+      req.once?.('aborted', detach);
       return true;
     }
 

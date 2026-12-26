@@ -469,11 +469,15 @@ export function createComputeHub({
       strataName: 'Strata 引擎 (显卡特调内核)',
     },
     customModelDirs: [],
+    modelFleet: [],
+    fleetSquads: [],
+    fleetPipelines: [],
   };
 
   const actionLogs = [];
   const llamaLogs = [];
   const strataLogs = [];
+  const fleetProcs = new Map(); // slotId -> { proc, pid, startedAt, model, logs: [], starting: false }
   let managedLlamaProc = null;
   let managedLlamaModel = '';
   let managedLlamaStartedAt = 0;
@@ -521,6 +525,13 @@ export function createComputeHub({
         managedStrataProc.kill('SIGTERM');
       }
     } catch {}
+    for (const rec of fleetProcs.values()) {
+      try {
+        if (rec?.proc && rec.proc.exitCode === null && !rec.proc.killed) {
+          rec.proc.kill('SIGTERM');
+        }
+      } catch {}
+    }
   };
   process.once('exit', onHostExit);
   let cachedGpuExt = null;
@@ -534,6 +545,7 @@ export function createComputeHub({
     ollamaModels: [],
     llamaWasRunning: false,
     strataWasRunning: false,
+    fleetSlotIds: [],
     yieldedAt: 0,
   };
 
@@ -626,6 +638,75 @@ export function createComputeHub({
     return out;
   }
 
+  const VALID_FLEET_ENGINES = new Set(['llama', 'strata', 'ollama', 'external']);
+
+  function sanitizeFleetSlot(raw, fallbackId = '') {
+    const x = raw && typeof raw === 'object' ? raw : {};
+    const engine = VALID_FLEET_ENGINES.has(String(x.engine || '')) ? String(x.engine) : 'llama';
+    const role = String(x.role || '').trim().slice(0, 24);
+    const port = Math.max(1024, Math.min(65535, Math.round(Number(x.port) || (engine === 'strata' ? 8081 : (engine === 'ollama' ? 11434 : 8080)))));
+    const rawUrl = String(x.url || '').trim();
+    const url = rawUrl ? validateLoopbackUrl(rawUrl, `http://127.0.0.1:${port}`) : '';
+    return {
+      id: String(x.id || fallbackId || `slot_${nowFn().toString(36)}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `slot_${nowFn().toString(36)}`,
+      name: String(x.name || '本地模型槽位').trim().slice(0, 48),
+      role,
+      engine,
+      binPath: String(x.binPath || '').trim().slice(0, 320),
+      modelsDir: String(x.modelsDir || '').trim().slice(0, 320),
+      selectedModel: String(x.selectedModel || '').trim().slice(0, 200),
+      mmprojPath: String(x.mmprojPath || '').trim().slice(0, 320),
+      port,
+      url,
+      ngl: Math.max(0, Math.min(999, Math.round(Number(x.ngl ?? 99)))),
+      ctxSize: Math.max(512, Math.min(262144, Math.round(Number(x.ctxSize) || 8192))),
+      disableThinking: Boolean(x.disableThinking),
+      flashAttn: VALID_FLASH_ATTN.has(String(x.flashAttn || '')) ? String(x.flashAttn) : '',
+      extraArgs: String(x.extraArgs || '').trim().slice(0, 1000),
+      envVars: String(x.envVars || '').trim().slice(0, 1000),
+      idleSleepMin: Math.max(0, Math.min(240, Math.round(Number(x.idleSleepMin) || 0))),
+    };
+  }
+
+  const VALID_WIRE_TYPES = new Set(['main', 'delegate', 'observer']);
+  const VALID_OBSERVER_MODES = new Set(['passthrough', 'delegate', 'watch', 'route', 'review']);
+
+  function sanitizeFleetPipeline(raw, fallbackId = '') {
+    const p = raw && typeof raw === 'object' ? raw : {};
+    const nodes = (Array.isArray(p.nodes) ? p.nodes : [])
+      .filter((n) => n && typeof n === 'object' && String(n.id || '').trim())
+      .slice(0, 24)
+      .map((n) => ({
+        id: String(n.id).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48),
+        kind: n.kind === 'entry' ? 'entry' : 'slot',
+        slotId: String(n.slotId || '').slice(0, 48),
+        label: String(n.label || '').trim().slice(0, 48),
+        x: Math.max(0, Math.min(2000, Math.round(Number(n.x) || 20))),
+        y: Math.max(0, Math.min(1200, Math.round(Number(n.y) || 20))),
+      }));
+    const nodeIdSet = new Set(nodes.map((n) => n.id));
+    const edges = (Array.isArray(p.edges) ? p.edges : [])
+      .filter((e) => e && typeof e === 'object' && nodeIdSet.has(String(e.fromNode || '')) && nodeIdSet.has(String(e.toNode || '')) && e.fromNode !== e.toNode)
+      .slice(0, 48)
+      .map((e, i) => ({
+        id: String(e.id || `e_${i}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48),
+        fromNode: String(e.fromNode),
+        fromPort: String(e.fromPort || 'out').slice(0, 32),
+        toNode: String(e.toNode),
+        toPort: String(e.toPort || 'in').slice(0, 32),
+        wireType: VALID_WIRE_TYPES.has(String(e.wireType || '')) ? String(e.wireType) : 'main',
+        aspect: String(e.aspect || '').trim().slice(0, 64),
+        mode: VALID_OBSERVER_MODES.has(String(e.mode || '')) ? String(e.mode) : 'passthrough',
+      }));
+    return {
+      id: String(p.id || fallbackId || `pipe_${nowFn().toString(36)}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48) || `pipe_${nowFn().toString(36)}`,
+      name: String(p.name || 'DIY 模型连线').trim().slice(0, 48),
+      groupId: String(p.groupId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48),
+      nodes,
+      edges,
+    };
+  }
+
   function loadState() {
     try {
       if (!fs.existsSync(configFile)) return;
@@ -680,6 +761,28 @@ export function createComputeHub({
             label: String(x.label || path.basename(String(x.path))).trim().slice(0, 64),
             path: String(x.path).trim().slice(0, 320),
           }));
+      }
+      if (Array.isArray(raw.modelFleet)) {
+        state.modelFleet = raw.modelFleet
+          .filter((x) => x && typeof x === 'object' && String(x.name || '').trim())
+          .slice(0, 12)
+          .map((x, i) => sanitizeFleetSlot(x, `slot_${i}`));
+      }
+      if (Array.isArray(raw.fleetSquads)) {
+        state.fleetSquads = raw.fleetSquads
+          .filter((x) => x && typeof x === 'object' && String(x.name || '').trim())
+          .slice(0, 16)
+          .map((x, i) => ({
+            id: String(x.id || `sq_${i}`).slice(0, 48),
+            name: String(x.name).trim().slice(0, 48),
+            slotIds: Array.isArray(x.slotIds) ? [...new Set(x.slotIds.map((s) => String(s || '').trim()).filter(Boolean))].slice(0, 12) : [],
+          }));
+      }
+      if (Array.isArray(raw.fleetPipelines)) {
+        state.fleetPipelines = raw.fleetPipelines
+          .filter((x) => x && typeof x === 'object' && String(x.name || '').trim())
+          .slice(0, 16)
+          .map((x, i) => sanitizeFleetPipeline(x, `pipe_${i}`));
       }
     } catch { /* ignore corrupted config */ }
   }
@@ -1299,6 +1402,7 @@ export function createComputeHub({
     const bin = smiBin || (smiBin = resolveNvidiaSmiBin());
     const powerRanges = {};
     const processMap = new Map();
+    const vramByPid = {};
     try {
       const [pwrRes, appRes] = await Promise.all([
         execFileFn(
@@ -1308,7 +1412,7 @@ export function createComputeHub({
         ).catch(() => ({ stdout: '' })),
         execFileFn(
           bin,
-          ['--query-compute-apps=gpu_uuid,process_name,used_memory', '--format=csv,noheader,nounits'],
+          ['--query-compute-apps=pid,process_name,used_memory', '--format=csv,noheader,nounits'],
           { timeout: 2500, windowsHide: true, maxBuffer: 512 * 1024 },
         ).catch(() => ({ stdout: '' })),
       ]);
@@ -1333,7 +1437,12 @@ export function createComputeHub({
       for (const line of String(appRes?.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
         const cols = line.split(',').map((c) => c.trim());
         if (cols.length < 3) continue;
+        const pidNum = parseFiniteNum(cols[0]);
         const memMB = parseFiniteNum(cols[cols.length - 1]);
+        if (pidNum !== null && pidNum > 0 && memMB !== null && memMB > 0) {
+          const pKey = Math.round(pidNum);
+          vramByPid[pKey] = (vramByPid[pKey] || 0) + Math.round(memMB);
+        }
         const rawName = cols.slice(1, cols.length - 1).join(', ');
         const info = classifyGpuProcess(rawName);
         const key = `${info.category}:${info.name}`;
@@ -1349,7 +1458,7 @@ export function createComputeHub({
       .slice(0, 16)
       .map(({ priority, ...rest }) => rest);
 
-    cachedGpuExt = { powerRanges, processes };
+    cachedGpuExt = { powerRanges, processes, vramByPid };
     cachedGpuExtAt = nowFn();
     return cachedGpuExt;
   }
@@ -1417,8 +1526,11 @@ export function createComputeHub({
     }
     if (needAutoFree) {
       lastAutoGuardFreeAt = now;
-      pushLog('guard', `🛡️ 显存触及 ${state.hardwareGuard.maxVramPct}% 警戒线，触发自动预防性显存清理`);
-      serialize(() => releaseVram({ target: 'all', force: false })).catch(() => {});
+      pushLog('guard', `显存触及 ${state.hardwareGuard.maxVramPct}% 警戒线，触发自动预防性显存清理（仅释放空闲 ComfyUI 与 Ollama 缓存）`);
+      serialize(async () => {
+        await releaseVram({ target: 'comfy', force: false }).catch(() => {});
+        await releaseVram({ target: 'ollama', force: false }).catch(() => {});
+      }).catch(() => {});
     }
     return alerts;
   }
@@ -2290,6 +2402,1065 @@ export function createComputeHub({
     return { model: data?.model || managedStrataModel || 'Strata', tokensPerSec, evalCount, ttftMs, elapsedMs };
   }
 
+  // ---- Local Model Fleet (Multi-Model Console: 主Bot + 判官 + 视觉 + 向量 + 外部) ----
+  function pushFleetLog(slotId, chunk) {
+    const rec = fleetProcs.get(slotId);
+    if (!rec) return;
+    const lines = String(chunk || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      rec.logs.push(`[${new Date(nowFn()).toTimeString().slice(0, 8)}] ${line.slice(0, 240)}`);
+    }
+    if (rec.logs.length > 50) rec.logs.splice(0, rec.logs.length - 50);
+  }
+
+  function formatFleetModeLabel(slot) {
+    if (slot.engine === 'ollama') return 'Ollama 显存托管';
+    if (slot.engine === 'external') return slot.idleSleepMin > 0 ? `外部服务 · ${slot.idleSleepMin}m休眠` : '外部服务接入';
+    const parts = [];
+    if (slot.engine === 'strata') {
+      parts.push('Strata 特调内核');
+    } else if (Number(slot.ngl) <= 0) {
+      parts.push('纯 CPU 运行');
+    } else if (Number(slot.ngl) >= 99) {
+      parts.push('全显存常驻');
+    } else {
+      parts.push(`GPU+CPU 混跑 (ngl=${slot.ngl})`);
+    }
+    if (slot.mmprojPath) parts.push('视觉多模态');
+    if (slot.disableThinking) parts.push('思考已关');
+    if (slot.idleSleepMin > 0) parts.push(`${slot.idleSleepMin}m休眠`);
+    return parts.join(' · ');
+  }
+
+  function slotEndpointUrl(slot) {
+    if (slot.engine === 'ollama') return validateLoopbackUrl(state.ollamaUrl, 'http://127.0.0.1:11434');
+    if (slot.url) return validateLoopbackUrl(slot.url, `http://127.0.0.1:${slot.port || 8080}`);
+    return `http://127.0.0.1:${slot.port || 8080}`;
+  }
+
+  const ggufMetaCache = new Map(); // filePath -> { mtimeMs, caps }
+
+  function inspectLocalWeightCapabilities(filePath = '') {
+    const fp = String(filePath || '').trim();
+    if (!fp) return { vision: false, video: false, audio: false, source: 'none' };
+    try {
+      const st = fs.statSync(fp);
+      if (!st.isFile()) return { vision: false, video: false, audio: false, source: 'none' };
+      const cached = ggufMetaCache.get(fp);
+      if (cached && cached.mtimeMs === st.mtimeMs) return cached.caps;
+      const fd = fs.openSync(fp, 'r');
+      try {
+        const readLen = Math.min(st.size, 131072);
+        const buf = Buffer.allocUnsafe(readLen);
+        const bytesRead = fs.readSync(fd, buf, 0, readLen, 0);
+        const head = buf.subarray(0, bytesRead);
+        let vision = false;
+        let video = false;
+        let audio = false;
+        let source = 'weight_header';
+        if (bytesRead >= 4 && head.subarray(0, 4).toString('ascii') === 'GGUF') {
+          const ascii = head.toString('latin1');
+          if (/clip\.has_vision_encoder|vision\.block_count|vision\.embedding_length|image_grid_pinpoints|mm_projector|qwen2vl|qwen25vl|qwen3vl|llava|minicpmv|internvl|pixtral/i.test(ascii)) {
+            vision = true;
+          }
+          if (/temporal_patch_size|video_grid|video\.block_count|qwen2\.?5?vl|qwen3vl|qwen2\.?5?-?omni|qwen3-?omni|minicpm-?o|internvl/i.test(ascii)) {
+            video = true;
+          }
+          if (/clip\.has_audio_encoder|audio\.block_count|audio\.embedding_length|speech_encoder|whisper|qwen2-?audio|qwen2\.?5?-?omni|qwen3-?omni|minicpm-?o|ultravox/i.test(ascii)) {
+            audio = true;
+          }
+        } else {
+          source = 'file_checked';
+        }
+        const caps = { vision, video, audio, source };
+        ggufMetaCache.set(fp, { mtimeMs: st.mtimeMs, caps });
+        return caps;
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch {
+      return { vision: false, video: false, audio: false, source: 'none' };
+    }
+  }
+
+  function resolveSlotWeightPath(slot) {
+    if (!slot?.selectedModel) return '';
+    if (path.isAbsolute(slot.selectedModel)) return slot.selectedModel;
+    const baseDir = slot.modelsDir || (slot.engine === 'strata' ? (state.strataConfig.modelsDir || state.llamaConfig.modelsDir) : state.llamaConfig.modelsDir);
+    return baseDir ? path.join(baseDir, slot.selectedModel) : '';
+  }
+
+  function formatCapLabel(c) {
+    const tags = [];
+    if (c.vision) tags.push('视觉');
+    if (c.video) tags.push('视频');
+    if (c.audio) tags.push('语音');
+    return tags.length ? `原生${tags.join('/')}` : '纯文本';
+  }
+
+  async function detectSlotCapabilities(slot, { online = false, url = '', engines = null } = {}) {
+    let vision = Boolean(slot?.mmprojPath);
+    let video = false;
+    let audio = false;
+    let source = slot?.mmprojPath ? 'mmproj' : 'default';
+
+    if (online && url && (slot.engine === 'llama' || slot.engine === 'strata' || slot.engine === 'external')) {
+      const props = await fetchJsonQuick(`${url}/props`, { timeoutMs: 600 }).catch(() => null);
+      if (props?.modalities && typeof props.modalities === 'object') {
+        if (typeof props.modalities.vision === 'boolean') vision = vision || props.modalities.vision;
+        if (typeof props.modalities.video === 'boolean') video = video || props.modalities.video;
+        if (typeof props.modalities.audio === 'boolean') audio = audio || props.modalities.audio;
+        source = 'engine_props';
+        return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
+      }
+    }
+    if (slot.engine === 'ollama' && engines?.ollama?.online && slot.selectedModel) {
+      try {
+        const resp = await fetchImpl(`${engines.ollama.url}/api/show`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: slot.selectedModel }),
+          redirect: 'error',
+          signal: AbortSignal.timeout(800),
+        });
+        if (resp.ok) {
+          const info = await resp.json().catch(() => null);
+          const caps = Array.isArray(info?.capabilities) ? info.capabilities : [];
+          vision = vision || caps.includes('vision') || Boolean(info?.projector_info && Object.keys(info.projector_info).length);
+          video = video || caps.includes('video');
+          audio = audio || caps.includes('audio');
+          source = 'ollama_show';
+          return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
+        }
+      } catch {}
+    }
+    const weightPath = resolveSlotWeightPath(slot);
+    if (weightPath) {
+      const wCap = inspectLocalWeightCapabilities(weightPath);
+      if (wCap.source === 'weight_header') {
+        vision = vision || wCap.vision;
+        video = video || wCap.video;
+        audio = audio || wCap.audio;
+        source = slot?.mmprojPath ? 'mmproj' : 'weight_header';
+        return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
+      }
+    }
+    const nameStr = `${slot?.selectedModel || ''} ${slot?.name || ''}`;
+    if (/(?:^|[-_\s/.])(vl|vision|llava|pixtral|minicpm-v|internvl|qwen2\.?5?-vl|qwen3-vl|gemma-?3|glm-4v|omni|minicpm-o)(?:$|[-_\s/.0-9])/i.test(nameStr)) {
+      vision = true;
+      if (source === 'default') source = 'name_hint';
+    }
+    if (/(?:^|[-_\s/.])(omni|minicpm-o|qwen2\.?5?-vl|qwen3-vl|video)(?:$|[-_\s/.0-9])/i.test(nameStr)) {
+      video = true;
+      if (source === 'default') source = 'name_hint';
+    }
+    if (/(?:^|[-_\s/.])(omni|minicpm-o|audio|whisper|sensevoice|funasr|ultravox)(?:$|[-_\s/.0-9])/i.test(nameStr)) {
+      audio = true;
+      if (source === 'default') source = 'name_hint';
+    }
+    return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
+  }
+
+  async function probeFleetSlots(vramByPid = {}, engines = {}) {
+    const now = nowFn();
+    const knownUrls = new Set();
+    const slots = await Promise.all(state.modelFleet.map(async (slot) => {
+      const url = slotEndpointUrl(slot);
+      knownUrls.add(url);
+      const rec = fleetProcs.get(slot.id);
+      const managedRunning = Boolean(rec?.proc && rec.proc.exitCode === null && !rec.proc.killed);
+      const pid = managedRunning ? (rec.proc.pid || 0) : 0;
+      const startedAt = managedRunning ? (rec.startedAt || 0) : 0;
+      const uptimeSec = startedAt > 0 ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
+      let online = false;
+      let latencyMs = null;
+      let activeModel = managedRunning ? (rec.model || slot.selectedModel) : '';
+      let vramMB = pid && vramByPid[pid] ? vramByPid[pid] : 0;
+      let status = managedRunning ? 'starting' : 'offline';
+
+      if (slot.engine === 'ollama') {
+        const loaded = (engines?.ollama?.loadedModels || []).find((m) => m.name === slot.selectedModel);
+        if (loaded) {
+          online = true;
+          status = 'ok';
+          activeModel = loaded.name;
+          vramMB = loaded.vramMB || 0;
+          latencyMs = 2;
+        } else if (engines?.ollama?.online) {
+          status = 'standby';
+        }
+      } else {
+        const t0 = nowFn();
+        try {
+          const [health, models] = await Promise.all([
+            fetchJsonQuick(`${url}/health`, { timeoutMs: 900 }).catch(() => null),
+            fetchJsonQuick(`${url}/v1/models`, { timeoutMs: 900 }).catch(() => null),
+          ]);
+          if (health || models) {
+            online = true;
+            latencyMs = Math.max(1, nowFn() - t0);
+            status = String(health?.status || 'ok').slice(0, 32);
+            const first = Array.isArray(models?.data) && models.data[0]?.id ? String(models.data[0].id).slice(0, 96) : '';
+            if (first) activeModel = first;
+          }
+        } catch {}
+      }
+
+      const capabilities = await detectSlotCapabilities(slot, { online, url, engines });
+      return {
+        ...slot,
+        url,
+        openaiUrl: `${url}/v1`,
+        online,
+        status,
+        latencyMs,
+        activeModel,
+        managedRunning,
+        pid,
+        vramMB,
+        startedAt,
+        uptimeSec,
+        modeLabel: formatFleetModeLabel(slot),
+        capabilities,
+        logs: rec?.logs ? rec.logs.slice(-20) : [],
+      };
+    }));
+
+    // Auto-discover running external local OpenAI-compatible services not yet registered in fleet
+    const probeExtras = [
+      { port: 18088, label: '本机 Bot 模型 (:18088)' },
+      { port: 1234, label: 'LM Studio (:1234)' },
+      { port: 5001, label: 'KoboldCpp (:5001)' },
+    ].filter((c) => !knownUrls.has(`http://127.0.0.1:${c.port}`));
+
+    const discovered = [];
+    await Promise.all(probeExtras.map(async (c) => {
+      const url = `http://127.0.0.1:${c.port}`;
+      const t0 = nowFn();
+      const [health, models] = await Promise.all([
+        fetchJsonQuick(`${url}/health`, { timeoutMs: 700 }).catch(() => null),
+        fetchJsonQuick(`${url}/v1/models`, { timeoutMs: 700 }).catch(() => null),
+      ]);
+      if (health || models) {
+        const first = Array.isArray(models?.data) && models.data[0]?.id ? String(models.data[0].id).slice(0, 96) : '';
+        discovered.push({
+          label: c.label,
+          port: c.port,
+          url,
+          openaiUrl: `${url}/v1`,
+          activeModel: first || '已加载本地模型',
+          latencyMs: Math.max(1, nowFn() - t0),
+        });
+      }
+    }));
+
+    return { slots, discovered };
+  }
+
+  async function upsertFleetSlot(rawSlot = {}) {
+    const incomingId = String(rawSlot?.id || '').trim();
+    const idx = incomingId ? state.modelFleet.findIndex((s) => s.id === incomingId) : -1;
+    if (idx < 0 && state.modelFleet.length >= 12) {
+      throw new Error('本地模型控制台最多支持 12 个并发槽位');
+    }
+    const merged = idx >= 0 ? { ...state.modelFleet[idx], ...rawSlot, id: state.modelFleet[idx].id } : rawSlot;
+    const clean = sanitizeFleetSlot(merged, incomingId || `slot_${nowFn().toString(36)}`);
+    if (idx >= 0) state.modelFleet[idx] = clean;
+    else state.modelFleet.push(clean);
+    saveState();
+    pushLog('fleet', `${idx >= 0 ? '更新' : '新增'}模型槽位：${clean.name} (${clean.engine} :${clean.port})`);
+    return { ok: true, slot: clean };
+  }
+
+  async function stopFleetSlot(slotId, { manual = true } = {}) {
+    const id = String(slotId || '').trim();
+    const slot = state.modelFleet.find((s) => s.id === id);
+    if (manual && Array.isArray(yieldedState.fleetSlotIds) && yieldedState.fleetSlotIds.includes(id)) {
+      yieldedState.fleetSlotIds = yieldedState.fleetSlotIds.filter((x) => x !== id);
+    }
+    if (slot?.engine === 'external') {
+      return { ok: true, wasRunning: false, skipped: 'external_readonly', slotId: id };
+    }
+    if (slot?.engine === 'ollama' && slot.selectedModel) {
+      await unloadOllamaModel(slot.selectedModel);
+      return { ok: true, wasRunning: true, slotId: id };
+    }
+    const rec = fleetProcs.get(id);
+    if (!rec?.proc || rec.proc.exitCode !== null || rec.proc.killed) {
+      if (rec) rec.proc = null;
+      return { ok: true, wasRunning: false, slotId: id };
+    }
+    const child = rec.proc;
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (done) return; done = true; clearTimeout(t); resolve(); };
+      child.once('exit', finish);
+      const t = setTimeout(() => { try { child.kill('SIGKILL'); } catch {} finish(); }, 3000);
+      t.unref?.();
+      try { child.kill('SIGTERM'); } catch { finish(); }
+    });
+    rec.proc = null;
+    rec.startedAt = 0;
+    pushLog('fleet', `已停止模型槽位：${slot?.name || id}`);
+    return { ok: true, wasRunning: true, slotId: id };
+  }
+
+  async function deleteFleetSlot(slotId) {
+    const id = String(slotId || '').trim();
+    await stopFleetSlot(id);
+    fleetProcs.delete(id);
+    state.modelFleet = state.modelFleet.filter((s) => s.id !== id);
+    for (const sq of state.fleetSquads) {
+      sq.slotIds = (sq.slotIds || []).filter((x) => x !== id);
+    }
+    state.fleetSquads = state.fleetSquads.filter((sq) => (sq.slotIds || []).length >= 2);
+    saveState();
+    pushLog('fleet', `已移除模型槽位：${id}`);
+    return { ok: true, slotId: id };
+  }
+
+  async function startFleetSlot(slotId, override = {}) {
+    const id = String(slotId || '').trim();
+    const idx = state.modelFleet.findIndex((s) => s.id === id);
+    if (idx < 0) throw new Error('找不到目标模型槽位');
+    if (override && typeof override === 'object' && Object.keys(override).length) {
+      state.modelFleet[idx] = sanitizeFleetSlot({ ...state.modelFleet[idx], ...override, id }, id);
+      saveState();
+    }
+    const slot = state.modelFleet[idx];
+    if (slot.engine === 'external') {
+      throw new Error('外部接入型槽位不支持托管启动，请直接在外部启动对应服务');
+    }
+    if (slot.engine === 'ollama') {
+      if (!slot.selectedModel) throw new Error('请先为该 Ollama 槽位选择模型名');
+      await loadOllamaModel(slot.selectedModel);
+      return { ok: true, slotId: id, engine: 'ollama', model: slot.selectedModel };
+    }
+    const existing = fleetProcs.get(id);
+    if (existing?.starting || (existing?.proc && existing.proc.exitCode === null && !existing.proc.killed)) {
+      throw new Error(`槽位「${slot.name}」已在运行中，如需应用新参数请点击「应用并重启」`);
+    }
+
+    const isStrata = slot.engine === 'strata';
+    const binPath = String(slot.binPath || (isStrata ? state.strataConfig.binPath : state.llamaConfig.binPath) || '').trim();
+    const modelsDir = String(slot.modelsDir || (isStrata ? state.strataConfig.modelsDir : state.llamaConfig.modelsDir) || state.llamaConfig.modelsDir || '').trim();
+    if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) {
+      throw new Error(`请先配置有效的 ${isStrata ? 'Strata' : 'llama-server'} 可执行文件路径`);
+    }
+    let modelAbs = '';
+    if (slot.selectedModel) {
+      if (!modelsDir || !fs.existsSync(modelsDir) || !fs.statSync(modelsDir).isDirectory()) {
+        throw new Error('请先配置有效的本地模型目录');
+      }
+      const rootReal = fs.realpathSync(path.resolve(modelsDir));
+      const candidate = path.resolve(rootReal, slot.selectedModel);
+      if (!isInsideRoot(rootReal, candidate) || !fs.existsSync(candidate)) {
+        throw new Error(`模型文件不存在或越出目录：${slot.selectedModel}`);
+      }
+      modelAbs = candidate;
+    } else if (!isStrata || !slot.extraArgs) {
+      throw new Error('请先为该槽位选择一个本地模型文件');
+    }
+
+    let mmprojAbs = '';
+    if (!isStrata && slot.mmprojPath) {
+      const rawMm = String(slot.mmprojPath).trim();
+      const rootReal = modelsDir ? fs.realpathSync(path.resolve(modelsDir)) : '';
+      const cand = path.isAbsolute(rawMm) ? path.resolve(rawMm) : path.resolve(rootReal, rawMm);
+      if (!path.isAbsolute(rawMm) && rootReal && !isInsideRoot(rootReal, cand)) {
+        throw new Error('mmproj 路径越出模型目录');
+      }
+      if (!fs.existsSync(cand) || !fs.statSync(cand).isFile()) {
+        throw new Error(`找不到 mmproj 文件：${cand}`);
+      }
+      mmprojAbs = cand;
+    }
+
+    const args = isStrata
+      ? buildStrataLaunchArgs(slot, modelAbs)
+      : buildLlamaLaunchArgs({ ...slot, mmprojPath: mmprojAbs }, modelAbs);
+    const extraEnv = parseSafeEnvVars(slot.envVars);
+    const envKeys = Object.keys(extraEnv);
+
+    const rec = { proc: null, startedAt: 0, model: modelAbs ? path.basename(modelAbs) : slot.name, logs: [], starting: true };
+    fleetProcs.set(id, rec);
+    try {
+      pushFleetLog(id, `启动槽位 [${slot.name}]: ${path.basename(binPath)} ${args.join(' ')}`);
+      const child = spawnImpl(binPath, args, {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        ...(envKeys.length ? { env: { ...process.env, ...extraEnv } } : {}),
+      });
+      rec.proc = child;
+      rec.startedAt = nowFn();
+      rec.lastActiveAt = rec.startedAt;
+
+      child.stdout?.on('data', (d) => pushFleetLog(id, d.toString('utf8')));
+      child.stderr?.on('data', (d) => pushFleetLog(id, d.toString('utf8')));
+      child.on('exit', (code, signal) => {
+        pushFleetLog(id, `槽位进程已退出 (code=${code}, signal=${signal || 'none'})`);
+        if (rec.proc === child) { rec.proc = null; rec.startedAt = 0; }
+      });
+      child.on('error', (err) => {
+        pushFleetLog(id, `槽位进程出错: ${err?.message || err}`);
+        if (rec.proc === child) { rec.proc = null; rec.startedAt = 0; }
+      });
+
+      if (!child.pid) {
+        await new Promise((resolve, reject) => {
+          const onErr = (e) => { child.off('spawn', onSp); reject(e); };
+          const onSp = () => { child.off('error', onErr); resolve(); };
+          child.once('spawn', onSp);
+          child.once('error', onErr);
+        });
+      }
+      pushLog('fleet', `▶ 已启动模型槽位「${slot.name}」(${rec.model} · :${slot.port}, ctx=${slot.ctxSize}, ngl=${slot.ngl})`);
+      return { ok: true, slotId: id, port: slot.port, model: rec.model };
+    } finally {
+      rec.starting = false;
+    }
+  }
+
+  async function restartFleetSlot(slotId, override = {}) {
+    const slot = state.modelFleet.find((s) => s.id === String(slotId || '').trim());
+    if (slot?.engine === 'external') {
+      throw new Error('外部发现的服务为只读纳管，禁止停止或重启');
+    }
+    await stopFleetSlot(slotId, { manual: true });
+    return startFleetSlot(slotId, override);
+  }
+
+  async function manageFleetSquad({ action = 'save', id = '', name = '', slotIds = [], sourceSlotId = '', targetSlotId = '', targetGroupId = '', slotId = '', targetIndex = -1 } = {}) {
+    if (action === 'delete') {
+      const targetId = String(id || '').trim();
+      state.fleetSquads = state.fleetSquads.filter((s) => s.id !== targetId);
+      saveState();
+      pushLog('fleet', '已解散模型组');
+      return { ok: true, fleetSquads: [...state.fleetSquads] };
+    }
+    if (action === 'rename') {
+      const targetId = String(id || '').trim();
+      const cleanName = String(name || '').trim().slice(0, 48);
+      if (!cleanName) throw new Error('请输入模型组名称');
+      const sq = state.fleetSquads.find((s) => s.id === targetId);
+      if (!sq) throw new Error('找不到目标模型组');
+      sq.name = cleanName;
+      const linkedPipe = state.fleetPipelines.find((p) => p.groupId === targetId);
+      if (linkedPipe) linkedPipe.name = cleanName;
+      saveState();
+      pushLog('fleet', `已重命名模型组 →「${cleanName}」`);
+      return { ok: true, group: { ...sq }, fleetSquads: [...state.fleetSquads], fleetPipelines: [...state.fleetPipelines] };
+    }
+    if (action === 'reorder_member') {
+      const targetId = String(id || '').trim();
+      const mvSid = String(slotId || '').trim();
+      const sq = state.fleetSquads.find((s) => s.id === targetId);
+      if (!sq) throw new Error('找不到目标模型组');
+      const curIdx = (sq.slotIds || []).indexOf(mvSid);
+      if (curIdx < 0) throw new Error('该模型不在目标组内');
+      const next = sq.slotIds.filter((x) => x !== mvSid);
+      const rawIdx = Number(targetIndex);
+      const clamped = Math.max(0, Math.min(next.length, Number.isFinite(rawIdx) ? Math.round(rawIdx) : next.length));
+      next.splice(clamped, 0, mvSid);
+      sq.slotIds = next;
+      saveState();
+      pushLog('fleet', `已调整模型组「${sq.name}」内成员顺序`);
+      return { ok: true, group: { ...sq }, fleetSquads: [...state.fleetSquads] };
+    }
+    if (action === 'remove_member') {
+      const targetId = String(id || '').trim();
+      const rmSid = String(slotId || '').trim();
+      const sq = state.fleetSquads.find((s) => s.id === targetId);
+      if (!sq) throw new Error('找不到目标模型组');
+      sq.slotIds = (sq.slotIds || []).filter((x) => x !== rmSid);
+      let dissolved = false;
+      if (sq.slotIds.length < 2) {
+        state.fleetSquads = state.fleetSquads.filter((s) => s.id !== targetId);
+        dissolved = true;
+      }
+      saveState();
+      pushLog('fleet', dissolved ? `已将模型移出并自动解散单成员组「${sq.name}」` : `已从模型组「${sq.name}」移出 1 个模型`);
+      return { ok: true, dissolved, group: dissolved ? null : { ...sq }, fleetSquads: [...state.fleetSquads] };
+    }
+    if (action === 'fuse') {
+      const srcId = String(sourceSlotId || '').trim();
+      const tgtSlotId = String(targetSlotId || '').trim();
+      const tgtGrpId = String(targetGroupId || '').trim();
+      const srcSlot = state.modelFleet.find((s) => s.id === srcId);
+      if (!srcSlot) throw new Error('找不到要融合的源模型');
+      if (tgtSlotId && tgtSlotId === srcId) throw new Error('不能与自身融合');
+
+      // Find target group either explicitly or via targetSlotId membership
+      let group = tgtGrpId ? state.fleetSquads.find((g) => g.id === tgtGrpId) : null;
+      if (!group && tgtSlotId) {
+        group = state.fleetSquads.find((g) => (g.slotIds || []).includes(tgtSlotId)) || null;
+      }
+
+      // Remove source from any other group it was previously in
+      for (const g of state.fleetSquads) {
+        if (!group || g.id !== group.id) {
+          g.slotIds = (g.slotIds || []).filter((x) => x !== srcId);
+        }
+      }
+      state.fleetSquads = state.fleetSquads.filter((g) => (g.slotIds || []).length >= 2 || (group && g.id === group.id));
+
+      if (group) {
+        if (!group.slotIds.includes(srcId)) {
+          group.slotIds = [...group.slotIds, srcId].slice(0, 12);
+        }
+        // Sync new member into linked pipeline if it exists
+        const linkedPipe = state.fleetPipelines.find((p) => p.groupId === group.id);
+        if (linkedPipe && !linkedPipe.nodes.some((n) => n.kind === 'slot' && n.slotId === srcId)) {
+          const count = linkedPipe.nodes.length;
+          linkedPipe.nodes.push({
+            id: `n_${srcId}`,
+            kind: 'slot',
+            slotId: srcId,
+            label: srcSlot.name,
+            x: Math.min(680, 220 + ((count - 1) % 3) * 230),
+            y: Math.min(200, 24 + Math.floor((count - 1) / 3) * 108),
+          });
+        }
+        saveState();
+        pushLog('fleet', `✨ 已将「${srcSlot.name}」融合进模型组「${group.name}」(${group.slotIds.length} 个模型)`);
+        return { ok: true, group: { ...group }, fleetSquads: [...state.fleetSquads], fleetPipelines: [...state.fleetPipelines] };
+      }
+
+      const tgtSlot = state.modelFleet.find((s) => s.id === tgtSlotId);
+      if (!tgtSlot) throw new Error('找不到要融合的目标模型');
+      const newGroupId = `grp_${nowFn().toString(36)}`;
+      const defaultName = String(name || '').trim().slice(0, 48) || `模型组 ${state.fleetSquads.length + 1}`;
+      group = { id: newGroupId, name: defaultName, slotIds: [tgtSlot.id, srcSlot.id] };
+      state.fleetSquads = [...state.fleetSquads, group].slice(-16);
+
+      // Auto-create a linked DIY pipeline for this new group
+      const newPipe = sanitizeFleetPipeline({
+        id: `pipe_${newGroupId}`,
+        name: defaultName,
+        groupId: newGroupId,
+        nodes: [
+          { id: 'n_entry', kind: 'entry', slotId: '', label: '用户输入', x: 24, y: 112 },
+          { id: `n_${tgtSlot.id}`, kind: 'slot', slotId: tgtSlot.id, label: tgtSlot.name, x: 220, y: 92 },
+          { id: `n_${srcSlot.id}`, kind: 'slot', slotId: srcSlot.id, label: srcSlot.name, x: 490, y: 92 },
+        ],
+        edges: [
+          { id: `e_${nowFn().toString(36)}_1`, fromNode: 'n_entry', fromPort: 'out', toNode: `n_${tgtSlot.id}`, toPort: 'in', wireType: 'main', aspect: '主对话', mode: 'passthrough' },
+        ],
+      });
+      state.fleetPipelines = [...state.fleetPipelines, newPipe].slice(-16);
+      saveState();
+      pushLog('fleet', `✨ 已融合「${tgtSlot.name}」+「${srcSlot.name}」为新模型组「${defaultName}」`);
+      return { ok: true, group: { ...group }, pipeline: newPipe, fleetSquads: [...state.fleetSquads], fleetPipelines: [...state.fleetPipelines] };
+    }
+    if (action === 'apply') {
+      const sq = state.fleetSquads.find((s) => s.id === String(id || '').trim());
+      if (!sq) throw new Error('找不到目标模型组');
+      const targetSet = new Set(sq.slotIds || []);
+      for (const s of state.modelFleet) {
+        if (!targetSet.has(s.id)) {
+          await stopFleetSlot(s.id).catch(() => {});
+        }
+      }
+      const started = [];
+      const failed = [];
+      for (const sid of sq.slotIds || []) {
+        const s = state.modelFleet.find((x) => x.id === sid);
+        if (!s || s.engine === 'external') continue;
+        try {
+          await startFleetSlot(sid);
+          started.push(s.name);
+        } catch (err) {
+          failed.push(`${s.name}: ${err?.message || err}`);
+        }
+      }
+      pushLog('fleet', `切换运行模型组「${sq.name}」：已启动 ${started.length} 个${failed.length ? `，失败 ${failed.length} 个` : ''}`);
+      return { ok: true, started, failed };
+    }
+    const cleanName = String(name || '').trim().slice(0, 48);
+    if (!cleanName) throw new Error('请输入模型组名称');
+    const cleanIds = [...new Set((Array.isArray(slotIds) ? slotIds : []).map((x) => String(x || '').trim()).filter((x) => state.modelFleet.some((s) => s.id === x)))].slice(0, 12);
+    if (!cleanIds.length) throw new Error('请至少选择一个模型槽位');
+    const nextId = String(id || `sq_${nowFn().toString(36)}`).slice(0, 48);
+    state.fleetSquads = [...state.fleetSquads.filter((s) => s.id !== nextId && s.name !== cleanName), { id: nextId, name: cleanName, slotIds: cleanIds }].slice(0, 16);
+    saveState();
+    pushLog('fleet', `已保存模型组：${cleanName} (${cleanIds.length} 个模型)`);
+    return { ok: true, fleetSquads: [...state.fleetSquads] };
+  }
+
+  async function saveFleetPipeline(rawPipe = {}) {
+    const clean = sanitizeFleetPipeline(rawPipe);
+    const idx = state.fleetPipelines.findIndex((p) => p.id === clean.id);
+    if (idx >= 0) state.fleetPipelines[idx] = clean;
+    else state.fleetPipelines = [...state.fleetPipelines, clean].slice(-16);
+    saveState();
+    pushLog('fleet', `已保存 DIY 连线编排「${clean.name}」(${clean.nodes.length} 节点 / ${clean.edges.length} 连线)`);
+    return { ok: true, pipeline: clean, fleetPipelines: [...state.fleetPipelines] };
+  }
+
+  async function deleteFleetPipeline(id = '') {
+    const target = String(id || '').trim();
+    state.fleetPipelines = state.fleetPipelines.filter((p) => p.id !== target);
+    saveState();
+    pushLog('fleet', '已删除 DIY 连线编排');
+    return { ok: true, fleetPipelines: [...state.fleetPipelines] };
+  }
+
+  async function runFleetPipelineTest({ pipelineId = '', pipeline = null, prompt = '', hasImage = false, hasVideo = false, hasAudio = false, historyMessages = null, maxTokens = 256, temperature = undefined } = {}) {
+    const pipe = pipeline
+      ? sanitizeFleetPipeline(pipeline)
+      : state.fleetPipelines.find((p) => p.id === String(pipelineId || '').trim());
+    if (!pipe) throw new Error('找不到要试跑的 DIY 连线编排');
+    const userPrompt = String(prompt || '测试多模型连线协作').trim().slice(0, 1200);
+    const nodeById = new Map(pipe.nodes.map((n) => [n.id, n]));
+    const slotById = new Map(state.modelFleet.map((s) => [s.id, s]));
+    const entryNode = pipe.nodes.find((n) => n.kind === 'entry') || null;
+    const MEDIA_ENTRY_PORTS = new Set(['entry_image', 'entry_video', 'entry_audio']);
+    const primaryEdges = entryNode ? pipe.edges.filter((e) => e.fromNode === entryNode.id && !MEDIA_ENTRY_PORTS.has(e.fromPort)) : [];
+    const primaryNode = primaryEdges[0]
+      ? nodeById.get(primaryEdges[0].toNode)
+      : pipe.nodes.find((n) => n.kind === 'slot') || null;
+    if (!primaryNode) throw new Error('画布上至少需要连接一个本地模型节点');
+
+    const callSlotQuick = async (slot, sysText, userText, { historyMessages: hist = null, maxTokens: mt = 256, temperature: temp = undefined } = {}) => {
+      if (!slot) return { live: false, reply: '（槽位不存在）', latencyMs: 0, tokensPerSec: 0, tokens: 0 };
+      const recTouch = fleetProcs.get(slot.id);
+      if (recTouch) {
+        recTouch.inFlight = (recTouch.inFlight || 0) + 1;
+        recTouch.lastActiveAt = nowFn();
+      }
+      const t0 = nowFn();
+      const url = slotEndpointUrl(slot);
+      const msgs = Array.isArray(hist) && hist.length
+        ? [{ role: 'system', content: sysText }, ...hist]
+        : [{ role: 'system', content: sysText }, { role: 'user', content: userText }];
+      try {
+        if (slot.engine === 'ollama') {
+          const r = await fetchImpl(`${url}/api/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: slot.selectedModel, messages: msgs, stream: false, options: { num_predict: mt, ...(Number.isFinite(temp) ? { temperature: temp } : {}) } }),
+            redirect: 'error',
+            signal: AbortSignal.timeout(45_000),
+          });
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          const d = await r.json();
+          const latencyMs = Math.max(1, nowFn() - t0);
+          const tokens = Number(d?.eval_count) || 0;
+          const evalNs = Number(d?.eval_duration) || 0;
+          const tokensPerSec = tokens > 0 && evalNs > 0 ? Math.round((tokens / (evalNs / 1e9)) * 10) / 10 : (tokens > 0 ? Math.round((tokens / (latencyMs / 1000)) * 10) / 10 : 0);
+          return { live: true, reply: String(d?.message?.content || d?.message?.thinking || '').trim(), latencyMs, tokensPerSec, tokens };
+        }
+        const r = await fetchImpl(`${url}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: slot.selectedModel || 'local', messages: msgs, max_tokens: mt, ...(Number.isFinite(temp) ? { temperature: temp } : {}), stream: false }),
+          redirect: 'error',
+          signal: AbortSignal.timeout(45_000),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const d = await r.json();
+        const latencyMs = Math.max(1, nowFn() - t0);
+        const msg = d?.choices?.[0]?.message || {};
+        const reply = String(msg.content || msg.reasoning_content || '').trim();
+        const tokens = Number(d?.usage?.completion_tokens) || Math.max(1, Math.round(reply.length / 2.2));
+        const tokensPerSec = Math.round((tokens / (latencyMs / 1000)) * 10) / 10;
+        return { live: true, reply, latencyMs, tokensPerSec, tokens };
+      } catch {
+        return { live: false, reply: `（[${slot.name}] 当前离线，演练模式已验证连线拓扑）`, latencyMs: 0, tokensPerSec: 0, tokens: 0 };
+      } finally {
+        if (recTouch) {
+          recTouch.inFlight = Math.max(0, (recTouch.inFlight || 1) - 1);
+          recTouch.lastActiveAt = nowFn();
+        }
+      }
+    };
+
+    const trace = [];
+    const outEdges = pipe.edges.filter((e) => e.fromNode === primaryNode.id);
+    const delegateEdges = outEdges.filter((e) => e.wireType === 'delegate');
+    const observerEdges = outEdges.filter((e) => e.wireType === 'observer');
+
+    // Upstream feed-in nodes connected INTO primaryNode (e.g. entry[entry_image|entry_video|entry_audio] -> specialist -> primaryNode[in])
+    const upstreamEdges = pipe.edges.filter((e) => e.toNode === primaryNode.id && e.fromNode !== entryNode?.id);
+    const mediaModalityByNode = new Map();
+    if (entryNode) {
+      for (const e of pipe.edges.filter((x) => x.fromNode === entryNode.id && MEDIA_ENTRY_PORTS.has(x.fromPort))) {
+        const mod = e.fromPort === 'entry_video' ? 'video' : (e.fromPort === 'entry_audio' ? 'audio' : 'image');
+        mediaModalityByNode.set(e.toNode, mod);
+      }
+    }
+    const modalityMeta = {
+      image: { active: Boolean(hasImage), capKey: 'vision', icon: '[视]', name: '图像', desc: '图像描述回路', ph: '图像占位符' },
+      video: { active: Boolean(hasVideo), capKey: 'video', icon: '[影]', name: '视频', desc: '视频描述回路', ph: '视频占位符' },
+      audio: { active: Boolean(hasAudio), capKey: 'audio', icon: '[音]', name: '语音', desc: '语音识别回路', ph: '语音占位符' },
+    };
+    const handledModalities = new Set();
+
+    // 1. Pre-route observers (第三者前置路由)
+    let routeNote = '';
+    for (const e of observerEdges.filter((x) => x.mode === 'route')) {
+      const targetSlot = slotById.get(nodeById.get(e.toNode)?.slotId);
+      const res = await callSlotQuick(targetSlot, `你是第三者前置路由/旁路管家，负责「${e.aspect || '意图判断'}」。请用一句简短建议指导主模型。`, userPrompt);
+      trace.push({ step: 'observer_route', wireType: 'observer', label: `⚖️ 第三者前置路由 · ${targetSlot?.name || e.toNode}`, aspect: e.aspect || '意图路由', ...res });
+      if (res.live && res.reply) routeNote += `\n[旁路路由建议(${e.aspect || '路由'})]: ${res.reply}`;
+    }
+
+    // 2a. Upstream feed-in modules (如 用户图片/视频/语音 -> 专项模型 -> 输出注入主模型接收口)
+    let delegatedCtx = '';
+    for (const e of upstreamEdges) {
+      const srcNode = nodeById.get(e.fromNode);
+      const srcSlot = slotById.get(srcNode?.slotId);
+      if (!srcSlot) continue;
+      const mod = mediaModalityByNode.get(e.fromNode) || (e.wireType === 'delegate' ? 'image' : '');
+      const mm = mod ? modalityMeta[mod] : null;
+      if (mm && !mm.active) {
+        trace.push({ step: 'upstream_skip', wireType: 'delegate', label: `${mm.icon} 前置${mm.name}回路 · ${srcSlot.name}`, aspect: e.aspect || mm.desc, live: false, reply: `（本次测试未附${mm.name}，已按规则跳过）`, latencyMs: 0 });
+        continue;
+      }
+      if (mod) handledModalities.add(mod);
+      const res = await callSlotQuick(srcSlot, `你是前置${mm ? mm.name : '专项'}解析模块，负责「${e.aspect || (mm ? mm.desc : '前置解析')}」。请把识别结果简洁转述给主模型。`, userPrompt);
+      trace.push({ step: 'upstream_feed', wireType: 'delegate', label: `${mm ? mm.icon : '🔗'} ${mm ? mm.desc : '前置注入'} → 主模型 · ${srcSlot.name}`, aspect: e.aspect || (mm ? `${mm.name}结果注入主模型` : '前置注入'), ...res });
+      if (res.live && res.reply) delegatedCtx += `\n[前置${mm ? mm.name : ''}模块(${srcSlot.name})结果]: ${res.reply}`;
+    }
+
+    // 2b. Delegated capability wires (能力委派，如主模型委派 -> 视觉/视频/语音模型)
+    for (const e of delegateEdges) {
+      const targetSlot = slotById.get(nodeById.get(e.toNode)?.slotId);
+      const isVisionPin = e.fromPort === 'delegate_vision';
+      if (isVisionPin && !hasImage) {
+        trace.push({ step: 'delegate_skip', wireType: 'delegate', label: `👁️ 能力委派 · ${targetSlot?.name || e.toNode}`, aspect: e.aspect || '视觉委派', live: false, reply: '（本次测试未附图片，已按规则跳过视觉委派）', latencyMs: 0 });
+        continue;
+      }
+      if (isVisionPin) handledModalities.add('image');
+      const res = await callSlotQuick(targetSlot, `你是被主模型委派的专项模块，负责「${e.aspect || e.fromPort}」。请简洁输出提取结果供主模型使用。`, userPrompt);
+      trace.push({ step: 'delegate', wireType: 'delegate', label: `🔗 能力委派 · ${targetSlot?.name || e.toNode}`, aspect: e.aspect || '能力委派', ...res });
+      if (res.live && res.reply) delegatedCtx += `\n[委派模块结果(${e.aspect || e.fromPort})]: ${res.reply}`;
+    }
+
+    // 3. Primary model execution (unified 3-way multimodal router for image / video / audio)
+    const mainSlot = slotById.get(primaryNode.slotId);
+    const mainCaps = mainSlot ? await detectSlotCapabilities(mainSlot, { online: false, url: slotEndpointUrl(mainSlot) }) : { vision: false, video: false, audio: false, source: 'none', label: '纯文本' };
+    let mediaHandlingNote = '';
+    for (const [mod, mm] of Object.entries(modalityMeta)) {
+      if (!mm.active || handledModalities.has(mod)) continue;
+      if (mainCaps[mm.capKey]) {
+        trace.push({
+          step: `${mod}_direct`,
+          wireType: 'main',
+          label: `${mm.icon} 原生${mm.name}直通 · ${mainSlot?.name || primaryNode.label}`,
+          aspect: `原生${mm.name}支持`,
+          live: false,
+          reply: `检测到主模型具备原生${mm.name}能力且未挂载外部${mm.desc}，${mm.name}直接发送给主模型`,
+          latencyMs: 0,
+        });
+      } else {
+        mediaHandlingNote += `\n[${mm.ph}: 用户发送了${mm.name}，当前主模型无原生${mm.name}能力且未挂载${mm.desc}]`;
+        trace.push({
+          step: `${mod}_placeholder`,
+          wireType: 'observer',
+          label: `📦 ${mm.ph}降级 · ${mainSlot?.name || primaryNode.label}`,
+          aspect: `无原生${mm.name}防报错`,
+          live: false,
+          reply: `主模型无原生${mm.name}能力且未挂载外部${mm.desc}，已自动转为安全占位符发送`,
+          latencyMs: 0,
+        });
+      }
+    }
+    const mainUserPayload = `${userPrompt}${mediaHandlingNote}${routeNote}${delegatedCtx}`;
+    let mainHistory = null;
+    if (Array.isArray(historyMessages) && historyMessages.length) {
+      mainHistory = historyMessages.map((m) => ({ ...m }));
+      for (let i = mainHistory.length - 1; i >= 0; i -= 1) {
+        if (mainHistory[i].role === 'user') {
+          mainHistory[i] = { role: 'user', content: mainUserPayload };
+          break;
+        }
+      }
+    }
+    const mainRes = await callSlotQuick(mainSlot, '你是主模型，结合下方委派/旁路参考简洁回答用户。', mainUserPayload, { historyMessages: mainHistory, maxTokens, temperature });
+    trace.push({ step: 'main', wireType: 'main', label: `▶ 主模型 · ${mainSlot?.name || primaryNode.label}`, aspect: mainCaps.label || '主响应', ...mainRes });
+
+    // 4. Post-run third-party observers (第三者旁听 / 复核把关 — 不截断原始输入，作为第三者管某方面)
+    for (const e of observerEdges.filter((x) => x.mode !== 'route')) {
+      const targetSlot = slotById.get(nodeById.get(e.toNode)?.slotId);
+      const roleDesc = e.mode === 'review' ? '第三者复核把关' : '第三者旁听提取';
+      const res = await callSlotQuick(targetSlot, `你是独立于主对话流的${roleDesc}，只负责「${e.aspect || '质量/规则监管'}」。请给出简短判定或提取结果。`, `用户说：${userPrompt}\n主模型回复：${mainRes.reply}`);
+      trace.push({ step: `observer_${e.mode}`, wireType: 'observer', label: `🛡️ ${roleDesc} · ${targetSlot?.name || e.toNode}`, aspect: e.aspect || '旁路监管', ...res });
+    }
+
+    pushLog('fleet', `试跑 DIY 连线「${pipe.name}」：经过 ${trace.length} 个环节`);
+    const totalLatencyMs = trace.reduce((acc, t) => acc + (Number(t.latencyMs) || 0), 0);
+    return { ok: true, pipelineId: pipe.id, trace, totalLatencyMs, reply: mainRes.reply || '' };
+  }
+
+  function listFleetGatewayModels() {
+    const created = Math.floor(nowFn() / 1000);
+    return [
+      ...state.fleetSquads.map((g) => ({
+        id: `group:${g.id}`,
+        object: 'model',
+        created,
+        owned_by: 'agentchat-fleet-group',
+        name: g.name,
+        slotCount: (g.slotIds || []).length,
+      })),
+      ...state.fleetPipelines.filter((p) => !p.groupId).map((p) => ({
+        id: `pipe:${p.id}`,
+        object: 'model',
+        created,
+        owned_by: 'agentchat-fleet-pipeline',
+        name: p.name,
+      })),
+    ];
+  }
+
+  async function executeFleetGroupChat({ model = '', groupId = '', messages = [], max_tokens = 1024, temperature = undefined } = {}) {
+    const rawModel = String(model || '').trim();
+    const targetGroupId = String(groupId || (rawModel.startsWith('group:') ? rawModel.slice(6) : '')).trim();
+    const targetPipeId = rawModel.startsWith('pipe:') ? rawModel.slice(5) : '';
+
+    let pipe = null;
+    let group = targetGroupId ? state.fleetSquads.find((g) => g.id === targetGroupId) || null : null;
+    if (!group && rawModel && !rawModel.startsWith('pipe:')) {
+      group = state.fleetSquads.find((g) => g.id === rawModel || g.name === rawModel) || null;
+    }
+    if (group) {
+      pipe = state.fleetPipelines.find((p) => p.groupId === group.id) || null;
+      if (!pipe) {
+        const slotById = new Map(state.modelFleet.map((s) => [s.id, s]));
+        const members = (group.slotIds || []).map((sid) => slotById.get(sid)).filter(Boolean);
+        if (!members.length) throw new Error(`模型组「${group.name}」内没有可用模型`);
+        pipe = sanitizeFleetPipeline({
+          id: `pipe_${group.id}`,
+          name: group.name,
+          groupId: group.id,
+          nodes: [
+            { id: 'n_entry', kind: 'entry', slotId: '', label: '用户输入', x: 24, y: 112 },
+            ...members.map((s, i) => ({ id: `n_${s.id}`, kind: 'slot', slotId: s.id, label: s.name, x: 220 + i * 240, y: 92 })),
+          ],
+          edges: [{ id: 'e_auto_main', fromNode: 'n_entry', fromPort: 'out', toNode: `n_${members[0].id}`, toPort: 'in', wireType: 'main', aspect: '主对话', mode: 'passthrough' }],
+        });
+      }
+    } else if (targetPipeId) {
+      pipe = state.fleetPipelines.find((p) => p.id === targetPipeId) || null;
+    } else if (state.fleetPipelines.length) {
+      pipe = state.fleetPipelines[0];
+    }
+    if (!pipe) throw new Error('找不到目标 DIY 模型组或连线编排');
+
+    const msgList = Array.isArray(messages) ? messages : [];
+    const normalizedHistory = [];
+    let lastUserText = '';
+    let hasImage = false;
+    let hasVideo = false;
+    let hasAudio = false;
+    let lastUserIdx = -1;
+    for (let i = msgList.length - 1; i >= 0; i -= 1) {
+      if (msgList[i]?.role === 'user') { lastUserIdx = i; break; }
+    }
+    for (let i = 0; i < msgList.length; i += 1) {
+      const m = msgList[i];
+      if (!m || !['system', 'user', 'assistant'].includes(String(m.role || ''))) continue;
+      let textPart = '';
+      if (typeof m.content === 'string') {
+        textPart = m.content;
+      } else if (Array.isArray(m.content)) {
+        const texts = [];
+        for (const part of m.content) {
+          if (!part || typeof part !== 'object') continue;
+          if (part.type === 'text' && part.text) texts.push(String(part.text));
+          else if (i === lastUserIdx && (part.type === 'image_url' || part.type === 'image')) hasImage = true;
+          else if (i === lastUserIdx && (part.type === 'video_url' || part.type === 'video')) hasVideo = true;
+          else if (i === lastUserIdx && (part.type === 'input_audio' || part.type === 'audio_url' || part.type === 'audio')) hasAudio = true;
+        }
+        textPart = texts.join('\n').trim();
+      }
+      if (i === lastUserIdx) {
+        lastUserText = textPart || '请处理用户发送的多模态内容。';
+      }
+      if (textPart || i === lastUserIdx) {
+        normalizedHistory.push({ role: m.role, content: textPart || lastUserText });
+      }
+    }
+
+    const runRes = await runFleetPipelineTest({
+      pipeline: pipe,
+      prompt: lastUserText || '你好',
+      hasImage,
+      hasVideo,
+      hasAudio,
+      historyMessages: normalizedHistory.slice(-24),
+      maxTokens: Math.max(16, Math.min(8192, Math.round(Number(max_tokens) || 1024))),
+      temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : undefined,
+    });
+    const degradedModalities = runRes.trace
+      .filter((t) => /_placeholder$/.test(String(t.step || '')))
+      .map((t) => String(t.step).replace(/_placeholder$/, ''));
+    const mainStep = runRes.trace.find((t) => t.step === 'main') || runRes.trace[runRes.trace.length - 1] || {};
+    const finalText = String(mainStep.reply || runRes.reply || '').trim();
+    const completionTokens = Number(mainStep.tokens) || Math.max(1, Math.round(finalText.length / 2.2));
+    const promptTokens = Math.max(1, Math.round((lastUserText || '').length / 2.2));
+
+    return {
+      id: `chatcmpl_fleet_${nowFn().toString(36)}`,
+      object: 'chat.completion',
+      created: Math.floor(nowFn() / 1000),
+      model: group ? `group:${group.id}` : `pipe:${pipe.id}`,
+      choices: [{
+        index: 0,
+        message: { role: 'assistant', content: finalText },
+        finish_reason: 'stop',
+      }],
+      usage: {
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        total_tokens: promptTokens + completionTokens,
+      },
+      x_fleet_trace: runRes.trace,
+      x_fleet_total_ms: runRes.totalLatencyMs,
+      ...(degradedModalities.length ? { x_fleet_degraded: degradedModalities } : {}),
+    };
+  }
+
+  function estimateGroupVram(group, { ggufModels = [], strataModels = [], ollamaModels = [], gpuTotalMB = 0 } = {}) {
+    const slotById = new Map(state.modelFleet.map((s) => [s.id, s]));
+    const sizeByName = new Map();
+    for (const m of ggufModels) sizeByName.set(m.relPath, Number(m.sizeMB) || 0);
+    for (const m of strataModels) sizeByName.set(m.relPath, Number(m.sizeMB) || 0);
+    for (const m of ollamaModels) sizeByName.set(m.name, Number(m.sizeMB) || 0);
+
+    let estimatedMB = 0;
+    for (const sid of group.slotIds || []) {
+      const s = slotById.get(sid);
+      if (!s) continue;
+      if (s.engine === 'external') continue;
+      let weightMB = sizeByName.get(s.selectedModel) || 0;
+      if (!weightMB && s.selectedModel) {
+        const wPath = resolveSlotWeightPath(s);
+        try {
+          if (wPath && fs.existsSync(wPath)) weightMB = Math.round(fs.statSync(wPath).size / (1024 * 1024));
+        } catch {}
+      }
+      if (!weightMB) {
+        const bMatch = String(s.selectedModel || s.name || '').match(/(\d+(?:\.\d+)?)\s*b\b/i);
+        weightMB = bMatch ? Math.round(Number(bMatch[1]) * 650) : 2048;
+      }
+      const nglRatio = s.engine === 'llama' ? (Number(s.ngl) <= 0 ? 0 : (Number(s.ngl) >= 99 ? 1 : Math.min(1, Number(s.ngl) / 40))) : 1;
+      const kvMB = Math.round(((Number(s.ctxSize) || 8192) / 8192) * 512);
+      const mmprojMB = s.mmprojPath ? 650 : 0;
+      estimatedMB += Math.round(weightMB * 1.12 * nglRatio) + (nglRatio > 0 ? kvMB + mmprojMB : 0);
+    }
+    const pct = gpuTotalMB > 0 ? Math.round((estimatedMB / gpuTotalMB) * 100) : 0;
+    const status = gpuTotalMB <= 0 ? 'unknown' : (pct > 95 ? 'over' : (pct > 80 ? 'tight' : 'safe'));
+    const label = status === 'over' ? '可能爆显存' : (status === 'tight' ? '显存偏紧' : (status === 'safe' ? '显存稳妥' : '估算'));
+    return { estimatedMB, gpuTotalMB, pct, status, label };
+  }
+
+  function exportFleetRecipe(groupId = '') {
+    const gid = String(groupId || '').trim();
+    const group = state.fleetSquads.find((g) => g.id === gid);
+    if (!group) throw new Error('找不到要导出的模型组');
+    const slotById = new Map(state.modelFleet.map((s) => [s.id, s]));
+    const slots = (group.slotIds || []).map((sid) => slotById.get(sid)).filter(Boolean).map((s) => ({
+      refId: s.id,
+      name: s.name,
+      role: s.role,
+      engine: s.engine === 'external' ? 'llama' : s.engine,
+      selectedModel: s.selectedModel ? path.basename(s.selectedModel) : '',
+      ctxSize: s.ctxSize,
+      ngl: s.ngl,
+      disableThinking: Boolean(s.disableThinking),
+      extraArgs: s.extraArgs || '',
+      idleSleepMin: s.idleSleepMin || 0,
+    }));
+    const pipe = state.fleetPipelines.find((p) => p.groupId === group.id) || null;
+    return {
+      version: 1,
+      type: 'agentchat-fleet-recipe',
+      name: group.name,
+      exportedAt: new Date(nowFn()).toISOString(),
+      slots,
+      pipeline: pipe ? { nodes: pipe.nodes, edges: pipe.edges } : null,
+    };
+  }
+
+  async function importFleetRecipe(rawRecipe = {}) {
+    const r = typeof rawRecipe === 'string' ? JSON.parse(rawRecipe) : (rawRecipe && typeof rawRecipe === 'object' ? rawRecipe : null);
+    if (!r || !Array.isArray(r.slots) || !r.slots.length) {
+      throw new Error('配方格式无效：缺少 slots 模型列表');
+    }
+    const usedPorts = new Set(state.modelFleet.map((s) => Number(s.port)));
+    const nextPortFor = (engine) => {
+      if (engine === 'ollama') return 11434;
+      let p = engine === 'strata' ? 8081 : 8080;
+      while (usedPorts.has(p) && p < 8300) p += 1;
+      usedPorts.add(p);
+      return p;
+    };
+    const idMap = new Map();
+    const newSlotIds = [];
+    for (const rawS of r.slots.slice(0, 8)) {
+      const safeModelName = rawS?.selectedModel ? path.basename(String(rawS.selectedModel)).replace(/[<>:"/\\|?*]/g, '').slice(0, 200) : '';
+      const safeExtra = String(rawS?.extraArgs || '')
+        .replace(/--(?:api-key|ssl-key-file|ssl-cert-file|log-file|path|public-path)\s+\S+/gi, '')
+        .trim()
+        .slice(0, 500);
+      const existing = state.modelFleet.find((s) => s.selectedModel && safeModelName && path.basename(s.selectedModel) === safeModelName && s.engine === (rawS.engine || 'llama'));
+      if (existing) {
+        idMap.set(String(rawS.refId || rawS.name), existing.id);
+        newSlotIds.push(existing.id);
+        continue;
+      }
+      if (state.modelFleet.length >= 12) break;
+      const eng = ['llama', 'strata', 'ollama'].includes(String(rawS.engine || '')) ? String(rawS.engine) : 'llama';
+      const created = sanitizeFleetSlot({
+        name: String(rawS.name || '导入模型').slice(0, 48),
+        role: String(rawS.role || '').slice(0, 24),
+        engine: eng,
+        port: nextPortFor(eng),
+        selectedModel: safeModelName,
+        ctxSize: Number(rawS.ctxSize) || 8192,
+        ngl: Number(rawS.ngl ?? 99),
+        disableThinking: Boolean(rawS.disableThinking),
+        extraArgs: safeExtra,
+        idleSleepMin: Number(rawS.idleSleepMin) || 0,
+      }, `slot_${nowFn().toString(36)}_${newSlotIds.length}`);
+      state.modelFleet.push(created);
+      idMap.set(String(rawS.refId || rawS.name), created.id);
+      newSlotIds.push(created.id);
+    }
+    const uniqueIds = [...new Set(newSlotIds)];
+    if (!uniqueIds.length) throw new Error('导入失败：可用槽位已满（最多 12 个）');
+    const newGroupId = `grp_${nowFn().toString(36)}`;
+    const groupName = String(r.name || '导入的模型组').trim().slice(0, 48);
+    const group = { id: newGroupId, name: groupName, slotIds: uniqueIds };
+    state.fleetSquads = [...state.fleetSquads, group].slice(-16);
+
+    let savedPipe = null;
+    if (r.pipeline && Array.isArray(r.pipeline.nodes)) {
+      const nodeIdMap = new Map();
+      const remappedNodes = r.pipeline.nodes.map((n) => {
+        if (n.kind === 'entry') { nodeIdMap.set(n.id, 'n_entry'); return { ...n, id: 'n_entry' }; }
+        const mappedSlotId = idMap.get(String(n.slotId || '')) || uniqueIds[0];
+        const newNid = `n_${mappedSlotId}`;
+        nodeIdMap.set(n.id, newNid);
+        return { ...n, id: newNid, slotId: mappedSlotId };
+      });
+      const remappedEdges = (Array.isArray(r.pipeline.edges) ? r.pipeline.edges : [])
+        .map((e, idx) => ({
+          ...e,
+          id: `e_imp_${nowFn().toString(36)}_${idx}`,
+          fromNode: nodeIdMap.get(e.fromNode) || e.fromNode,
+          toNode: nodeIdMap.get(e.toNode) || e.toNode,
+        }));
+      savedPipe = sanitizeFleetPipeline({ id: `pipe_${newGroupId}`, name: groupName, groupId: newGroupId, nodes: remappedNodes, edges: remappedEdges });
+      state.fleetPipelines = [...state.fleetPipelines, savedPipe].slice(-16);
+    }
+    saveState();
+    pushLog('fleet', `已导入 DIY 模型组配方「${groupName}」(${uniqueIds.length} 个模型)`);
+    return { ok: true, group, pipeline: savedPipe, fleetSquads: [...state.fleetSquads], fleetPipelines: [...state.fleetPipelines] };
+  }
+
   // ---- Phase 1 + 2: VRAM Release ----
   async function releaseVram({ target = 'all', force = false } = {}) {
     if (!['all', 'comfy', 'ollama', 'llama', 'strata'].includes(target)) throw new Error('未知的显存释放目标');
@@ -2381,6 +3552,14 @@ export function createComputeHub({
       }
     }
 
+    let stoppedFleetCount = 0;
+    if (t === 'all') {
+      for (const sid of [...fleetProcs.keys()]) {
+        const sr = await stopFleetSlot(sid).catch(() => ({ wasRunning: false }));
+        if (sr?.wasRunning) stoppedFleetCount += 1;
+      }
+    }
+
     cachedEngines = null;
     const summaryParts = [];
     if (result.comfy.ok) summaryParts.push('ComfyUI 显存已清');
@@ -2388,6 +3567,7 @@ export function createComputeHub({
     if (result.ollama.unloaded.length) summaryParts.push(`Ollama 已卸载 ${result.ollama.unloaded.length} 个模型`);
     if (result.llama.stopped) summaryParts.push('托管 llama-server 已停止');
     if (result.strata.stopped) summaryParts.push('托管 Strata 已停止');
+    if (stoppedFleetCount > 0) summaryParts.push(`已停止 ${stoppedFleetCount} 个控制台槽位`);
     if (!summaryParts.length) summaryParts.push('当前无需释放或引擎未驻留显存');
     pushLog('vram', `显存释放 (${t})：${summaryParts.join('；')}`);
     return result;
@@ -2443,19 +3623,30 @@ export function createComputeHub({
       stoppedStrata = Boolean(stopRes.wasRunning);
     }
 
-    if (unloadedOllama.length || stoppedLlama || stoppedStrata) {
+    const stoppedFleetIds = [];
+    for (const [sid, rec] of fleetProcs.entries()) {
+      if (rec?.proc && rec.proc.exitCode === null && !rec.proc.killed) {
+        if ((rec.inFlight || 0) > 0) continue; // never kill a slot mid-inference
+        const stopRes = await stopFleetSlot(sid, { manual: false }).catch(() => ({ wasRunning: false }));
+        if (stopRes?.wasRunning) stoppedFleetIds.push(sid);
+      }
+    }
+
+    if (unloadedOllama.length || stoppedLlama || stoppedStrata || stoppedFleetIds.length) {
       yieldedState = {
         ollamaModels: [...new Set([...yieldedState.ollamaModels, ...unloadedOllama])],
         llamaWasRunning: stoppedLlama || yieldedState.llamaWasRunning,
         strataWasRunning: stoppedStrata || yieldedState.strataWasRunning,
+        fleetSlotIds: [...new Set([...(yieldedState.fleetSlotIds || []), ...stoppedFleetIds])],
         yieldedAt: nowFn(),
       };
       const parts = [];
       if (unloadedOllama.length) parts.push(`卸载 Ollama (${unloadedOllama.join(', ')})`);
       if (stoppedLlama) parts.push('挂起托管 llama-server');
       if (stoppedStrata) parts.push('挂起托管 Strata');
-      pushLog('orchestrator', `⚡ 出图前自动显存让位：${parts.join(' + ')}`);
-      return { yielded: true, unloadedOllama, stoppedLlama, stoppedStrata, freeMB };
+      if (stoppedFleetIds.length) parts.push(`挂起 ${stoppedFleetIds.length} 个控制台模型`);
+      pushLog('orchestrator', `出图前自动显存让位：${parts.join(' + ')}`);
+      return { yielded: true, unloadedOllama, stoppedLlama, stoppedStrata, stoppedFleetIds, freeMB };
     }
     return { yielded: false, reason: 'nothing_to_yield', freeMB };
   }
@@ -2500,10 +3691,25 @@ export function createComputeHub({
         pushLog('orchestrator', `自动恢复 Strata 失败：${err?.message || err}`);
       }
     }
+    const restoredFleetIds = [];
+    if (Array.isArray(yieldedState.fleetSlotIds) && yieldedState.fleetSlotIds.length && state.vramPolicy.autoRestoreLlamaAfterComfy && state.profile !== 'standby') {
+      for (const sid of yieldedState.fleetSlotIds) {
+        if (!state.modelFleet.some((s) => s.id === sid)) continue;
+        try {
+          await startFleetSlot(sid);
+          restoredFleetIds.push(sid);
+        } catch (err) {
+          pushLog('orchestrator', `自动恢复控制台模型(${sid})失败：${err?.message || err}`);
+        }
+      }
+      if (restoredFleetIds.length) {
+        pushLog('orchestrator', `出图结束，已自动拉起此前让位的 ${restoredFleetIds.length} 个控制台模型`);
+      }
+    }
     resumeConfig = null;
     resumeStrataConfig = null;
-    yieldedState = { ollamaModels: [], llamaWasRunning: false, strataWasRunning: false, yieldedAt: 0 };
-    return { acted: freedComfy || restoredLlama || restoredStrata, freedComfy, restoredLlama, restoredStrata };
+    yieldedState = { ollamaModels: [], llamaWasRunning: false, strataWasRunning: false, fleetSlotIds: [], yieldedAt: 0 };
+    return { acted: freedComfy || restoredLlama || restoredStrata || restoredFleetIds.length > 0, freedComfy, restoredLlama, restoredStrata, restoredFleetIds };
   }
 
   async function setProfile(profileId) {
@@ -2541,7 +3747,10 @@ export function createComputeHub({
       probeGpuExtended({ force }),
       scanAiStorage({ force: false }),
     ]);
-    const portMatrix = await probePortMatrix(engines);
+    const [portMatrix, fleetProbe] = await Promise.all([
+      probePortMatrix(engines),
+      probeFleetSlots(gpuExt.vramByPid || {}, engines),
+    ]);
     const vramBreakdown = computeVramBreakdown(hardware?.gpus || [], {
       comfyVramMB: engines.comfy.vramMB,
       ollamaVramMB: engines.ollama.vramMB,
@@ -2604,11 +3813,45 @@ export function createComputeHub({
       strataModels,
       strataLogs: strataLogs.slice(-25),
       strataCmdPreview,
+      modelFleet: fleetProbe.slots,
+      fleetDiscovered: fleetProbe.discovered,
+      fleetSquads: state.fleetSquads.map((g) => ({
+        ...g,
+        vramEstimate: estimateGroupVram(g, {
+          ggufModels,
+          strataModels,
+          ollamaModels: engines?.ollama?.models || [],
+          gpuTotalMB: (hardware?.gpus || []).reduce((acc, gpu) => acc + (Number(gpu?.memTotalMB) || 0), 0),
+        }),
+      })),
+      fleetPipelines: [...state.fleetPipelines],
       vramPolicy: { ...state.vramPolicy },
       orchestrator: { ...yieldedState },
       logs: actionLogs.slice(0, 14),
     };
   }
+
+  // Background maintenance daemon: enforces Hardware Guard & Fleet idle-sleep even when Compute Hub UI is closed
+  const bgGuardTimer = setInterval(() => {
+    if (lifecycle.signal.aborted) return;
+    if (state.hardwareGuard.enabled && state.hardwareGuard.autoFreeOnVramSpike) {
+      systemMonitor.getSnapshot({ force: false })
+        .then((hw) => { if (hw && !lifecycle.signal.aborted) evaluateHardwareGuard(hw); })
+        .catch(() => {});
+    }
+    const now = nowFn();
+    for (const slot of state.modelFleet) {
+      if (!slot.idleSleepMin || slot.idleSleepMin <= 0 || slot.engine === 'external') continue;
+      const rec = fleetProcs.get(slot.id);
+      if (!rec?.proc || rec.proc.exitCode !== null || rec.proc.killed || rec.starting || (rec.inFlight || 0) > 0) continue;
+      const lastAct = rec.lastActiveAt || rec.startedAt || now;
+      if ((now - lastAct) >= slot.idleSleepMin * 60_000) {
+        pushLog('fleet', `模型「${slot.name}」空闲超过 ${slot.idleSleepMin} 分钟，自动休眠释放显存`);
+        serialize(() => stopFleetSlot(slot.id, { manual: true })).catch(() => {});
+      }
+    }
+  }, 15_000);
+  bgGuardTimer.unref?.();
 
   return {
     getOverview,
@@ -2642,6 +3885,19 @@ export function createComputeHub({
       return stopStrataServer();
     }),
     benchmarkStrataServer: requireFreeGpu(benchmarkStrataServer),
+    upsertFleetSlot: serialized(upsertFleetSlot),
+    deleteFleetSlot: serialized(deleteFleetSlot),
+    startFleetSlot: requireFreeGpu(startFleetSlot),
+    stopFleetSlot: serialized(stopFleetSlot),
+    restartFleetSlot: requireFreeGpu(restartFleetSlot),
+    manageFleetSquad: serialized(manageFleetSquad),
+    saveFleetPipeline: serialized(saveFleetPipeline),
+    deleteFleetPipeline: serialized(deleteFleetPipeline),
+    runFleetPipelineTest,
+    listFleetGatewayModels,
+    executeFleetGroupChat,
+    exportFleetRecipe,
+    importFleetRecipe: serialized(importFleetRecipe),
     prepareVramForComfy: (options) => {
       renderEpoch += 1;
       return serialize(() => {
@@ -2655,9 +3911,15 @@ export function createComputeHub({
     },
     dispose: async () => {
       lifecycle.abort();
+      clearInterval(bgGuardTimer);
       try { ggufDownloadAbort?.abort(); } catch {}
       process.off('exit', onHostExit);
-      await Promise.all([stopLlamaServer(), stopStrataServer(), ggufDownloadTask]);
+      await Promise.all([
+        stopLlamaServer(),
+        stopStrataServer(),
+        ggufDownloadTask,
+        ...[...fleetProcs.keys()].map((sid) => stopFleetSlot(sid).catch(() => {})),
+      ]);
     },
     getState: () => ({ ...state }),
   };

@@ -8,7 +8,7 @@ import fs from 'node:fs';
 function gateDebugLog(tag, chatKey, text) {
   try {
     const line = `${new Date().toISOString()} [${tag}] ${chatKey} ${String(text || '').slice(0, 120)}\n`;
-    fs.appendFileSync('D:/deepseek/_scratch/gate-debug.log', line, 'utf8');
+    if (process.env.QQA_GATE_DEBUG_LOG) fs.appendFileSync(process.env.QQA_GATE_DEBUG_LOG, line, 'utf8');
   } catch { /* 调试日志失败不影响发送 */ }
 }
 // FMT-QUOTE（2026-10-15，Nono 家群巡检）：模型把舞台指示包上半角引号再发出来

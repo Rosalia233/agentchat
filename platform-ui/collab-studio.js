@@ -342,8 +342,30 @@
     const reBtn = $('#cb-reconnect-engine', banner);
     if (reBtn) {
       reBtn.onclick = async () => {
+        const mySeq = (studio.reconnectSeq = (studio.reconnectSeq || 0) + 1);
         reBtn.disabled = true;
-        await loadInitialData();
+        reBtn.textContent = '重连中…';
+        try {
+          if (studio.activeEngine?.isDesktopCollab) {
+            studio.desktopBridge = undefined;
+            const fresh = await ensureDesktopCollabBridge();
+            if (mySeq !== studio.reconnectSeq) return;
+            if (fresh?.baseUrl && fresh?.token) {
+              studio.activeEngine = {
+                ...studio.activeEngine,
+                base: fresh.baseUrl,
+                bridgeToken: fresh.token,
+              };
+            }
+          }
+          if (mySeq !== studio.reconnectSeq) return;
+          await loadInitialData();
+        } finally {
+          if (mySeq === studio.reconnectSeq) {
+            reBtn.disabled = false;
+            reBtn.textContent = '↻ 重连当前引擎';
+          }
+        }
       };
     }
     const swBtn = $('#cb-switch-engine', banner);
@@ -501,6 +523,17 @@
     if (lastErr && silentDisconnect) throw lastErr;
     const isTimedOut = lastErr?.name === 'TimeoutError' || /timed out/i.test(String(lastErr?.message || ''));
     if (wasPinned && lastErr) {
+      if (!isTimedOut && !options._retriedLoopbackGlitch && String(studio.activeEngine?.base || '').includes('127.0.0.1')) {
+        await new Promise((r) => setTimeout(r, 350));
+        if (studio.activeEngine?.isDesktopCollab) {
+          studio.desktopBridge = undefined;
+          const fresh = await ensureDesktopCollabBridge();
+          if (fresh?.baseUrl && fresh?.token) {
+            studio.activeEngine = { ...studio.activeEngine, base: fresh.baseUrl, bridgeToken: fresh.token };
+          }
+        }
+        return collabFetch(path, { ...options, _retriedLoopbackGlitch: true });
+      }
       if (isTimedOut && await probeEngineAlive(studio.activeEngine?.base)) {
         renderEnginePill(false);
         throw new Error('当前请求响应超时（协作引擎仍在线，请稍后重试）');
@@ -1379,6 +1412,11 @@
     studio.switchSeq++;
     studio.historyPushed = false;
     stopEventStream();
+    clearInterval(studio.benchmarkPollTimer);
+    studio.benchmarkPollTimer = 0;
+    clearInterval(studio.assistantWfTickTimer);
+    studio.assistantWfTickTimer = 0;
+    ensureSupElapsedTicker(false);
     if (studio.relayPollTimer) {
       clearInterval(studio.relayPollTimer);
       studio.relayPollTimer = 0;
@@ -1428,6 +1466,8 @@
 
   async function openStudio({ fromShortcut = false } = {}) {
     if (!ensureNavAndSection()) return;
+    window.AiryShell?.close?.({ silent: true });
+    if (window.AgentChatComfyStudio?.isOpen?.()) window.AgentChatComfyStudio.close({ clearWorkspaceFlag: false });
     if (studio.closeAnimTimer) {
       clearTimeout(studio.closeAnimTimer);
       studio.closeAnimTimer = 0;
@@ -1884,7 +1924,14 @@
     return true;
   }
 
-  async function pollRelayProgressNow({ forceMeta = false, forceFull = false } = {}) {
+  let relayPending;
+  function pollRelayProgressNow(options = {}) {
+    if (relayPending && !options.forceFull && !options.forceMeta) return relayPending;
+    const job = pollRelayOnce(options).finally(() => { if (relayPending === job) relayPending = null; });
+    relayPending = job;
+    return job;
+  }
+  async function pollRelayOnce({ forceMeta = false, forceFull = false } = {}) {
     if (!studio.open) return;
     const now = Date.now();
     if (forceMeta || now - (studio.lastMetaSyncAt || 0) >= 20000) {
@@ -1982,7 +2029,7 @@
     if (studio.relayPollTimer) clearInterval(studio.relayPollTimer);
     let tick = 0;
     studio.relayPollTimer = setInterval(() => {
-      if (!studio.open) return;
+      if (!studio.open || document.hidden) return;
       tick += 1;
       if (studio.currentRoom?.isRemote && studio.sseController && (Date.now() - (studio.lastRemoteSseEventAt || 0) < 18000) && tick % 3 !== 0) {
         return;
@@ -7153,7 +7200,7 @@
       studio.benchmarkPollTimer = 0;
     }
     const r = studio.currentRoom;
-    if (!r || r.isRemote || !studio.benchmarkState?.running) return;
+    if (!studio.open || !r || r.isRemote || !studio.benchmarkState?.running) return;
     const rid = r.id;
     studio.benchmarkPollTimer = setInterval(() => {
       if (!studio.currentRoom || studio.currentRoom.id !== rid || !studio.benchmarkState?.running) {
@@ -9447,7 +9494,7 @@
         }
       };
     }
-    if (wfRunning && room.runStartedAt && !studio.assistantWfTickTimer) {
+    if (studio.open && wfRunning && room.runStartedAt && !studio.assistantWfTickTimer) {
       studio.assistantWfTickTimer = setInterval(() => {
         const el = $('#collab-awf-timer span');
         if (!el || !studio.currentRoom?.running || getActiveRoomChannel(studio.currentRoom) !== 'assistant') {
@@ -11331,7 +11378,7 @@
   }
   let supElapsedTimer = null;
   function ensureSupElapsedTicker(running) {
-    if (!running) {
+    if (!studio.open || !running) {
       if (supElapsedTimer) { clearInterval(supElapsedTimer); supElapsedTimer = null; }
       return;
     }
@@ -18322,12 +18369,12 @@
       if (!document.querySelector('link[href*="comfy-studio.css"]')) {
         const link = document.createElement('link');
         link.rel = 'stylesheet';
-        link.href = '/comfy-studio.css?v=local';
+        link.href = '/comfy-studio.css?v=haa3602a6';
         document.head.appendChild(link);
       }
       if (!window.__agentChatComfyStudioLoaded && !document.querySelector('script[src*="comfy-studio.js"],script[src*="comfy-studio.min.js"]')) {
         const script = document.createElement('script');
-        script.src = '/comfy-studio.js?v=h74daa56c';
+        script.src = '/comfy-studio.js?v=h2c5941c4';
         script.defer = true;
         document.head.appendChild(script);
       }

@@ -1,3 +1,4 @@
+import { registerAttempt, releaseAttempt } from './attempt-leases.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -97,7 +98,7 @@ function parseNameStatusZ(buf) {
   return out;
 }
 
-export async function createTempWorktree(workspaceDir, runId, memberId) {
+export async function createTempWorktree(workspaceDir, runId, memberId, collabDir = '') {
   return withWorkspaceGitLock(workspaceDir, async () => {
     const worktreesRoot = path.join(workspaceDir, '.collab-worktrees');
     fs.mkdirSync(worktreesRoot, { recursive: true });
@@ -106,8 +107,9 @@ export async function createTempWorktree(workspaceDir, runId, memberId) {
       throw new Error('Worktree 临时目录边界无效');
     }
     const safeMemberKey = String(memberId || 'worker').replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 64) || 'worker';
-    const wtDir = path.join(worktreesRoot, `${runId}-${safeMemberKey}`);
+    let wtDir = path.join(worktreesRoot, `${runId}-${safeMemberKey}`);
     if (path.dirname(wtDir) !== worktreesRoot) throw new Error('Worktree 路径无效');
+    if (collabDir && fs.existsSync(wtDir)) wtDir += '-' + uid('retry');
     await execFileAsync('git', ['worktree', 'add', '--detach', wtDir, 'HEAD'], {
       cwd: workspaceDir,
       timeout: 10000,
@@ -158,6 +160,17 @@ export async function createTempWorktree(workspaceDir, runId, memberId) {
       try { await execFileAsync('git', ['clean', '-fd'], { cwd: wtDir, timeout: 8000, windowsHide: true }); } catch {}
     } finally {
       if (basePatchPath) try { fs.unlinkSync(basePatchPath); } catch {}
+    }
+    if (collabDir) {
+      try {
+        const head = worktreeBaseShaByDir.get(wtDir) || (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: wtDir, timeout: 5000, windowsHide: true })).stdout.trim();
+        registerAttempt(collabDir, workspaceDir, wtDir, 'worktree', head);
+      } catch (err) {
+        await execFileAsync('git', ['worktree', 'remove', wtDir], { cwd: workspaceDir, timeout: 8000, windowsHide: true }).catch(() => {});
+        worktreeBaseShaByDir.delete(wtDir);
+        ownedWorktrees.delete(wtDir);
+        throw err;
+      }
     }
     return wtDir;
   });
@@ -389,8 +402,6 @@ export async function removeTempWorktree(workspaceDir, wtDir) {
         throw new Error('Worktree 路径边界已变化');
       }
     }
-    worktreeBaseShaByDir.delete(wtDir);
-    ownedWorktrees.delete(wtDir);
     let removeErr = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
@@ -406,11 +417,14 @@ export async function removeTempWorktree(workspaceDir, wtDir) {
       await fs.promises.rm(wtDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 120 });
       await execFileAsync('git', ['worktree', 'prune'], { cwd: workspaceDir, timeout: 8000, windowsHide: true }).catch(() => {});
     }
+    worktreeBaseShaByDir.delete(wtDir);
+    ownedWorktrees.delete(wtDir);
+    releaseAttempt(wtDir);
     await removeEmptyDirWithRetry(path.join(workspaceDir, '.collab-worktrees'));
   });
 }
 
-export function createAttemptScratch(workspace) {
+export function createAttemptScratch(workspace, collabDir = '') {
   const parent = path.join(fs.realpathSync(workspace), '.collab-scratch');
   try {
     fs.mkdirSync(parent, { mode: 0o700 });
@@ -420,6 +434,8 @@ export function createAttemptScratch(workspace) {
   }
   if (!fs.lstatSync(parent).isDirectory() || fs.realpathSync(parent) !== parent) throw new Error('临时目录不可用');
   const scratch = fs.mkdtempSync(path.join(parent, 'attempt-'));
+  try { registerAttempt(collabDir, workspace, scratch, 'scratch'); }
+  catch (err) { fs.rmdirSync(scratch); throw err; }
   ownedScratchDirs.add(scratch);
   return scratch;
 }
@@ -430,6 +446,7 @@ export async function removeAttemptScratch(scratch) {
   if (fs.realpathSync(parent) !== parent) throw new Error('临时目录边界已变化');
   await fs.promises.rm(scratch, { recursive: true, force: true, maxRetries: 3 });
   ownedScratchDirs.delete(scratch);
+  releaseAttempt(scratch);
   if (ownedScratchParents.has(parent)) {
     try {
       fs.rmdirSync(parent);

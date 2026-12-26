@@ -31,6 +31,20 @@
     storeCat: 'all',
     storeQuery: '',
     llamaAdvExpanded: false,
+    fleetEditor: null, // null | { isNew, ...slotFields }
+    fleetOpenLogs: {}, // slotId -> boolean
+    activeGroupId: '', // '' = 独立/全部, or group/squad id for group-switched DIY
+    isDraggingUi: false, // pauses polling re-renders during card fusion / ComfyUI drag
+    pipeOpen: false,
+    pipeDraft: null, // { id, name, groupId, nodes, edges }
+    pipeConnectFrom: null, // { nodeId, port, wireType }
+    pipeSelectedEdgeId: '',
+    pipeLastEdgeClick: { id: '', ts: 0 },
+    pipeTestPrompt: '帮我看看这张图里有什么，并按正常语气回复我。',
+    pipeTestHasImage: true,
+    pipeTestHasVideo: false,
+    pipeTestHasAudio: false,
+    pipeTrace: null,
     ggufPicker: { repo: '', loading: false, error: '', files: [], mirror: '' },
     hfSearch: { query: 'abliterated', sort: 'downloads', quant: 'Q4_K_M', loading: false, error: '', results: [] },
     sandbox: { engine: 'ollama', model: '', prompt: '用一句话介绍一下你自己。', lastResult: null },
@@ -43,6 +57,25 @@
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
     }[c]));
   }
+
+  const CH_SVG = {
+    eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.8"/>',
+    film: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 10h4M17 10h4M3 14h4M17 14h4"/>',
+    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/>',
+    text: '<path d="M4 6h16M4 12h12M4 18h8"/>',
+    play: '<polygon points="6,4 20,12 6,20" fill="currentColor" stroke="none"/>',
+    stop: '<rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/>',
+    refresh: '<path d="M20 11a8 8 0 1 0 2 5.3"/><polyline points="20 4 20 11 13 11"/>',
+    bolt: '<polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.1 0l2.8-2.8a5 5 0 0 0-7.1-7.1L11 4.9"/><path d="M14 11a5 5 0 0 0-7.1 0L4.1 13.8a5 5 0 0 0 7.1 7.1L13 19.1"/>',
+    layers: '<polygon points="12 3 21 8 12 13 3 8 12 3"/><polyline points="3 12.5 12 17.5 21 12.5"/><polyline points="3 17 12 22 21 17"/>',
+    user: '<circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/>',
+    radar: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/><path d="M12 4v3M12 12l5-5"/>',
+    shield: '<path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z"/>',
+    route: '<circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 6H14a3 3 0 0 1 3 3v6.5"/>',
+    grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>',
+  };
+  const chIcon = (name, size = 13) => `<svg class="ch-ico" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CH_SVG[name] || ''}</svg>`;
 
   function fmtGB(mb) {
     const n = Number(mb);
@@ -186,7 +219,7 @@
   function renderArcGauge({ value, max = 100, unit = '%', label = '', subLabel = '', kind = 'pct' }) {
     const num = Number.isFinite(Number(value)) ? Number(value) : null;
     const pct = num === null ? 0 : Math.max(0, Math.min(100, (num / max) * 100));
-    const r = 42;
+    const r = 40;
     const circ = 2 * Math.PI * r;
     const arcLen = circ * (240 / 360);
     const dashOffset = arcLen * (1 - pct / 100);
@@ -194,9 +227,9 @@
     const displayVal = num === null ? '--' : `${Math.round(num)}`;
 
     return `
-      <div class="ch-gauge-box">
-        <svg class="ch-gauge-svg" viewBox="0 0 112 88" aria-label="${esc(label)}">
-          <g transform="translate(56, 54) rotate(150)">
+      <div class="ch-gauge-box ch-gauge-row">
+        <svg class="ch-gauge-svg" viewBox="0 0 104 82" aria-label="${esc(label)}">
+          <g transform="translate(52, 50) rotate(150)">
             <circle class="ch-gauge-track" r="${r}" cx="0" cy="0"
               stroke-dasharray="${arcLen.toFixed(1)} ${circ.toFixed(1)}" />
             <circle class="ch-gauge-arc" r="${r}" cx="0" cy="0"
@@ -204,10 +237,14 @@
               stroke-dasharray="${arcLen.toFixed(1)} ${circ.toFixed(1)}"
               stroke-dashoffset="${dashOffset.toFixed(1)}" />
           </g>
-          <text class="ch-gauge-val" x="56" y="54" text-anchor="middle">${esc(displayVal)}</text>
-          <text class="ch-gauge-unit" x="56" y="69" text-anchor="middle">${esc(unit)}</text>
+          <text class="ch-gauge-val" x="52" y="51" text-anchor="middle">${esc(displayVal)}</text>
+          <text class="ch-gauge-unit" x="52" y="65" text-anchor="middle">${esc(unit)}</text>
         </svg>
-        <div class="ch-gauge-label">${esc(label)}${subLabel ? ` · ${esc(subLabel)}` : ''}</div>
+        <div class="ch-gauge-info">
+          <div class="ch-gauge-label">${esc(label)}</div>
+          <div class="ch-gauge-big" style="color:${color};">${esc(displayVal)}<span>${esc(unit)}</span></div>
+          <div class="ch-gauge-sub">${esc(subLabel || (kind === 'temp' ? '温控正常' : '实时采样'))}</div>
+        </div>
       </div>
     `;
   }
@@ -302,8 +339,8 @@
           </div>
         </div>
         <div class="ch-gauges">
-          ${renderArcGauge({ value: gpu.utilPct, max: 100, unit: '%', label: '核心负载', kind: 'pct' })}
-          ${renderArcGauge({ value: gpu.tempC, max: 100, unit: '°C', label: '核心温度', kind: 'temp' })}
+          ${renderArcGauge({ value: gpu.utilPct, max: 100, unit: '%', label: '核心负载', subLabel: `功耗 ${powerText}`, kind: 'pct' })}
+          ${renderArcGauge({ value: gpu.tempC, max: 100, unit: '°C', label: '核心温度', subLabel: `风扇 ${fanText}`, kind: 'temp' })}
           ${renderArcGauge({ value: gpu.vramPct, max: 100, unit: '%', label: '显存占用', subLabel: `${fmtGB(gpu.memUsedMB)} / ${fmtGB(gpu.memTotalMB)}`, kind: 'pct' })}
         </div>
         <div class="ch-vram-block">
@@ -362,167 +399,167 @@
     }[c] || '进程');
 
     return `
-      ${alerts.length ? `<div class="ch-alert-banner">${alerts.map((a) => `<div>⚠️ ${esc(a.message)}</div>`).join('')}</div>` : ''}
+      ${alerts.length ? `<div class="ch-alert-banner">${alerts.map((a) => `<div>${esc(a.message)}</div>`).join('')}</div>` : ''}
 
-      <section>
-        <div class="ch-sec-head" style="margin-bottom:10px;">
-          <span class="ch-sec-title">情景调度模式 · PERFORMANCE PROFILE</span>
-        </div>
-        <div class="ch-profile-bar">
-          ${profiles.map((p) => `
-            <button type="button" class="ch-profile-btn ${activeProfile === p.id ? 'active' : ''}" data-ch-profile="${esc(p.id)}" ${state.busyAction || !ov ? 'disabled' : ''}>
-              <span class="ch-profile-head"><span>${esc(p.name)}</span><i class="ch-profile-ind"></i></span>
-              <span class="ch-profile-desc">${esc(p.tagline)}</span>
-            </button>
-          `).join('')}
-        </div>
+      <section class="ch-profile-bar">
+        ${profiles.map((p) => `
+          <button type="button" class="ch-profile-btn ${activeProfile === p.id ? 'active' : ''}" data-ch-profile="${esc(p.id)}" ${state.busyAction || !ov ? 'disabled' : ''}>
+            <span class="ch-profile-head"><span>${esc(p.name)}</span><i class="ch-profile-ind"></i></span>
+            <span class="ch-profile-desc">${esc(p.tagline)}</span>
+          </button>
+        `).join('')}
       </section>
 
-      <section>
-        <div class="ch-sec-head" style="margin-bottom:10px;">
-          <span class="ch-sec-title">GPU 硬件遥测与功耗调谐 · GRAPHICS PROCESSORS</span>
-        </div>
-        ${gpus.length
-          ? `<div class="ch-gpu-grid">${gpus.map((g, i) => renderGpuCard(g, breakdowns[i], history, powerRanges[g.index])).join('')}</div>`
-          : `<div class="ch-empty">${state.error ? '暂无法读取本机显卡信息（请确认客户端本机协作引擎在线）' : '未检测到 NVIDIA 独立显卡，已自动切换为 CPU 与内存监控模式。'}</div>`}
-      </section>
+      <div class="ch-overview-bento">
+        <div class="ch-bento-col">
+          <section>
+            <div class="ch-sec-head" style="margin-bottom:7px;">
+              <span class="ch-sec-title">GPU 硬件遥测与功耗调谐 · GRAPHICS PROCESSORS</span>
+            </div>
+            ${gpus.length
+              ? `<div class="ch-gpu-grid">${gpus.map((g, i) => renderGpuCard(g, breakdowns[i], history, powerRanges[g.index])).join('')}</div>`
+              : `<div class="ch-empty">${state.error ? '暂无法读取本机显卡信息（请确认客户端本机协作引擎在线）' : '未检测到 NVIDIA 独立显卡，已自动切换为 CPU 与内存监控模式。'}</div>`}
+          </section>
 
-      ${gpuProcs.length ? `
-        <section class="ch-card" style="gap:10px;">
-          <div class="ch-sec-head" style="margin-bottom:0;">
-            <span class="ch-sec-title">GPU 活跃进程透视 · ACTIVE GPU PROCESSES (${gpuProcs.length})</span>
-          </div>
-          <div class="ch-proc-grid">
-            ${gpuProcs.map((p) => `
-              <span class="ch-proc-chip cat-${esc(p.category)}">
-                <span class="ch-proc-tag">${esc(catLabel(p.category))}</span>
-                <span>${esc(p.name)}</span>
-                ${p.count > 1 ? `<span style="color:var(--muted-text,#949494);">×${p.count}</span>` : ''}
-                ${p.vramMB > 0 ? `<b>${esc(fmtGB(p.vramMB))}</b>` : ''}
-              </span>
-            `).join('')}
-          </div>
-        </section>
-      ` : ''}
-
-      <section class="ch-sys-grid">
-        <div class="ch-sys-card">
-          <div class="ch-sys-top">
-            <span class="ch-sys-label">处理器 · CPU</span>
-            <span class="ch-sys-val">${cpuPct !== null ? `${cpuPct}%` : '--'}</span>
-          </div>
-          <div class="ch-sys-sub" title="${esc(hw?.cpu?.model || '')}">${esc(hw?.cpu?.model || '采集中…')}${hw?.cpu?.cores ? ` · ${hw.cpu.cores} 线程` : ''}</div>
-          <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${cpuPct !== null ? Math.min(100, cpuPct) : 0}%"></div></div>
-          ${renderSparkline(history, 'cpuPct', '#46bf72', 100)}
-        </div>
-        <div class="ch-sys-card">
-          <div class="ch-sys-top">
-            <span class="ch-sys-label">系统内存 · RAM</span>
-            <span class="ch-sys-val">${ramPct !== null ? `${ramPct}%` : '--'}</span>
-          </div>
-          <div class="ch-sys-sub">${hw?.ram ? `已用 ${hw.ram.usedGB} GB / 共 ${hw.ram.totalGB} GB` : '采集中…'}</div>
-          <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${ramPct !== null ? Math.min(100, ramPct) : 0}%;background:#5b9cf6;"></div></div>
-          ${renderSparkline(history, 'ramPct', '#5b9cf6', 100)}
-        </div>
-      </section>
-
-      <section>
-        <div class="ch-sec-head" style="margin-bottom:10px;">
-          <span class="ch-sec-title">本机 AI 引擎总控 · LOCAL ENGINES</span>
-        </div>
-        <div class="ch-engine-grid">
-          <article class="ch-engine-card">
-            <div class="ch-engine-head">
-              <span class="ch-engine-name">ComfyUI 创作引擎</span>
-              <span class="ch-status-chip ${comfy.online ? 'online' : ''}">${comfy.online ? '在线' : '离线'}</span>
-            </div>
-            <div class="ch-engine-body">
-              <div>Torch 显存：<b>${esc(fmtGB(comfy.vramMB))}</b></div>
-              <div>当前队列：<b>${comfy.queueKnown === false ? '探测中' : `${comfy.queueRunning || 0} 运行中 · ${comfy.queuePending || 0} 排队`}</b></div>
-              ${comfy.version ? `<div>版本：<b>v${esc(comfy.version)}</b></div>` : ''}
-            </div>
-            <div class="ch-engine-foot">
-              <button type="button" class="ch-btn sm" data-ch-release="comfy" ${!comfy.online || state.busyAction ? 'disabled' : ''}>释放显存</button>
-              <button type="button" class="ch-btn sm" id="ch-goto-comfy">打开创作台</button>
-            </div>
-          </article>
-
-          <article class="ch-engine-card">
-            <div class="ch-engine-head">
-              <span class="ch-engine-name">Ollama 本地模型</span>
-              <span class="ch-status-chip ${ollama.online ? 'online' : ''}">${ollama.online ? '在线' : '未运行'}</span>
-            </div>
-            <div class="ch-engine-body">
-              <div>驻留显存：<b>${esc(fmtGB(ollama.vramMB))}</b></div>
-              <div>已安装模型：<b>${ollama.installedCount || 0} 个</b></div>
-              <div>${ollama.loadedModels?.length ? `运行中：<b>${esc(ollama.loadedModels.map((m) => m.name).join(', '))}</b>` : '当前无模型常驻显存'}</div>
-            </div>
-            <div class="ch-engine-foot">
-              <button type="button" class="ch-btn sm" data-ch-tab-jump="engines">管理模型</button>
-              <button type="button" class="ch-btn sm" data-ch-release="ollama" ${!ollama.online || !(ollama.loadedModels?.length) || state.busyAction ? 'disabled' : ''}>卸载显存</button>
-            </div>
-          </article>
-
-          <article class="ch-engine-card">
-            <div class="ch-engine-head">
-              <span class="ch-engine-name">llama-server</span>
-              <span class="ch-status-chip ${llama.online ? 'online' : ''}">${llama.online ? '在线' : (llama.managedRunning ? '启动中' : '未运行')}</span>
-            </div>
-            <div class="ch-engine-body">
-              <div>监听地址：<b>${esc(llama.url || 'http://127.0.0.1:8080')}</b></div>
-              <div>当前模型：<b>${esc(llama.activeModel || '未加载')}</b></div>
-            </div>
-            <div class="ch-engine-foot">
-              <button type="button" class="ch-btn sm" data-ch-tab-jump="engines">GGUF 启动器</button>
-              ${llama.managedRunning ? `<button type="button" class="ch-btn sm" id="ch-quick-stop-llama" ${state.busyAction ? 'disabled' : ''}>停止</button>` : ''}
-            </div>
-          </article>
-
-          <article class="ch-engine-card">
-            <div class="ch-engine-head">
-              <span class="ch-engine-name">Strata 引擎</span>
-              <span class="ch-status-chip ${strata.online ? 'online' : ''}">${strata.online ? '在线' : (strata.managedRunning ? '启动中' : '未运行')}</span>
-            </div>
-            <div class="ch-engine-body">
-              <div>监听地址：<b>${esc(strata.url || 'http://127.0.0.1:8081')}</b></div>
-              <div>当前模型：<b>${esc(strata.activeModel || '未加载')}</b></div>
-              <div>各代显卡特调计算内核 · 支持完整自定义参数</div>
-            </div>
-            <div class="ch-engine-foot">
-              <button type="button" class="ch-btn sm" data-ch-tab-jump="engines">Strata 启动器</button>
-              ${strata.managedRunning ? `<button type="button" class="ch-btn sm" id="ch-quick-stop-strata" ${state.busyAction ? 'disabled' : ''}>停止</button>` : ''}
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <section class="ch-log-card">
-        <div class="ch-sec-head" style="margin-bottom:0;">
-          <span class="ch-sec-title">本机 AI 端口与服务健康矩阵 · PORT MATRIX</span>
-        </div>
-        <div class="ch-port-grid" style="margin-top:10px;">
-          ${(Array.isArray(ov?.portMatrix) ? ov.portMatrix : []).map((pm) => `
-            <div class="ch-port-item ${pm.online ? 'online' : ''}">
-              <div style="min-width:0;overflow:hidden;">
-                <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pm.name)}</div>
-                <div style="font-size:11px;color:var(--muted-text,#949494);">${esc(pm.url)}</div>
+          ${gpuProcs.length ? `
+            <details class="ch-card ch-collapse-card">
+              <summary class="ch-collapse-sum">
+                <span class="ch-sec-title">GPU 活跃进程透视 · ACTIVE GPU PROCESSES (${gpuProcs.length})</span>
+                <span class="ch-status-chip">展开查看</span>
+              </summary>
+              <div class="ch-proc-grid" style="margin-top:8px;">
+                ${gpuProcs.map((p) => `
+                  <span class="ch-proc-chip cat-${esc(p.category)}">
+                    <span class="ch-proc-tag">${esc(catLabel(p.category))}</span>
+                    <span>${esc(p.name)}</span>
+                    ${p.count > 1 ? `<span style="color:var(--muted-text,#949494);">×${p.count}</span>` : ''}
+                    ${p.vramMB > 0 ? `<b>${esc(fmtGB(p.vramMB))}</b>` : ''}
+                  </span>
+                `).join('')}
               </div>
-              <span class="ch-status-chip ${pm.online ? 'online' : ''}">${pm.online ? `${pm.latencyMs || 1}ms` : '离线'}</span>
-            </div>
-          `).join('')}
-        </div>
-      </section>
+            </details>
+          ` : ''}
 
-      <section class="ch-log-card">
-        <div class="ch-sec-head" style="margin-bottom:0;">
-          <span class="ch-sec-title">显存调度日志 · ORCHESTRATOR LOG</span>
+          <details class="ch-log-card ch-collapse-card">
+            <summary class="ch-collapse-sum">
+              <span class="ch-sec-title">显存调度日志 · ORCHESTRATOR LOG (${logs.length})</span>
+              <span class="ch-status-chip">展开日志</span>
+            </summary>
+            <div class="ch-log-list" style="margin-top:8px;">
+              ${logs.length
+                ? logs.slice(0, 8).map((l) => `<div class="ch-log-item"><span class="ch-log-ts">${esc(fmtTime(l.ts))}</span><span>${esc(l.message)}</span></div>`).join('')
+                : '<div class="ch-log-item"><span class="ch-log-ts">--:--:--</span><span>算力中枢已就绪，等待情景切换或显存调度指令。</span></div>'}
+            </div>
+          </details>
         </div>
-        <div class="ch-log-list">
-          ${logs.length
-            ? logs.map((l) => `<div class="ch-log-item"><span class="ch-log-ts">${esc(fmtTime(l.ts))}</span><span>${esc(l.message)}</span></div>`).join('')
-            : '<div class="ch-log-item"><span class="ch-log-ts">--:--:--</span><span>算力中枢已就绪，等待情景切换或显存调度指令。</span></div>'}
+
+        <div class="ch-bento-col">
+          <section class="ch-sys-grid">
+            <div class="ch-sys-card">
+              <div class="ch-sys-top">
+                <span class="ch-sys-label">处理器 · CPU</span>
+                <span class="ch-sys-val">${cpuPct !== null ? `${cpuPct}%` : '--'}</span>
+              </div>
+              <div class="ch-sys-sub" title="${esc(hw?.cpu?.model || '')}">${esc(hw?.cpu?.model || '采集中…')}${hw?.cpu?.cores ? ` · ${hw.cpu.cores} 线程` : ''}</div>
+              <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${cpuPct !== null ? Math.min(100, cpuPct) : 0}%"></div></div>
+              ${renderSparkline(history, 'cpuPct', '#46bf72', 100)}
+            </div>
+            <div class="ch-sys-card">
+              <div class="ch-sys-top">
+                <span class="ch-sys-label">系统内存 · RAM</span>
+                <span class="ch-sys-val">${ramPct !== null ? `${ramPct}%` : '--'}</span>
+              </div>
+              <div class="ch-sys-sub">${hw?.ram ? `已用 ${hw.ram.usedGB} GB / 共 ${hw.ram.totalGB} GB` : '采集中…'}</div>
+              <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${ramPct !== null ? Math.min(100, ramPct) : 0}%;background:#5b9cf6;"></div></div>
+              ${renderSparkline(history, 'ramPct', '#5b9cf6', 100)}
+            </div>
+          </section>
+
+          <section>
+            <div class="ch-sec-head" style="margin-bottom:7px;">
+              <span class="ch-sec-title">本机 AI 引擎总控 · LOCAL ENGINES</span>
+            </div>
+            <div class="ch-engine-grid ch-engine-grid-2">
+              <article class="ch-engine-card">
+                <div class="ch-engine-head">
+                  <span class="ch-engine-name">ComfyUI 创作引擎</span>
+                  <span class="ch-status-chip ${comfy.online ? 'online' : ''}">${comfy.online ? '在线' : '离线'}</span>
+                </div>
+                <div class="ch-engine-body">
+                  <div>显存 <b>${esc(fmtGB(comfy.vramMB))}</b> · 队列 <b>${comfy.queueKnown === false ? '探测中' : `${comfy.queueRunning || 0} 运行 · ${comfy.queuePending || 0} 排队`}</b></div>
+                </div>
+                <div class="ch-engine-foot">
+                  <button type="button" class="ch-btn xs" data-ch-release="comfy" ${!comfy.online || state.busyAction ? 'disabled' : ''}>释放显存</button>
+                  <button type="button" class="ch-btn xs" id="ch-goto-comfy">打开创作台</button>
+                </div>
+              </article>
+
+              <article class="ch-engine-card">
+                <div class="ch-engine-head">
+                  <span class="ch-engine-name">Ollama 本地模型</span>
+                  <span class="ch-status-chip ${ollama.online ? 'online' : ''}">${ollama.online ? '在线' : '未运行'}</span>
+                </div>
+                <div class="ch-engine-body">
+                  <div>显存 <b>${esc(fmtGB(ollama.vramMB))}</b> · 已安装 <b>${ollama.installedCount || 0} 个</b></div>
+                  <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${ollama.loadedModels?.length ? `运行中：<b>${esc(ollama.loadedModels.map((m) => m.name).join(', '))}</b>` : '当前无驻留模型'}</div>
+                </div>
+                <div class="ch-engine-foot">
+                  <button type="button" class="ch-btn xs" data-ch-tab-jump="engines">管理模型</button>
+                  <button type="button" class="ch-btn xs" data-ch-release="ollama" ${!ollama.online || !(ollama.loadedModels?.length) || state.busyAction ? 'disabled' : ''}>卸载显存</button>
+                </div>
+              </article>
+
+              <article class="ch-engine-card">
+                <div class="ch-engine-head">
+                  <span class="ch-engine-name">llama-server</span>
+                  <span class="ch-status-chip ${llama.online ? 'online' : ''}">${llama.online ? '在线' : (llama.managedRunning ? '启动中' : '未运行')}</span>
+                </div>
+                <div class="ch-engine-body">
+                  <div>地址 <b>${esc(llama.url || 'http://127.0.0.1:8080')}</b></div>
+                  <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">模型 <b>${esc(llama.activeModel || '未加载')}</b></div>
+                </div>
+                <div class="ch-engine-foot">
+                  <button type="button" class="ch-btn xs" data-ch-tab-jump="engines">GGUF 启动器</button>
+                  ${llama.managedRunning ? `<button type="button" class="ch-btn xs" id="ch-quick-stop-llama" ${state.busyAction ? 'disabled' : ''}>停止</button>` : ''}
+                </div>
+              </article>
+
+              <article class="ch-engine-card">
+                <div class="ch-engine-head">
+                  <span class="ch-engine-name">Strata 引擎</span>
+                  <span class="ch-status-chip ${strata.online ? 'online' : ''}">${strata.online ? '在线' : (strata.managedRunning ? '启动中' : '未运行')}</span>
+                </div>
+                <div class="ch-engine-body">
+                  <div>地址 <b>${esc(strata.url || 'http://127.0.0.1:8081')}</b></div>
+                  <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">模型 <b>${esc(strata.activeModel || '未加载')}</b></div>
+                </div>
+                <div class="ch-engine-foot">
+                  <button type="button" class="ch-btn xs" data-ch-tab-jump="engines">Strata 启动器</button>
+                  ${strata.managedRunning ? `<button type="button" class="ch-btn xs" id="ch-quick-stop-strata" ${state.busyAction ? 'disabled' : ''}>停止</button>` : ''}
+                </div>
+              </article>
+            </div>
+          </section>
+
+          <details class="ch-log-card ch-collapse-card">
+            <summary class="ch-collapse-sum">
+              <span class="ch-sec-title">本机 AI 端口与服务健康矩阵 · PORT MATRIX</span>
+              <span class="ch-status-chip online">${(Array.isArray(ov?.portMatrix) ? ov.portMatrix.filter((x) => x.online).length : 0)} / ${(Array.isArray(ov?.portMatrix) ? ov.portMatrix.length : 0)} 在线</span>
+            </summary>
+            <div class="ch-port-grid ch-port-grid-compact" style="margin-top:8px;">
+              ${(Array.isArray(ov?.portMatrix) ? ov.portMatrix : []).map((pm) => `
+                <div class="ch-port-item ${pm.online ? 'online' : ''}">
+                  <div style="min-width:0;overflow:hidden;">
+                    <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pm.name)}</div>
+                    <div style="font-size:10.5px;color:var(--muted-text,#949494);">${esc(pm.url)}</div>
+                  </div>
+                  <span class="ch-status-chip ${pm.online ? 'online' : ''}">${pm.online ? `${pm.latencyMs || 1}ms` : '离线'}</span>
+                </div>
+              `).join('')}
+            </div>
+          </details>
         </div>
-      </section>
+      </div>
     `;
   }
 
@@ -848,6 +885,12 @@
         })() : ''}
       </section>
 
+      <details class="ch-card ch-collapse-card" open>
+        <summary class="ch-collapse-sum">
+          <span class="ch-sec-title">底层引擎路径与高级配置 · llama-server / Strata（多实例请去「模型控制台」启动）</span>
+          <span class="ch-status-chip">展开 / 收起</span>
+        </summary>
+        <div style="display:flex;flex-direction:column;gap:12px;margin-top:10px;">
       <section class="ch-card">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
@@ -1126,6 +1169,8 @@
 
         ${strataLogs.length ? `<div class="ch-console">${esc(strataLogs.join('\n'))}</div>` : ''}
       </section>
+        </div>
+      </details>
 
       <section class="ch-card">
         <div class="ch-gpu-head">
@@ -1484,6 +1529,554 @@
     }
   }
 
+  function fmtUptime(sec) {
+    const n = Math.max(0, Math.floor(Number(sec) || 0));
+    if (!n) return '未运行';
+    const h = Math.floor(n / 3600);
+    const m = Math.floor((n % 3600) / 60);
+    const s = n % 60;
+    if (h > 0) return `${h}h ${m}m`;
+    if (m > 0) return `${m}m ${s}s`;
+    return `${s}s`;
+  }
+
+  function renderFleetTab(ov) {
+    const fleet = Array.isArray(ov?.modelFleet) ? ov.modelFleet : [];
+    const discovered = Array.isArray(ov?.fleetDiscovered) ? ov.fleetDiscovered : [];
+    const squads = Array.isArray(ov?.fleetSquads) ? ov.fleetSquads : [];
+    const ggufs = Array.isArray(ov?.ggufModels) ? ov.ggufModels : [];
+    const strataModels = Array.isArray(ov?.strataModels) ? ov.strataModels : [];
+    const ollamaModels = Array.isArray(ov?.engines?.ollama?.models) ? ov.engines.ollama.models : [];
+    const onlineCount = fleet.filter((s) => s.online).length;
+    const totalFleetVram = fleet.reduce((sum, s) => sum + (Number(s.vramMB) || 0), 0);
+
+    const legacyRoleName = (r) => ({
+      chat: '对话', judge: '判官', vision: '视觉', embed: '向量', collab: '协作', custom: '',
+    }[r] ?? String(r || '').trim());
+
+    const modelOptionsFor = (slot) => {
+      if (slot.engine === 'ollama') {
+        return ollamaModels.map((m) => ({ val: m.name, lbl: `${m.name} (${fmtGB(m.sizeMB)})` }));
+      }
+      if (slot.engine === 'strata') {
+        return strataModels.map((m) => ({ val: m.relPath, lbl: `${m.relPath} (${fmtGB(m.sizeMB)})` }));
+      }
+      return ggufs.map((m) => ({ val: m.relPath, lbl: `${m.relPath} (${fmtGB(m.sizeMB)})` }));
+    };
+
+    const ed = state.fleetEditor;
+    const editorHtml = ed ? `
+      <section class="ch-card ch-fleet-editor">
+        <div class="ch-gpu-head">
+          <div class="ch-gpu-name-wrap">
+            <span class="ch-gpu-idx">${ed.isNew ? 'NEW' : 'EDIT'}</span>
+            <span class="ch-gpu-name">${ed.isNew ? '新增本地模型实例' : `编辑：${esc(ed.name)}`}</span>
+          </div>
+          <button type="button" class="ch-btn sm" id="ch-fl-ed-cancel">取消</button>
+        </div>
+        <div class="ch-form-grid ch-form-compact">
+          <label class="ch-field">
+            <span>实例名称</span>
+            <input type="text" class="ch-input" id="ch-fl-ed-name" value="${esc(ed.name || '')}" placeholder="自由命名（如 Qwen3.5 / 视觉识图 / 轻量路由）" />
+          </label>
+          <label class="ch-field">
+            <span>自定义标签（完全自由，可留空）</span>
+            <input type="text" class="ch-input" id="ch-fl-ed-role" value="${esc(legacyRoleName(ed.role))}" placeholder="任意 DIY 用途标签，如 主力 / 判官 / 识图 / 写码" />
+          </label>
+          <label class="ch-field">
+            <span>引擎类型</span>
+            <select class="ch-select" id="ch-fl-ed-engine">
+              <option value="llama" ${ed.engine === 'llama' ? 'selected' : ''}>llama-server (GGUF 托管)</option>
+              <option value="strata" ${ed.engine === 'strata' ? 'selected' : ''}>Strata (特调内核托管)</option>
+              <option value="ollama" ${ed.engine === 'ollama' ? 'selected' : ''}>Ollama (预热/卸载)</option>
+              <option value="external" ${ed.engine === 'external' ? 'selected' : ''}>外部本地端口接入</option>
+            </select>
+          </label>
+          <label class="ch-field">
+            <span>监听端口 (--port)</span>
+            <input type="number" class="ch-input" id="ch-fl-ed-port" value="${esc(ed.port || 8080)}" min="1024" max="65535" />
+          </label>
+          <label class="ch-field full">
+            <span>模型文件 / 名称</span>
+            <input type="text" class="ch-input" id="ch-fl-ed-model" list="ch-fl-model-datalist" value="${esc(ed.selectedModel || '')}" placeholder="下拉选择或手填 .gguf / .strata / Ollama 模型名" />
+            <datalist id="ch-fl-model-datalist">
+              ${[...ggufs.map((g) => g.relPath), ...ollamaModels.map((m) => m.name)].map((v) => `<option value="${esc(v)}"></option>`).join('')}
+            </datalist>
+          </label>
+          <label class="ch-field">
+            <span>上下文 (-c)</span>
+            <input type="number" class="ch-input" id="ch-fl-ed-ctx" value="${esc(ed.ctxSize || 8192)}" min="512" max="262144" step="512" />
+          </label>
+          <label class="ch-field">
+            <span>GPU 层数 (-ngl，0=CPU)</span>
+            <input type="number" class="ch-input" id="ch-fl-ed-ngl" value="${esc(ed.ngl ?? 99)}" min="0" max="999" />
+          </label>
+          <label class="ch-field">
+            <span>视觉投影 (--mmproj，可选)</span>
+            <input type="text" class="ch-input" id="ch-fl-ed-mmproj" value="${esc(ed.mmprojPath || '')}" placeholder="多模态识图选填" />
+          </label>
+          <label class="ch-field">
+            <span>空闲休眠 (分，0=常驻)</span>
+            <input type="number" class="ch-input" id="ch-fl-ed-sleep" value="${esc(ed.idleSleepMin || 0)}" min="0" max="240" />
+          </label>
+          <label class="ch-field">
+            <span>外部地址（仅外部引擎）</span>
+            <input type="text" class="ch-input" id="ch-fl-ed-url" value="${esc(ed.url || '')}" placeholder="http://127.0.0.1:18088" />
+          </label>
+          <label class="ch-field">
+            <span>独立程序路径（留空复用默认）</span>
+            <input type="text" class="ch-input" id="ch-fl-ed-bin" value="${esc(ed.binPath || '')}" placeholder="留空共享引擎配置" />
+          </label>
+          <label class="ch-field full">
+            <span>独立模型目录（留空复用默认）</span>
+            <input type="text" class="ch-input" id="ch-fl-ed-dir" value="${esc(ed.modelsDir || '')}" placeholder="留空共享 GGUF 目录" />
+          </label>
+          <label class="ch-field full">
+            <span>自由 CLI 参数 & 环境变量</span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <input type="text" class="ch-input" id="ch-fl-ed-extra" style="flex:1;min-width:180px;" value="${esc(ed.extraArgs || '')}" placeholder="任意 CLI 参数，如 -fa on -ctk q8_0 --embeddings" />
+              <input type="text" class="ch-input" id="ch-fl-ed-env" style="flex:1;min-width:160px;" value="${esc(ed.envVars || '')}" placeholder="环境变量，如 CUDA_VISIBLE_DEVICES=0" />
+            </div>
+          </label>
+          <div class="ch-field full" style="flex-direction:row;align-items:center;gap:14px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);">
+              <input type="checkbox" id="ch-fl-ed-nothink" ${ed.disableThinking ? 'checked' : ''} />
+              <span>关闭思考输出 (--reasoning-budget 0)</span>
+            </label>
+          </div>
+        </div>
+        <div class="ch-engine-foot">
+          <button type="button" class="ch-btn sm primary" id="ch-fl-ed-save" ${state.busyAction ? 'disabled' : ''}>保存实例</button>
+          <button type="button" class="ch-btn sm" id="ch-fl-ed-cancel-2">取消</button>
+        </div>
+      </section>
+    ` : '';
+
+    // Combine all local models on disk for quick 1-click spawn
+    const localPool = [
+      ...ggufs.map((g) => ({ engine: 'llama', name: g.relPath, sizeLabel: fmtGB(g.sizeMB) })),
+      ...ollamaModels.map((m) => ({ engine: 'ollama', name: m.name, sizeLabel: fmtGB(m.sizeMB) })),
+    ];
+    const recentFleetLogs = fleet
+      .flatMap((s) => (s.logs || []).slice(-6).map((line) => `[${s.name}] ${line}`))
+      .slice(-18);
+
+    const savedPipes = Array.isArray(ov?.fleetPipelines) ? ov.fleetPipelines : [];
+    const slotById = new Map(fleet.map((s) => [s.id, s]));
+    const activeGroup = state.activeGroupId ? squads.find((g) => g.id === state.activeGroupId) || null : null;
+    if (state.activeGroupId && !activeGroup) state.activeGroupId = '';
+
+    const buildDraftForGroup = (grp) => {
+      if (grp) {
+        const saved = savedPipes.find((p) => p.groupId === grp.id);
+        const memberSlots = (grp.slotIds || []).map((sid) => slotById.get(sid)).filter(Boolean);
+        if (saved) {
+          const copy = JSON.parse(JSON.stringify(saved));
+          copy.groupId = grp.id;
+          memberSlots.forEach((s) => {
+            if (!copy.nodes.some((n) => n.kind === 'slot' && n.slotId === s.id)) {
+              const cnt = copy.nodes.length;
+              copy.nodes.push({ id: `n_${s.id}`, kind: 'slot', slotId: s.id, label: s.name, x: Math.min(680, 220 + ((cnt - 1) % 3) * 230), y: Math.min(200, 24 + Math.floor((cnt - 1) / 3) * 108) });
+            }
+          });
+          return copy;
+        }
+        const nodes = [{ id: 'n_entry', kind: 'entry', slotId: '', label: '用户输入', x: 24, y: 112 }];
+        memberSlots.forEach((s, i) => {
+          nodes.push({ id: `n_${s.id}`, kind: 'slot', slotId: s.id, label: s.name, x: i === 0 ? 220 : 490, y: i === 0 ? 92 : (20 + (i - 1) * 112) });
+        });
+        const edges = memberSlots.length
+          ? [{ id: `e_init_${grp.id}`, fromNode: 'n_entry', fromPort: 'out', toNode: `n_${memberSlots[0].id}`, toPort: 'in', wireType: 'main', aspect: '主对话', mode: 'passthrough' }]
+          : [];
+        return { id: `pipe_${grp.id}`, name: grp.name, groupId: grp.id, nodes, edges };
+      }
+      const ungroupedSaved = savedPipes.find((p) => !p.groupId) || savedPipes[0];
+      if (ungroupedSaved) return JSON.parse(JSON.stringify(ungroupedSaved));
+      const initNodes = [{ id: 'n_entry', kind: 'entry', slotId: '', label: '用户输入', x: 24, y: 112 }];
+      fleet.slice(0, 4).forEach((s, i) => {
+        initNodes.push({ id: `n_${s.id}`, kind: 'slot', slotId: s.id, label: s.name, x: i === 0 ? 220 : 490, y: i === 0 ? 92 : (20 + (i - 1) * 112) });
+      });
+      return { id: `pipe_${Date.now().toString(36)}`, name: '自定义模型连线', groupId: '', nodes: initNodes, edges: [] };
+    };
+
+    if (!state.pipeDraft || (activeGroup && state.pipeDraft.groupId !== activeGroup.id)) {
+      state.pipeDraft = buildDraftForGroup(activeGroup);
+    }
+    const pipe = state.pipeDraft;
+    const nodeById = new Map((pipe.nodes || []).map((n) => [n.id, n]));
+    const pinPos = (node, port, isInput) => {
+      if (!node) return { x: 0, y: 0 };
+      const w = node.kind === 'entry' ? 136 : 196;
+      if (isInput) return { x: node.x, y: node.y + 34 };
+      const yOff = (port === 'delegate_vision' || port === 'entry_image')
+        ? 56
+        : ((port === 'observer' || port === 'entry_video') ? 80 : (port === 'entry_audio' ? 104 : 32));
+      return { x: node.x + w, y: node.y + yOff };
+    };
+    const wireColor = (t) => (t === 'delegate' ? '#c084fc' : (t === 'observer' ? '#f0b84b' : '#46bf72'));
+    const wireLabel = (e) => {
+      const prefix = e.wireType === 'delegate' ? '委派' : (e.wireType === 'observer' ? (e.mode === 'route' ? '第三者路由' : (e.mode === 'watch' ? '第三者旁听' : '第三者把关')) : '主流');
+      return e.aspect ? `${prefix}·${e.aspect}` : prefix;
+    };
+    const selEdge = (pipe.edges || []).find((e) => e.id === state.pipeSelectedEdgeId) || null;
+    const svgPaths = (pipe.edges || []).map((e) => {
+      const n1 = nodeById.get(e.fromNode);
+      const n2 = nodeById.get(e.toNode);
+      if (!n1 || !n2) return '';
+      const p1 = pinPos(n1, e.fromPort, false);
+      const p2 = pinPos(n2, e.toPort, true);
+      const dx = Math.max(46, Math.abs(p2.x - p1.x) * 0.48);
+      const d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`;
+      const col = wireColor(e.wireType);
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2 - 6;
+      const isSel = e.id === state.pipeSelectedEdgeId;
+      return `
+        <g class="ch-pipe-edge ${isSel ? 'is-selected' : ''}" data-pipe-edge="${esc(e.id)}">
+          <path class="ch-edge-hit" d="${d}" fill="none" stroke="transparent" stroke-width="14" style="cursor:pointer;" />
+          <path class="ch-edge-vis" d="${d}" fill="none" stroke="${col}" stroke-width="${isSel ? 3 : 2.2}" ${e.wireType === 'observer' ? 'stroke-dasharray="6 4"' : ''} style="cursor:pointer;" />
+          <rect class="ch-edge-bg" x="${midX - 46}" y="${midY - 9}" width="92" height="17" rx="5" fill="#181818" stroke="${col}" stroke-opacity="0.6" stroke-width="1" style="cursor:pointer;" />
+          <text class="ch-edge-txt" x="${midX}" y="${midY + 3}" text-anchor="middle" fill="${col}" font-size="10" style="pointer-events:none;">${esc(wireLabel(e).slice(0, 12))}</text>
+        </g>
+      `;
+    }).join('');
+    const candidateSlots = activeGroup
+      ? (activeGroup.slotIds || []).map((sid) => slotById.get(sid)).filter(Boolean)
+      : fleet;
+    const unplacedSlots = candidateSlots.filter((s) => !(pipe.nodes || []).some((n) => n.kind === 'slot' && n.slotId === s.id));
+
+    const groupedSlotIds = new Set(squads.flatMap((g) => g.slotIds || []));
+    const standaloneSlots = fleet.filter((s) => !groupedSlotIds.has(s.id));
+
+    const renderSlotCard = (s, inGroupId = '') => {
+      const tagText = legacyRoleName(s.role);
+      const opts = modelOptionsFor(s);
+      const showLog = Boolean(state.fleetOpenLogs[s.id]);
+      const isRunning = s.managedRunning || (s.engine === 'ollama' && s.online);
+      const statusText = s.online
+        ? `在线${s.latencyMs ? ` ${s.latencyMs}ms` : ''}`
+        : (s.status === 'starting' ? '启动中' : (s.status === 'standby' ? '待机' : '已停止'));
+      const capIconsHtml = [
+        s.capabilities?.vision ? `<span class="ch-cap-i" title="视觉">${chIcon('eye', 11)}视觉</span>` : '',
+        s.capabilities?.video ? `<span class="ch-cap-i" title="视频">${chIcon('film', 11)}视频</span>` : '',
+        s.capabilities?.audio ? `<span class="ch-cap-i" title="语音">${chIcon('mic', 11)}语音</span>` : '',
+      ].filter(Boolean).join('') || `<span class="ch-cap-i">${chIcon('text', 11)}纯文本</span>`;
+      return `
+        <article class="ch-fleet-card ${s.online ? 'is-online' : ''}" data-ch-fl-card="${esc(s.id)}" data-ch-fl-ingroup="${esc(inGroupId)}" title="长按卡片拖动：组内排序 / 拖出分离 / 碰撞融合">
+          <div class="ch-fleet-head">
+            <div class="ch-fleet-title-wrap">
+              <span class="ch-fl-grip" title="长按拖拽融合">${chIcon('grip', 12)}</span>
+              ${tagText ? `<span class="ch-fleet-role">${esc(tagText)}</span>` : ''}
+              <b class="ch-fleet-name" title="${esc(s.name)}">${esc(s.name)}</b>
+            </div>
+            <span class="ch-status-chip ${s.online ? 'online' : ''}" style="flex-shrink:0;">${esc(statusText)}</span>
+          </div>
+
+          <div class="ch-fleet-meta-line">
+            <span class="ch-fleet-port">:${esc(s.port)}</span>
+            <span class="ch-proc-tag">${esc(s.engine.toUpperCase())}</span>
+            <span class="ch-proc-tag ch-cap-tag" title="自动检测自本地模型权重/mmproj/引擎属性" style="${(s.capabilities?.vision || s.capabilities?.video || s.capabilities?.audio) ? 'color:#d8b4fe;border-color:rgba(192,132,252,0.4);' : ''}">${capIconsHtml}</span>
+            <span>显存 <b>${s.vramMB > 0 ? esc(fmtGB(s.vramMB)) : (s.online ? '低/CPU' : '--')}</b></span>
+            <span>运行 <b>${s.uptimeSec > 0 ? esc(fmtUptime(s.uptimeSec)) : (s.online ? '外部' : '--')}</b></span>
+            <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:auto;" title="${esc(s.modeLabel)}">${esc(s.modeLabel)}</span>
+          </div>
+
+          ${s.engine !== 'external' ? `
+            <div class="ch-fleet-inline">
+              ${opts.length ? `
+                <select class="ch-select ch-fl-compact-sel" data-fl-model="${esc(s.id)}" title="切换模型">
+                  <option value="">-- 选择模型 --</option>
+                  ${s.selectedModel && !opts.some((o) => o.val === s.selectedModel) ? `<option value="${esc(s.selectedModel)}" selected>${esc(s.selectedModel)}</option>` : ''}
+                  ${opts.map((o) => `<option value="${esc(o.val)}" ${s.selectedModel === o.val ? 'selected' : ''}>${esc(o.lbl)}</option>`).join('')}
+                </select>
+              ` : `<input type="text" class="ch-input ch-fl-compact-sel" data-fl-model="${esc(s.id)}" value="${esc(s.selectedModel || '')}" placeholder="模型文件名 / 路径" />`}
+              ${s.engine !== 'ollama' ? `
+                <input type="number" class="ch-input ch-fl-num" data-fl-ctx="${esc(s.id)}" value="${esc(s.ctxSize || 8192)}" min="512" max="262144" step="512" title="上下文长度 (-c)" />
+                ${s.engine === 'llama' ? `
+                  <input type="number" class="ch-input ch-fl-num-sm" data-fl-ngl="${esc(s.id)}" value="${esc(s.ngl ?? 99)}" min="0" max="999" title="GPU 层数 (-ngl)" />
+                  <label class="ch-fl-chk" title="关闭思考输出"><input type="checkbox" data-fl-nothink="${esc(s.id)}" ${s.disableThinking ? 'checked' : ''} /><span>关思考</span></label>
+                ` : ''}
+              ` : ''}
+            </div>
+          ` : `
+            <div class="ch-fleet-ext-line">${esc(s.openaiUrl)} · ${esc(s.activeModel || s.selectedModel || '未加载')}</div>
+          `}
+
+          <div class="ch-fleet-foot">
+            <div style="display:inline-flex;gap:5px;flex-wrap:wrap;">
+              ${s.engine !== 'external' ? (
+                isRunning
+                  ? `<button type="button" class="ch-btn xs" data-ch-fl-stop="${esc(s.id)}" ${state.busyAction ? 'disabled' : ''}>${chIcon('stop', 10)} 停止</button>
+                     <button type="button" class="ch-btn xs primary" data-ch-fl-restart="${esc(s.id)}" ${state.busyAction ? 'disabled' : ''}>${chIcon('refresh', 11)} 热重启</button>`
+                  : `<button type="button" class="ch-btn xs primary" data-ch-fl-start="${esc(s.id)}" ${state.busyAction ? 'disabled' : ''}>${chIcon('play', 10)} 启动</button>
+                     <button type="button" class="ch-btn xs" data-ch-fl-save-inline="${esc(s.id)}" ${state.busyAction ? 'disabled' : ''}>保存</button>`
+              ) : ''}
+              ${s.online ? `<button type="button" class="ch-btn xs" data-ch-inject-bot="${esc(s.openaiUrl)}" data-ch-inject-model="${esc(s.activeModel || s.selectedModel || s.name)}">创建 Bot</button>` : ''}
+              <button type="button" class="ch-btn xs" data-ch-copy-endpoint="${esc(s.openaiUrl)}" data-ch-copy-model="${esc(s.activeModel || s.selectedModel || 'local')}">复制</button>
+            </div>
+            <div style="display:inline-flex;gap:5px;">
+              ${inGroupId ? `<button type="button" class="ch-btn xs" data-ch-fl-ungroup="${esc(inGroupId)}|${esc(s.id)}" title="移出当前模型组">移出组</button>` : ''}
+              ${s.logs?.length ? `<button type="button" class="ch-btn xs" data-ch-fl-log="${esc(s.id)}">${showLog ? '收起日志' : '日志'}</button>` : ''}
+              <button type="button" class="ch-btn xs" data-ch-fl-edit="${esc(s.id)}">编辑</button>
+              <button type="button" class="ch-btn xs" data-ch-fl-del="${esc(s.id)}" ${state.busyAction ? 'disabled' : ''}>删除</button>
+            </div>
+          </div>
+
+          ${showLog && s.logs?.length ? `<div class="ch-console" style="max-height:110px;">${esc(s.logs.join('\n'))}</div>` : ''}
+        </article>
+      `;
+    };
+
+    return `
+      <section class="ch-fleet-toolbar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="ch-gpu-idx">CONSOLE</span>
+          <b style="font-size:13.5px;">本地模型控制台</b>
+          <span class="ch-status-chip ${onlineCount > 0 ? 'online' : ''}">在线 ${onlineCount} / ${fleet.length} · ${esc(fmtGB(totalFleetVram))}</span>
+          <span style="font-size:11px;color:var(--muted-text,#949494);">长按模型卡片拖动：碰撞融合为组 · 组内排序 · 拖出分离</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto;">
+          <button type="button" class="ch-btn sm primary" id="ch-fl-add-btn" ${state.busyAction ? 'disabled' : ''}>+ 新增实例</button>
+        </div>
+      </section>
+
+      ${discovered.length ? `
+        <div class="ch-fleet-discovered">
+          <span style="display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:#7cb3ff;">${chIcon('radar', 13)} 发现运行中的外部本地服务：</span>
+          ${discovered.map((d) => `
+            <span class="ch-fleet-disc-chip">
+              <b>${esc(d.label)}</b> · ${esc(d.activeModel)} (${d.latencyMs}ms)
+              <button type="button" class="ch-btn sm primary" style="height:22px;padding:0 7px;font-size:11px;" data-ch-fl-adopt="${esc(d.port)}|${esc(d.label)}|${esc(d.activeModel)}">+ 纳管</button>
+            </span>
+          `).join('')}
+        </div>
+      ` : ''}
+
+      ${editorHtml}
+
+      ${fleet.length ? `
+        <section class="ch-fleet-board">
+          ${squads.map((g) => {
+            const members = (g.slotIds || []).map((sid) => slotById.get(sid)).filter(Boolean);
+            const gOnline = members.filter((m) => m.online).length;
+            const gVram = members.reduce((acc, m) => acc + (Number(m.vramMB) || 0), 0);
+            const isActiveGrp = state.activeGroupId === g.id;
+            const ve = g.vramEstimate || null;
+            const veStyle = ve?.status === 'over'
+              ? 'color:#f87171;border-color:rgba(248,113,113,0.45);background:rgba(248,113,113,0.1);'
+              : (ve?.status === 'tight' ? 'color:#fbbf24;border-color:rgba(251,191,36,0.45);background:rgba(251,191,36,0.1);' : '');
+            return `
+              <div class="ch-fleet-group ${isActiveGrp ? 'is-active-group' : ''}" data-ch-fl-group="${esc(g.id)}">
+                <div class="ch-fleet-group-head">
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;cursor:pointer;" data-ch-grp-select="${esc(g.id)}">
+                    <span class="ch-gpu-idx" style="display:inline-flex;align-items:center;gap:4px;color:#c084fc;border-color:rgba(192,132,252,0.4);background:rgba(192,132,252,0.14);">${chIcon('layers', 11)} 组 · ${members.length}</span>
+                    <b style="font-size:13px;">${esc(g.name)}</b>
+                    <span class="ch-status-chip ${gOnline > 0 ? 'online' : ''}">在线 ${gOnline}/${members.length} · ${esc(fmtGB(gVram))}</span>
+                    ${ve && ve.estimatedMB > 0 ? `<span class="ch-status-chip" style="${veStyle}" title="基于本地模型权重、上下文长度与 GPU 层数估算">预估 ${esc(fmtGB(ve.estimatedMB))}${ve.gpuTotalMB ? ` / ${esc(fmtGB(ve.gpuTotalMB))}` : ''} · ${esc(ve.label)}</span>` : ''}
+                  </div>
+                  <div style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <button type="button" class="ch-btn xs primary" data-ch-grp-apply="${esc(g.id)}" ${state.busyAction ? 'disabled' : ''}>${chIcon('bolt', 11)} 启动整组</button>
+                    <button type="button" class="ch-btn xs ${isActiveGrp && state.pipeOpen ? 'primary' : ''}" data-ch-grp-open-pipe="${esc(g.id)}">${chIcon('link', 11)} ${isActiveGrp && state.pipeOpen ? '编排中' : '编排'}</button>
+                    <details class="ch-more-menu">
+                      <summary class="ch-btn xs" title="更多组操作">⋯</summary>
+                      <div class="ch-more-pop">
+                        <button type="button" class="ch-more-item" data-ch-grp-copy="${esc(g.id)}|${esc(g.name)}">复制网关接口</button>
+                        <button type="button" class="ch-more-item" data-ch-grp-bot="${esc(g.id)}|${esc(g.name)}">创建聊天 Bot</button>
+                        <button type="button" class="ch-more-item" data-ch-grp-rename="${esc(g.id)}">重命名该组</button>
+                        <button type="button" class="ch-more-item is-danger" data-ch-grp-del="${esc(g.id)}" ${state.busyAction ? 'disabled' : ''}>解散模型组</button>
+                      </div>
+                    </details>
+                  </div>
+                </div>
+                <div class="ch-fleet-group-grid">
+                  ${members.map((s) => renderSlotCard(s, g.id)).join('')}
+                </div>
+              </div>
+            `;
+          }).join('')}
+          ${standaloneSlots.map((s) => renderSlotCard(s, '')).join('')}
+        </section>
+      ` : `
+        <div class="ch-empty" style="padding:18px 16px;">
+          暂无模型实例。点右上角 <b>「+ 新增实例」</b> 或在下方本机模型库直接点 <b>「+ 建实例」</b>，长按卡片拖拽到另一个模型上即可融合为一组。
+        </div>
+      `}
+
+      <section class="ch-card" style="padding:11px 13px;gap:9px;">
+        <div class="ch-gpu-head">
+          <div class="ch-gpu-name-wrap">
+            <span class="ch-gpu-idx" style="color:#c084fc;border-color:rgba(192,132,252,0.38);background:rgba(192,132,252,0.12);">DIY WIRE</span>
+            <span class="ch-gpu-name" style="font-size:13.5px;">DIY 模型连线编排（按组切换 · 拖拽接线）</span>
+          </div>
+          <div style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${activeGroup ? `<button type="button" class="ch-btn xs primary" data-ch-grp-apply="${esc(activeGroup.id)}" ${state.busyAction ? 'disabled' : ''}>${chIcon('bolt', 11)} 启动本组</button>` : ''}
+            <button type="button" class="ch-btn xs primary" id="ch-pipe-save" ${state.busyAction ? 'disabled' : ''}>保存连线</button>
+            <button type="button" class="ch-btn xs" id="ch-pipe-toggle">${state.pipeOpen ? '收起' : '展开'}</button>
+          </div>
+        </div>
+
+        <div class="ch-pipe-group-tabs">
+          <span style="font-size:11px;color:var(--muted-text,#949494);margin-right:2px;">按组切换：</span>
+          ${squads.map((g) => `
+            <button type="button" class="ch-pipe-group-pill ${state.activeGroupId === g.id ? 'is-active' : ''}" data-ch-grp-select="${esc(g.id)}">
+              ${chIcon('layers', 11)} ${esc(g.name)} <span>(${(g.slotIds || []).length})</span>
+            </button>
+          `).join('')}
+          <button type="button" class="ch-pipe-group-pill ${!state.activeGroupId ? 'is-active' : ''}" data-ch-grp-select="">
+            独立 / 全部模型 <span>(${fleet.length})</span>
+          </button>
+          <span style="font-size:11px;color:var(--muted-text,#949494);margin-left:auto;">按住右侧圆点拖到目标接线 · 双击连线直接断开</span>
+        </div>
+
+        ${state.pipeOpen ? `
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11px;color:var(--muted-text,#949494);">
+            <span><i style="color:#46bf72;">━━</i> 主数据流</span>
+            <span><i style="color:#c084fc;">━━</i> 多模态 / 能力委派</span>
+            <span><i style="color:#f0b84b;">┄┄</i> 第三者旁路（不截断主流，按规则管某方面）</span>
+            ${unplacedSlots.length ? `
+              <div style="display:inline-flex;align-items:center;gap:5px;margin-left:auto;">
+                <select class="ch-select" id="ch-pipe-add-slot-sel" style="height:24px;font-size:11px;">
+                  ${unplacedSlots.map((s) => `<option value="${esc(s.id)}">${esc(s.name)} (:${s.port})</option>`).join('')}
+                </select>
+                <button type="button" class="ch-btn xs primary" id="ch-pipe-add-slot-btn">+ 加入画布</button>
+              </div>
+            ` : ''}
+          </div>
+
+          <div class="ch-pipe-canvas" id="ch-pipe-canvas">
+            <svg class="ch-pipe-svg" id="ch-pipe-svg" viewBox="0 0 920 310" preserveAspectRatio="none">
+              <g id="ch-pipe-edges-layer">${svgPaths}</g>
+              <path id="ch-pipe-live-wire" d="" fill="none" stroke="#c084fc" stroke-width="2.6" stroke-linecap="round" style="display:none;pointer-events:none;" />
+            </svg>
+            ${(pipe.nodes || []).map((n) => {
+              const slot = n.kind === 'slot' ? slotById.get(n.slotId) : null;
+              const title = n.kind === 'entry' ? (n.label || '用户输入') : (slot?.name || n.label || '已删槽位');
+              const isFrom = (port) => state.pipeConnectFrom && state.pipeConnectFrom.nodeId === n.id && state.pipeConnectFrom.port === port;
+              const nodeHeadIcon = n.kind === 'entry'
+                ? chIcon('user', 12)
+                : (slot?.capabilities?.vision ? chIcon('eye', 12) : (slot?.capabilities?.audio ? chIcon('mic', 12) : chIcon('text', 12)));
+              return `
+                <div class="ch-pipe-node ${n.kind === 'entry' ? 'is-entry' : ''} ${slot?.online ? 'is-online' : ''}" data-pipe-node="${esc(n.id)}" data-pipe-kind="${esc(n.kind)}" style="left:${n.x}px;top:${n.y}px;">
+                  <div class="ch-pipe-node-head" data-pipe-drag="${esc(n.id)}">
+                    <span class="ch-pipe-node-title">${nodeHeadIcon}<span>${esc(title)}</span></span>
+                    ${n.kind === 'slot' ? `<button type="button" class="ch-pipe-x" data-pipe-rm-node="${esc(n.id)}" title="移出画布">×</button>` : ''}
+                  </div>
+                  <div class="ch-pipe-pins">
+                    ${n.kind === 'slot' ? `<button type="button" class="ch-pin pin-in" data-pipe-in="${esc(n.id)}">● 接收</button>` : '<span></span>'}
+                    <div class="ch-pin-outs">
+                      <button type="button" class="ch-pin pin-main ${isFrom('out') ? 'is-active' : ''}" data-pipe-out="${esc(n.id)}|out|main" title="按住拖到目标节点接线">${n.kind === 'entry' ? '文本主流 ●' : '输出/主流 ●'}</button>
+                      ${n.kind === 'entry' ? `
+                        <button type="button" class="ch-pin pin-del ${isFrom('entry_image') ? 'is-active' : ''}" data-pipe-out="${esc(n.id)}|entry_image|delegate" title="把图片连到视觉描述模型，再把输出连回主模型接收">图片输入 ●</button>
+                        <button type="button" class="ch-pin pin-del ${isFrom('entry_video') ? 'is-active' : ''}" data-pipe-out="${esc(n.id)}|entry_video|delegate" title="把视频连到视频描述模型，再把输出连回主模型接收">视频输入 ●</button>
+                        <button type="button" class="ch-pin pin-del ${isFrom('entry_audio') ? 'is-active' : ''}" data-pipe-out="${esc(n.id)}|entry_audio|delegate" title="把语音连到语音识别模型，再把输出连回主模型接收">语音输入 ●</button>
+                      ` : `
+                        <button type="button" class="ch-pin pin-del ${isFrom('delegate_vision') ? 'is-active' : ''}" data-pipe-out="${esc(n.id)}|delegate_vision|delegate" title="按住拖到目标节点接线">能力委派 ●</button>
+                        <button type="button" class="ch-pin pin-obs ${isFrom('observer') ? 'is-active' : ''}" data-pipe-out="${esc(n.id)}|observer|observer" title="按住拖到目标节点接线">第三者旁路 ●</button>
+                      `}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          ${selEdge ? `
+            <div class="ch-pipe-edge-editor">
+              <b>连线规则：</b>
+              <select class="ch-select" id="ch-pe-type" style="height:25px;font-size:11.5px;">
+                <option value="main" ${selEdge.wireType === 'main' ? 'selected' : ''}>主数据流</option>
+                <option value="delegate" ${selEdge.wireType === 'delegate' ? 'selected' : ''}>能力委派 / 多模态回路</option>
+                <option value="observer" ${selEdge.wireType === 'observer' ? 'selected' : ''}>第三者旁路监管</option>
+              </select>
+              ${selEdge.wireType === 'observer' ? `
+                <select class="ch-select" id="ch-pe-mode" style="height:25px;font-size:11.5px;">
+                  <option value="review" ${selEdge.mode === 'review' ? 'selected' : ''}>输出复核把关</option>
+                  <option value="route" ${selEdge.mode === 'route' ? 'selected' : ''}>前置路由判断</option>
+                  <option value="watch" ${selEdge.mode === 'watch' ? 'selected' : ''}>后台旁听提取</option>
+                </select>
+              ` : ''}
+              <input type="text" class="ch-input" id="ch-pe-aspect" style="height:25px;flex:1;min-width:160px;font-size:11.5px;" value="${esc(selEdge.aspect || '')}" placeholder="自由填写管哪方面（如 图像描述 / 语气防OOC / 记忆提取）" />
+              <button type="button" class="ch-btn xs primary" id="ch-pe-apply">应用</button>
+              <button type="button" class="ch-btn xs" id="ch-pe-del">断线</button>
+            </div>
+          ` : ''}
+
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <input type="text" class="ch-input" id="ch-pipe-test-prompt" style="flex:1;min-width:180px;height:27px;font-size:12px;" value="${esc(state.pipeTestPrompt)}" placeholder="输入一句测试话，演练或实测当前 DIY 连线链路…" />
+            <label class="ch-fl-chk"><input type="checkbox" id="ch-pipe-test-img" ${state.pipeTestHasImage ? 'checked' : ''} /><span>附图片</span></label>
+            <label class="ch-fl-chk"><input type="checkbox" id="ch-pipe-test-vid" ${state.pipeTestHasVideo ? 'checked' : ''} /><span>附视频</span></label>
+            <label class="ch-fl-chk"><input type="checkbox" id="ch-pipe-test-aud" ${state.pipeTestHasAudio ? 'checked' : ''} /><span>附语音</span></label>
+            <button type="button" class="ch-btn xs primary" id="ch-pipe-test-run" ${state.busyAction ? 'disabled' : ''}>${chIcon('play', 10)} 试跑连线</button>
+          </div>
+
+          ${Array.isArray(state.pipeTrace) && state.pipeTrace.length ? (() => {
+            const totalMs = state.pipeTrace.reduce((acc, t) => acc + Math.max(1, Number(t.latencyMs) || 0), 0);
+            const liveTotalMs = state.pipeTrace.reduce((acc, t) => acc + (Number(t.latencyMs) || 0), 0);
+            const mainStep = state.pipeTrace.find((t) => t.step === 'main') || state.pipeTrace[state.pipeTrace.length - 1];
+            return `
+              <div class="ch-pipe-trace">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span style="color:var(--text,#ededed);"><b>试跑结果：</b>${esc((mainStep?.reply || '').slice(0, 120))}</span>
+                  <span class="ch-status-chip ${liveTotalMs > 0 ? 'online' : ''}">${liveTotalMs > 0 ? `${liveTotalMs}ms · ${state.pipeTrace.length} 环节` : `拓扑演练 · ${state.pipeTrace.length} 环节`}</span>
+                </div>
+                <details class="ch-diag-details">
+                  <summary style="cursor:pointer;font-size:11px;color:var(--muted-text,#949494);">展开诊断明细与耗时瀑布条</summary>
+                  <div class="ch-waterfall-wrap" style="margin-top:6px;">
+                    <div class="ch-waterfall-bar">
+                      ${state.pipeTrace.map((t) => {
+                        const pct = Math.max(8, Math.round((Math.max(1, Number(t.latencyMs) || 0) / totalMs) * 100));
+                        const cls = t.wireType === 'delegate' ? 'wf-del' : (t.wireType === 'observer' ? 'wf-obs' : 'wf-main');
+                        return `<span class="ch-wf-seg ${cls}" style="flex:${pct} 1 0;" title="${esc(t.label)} (${t.latencyMs || 0}ms${t.tokensPerSec ? ` · ${t.tokensPerSec} tok/s` : ''})">${esc(t.aspect || t.label)} ${t.latencyMs ? `${t.latencyMs}ms` : ''}</span>`;
+                      }).join('')}
+                    </div>
+                  </div>
+                  ${state.pipeTrace.map((t, i) => `
+                    <div class="ch-pipe-trace-row type-${esc(t.wireType || 'main')}">
+                      <b>${i + 1}. ${esc(t.label)}</b>
+                      <span class="ch-proc-tag">${esc(t.aspect || '')}</span>
+                      <span class="ch-status-chip ${t.live ? 'online' : ''}">${t.live ? `实测 ${t.latencyMs}ms${t.tokensPerSec ? ` · ${t.tokensPerSec} tok/s` : ''}` : '拓扑演练'}</span>
+                      <span style="color:var(--text,#ededed);">${esc(t.reply || '')}</span>
+                    </div>
+                  `).join('')}
+                </details>
+              </div>
+            `;
+          })() : ''}
+        ` : ''}
+      </section>
+
+      <section class="ch-fleet-bottom">
+        <div class="ch-card" style="padding:12px 14px;gap:10px;">
+          <div class="ch-sec-head" style="margin-bottom:0;">
+            <span class="ch-sec-title">本机已就绪模型池 · LOCAL MODELS (${localPool.length})</span>
+            <button type="button" class="ch-btn xs" data-ch-tab-jump="engines">去模型商店 / 配置目录</button>
+          </div>
+          ${localPool.length ? `
+            <div class="ch-fleet-pool">
+              ${localPool.slice(0, 24).map((m) => `
+                <div class="ch-fleet-pool-row">
+                  <div style="min-width:0;overflow:hidden;">
+                    <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(m.name)}">${esc(m.name)}</div>
+                    <div style="font-size:10.5px;color:var(--muted-text,#949494);">${esc(m.engine.toUpperCase())} · ${esc(m.sizeLabel)}</div>
+                  </div>
+                  <button type="button" class="ch-btn xs primary" data-ch-fl-quick-add="${esc(m.engine)}|${esc(m.name)}" ${state.busyAction ? 'disabled' : ''}>+ 建实例</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : '<div class="ch-empty" style="padding:14px;">暂未扫描到本机 GGUF 或 Ollama 模型，可先去「模型引擎」设置 GGUF 目录或直下模型。</div>'}
+        </div>
+
+        <div class="ch-card" style="padding:12px 14px;gap:10px;">
+          <div class="ch-sec-head" style="margin-bottom:0;">
+            <span class="ch-sec-title">控制台实时日志 · CONSOLE OUTPUT</span>
+            <span style="font-size:11px;color:var(--muted-text,#949494);">聚合全部托管实例输出</span>
+          </div>
+          <div class="ch-console" style="min-height:130px;max-height:220px;">${recentFleetLogs.length ? esc(recentFleetLogs.join('\n')) : '等待启动本地模型实例… 启动后各实例日志、端口与状态变化会实时汇总于此。'}</div>
+        </div>
+      </section>
+    `;
+  }
+
   function render() {
     if (!state.root) return;
     const prevShell = state.root.querySelector('.ch-shell');
@@ -1504,7 +2097,8 @@
     const onlinePorts = portMatrix.filter((p) => p.online).length;
 
     let bodyHtml = '';
-    if (state.activeTab === 'engines') bodyHtml = renderEnginesTab(ov);
+    if (state.activeTab === 'fleet') bodyHtml = renderFleetTab(ov);
+    else if (state.activeTab === 'engines') bodyHtml = renderEnginesTab(ov);
     else if (state.activeTab === 'orchestrator') bodyHtml = renderOrchestratorTab(ov);
     else if (state.activeTab === 'ledger') bodyHtml = renderLedgerTab(ov);
     else bodyHtml = renderOverviewTab(ov);
@@ -1527,40 +2121,46 @@
           <div class="ch-hero-actions">
             <div class="ch-tabs" role="tablist">
               <button type="button" class="ch-tab-btn ${state.activeTab === 'overview' ? 'active' : ''}" data-ch-tab="overview">总览仪表</button>
-              <button type="button" class="ch-tab-btn ${state.activeTab === 'engines' ? 'active' : ''}" data-ch-tab="engines">模型引擎</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'fleet' ? 'active' : ''}" data-ch-tab="fleet">模型控制台</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'engines' ? 'active' : ''}" data-ch-tab="engines">模型库</button>
               <button type="button" class="ch-tab-btn ${state.activeTab === 'orchestrator' ? 'active' : ''}" data-ch-tab="orchestrator">存储与调度</button>
               <button type="button" class="ch-tab-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-ch-tab="ledger">算力账本</button>
             </div>
             <button type="button" class="ch-btn" id="ch-refresh-btn" ${state.busyAction ? 'disabled' : ''}>刷新</button>
-            <button type="button" class="ch-btn primary" id="ch-release-all-btn" ${state.busyAction || !ov ? 'disabled' : ''}>⚡ 一键清显存</button>
+            <button type="button" class="ch-btn primary" id="ch-release-all-btn" ${state.busyAction || !ov ? 'disabled' : ''}>${chIcon('bolt', 13)} 一键清显存</button>
           </div>
         </header>
 
-        <section class="ch-kpi-strip">
+        <section class="ch-kpi-strip ch-kpi-strip-3">
           <div class="ch-kpi-card">
-            <span class="ch-kpi-label">整机 GPU 功耗</span>
-            <span class="ch-kpi-val">${gpus.length ? `${totalPowerW.toFixed(1)} W` : '--'}</span>
-            <span class="ch-kpi-sub">${totalLimitW ? `功耗墙 ${Math.round(totalLimitW)} W` : '无独显'}</span>
+            <div class="ch-kpi-row">
+              <div class="ch-kpi-left">
+                <span class="ch-kpi-label">总显存占用</span>
+                <span class="ch-kpi-sub">${totalVramMB ? `共 ${fmtGB(totalVramMB)}` : '未检测'}${maxTempC !== null ? ` · ${maxTempC}°C` : ''}</span>
+              </div>
+              <span class="ch-kpi-val">${totalVramMB ? fmtGB(totalVramUsedMB) : '--'}</span>
+            </div>
+            <div class="ch-kpi-bar"><i style="width:${totalVramMB ? Math.min(100, Math.round((totalVramUsedMB / totalVramMB) * 100)) : 0}%;background:#5b9cf6;"></i></div>
           </div>
           <div class="ch-kpi-card">
-            <span class="ch-kpi-label">GPU 最高温度</span>
-            <span class="ch-kpi-val">${maxTempC !== null ? `${maxTempC} °C` : '--'}</span>
-            <span class="ch-kpi-sub">告警线 ${ov?.hardwareGuard?.maxTempC || 85} °C</span>
+            <div class="ch-kpi-row">
+              <div class="ch-kpi-left">
+                <span class="ch-kpi-label">运行实例 & 负载</span>
+                <span class="ch-kpi-sub">${gpus.length ? `功耗 ${totalPowerW.toFixed(0)}W / ${Math.round(totalLimitW || 0)}W` : 'CPU 模式'} · ${esc(ov?.profileMeta?.name || '平衡调度')}</span>
+              </div>
+              <span class="ch-kpi-val">${portMatrix.length ? `${onlinePorts} / ${portMatrix.length} 在线` : '--'}</span>
+            </div>
+            <div class="ch-kpi-bar"><i style="width:${portMatrix.length ? Math.round((onlinePorts / portMatrix.length) * 100) : 0}%;background:#46bf72;"></i></div>
           </div>
           <div class="ch-kpi-card">
-            <span class="ch-kpi-label">总显存占用</span>
-            <span class="ch-kpi-val">${totalVramMB ? fmtGB(totalVramUsedMB) : '--'}</span>
-            <span class="ch-kpi-sub">${totalVramMB ? `共 ${fmtGB(totalVramMB)}` : '未检测'}</span>
-          </div>
-          <div class="ch-kpi-card">
-            <span class="ch-kpi-label">AI 模型磁盘占用</span>
-            <span class="ch-kpi-val">${ov?.storage ? `${ov.storage.totalAiGB} GB` : '--'}</span>
-            <span class="ch-kpi-sub">${ov?.storage?.categories?.length || 0} 类模型库</span>
-          </div>
-          <div class="ch-kpi-card">
-            <span class="ch-kpi-label">本机服务在线</span>
-            <span class="ch-kpi-val">${portMatrix.length ? `${onlinePorts} / ${portMatrix.length}` : '--'}</span>
-            <span class="ch-kpi-sub">当前模式：${esc(ov?.profileMeta?.name || '平衡调度')}</span>
+            <div class="ch-kpi-row">
+              <div class="ch-kpi-left">
+                <span class="ch-kpi-label">AI 模型磁盘占用</span>
+                <span class="ch-kpi-sub">${ov?.storage?.categories?.length || 0} 类模型库</span>
+              </div>
+              <span class="ch-kpi-val">${ov?.storage ? `${ov.storage.totalAiGB} GB` : '--'}</span>
+            </div>
+            <div class="ch-kpi-bar"><i style="width:${ov?.storage?.totalAiGB ? Math.min(100, Math.max(12, Math.round((ov.storage.totalAiGB / 256) * 100))) : 0}%;background:#c084fc;"></i></div>
           </div>
         </section>
 
@@ -1882,6 +2482,870 @@
       });
     });
 
+    // Local Model Fleet Console events
+    const readInlineSlot = (id) => {
+      const patch = {};
+      const mEl = state.root.querySelector(`[data-fl-model="${id}"]`);
+      if (mEl) patch.selectedModel = mEl.value?.trim() || '';
+      const cEl = state.root.querySelector(`[data-fl-ctx="${id}"]`);
+      if (cEl) patch.ctxSize = Number(cEl.value) || 8192;
+      const nEl = state.root.querySelector(`[data-fl-ngl="${id}"]`);
+      if (nEl) patch.ngl = Number(nEl.value ?? 99);
+      const tEl = state.root.querySelector(`[data-fl-nothink="${id}"]`);
+      if (tEl) patch.disableThinking = Boolean(tEl.checked);
+      return patch;
+    };
+    state.root.querySelectorAll('[data-ch-grp-open-pipe]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const gid = el.getAttribute('data-ch-grp-open-pipe') || '';
+        const same = state.activeGroupId === gid && state.pipeOpen;
+        state.activeGroupId = gid;
+        state.pipeOpen = !same;
+        if (!same) {
+          state.pipeDraft = null;
+          state.pipeSelectedEdgeId = '';
+          state.pipeConnectFrom = null;
+          state.pipeTrace = null;
+        }
+        render();
+      });
+    });
+    state.root.querySelectorAll('[data-ch-grp-copy]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const [gid, gname] = String(btn.getAttribute('data-ch-grp-copy') || '').split('|');
+        const host = state.bridgeHost || 'http://127.0.0.1:3323';
+        const baseUrl = `${host}/api/collab/comfy/compute/fleet/v1`;
+        const modelId = `group:${gid}`;
+        const text = `接口地址 (Base URL): ${baseUrl}\n模型名 (Model): ${modelId}\n名称: ${gname}\n认证: Bearer <本机协作令牌>`;
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast(`已复制模型组「${gname}」OpenAI 兼容接口配置`);
+        } catch {
+          showToast(`${baseUrl} · ${modelId}`);
+        }
+      });
+    });
+    state.root.querySelectorAll('[data-ch-grp-bot]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const [gid, gname] = String(btn.getAttribute('data-ch-grp-bot') || '').split('|');
+        const host = state.bridgeHost || 'http://127.0.0.1:3323';
+        const baseUrl = `${host}/api/collab/comfy/compute/fleet/v1`;
+        const modelId = `group:${gid}`;
+        const userToken = getAuthToken();
+        if (!userToken) {
+          try { await navigator.clipboard.writeText(`${baseUrl} | ${modelId}`); } catch {}
+          showToast('当前为免登录预览模式：已复制组网关地址，在正式客户端内点此按钮将直接创建群聊 Bot');
+          return;
+        }
+        const botName = `DIY组·${gname}`.slice(0, 32);
+        runAction(async () => {
+          const resp = await fetch('/api/apibots', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
+            body: JSON.stringify({
+              name: botName,
+              provider: 'openai',
+              baseUrl,
+              apiKey: state.bridgeToken || 'local',
+              model: modelId,
+              systemPrompt: `你是由本机 DIY 模型组「${gname}」驱动的多模型协作助手。`,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || data?.ok === false) throw new Error(data?.error || `创建 Bot 失败 (${resp.status})`);
+          return {};
+        }, `已一键创建 DIY 模型组聊天 Bot「${botName}」`);
+      });
+    });
+    state.root.querySelectorAll('[data-ch-grp-export]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const gid = btn.getAttribute('data-ch-grp-export') || '';
+        if (!gid) return;
+        try {
+          const res = await computeApi(`/api/collab/comfy/compute/fleet/recipe/export?id=${encodeURIComponent(gid)}`);
+          const jsonStr = JSON.stringify(res?.recipe || {}, null, 2);
+          try {
+            await navigator.clipboard.writeText(jsonStr);
+            showToast('已复制便携 DIY 配方 JSON 到剪贴板（已自动剔除本机路径），可直接发给群友导入');
+          } catch {
+            prompt('请复制以下 DIY 配方 JSON：', jsonStr);
+          }
+        } catch (err) {
+          showToast(err?.message || '导出配方失败', true);
+        }
+      });
+    });
+    state.root.querySelector('#ch-fl-add-btn')?.addEventListener('click', () => {
+      const usedPorts = new Set((state.overview?.modelFleet || []).map((s) => Number(s.port)));
+      let nextPort = 8080;
+      while (usedPorts.has(nextPort) && nextPort < 8200) nextPort += 1;
+      state.fleetEditor = { isNew: true, name: '', role: '', engine: 'llama', port: nextPort, ctxSize: 8192, ngl: 99, disableThinking: false, idleSleepMin: 0 };
+      render();
+    });
+    state.root.querySelectorAll('[data-ch-fl-quick-add]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const raw = btn.getAttribute('data-ch-fl-quick-add') || '';
+        const sep = raw.indexOf('|');
+        const engine = sep > 0 ? raw.slice(0, sep) : 'llama';
+        const modelName = sep > 0 ? raw.slice(sep + 1) : raw;
+        const usedPorts = new Set((state.overview?.modelFleet || []).map((s) => Number(s.port)));
+        let nextPort = engine === 'ollama' ? 11434 : 8080;
+        if (engine !== 'ollama') {
+          while (usedPorts.has(nextPort) && nextPort < 8200) nextPort += 1;
+        }
+        const shortName = modelName.replace(/\.gguf$/i, '').split('/').pop().slice(0, 32);
+        runAction(() => computeApi('/api/collab/comfy/compute/fleet/upsert', {
+          method: 'POST',
+          body: JSON.stringify({ name: shortName, role: '', engine, port: nextPort, selectedModel: modelName, ctxSize: 8192, ngl: 99 }),
+        }), `已添加实例「${shortName}」(:${nextPort})`);
+      });
+    });
+    state.root.querySelectorAll('#ch-fl-ed-cancel, #ch-fl-ed-cancel-2').forEach((btn) => {
+      btn.addEventListener('click', () => { state.fleetEditor = null; render(); });
+    });
+    state.root.querySelector('#ch-fl-ed-save')?.addEventListener('click', () => {
+      const payload = {
+        ...(state.fleetEditor?.id ? { id: state.fleetEditor.id } : {}),
+        name: state.root.querySelector('#ch-fl-ed-name')?.value?.trim() || '本地模型槽位',
+        role: state.root.querySelector('#ch-fl-ed-role')?.value || 'chat',
+        engine: state.root.querySelector('#ch-fl-ed-engine')?.value || 'llama',
+        port: Number(state.root.querySelector('#ch-fl-ed-port')?.value) || 8080,
+        selectedModel: state.root.querySelector('#ch-fl-ed-model')?.value?.trim() || '',
+        ctxSize: Number(state.root.querySelector('#ch-fl-ed-ctx')?.value) || 8192,
+        ngl: Number(state.root.querySelector('#ch-fl-ed-ngl')?.value ?? 99),
+        mmprojPath: state.root.querySelector('#ch-fl-ed-mmproj')?.value?.trim() || '',
+        idleSleepMin: Number(state.root.querySelector('#ch-fl-ed-sleep')?.value) || 0,
+        url: state.root.querySelector('#ch-fl-ed-url')?.value?.trim() || '',
+        binPath: state.root.querySelector('#ch-fl-ed-bin')?.value?.trim() || '',
+        modelsDir: state.root.querySelector('#ch-fl-ed-dir')?.value?.trim() || '',
+        extraArgs: state.root.querySelector('#ch-fl-ed-extra')?.value?.trim() || '',
+        envVars: state.root.querySelector('#ch-fl-ed-env')?.value?.trim() || '',
+        disableThinking: Boolean(state.root.querySelector('#ch-fl-ed-nothink')?.checked),
+      };
+      runAction(async () => {
+        const res = await computeApi('/api/collab/comfy/compute/fleet/upsert', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        state.fleetEditor = null;
+        return res;
+      }, `已保存槽位「${payload.name}」`);
+    });
+    state.root.querySelectorAll('[data-ch-fl-adopt]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [portStr, label, model] = String(btn.getAttribute('data-ch-fl-adopt') || '').split('|');
+        const port = Number(portStr) || 18088;
+        runAction(() => computeApi('/api/collab/comfy/compute/fleet/upsert', {
+          method: 'POST',
+          body: JSON.stringify({ name: label || `外部模型 :${port}`, role: 'chat', engine: 'external', port, url: `http://127.0.0.1:${port}`, selectedModel: model || '' }),
+        }), `已将 ${label || `:${port}`} 纳管到模型控制台`);
+      });
+    });
+    state.root.querySelectorAll('[data-ch-fl-edit]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-ch-fl-edit');
+        const hit = (state.overview?.modelFleet || []).find((s) => s.id === id);
+        if (!hit) return;
+        state.fleetEditor = { isNew: false, ...hit };
+        render();
+      });
+    });
+    state.root.querySelectorAll('[data-ch-fl-log]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-ch-fl-log');
+        state.fleetOpenLogs[id] = !state.fleetOpenLogs[id];
+        render();
+      });
+    });
+    state.root.querySelectorAll('[data-ch-fl-save-inline]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-ch-fl-save-inline');
+        const patch = readInlineSlot(id);
+        runAction(() => computeApi('/api/collab/comfy/compute/fleet/upsert', {
+          method: 'POST',
+          body: JSON.stringify({ id, ...patch }),
+        }), '槽位参数已保存');
+      });
+    });
+    state.root.querySelectorAll('[data-ch-fl-start]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-ch-fl-start');
+        const override = readInlineSlot(id);
+        runAction(() => computeApi('/api/collab/comfy/compute/fleet/start', {
+          method: 'POST',
+          body: JSON.stringify({ id, override }),
+        }), '已启动模型槽位');
+      });
+    });
+    state.root.querySelectorAll('[data-ch-fl-stop]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-ch-fl-stop');
+        runAction(() => computeApi('/api/collab/comfy/compute/fleet/stop', {
+          method: 'POST',
+          body: JSON.stringify({ id }),
+        }), '已停止模型槽位');
+      });
+    });
+    state.root.querySelectorAll('[data-ch-fl-restart]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-ch-fl-restart');
+        const override = readInlineSlot(id);
+        runAction(() => computeApi('/api/collab/comfy/compute/fleet/restart', {
+          method: 'POST',
+          body: JSON.stringify({ id, override }),
+        }), '已应用新参数并热重启该槽位');
+      });
+    });
+    state.root.querySelectorAll('[data-ch-fl-del]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.getAttribute('data-ch-fl-del');
+        if (!confirm('确定要删除这个模型槽位吗？（运行中会自动先停止）')) return;
+        runAction(() => computeApi('/api/collab/comfy/compute/fleet/delete', {
+          method: 'POST',
+          body: JSON.stringify({ id }),
+        }), '已删除模型槽位');
+      });
+    });
+    // Group switching, management & Long-Press Drag-to-Fuse
+    state.root.querySelectorAll('[data-ch-grp-select]').forEach((el) => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const gid = el.getAttribute('data-ch-grp-select') || '';
+        state.activeGroupId = gid;
+        state.pipeDraft = null;
+        state.pipeSelectedEdgeId = '';
+        state.pipeConnectFrom = null;
+        state.pipeTrace = null;
+        render();
+      });
+    });
+    state.root.querySelectorAll('[data-ch-grp-apply]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-ch-grp-apply') || '';
+        if (!id) return;
+        runAction(() => computeApi('/api/collab/comfy/compute/fleet/squad', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'apply', id }),
+        }), '已切换并启动该模型组');
+      });
+    });
+    state.root.querySelectorAll('[data-ch-grp-rename]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-ch-grp-rename') || '';
+        const grp = (state.overview?.fleetSquads || []).find((g) => g.id === id);
+        if (!grp) return;
+        const nextName = prompt('请输入新的模型组名称：', grp.name || '');
+        if (!nextName || !nextName.trim()) return;
+        runAction(async () => {
+          const res = await computeApi('/api/collab/comfy/compute/fleet/squad', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'rename', id, name: nextName.trim() }),
+          });
+          if (state.pipeDraft?.groupId === id) state.pipeDraft.name = nextName.trim();
+          return res;
+        }, `已重命名为「${nextName.trim()}」`);
+      });
+    });
+    state.root.querySelectorAll('[data-ch-grp-del]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const id = btn.getAttribute('data-ch-grp-del') || '';
+        if (!id || !confirm('确定解散该模型组吗？（不会删除里面的模型实例）')) return;
+        runAction(async () => {
+          const res = await computeApi('/api/collab/comfy/compute/fleet/squad', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'delete', id }),
+          });
+          if (state.activeGroupId === id) { state.activeGroupId = ''; state.pipeDraft = null; }
+          return res;
+        }, '已解散模型组');
+      });
+    });
+    state.root.querySelectorAll('[data-ch-fl-ungroup]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const [gid, sid] = String(btn.getAttribute('data-ch-fl-ungroup') || '').split('|');
+        if (!gid || !sid) return;
+        runAction(async () => {
+          const res = await computeApi('/api/collab/comfy/compute/fleet/squad', {
+            method: 'POST',
+            body: JSON.stringify({ action: 'remove_member', id: gid, slotId: sid }),
+          });
+          if (res?.dissolved && state.activeGroupId === gid) {
+            state.activeGroupId = '';
+            state.pipeDraft = null;
+          }
+          return res;
+        }, '已将模型移出当前组');
+      });
+    });
+
+    // Long-press on any model card -> drag to fuse with adjacent model or group
+    state.root.querySelectorAll('.ch-fleet-card[data-ch-fl-card]').forEach((card) => {
+      card.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        if (e.target.closest('button, input, select, option, label, a, textarea')) return;
+        const sourceSlotId = card.getAttribute('data-ch-fl-card') || '';
+        const sourceGroupId = card.getAttribute('data-ch-fl-ingroup') || '';
+        if (!sourceSlotId) return;
+
+        const startX = e.clientX;
+        const startY = e.clientY;
+        let dragging = false;
+        let ghost = null;
+        let currentTargetEl = null;
+        let currentReorderCls = '';
+        let detachGroupEl = null;
+        let dropIntent = null; // { kind: 'fuse'|'reorder'|'detach', ... }
+
+        card.classList.add('is-hold-arming');
+        const holdTimer = setTimeout(() => {
+          dragging = true;
+          state.isDraggingUi = true;
+          card.classList.remove('is-hold-arming');
+          card.classList.add('is-dragging-src');
+
+          const rect = card.getBoundingClientRect();
+          ghost = document.createElement('div');
+          ghost.id = 'ch-fleet-drag-ghost';
+          ghost.className = 'ch-fleet-drag-ghost';
+          const slotName = card.querySelector('.ch-fleet-name')?.textContent || '模型实例';
+          ghost.innerHTML = `<div class="ch-ghost-title">${chIcon('layers', 12)} <span>${esc(slotName)}</span></div><div class="ch-ghost-hint">${sourceGroupId ? '组内左右拖动排序 · 拖出框外分离组' : '拖到相邻模型或组上松手融合'}</div>`;
+          ghost.style.width = `${Math.min(280, Math.max(200, Math.round(rect.width * 0.78)))}px`;
+          ghost.style.transform = `translate3d(${Math.round(startX - 110)}px, ${Math.round(startY - 26)}px, 0)`;
+          document.body.appendChild(ghost);
+        }, 280);
+
+        const clearDragVisuals = () => {
+          if (currentTargetEl) {
+            currentTargetEl.classList.remove('is-fuse-target', 'is-reorder-before', 'is-reorder-after');
+            currentTargetEl = null;
+            currentReorderCls = '';
+          }
+          if (detachGroupEl) {
+            detachGroupEl.classList.remove('is-detach-pending');
+            detachGroupEl = null;
+          }
+          dropIntent = null;
+        };
+
+        const onMove = (ev) => {
+          if (!dragging) {
+            if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 10) {
+              cleanup(false);
+            }
+            return;
+          }
+          ev.preventDefault();
+          if (ghost) {
+            ghost.style.transform = `translate3d(${Math.round(ev.clientX - 110)}px, ${Math.round(ev.clientY - 26)}px, 0)`;
+          }
+          const px = ev.clientX;
+          const py = ev.clientY;
+          const pad = 10;
+          const hintEl = ghost?.querySelector('.ch-ghost-hint');
+          const ownGroupEl = sourceGroupId
+            ? state.root?.querySelector(`.ch-fleet-group[data-ch-fl-group="${sourceGroupId}"]`)
+            : null;
+          const ownRect = ownGroupEl ? ownGroupEl.getBoundingClientRect() : null;
+          const insideOwnGroup = Boolean(
+            ownRect
+            && px >= ownRect.left - 12 && px <= ownRect.right + 12
+            && py >= ownRect.top - 12 && py <= ownRect.bottom + 12,
+          );
+
+          // Case 1: Dragging inside own group -> reorder siblings
+          if (sourceGroupId && insideOwnGroup && ownGroupEl) {
+            const siblings = [...ownGroupEl.querySelectorAll('.ch-fleet-card[data-ch-fl-card]')];
+            let hitSib = null;
+            let hitCls = '';
+            let targetIndex = -1;
+            const otherIds = siblings.map((s) => s.getAttribute('data-ch-fl-card')).filter((id) => id && id !== sourceSlotId);
+            for (const sib of siblings) {
+              const sid = sib.getAttribute('data-ch-fl-card');
+              if (!sid || sid === sourceSlotId) continue;
+              const sr = sib.getBoundingClientRect();
+              if (px >= sr.left - 8 && px <= sr.right + 8 && py >= sr.top - 8 && py <= sr.bottom + 8) {
+                const after = px > (sr.left + sr.width / 2);
+                const baseIdx = otherIds.indexOf(sid);
+                hitSib = sib;
+                hitCls = after ? 'is-reorder-after' : 'is-reorder-before';
+                targetIndex = after ? baseIdx + 1 : baseIdx;
+                break;
+              }
+            }
+            if (hitSib !== currentTargetEl || hitCls !== currentReorderCls || detachGroupEl) {
+              clearDragVisuals();
+              if (hitSib && targetIndex >= 0) {
+                currentTargetEl = hitSib;
+                currentReorderCls = hitCls;
+                currentTargetEl.classList.add(hitCls);
+                dropIntent = { kind: 'reorder', groupId: sourceGroupId, targetIndex };
+                if (hintEl) hintEl.textContent = '↔ 松手调整组内顺序';
+              } else if (hintEl) {
+                hintEl.textContent = '组内左右拖动排序 · 拖出框外分离组';
+              }
+            }
+            return;
+          }
+
+          // Case 2: Check fuse targets (other model cards or other groups)
+          let foundEl = null;
+          let foundMeta = null;
+          const cards = state.root?.querySelectorAll('.ch-fleet-card[data-ch-fl-card]') || [];
+          for (const c of cards) {
+            const cid = c.getAttribute('data-ch-fl-card');
+            if (!cid || cid === sourceSlotId) continue;
+            const cg = c.getAttribute('data-ch-fl-ingroup') || '';
+            if (sourceGroupId && cg === sourceGroupId) continue;
+            const r = c.getBoundingClientRect();
+            if (px >= r.left - pad && px <= r.right + pad && py >= r.top - pad && py <= r.bottom + pad) {
+              foundEl = c;
+              foundMeta = { targetSlotId: cid, targetGroupId: cg };
+              break;
+            }
+          }
+          if (!foundEl) {
+            const groups = state.root?.querySelectorAll('.ch-fleet-group[data-ch-fl-group]') || [];
+            for (const g of groups) {
+              const gid = g.getAttribute('data-ch-fl-group');
+              if (!gid || gid === sourceGroupId) continue;
+              const r = g.getBoundingClientRect();
+              if (px >= r.left - pad && px <= r.right + pad && py >= r.top - pad && py <= r.bottom + pad) {
+                foundEl = g;
+                foundMeta = { targetSlotId: '', targetGroupId: gid };
+                break;
+              }
+            }
+          }
+
+          if (foundEl) {
+            if (foundEl !== currentTargetEl || currentReorderCls || detachGroupEl) {
+              clearDragVisuals();
+              currentTargetEl = foundEl;
+              currentTargetEl.classList.add('is-fuse-target');
+              dropIntent = { kind: 'fuse', ...foundMeta };
+              if (hintEl) hintEl.textContent = foundMeta.targetGroupId ? '松手加入该模型组' : '松手融合为新模型组';
+            }
+            return;
+          }
+
+          // Case 3: Dragged outside own group into open space -> detach from group!
+          if (sourceGroupId && ownGroupEl && !insideOwnGroup) {
+            if (detachGroupEl !== ownGroupEl || currentTargetEl) {
+              clearDragVisuals();
+              detachGroupEl = ownGroupEl;
+              detachGroupEl.classList.add('is-detach-pending');
+              dropIntent = { kind: 'detach', groupId: sourceGroupId };
+              if (hintEl) hintEl.textContent = '松手移出当前模型组';
+            }
+            return;
+          }
+
+          if (currentTargetEl || detachGroupEl) {
+            clearDragVisuals();
+            if (hintEl) hintEl.textContent = '拖到相邻模型或组上松手融合';
+          }
+        };
+
+        const cleanup = (doAction) => {
+          clearTimeout(holdTimer);
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          card.classList.remove('is-hold-arming', 'is-dragging-src');
+          const intent = doAction ? dropIntent : null;
+          clearDragVisuals();
+          if (ghost) { ghost.remove(); ghost = null; }
+          if (dragging) {
+            dragging = false;
+            state.isDraggingUi = false;
+          }
+          if (!intent) return;
+          if (intent.kind === 'reorder') {
+            runAction(() => computeApi('/api/collab/comfy/compute/fleet/squad', {
+              method: 'POST',
+              body: JSON.stringify({ action: 'reorder_member', id: intent.groupId, slotId: sourceSlotId, targetIndex: intent.targetIndex }),
+            }), '↔ 已调整组内模型顺序');
+          } else if (intent.kind === 'detach') {
+            runAction(async () => {
+              const res = await computeApi('/api/collab/comfy/compute/fleet/squad', {
+                method: 'POST',
+                body: JSON.stringify({ action: 'remove_member', id: intent.groupId, slotId: sourceSlotId }),
+              });
+              if (res?.dissolved && state.activeGroupId === intent.groupId) {
+                state.activeGroupId = '';
+                state.pipeDraft = null;
+              }
+              return res;
+            }, '✂️ 已将该模型从组内分离');
+          } else if (intent.kind === 'fuse') {
+            runAction(async () => {
+              const res = await computeApi('/api/collab/comfy/compute/fleet/squad', {
+                method: 'POST',
+                body: JSON.stringify({
+                  action: 'fuse',
+                  sourceSlotId,
+                  targetSlotId: intent.targetSlotId || '',
+                  targetGroupId: intent.targetGroupId || '',
+                }),
+              });
+              if (res?.group?.id) {
+                state.activeGroupId = res.group.id;
+                state.pipeDraft = null;
+                state.pipeSelectedEdgeId = '';
+                state.pipeTrace = null;
+              }
+              return res;
+            }, '✨ 已融合为一组，下方 DIY 连线已自动切换至该组');
+          }
+        };
+
+        const onUp = () => cleanup(true);
+        const onCancel = () => cleanup(false);
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+      });
+    });
+
+    // DIY Node-and-Wire Pipeline Canvas events (ComfyUI-style smooth 60fps drag-to-wire & node drag)
+    const pipePinPos = (node, port, isInput) => {
+      if (!node) return { x: 0, y: 0 };
+      const w = node.kind === 'entry' ? 136 : 196;
+      if (isInput) return { x: node.x, y: node.y + 34 };
+      const yOff = (port === 'delegate_vision' || port === 'entry_image')
+        ? 56
+        : ((port === 'observer' || port === 'entry_video') ? 80 : (port === 'entry_audio' ? 104 : 32));
+      return { x: node.x + w, y: node.y + yOff };
+    };
+    const updateSvgEdgesLive = () => {
+      const pipe = state.pipeDraft;
+      if (!pipe || !state.root) return;
+      const nMap = new Map((pipe.nodes || []).map((n) => [n.id, n]));
+      for (const ed of pipe.edges || []) {
+        const g = state.root.querySelector(`[data-pipe-edge="${ed.id}"]`);
+        if (!g) continue;
+        const n1 = nMap.get(ed.fromNode);
+        const n2 = nMap.get(ed.toNode);
+        if (!n1 || !n2) continue;
+        const p1 = pipePinPos(n1, ed.fromPort, false);
+        const p2 = pipePinPos(n2, ed.toPort, true);
+        const dx = Math.max(46, Math.abs(p2.x - p1.x) * 0.48);
+        const d = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`;
+        g.querySelector('.ch-edge-hit')?.setAttribute('d', d);
+        g.querySelector('.ch-edge-vis')?.setAttribute('d', d);
+        const midX = (p1.x + p2.x) / 2;
+        const midY = (p1.y + p2.y) / 2 - 6;
+        const bg = g.querySelector('.ch-edge-bg');
+        if (bg) { bg.setAttribute('x', String(midX - 46)); bg.setAttribute('y', String(midY - 9)); }
+        const txt = g.querySelector('.ch-edge-txt');
+        if (txt) { txt.setAttribute('x', String(midX)); txt.setAttribute('y', String(midY + 3)); }
+      }
+    };
+    const commitPipeEdge = (from, toNode) => {
+      if (!from || !toNode || !state.pipeDraft || from.nodeId === toNode) return;
+      const edgeId = `e_${Date.now().toString(36)}`;
+      const defaultAspect = from.wireType === 'delegate' ? '视觉/专长委派' : (from.wireType === 'observer' ? '第三者监管' : '主对话');
+      const defaultMode = from.wireType === 'delegate' ? 'delegate' : (from.wireType === 'observer' ? 'review' : 'passthrough');
+      state.pipeDraft.edges = state.pipeDraft.edges.filter((ed) => !(ed.fromNode === from.nodeId && ed.fromPort === from.port && ed.toNode === toNode));
+      state.pipeDraft.edges.push({
+        id: edgeId,
+        fromNode: from.nodeId,
+        fromPort: from.port,
+        toNode,
+        toPort: 'in',
+        wireType: from.wireType,
+        aspect: defaultAspect,
+        mode: defaultMode,
+      });
+      state.pipeConnectFrom = null;
+      state.pipeSelectedEdgeId = edgeId;
+      render();
+    };
+
+    state.root.querySelector('#ch-pipe-toggle')?.addEventListener('click', () => {
+      state.pipeOpen = !state.pipeOpen;
+      render();
+    });
+    state.root.querySelector('#ch-pipe-save')?.addEventListener('click', () => {
+      if (!state.pipeDraft) return;
+      if (state.activeGroupId) {
+        const grp = (state.overview?.fleetSquads || []).find((g) => g.id === state.activeGroupId);
+        state.pipeDraft.groupId = state.activeGroupId;
+        if (grp?.name) state.pipeDraft.name = grp.name;
+      }
+      runAction(() => computeApi('/api/collab/comfy/compute/fleet/pipeline/save', {
+        method: 'POST',
+        body: JSON.stringify(state.pipeDraft),
+      }), `已保存「${state.pipeDraft.name}」连线编排`);
+    });
+    state.root.querySelector('#ch-pipe-add-slot-btn')?.addEventListener('click', () => {
+      const sid = state.root.querySelector('#ch-pipe-add-slot-sel')?.value || '';
+      const slot = (state.overview?.modelFleet || []).find((s) => s.id === sid);
+      if (!slot || !state.pipeDraft) return;
+      const count = (state.pipeDraft.nodes || []).length;
+      state.pipeDraft.nodes.push({
+        id: `n_${slot.id}`,
+        kind: 'slot',
+        slotId: slot.id,
+        label: slot.name,
+        x: Math.min(680, 180 + (count % 3) * 220),
+        y: Math.min(200, 24 + Math.floor(count / 3) * 108),
+      });
+      render();
+    });
+    state.root.querySelectorAll('[data-pipe-rm-node]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const nid = btn.getAttribute('data-pipe-rm-node');
+        if (!state.pipeDraft) return;
+        state.pipeDraft.nodes = state.pipeDraft.nodes.filter((n) => n.id !== nid);
+        state.pipeDraft.edges = state.pipeDraft.edges.filter((ed) => ed.fromNode !== nid && ed.toNode !== nid);
+        render();
+      });
+    });
+    // ComfyUI-style press-and-drag rubber-band wiring from any output port (with click-to-connect fallback)
+    state.root.querySelectorAll('[data-pipe-out]').forEach((btn) => {
+      btn.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+        const [nodeId, port, wireType] = String(btn.getAttribute('data-pipe-out') || '').split('|');
+        const fromNode = (state.pipeDraft?.nodes || []).find((n) => n.id === nodeId);
+        const canvas = state.root?.querySelector('#ch-pipe-canvas');
+        const liveWire = state.root?.querySelector('#ch-pipe-live-wire');
+        if (!fromNode || !canvas || !liveWire) return;
+
+        const startClientX = e.clientX;
+        const startClientY = e.clientY;
+        const p1 = pipePinPos(fromNode, port, false);
+        const wireCol = wireType === 'delegate' ? '#c084fc' : (wireType === 'observer' ? '#f0b84b' : '#46bf72');
+        let dragged = false;
+        let snappedNodeId = '';
+        let snappedEl = null;
+
+        const clearSnap = () => {
+          if (snappedEl) {
+            snappedEl.classList.remove('is-wire-snap');
+            snappedEl.querySelector('.pin-in')?.classList.remove('is-wire-snap');
+            snappedEl = null;
+          }
+          snappedNodeId = '';
+        };
+
+        const onMove = (ev) => {
+          if (!dragged && Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) > 5) {
+            dragged = true;
+            state.isDraggingUi = true;
+            btn.classList.add('is-active');
+            liveWire.setAttribute('stroke', wireCol);
+            if (wireType === 'observer') liveWire.setAttribute('stroke-dasharray', '6 4');
+            else liveWire.removeAttribute('stroke-dasharray');
+            liveWire.style.display = '';
+          }
+          if (!dragged) return;
+          ev.preventDefault();
+
+          const rect = canvas.getBoundingClientRect();
+          let tx = ev.clientX - rect.left + canvas.scrollLeft;
+          let ty = ev.clientY - rect.top + canvas.scrollTop;
+
+          // Magnetic hit-test against target slot nodes
+          let hitEl = null;
+          let hitNid = '';
+          const nodeEls = canvas.querySelectorAll('.ch-pipe-node[data-pipe-kind="slot"]');
+          for (const nel of nodeEls) {
+            const nid = nel.getAttribute('data-pipe-node');
+            if (!nid || nid === nodeId) continue;
+            const nr = nel.getBoundingClientRect();
+            if (ev.clientX >= nr.left - 14 && ev.clientX <= nr.right + 8 && ev.clientY >= nr.top - 10 && ev.clientY <= nr.bottom + 10) {
+              hitEl = nel;
+              hitNid = nid;
+              break;
+            }
+          }
+          if (hitEl !== snappedEl) {
+            clearSnap();
+            if (hitEl) {
+              snappedEl = hitEl;
+              snappedNodeId = hitNid;
+              snappedEl.classList.add('is-wire-snap');
+              snappedEl.querySelector('.pin-in')?.classList.add('is-wire-snap');
+            }
+          }
+          if (snappedNodeId) {
+            const targetNode = (state.pipeDraft?.nodes || []).find((n) => n.id === snappedNodeId);
+            if (targetNode) {
+              const p2 = pipePinPos(targetNode, 'in', true);
+              tx = p2.x;
+              ty = p2.y;
+            }
+          }
+          const dx = Math.max(46, Math.abs(tx - p1.x) * 0.48);
+          liveWire.setAttribute('d', `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${tx - dx} ${ty}, ${tx} ${ty}`);
+        };
+
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          liveWire.style.display = 'none';
+          liveWire.setAttribute('d', '');
+          btn.classList.remove('is-active');
+          const targetId = snappedNodeId;
+          clearSnap();
+          if (dragged) {
+            state.isDraggingUi = false;
+            if (targetId) {
+              commitPipeEdge({ nodeId, port, wireType }, targetId);
+            }
+            return;
+          }
+          // Click fallback: toggle click-to-connect
+          if (state.pipeConnectFrom?.nodeId === nodeId && state.pipeConnectFrom?.port === port) {
+            state.pipeConnectFrom = null;
+          } else {
+            state.pipeConnectFrom = { nodeId, port, wireType };
+            showToast(`已选中起点「${wireType === 'delegate' ? '能力委派' : (wireType === 'observer' ? '第三者旁路' : '主数据流')}」，可直接拖拽或点击目标「● 接收」`);
+          }
+          render();
+        };
+
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+    });
+    state.root.querySelectorAll('[data-pipe-in]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const toNode = btn.getAttribute('data-pipe-in');
+        const from = state.pipeConnectFrom;
+        if (!from || !state.pipeDraft) {
+          showToast('按住源节点右侧圆点拖到这里松手即可连线（或先点击源圆点再点这里）', true);
+          return;
+        }
+        if (from.nodeId === toNode) {
+          showToast('不能连向自己', true);
+          return;
+        }
+        commitPipeEdge(from, toNode);
+      });
+    });
+    state.root.querySelectorAll('[data-pipe-edge]').forEach((el) => {
+      const disconnectEdge = (eid) => {
+        if (!eid || !state.pipeDraft) return;
+        state.pipeDraft.edges = (state.pipeDraft.edges || []).filter((x) => x.id !== eid);
+        if (state.pipeSelectedEdgeId === eid) state.pipeSelectedEdgeId = '';
+        state.pipeLastEdgeClick = { id: '', ts: 0 };
+        showToast('已断开连线');
+        render();
+      };
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const eid = el.getAttribute('data-pipe-edge') || '';
+        const now = Date.now();
+        if (eid && state.pipeLastEdgeClick.id === eid && (now - state.pipeLastEdgeClick.ts) < 380) {
+          disconnectEdge(eid);
+          return;
+        }
+        state.pipeLastEdgeClick = { id: eid, ts: now };
+        state.pipeSelectedEdgeId = eid;
+        render();
+      });
+      el.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        disconnectEdge(el.getAttribute('data-pipe-edge') || '');
+      });
+    });
+    state.root.querySelector('#ch-pe-type')?.addEventListener('change', (e) => {
+      const ed = (state.pipeDraft?.edges || []).find((x) => x.id === state.pipeSelectedEdgeId);
+      if (!ed) return;
+      ed.wireType = e.target.value;
+      if (ed.wireType === 'observer' && !['review', 'route', 'watch'].includes(ed.mode)) ed.mode = 'review';
+      render();
+    });
+    state.root.querySelector('#ch-pe-apply')?.addEventListener('click', () => {
+      const ed = (state.pipeDraft?.edges || []).find((x) => x.id === state.pipeSelectedEdgeId);
+      if (!ed) return;
+      ed.wireType = state.root.querySelector('#ch-pe-type')?.value || ed.wireType;
+      const modeEl = state.root.querySelector('#ch-pe-mode');
+      if (modeEl) ed.mode = modeEl.value;
+      ed.aspect = state.root.querySelector('#ch-pe-aspect')?.value?.trim() || '';
+      showToast('连线规则已更新（别忘了点「保存连线」）');
+      render();
+    });
+    state.root.querySelector('#ch-pe-del')?.addEventListener('click', () => {
+      if (!state.pipeDraft) return;
+      state.pipeDraft.edges = state.pipeDraft.edges.filter((x) => x.id !== state.pipeSelectedEdgeId);
+      state.pipeSelectedEdgeId = '';
+      render();
+    });
+    state.root.querySelectorAll('[data-pipe-drag]').forEach((head) => {
+      head.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('button')) return;
+        e.preventDefault();
+        const nid = head.getAttribute('data-pipe-drag');
+        const node = (state.pipeDraft?.nodes || []).find((n) => n.id === nid);
+        if (!node) return;
+        state.isDraggingUi = true;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const origX = node.x;
+        const origY = node.y;
+        const el = state.root?.querySelector(`[data-pipe-node="${nid}"]`);
+        el?.classList.add('is-dragging-node');
+        const onMove = (ev) => {
+          ev.preventDefault();
+          node.x = Math.max(8, Math.min(710, Math.round(origX + (ev.clientX - startX))));
+          node.y = Math.max(8, Math.min(205, Math.round(origY + (ev.clientY - startY))));
+          if (el) { el.style.left = `${node.x}px`; el.style.top = `${node.y}px`; }
+          updateSvgEdgesLive();
+        };
+        const onUp = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          el?.classList.remove('is-dragging-node');
+          state.isDraggingUi = false;
+          render();
+        };
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+    });
+    state.root.querySelector('#ch-pipe-test-run')?.addEventListener('click', async () => {
+      if (!state.pipeDraft) return;
+      state.pipeTestPrompt = state.root.querySelector('#ch-pipe-test-prompt')?.value?.trim() || state.pipeTestPrompt;
+      state.pipeTestHasImage = Boolean(state.root.querySelector('#ch-pipe-test-img')?.checked);
+      state.pipeTestHasVideo = Boolean(state.root.querySelector('#ch-pipe-test-vid')?.checked);
+      state.pipeTestHasAudio = Boolean(state.root.querySelector('#ch-pipe-test-aud')?.checked);
+      const res = await runAction(() => computeApi('/api/collab/comfy/compute/fleet/pipeline/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          pipeline: state.pipeDraft,
+          prompt: state.pipeTestPrompt,
+          hasImage: state.pipeTestHasImage,
+          hasVideo: state.pipeTestHasVideo,
+          hasAudio: state.pipeTestHasAudio,
+        }),
+      }));
+      if (res?.trace) {
+        state.pipeTrace = res.trace;
+        showToast(`✅ DIY 连线试跑完成（经过 ${res.trace.length} 个环节）`);
+        render();
+      }
+    });
+
     // Phase 2: llama-server controls (including advanced toggle & presets)
     state.root.querySelector('#ch-lc-adv-toggle')?.addEventListener('click', () => {
       state.llamaAdvExpanded = !state.llamaAdvExpanded;
@@ -2199,6 +3663,7 @@
 
   let overviewEpoch = 0;
   let overviewLoading = false;
+  let renderedOverview = '';
   function editingForm() {
     const focus = document.activeElement;
     if (state.root?.contains(focus) && (focus.matches('input,select,textarea') || focus.isContentEditable)) return true;
@@ -2226,7 +3691,12 @@
     } finally {
       if (epoch === overviewEpoch) overviewLoading = false;
     }
-    if (!editingForm()) render();
+    if (editingForm() || state.isDraggingUi) return;
+    const signature = JSON.stringify([state.error, state.activeTab, state.overview]);
+    if (renderedOverview !== signature || !state.root?.querySelector('.ch-shell')) {
+      render();
+      renderedOverview = signature;
+    }
   }
 
   function startPolling() {
@@ -2265,6 +3735,7 @@
       hide() {
         state.open = false;
         overviewEpoch++;
+        renderedOverview = '';
         overviewLoading = false;
         stopPolling();
       },

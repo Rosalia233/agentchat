@@ -104,16 +104,37 @@
     manage.title = bot?.kind === 'api' ? '增删改记忆、记忆设置、导出' : '手动记一条、置顶、编辑、删除、人设摘要';
   }
 
+  let detailObserver = null, suspended = true;
+  function disposeStage() {
+    detailObserver?.disconnect();
+    detailObserver = null;
+    dispose?.();
+    dispose = null;
+  }
+  function suspend() {
+    if (suspended) return;
+    suspended = true;
+    ++generation;
+    disposeStage();
+    delete page.dataset.loaded;
+  }
+  window.AgentChatMemoryHub = { suspend };
+  window.addEventListener('pagehide', suspend);
+  window.addEventListener('pageshow', e => {
+    if (e.persisted && !page.classList.contains('hidden')) window.renderMemory();
+  });
+
   function stageMessage(message, detail) {
-    dispose?.(); dispose = null;
+    disposeStage();
     const box = text('div', '', 'mh-message');
     box.append(text('p', message)); if (detail) box.append(text('small', detail));
     $('.mh-stage').replaceChildren(box);
   }
 
   async function mountStage() {
+    if (suspended || managing) return;
     const bot = current(), ticket = ++generation;
-    dispose?.(); dispose = null;
+    disposeStage();
     renderBots(); renderHead(bot, counts.get(selectedKey));
     if (!bot) { stageMessage(bots.length ? '在左边选一个 Bot。' : '这里还没有可以看的记忆。'); return; }
     stageMessage('正在读取记忆…');
@@ -145,6 +166,7 @@
     $('.mh-stage').hidden = managing; $('.mh-legacy').hidden = !managing;
     hub.classList.toggle('is-managing', managing);
     renderHead(bot, counts.get(selectedKey));
+    if (managing) { ++generation; disposeStage(); }
     if (managing && typeof selectMemoryBot === 'function') selectMemoryBot(bot.id);
     else if (was && !managing) mountStage(); // 从编辑界面回来，重读一次，改动立刻反映到星网
   }
@@ -195,10 +217,11 @@
     };
     // 点中一颗星 → 自动展开右侧详情抽屉
     const detail = sn.querySelector('.sn-detail');
-    if (detail) new MutationObserver(() => {
+    if (detail) detailObserver = new MutationObserver(() => {
       if (window.AgentChatPrefs?.get?.('memoryAutoDetail') === false) return;
       if (detail.childElementCount && railBtn.getAttribute('aria-pressed') !== 'true') { railBtn.setAttribute('aria-pressed', 'true'); apply(); }
-    }).observe(detail, { childList: true });
+    });
+    detailObserver?.observe(detail, { childList: true });
     apply();
   }
 
@@ -240,14 +263,17 @@
     bots = list.sort((a, b) => order[a.kind] - order[b.kind] || String(a.name).localeCompare(String(b.name), 'zh-CN'));
     if (!current()) selectedKey = bots[0]?.key || '';
     await mountStage();
+    const countGeneration = generation;
     // 其余 AI Bot 的条数在后台慢慢补，不挡首屏。
     for (const bot of bots.filter(b => b.kind === 'api' && !counts.has(b.key)).slice(0, 20)) {
-      try { const data = await api('/api/apibots/' + encodeURIComponent(bot.id) + '/memory'); counts.set(bot.key, (data.entries || []).length); if (hub.isConnected) renderBots(); }
+      if (suspended || generation !== countGeneration) break;
+      try { const data = await api('/api/apibots/' + encodeURIComponent(bot.id) + '/memory'); counts.set(bot.key, (data.entries || []).length); if (hub.isConnected && generation === countGeneration && !suspended) renderBots(); }
       catch { /* 条数只是提示，读不到就不显示 */ }
     }
   }
 
   window.renderMemory = function renderMemoryHub() {
+    suspended = false;
     setManaging(false);
     load().catch(error => stageMessage('读取失败', String(error?.message || error)));
     // 旧界面的数据（本地 Bot 列表、编辑区）照旧准备好，切到「管理记忆」时直接能用。

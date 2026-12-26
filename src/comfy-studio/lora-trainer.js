@@ -1,3 +1,4 @@
+import { localPaths } from '../platform-local-paths.js';
 import {validateSafetensorsFile} from './lora-manager.js';
 import {resolvePrimaryModelsRoot} from './comfy-client.js';
 import fs from 'node:fs';
@@ -7,8 +8,8 @@ import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {setTimeout as delay} from 'node:timers/promises';
 const exec=promisify(execFile);
-const py='D:/Program Files/Python311/python.exe', scripts='D:/deepseek/train-sets/anima';
-const flag='D:/deepseek/_scratch/chat-off-train.flag';
+const py = localPaths.python, scripts = localPaths.training;
+const flag = path.join(localPaths.scratch, 'chat-off-train.flag');
 const validId=/^t_\d{13}_[a-f0-9]{12}$/;
 const validTrigger=s=>typeof s==='string'&&/^[a-zA-Z0-9_-]{1,60}$/.test(s);
 function requireOk(value,msg){if(!value) throw Error(msg)}
@@ -42,7 +43,7 @@ export class LoraTrainer {
       let alive=false;
       try{if(j.pid>0){process.kill(j.pid,0);alive=true}}catch{}
       if(!alive){
-        for(const f of [flag,'D:/deepseek/_scratch/llama-pause-studio.flag']){
+        for(const f of [flag,path.join(localPaths.scratch, 'llama-pause-studio.flag')]){
           if(fs.existsSync(f)&&fs.readFileSync(f,'utf8')==='studio-'+j.pid)fs.rmSync(f,{force:true});
         }
         if(j.stage==='training')this.scan(j);
@@ -81,6 +82,7 @@ export class LoraTrainer {
         const tmp=this.dir(id,randomUUID()+'.upload'),out=this.dir(id,'img',file);
         fs.writeFileSync(tmp,bytes);
         try{
+          requireOk(py && fs.existsSync(py) && fs.existsSync(path.join(scripts,'studio-image.py')), '请先配置训练 Python 与预处理脚本');
           const {stdout}=await exec(py,[path.join(scripts,'studio-image.py'),tmp,out],{windowsHide:true,timeout:45000,env:{...process.env,PYTHONUTF8:'1'}});
           const {w,h,thumb}=JSON.parse(stdout);
           fs.writeFileSync(this.dir(id,'thumb',file+'.jpg'),Buffer.from(thumb,'base64'));
@@ -135,6 +137,7 @@ export class LoraTrainer {
   launch(j,stage,args){
     requireOk(!this.active&&!this.busy(),'有训练或出图任务正在执行');
     const cap=stage==='captioning',key=cap?'caption':'train',start=Date.now();
+    requireOk(py && fs.existsSync(py) && fs.existsSync(path.join(scripts,key+'-studio.py')), '未检测到训练环境，请配置 AGENTCHAT_PYTHON 和 AGENTCHAT_TRAIN_DIR');
     if(!cap)Object.assign(j.train,{step:0,epoch:0,loss:null,elapsedSec:0});
     const log=this.dir(j.id,key+'.log');
     fs.writeFileSync(log,'');
@@ -167,7 +170,7 @@ export class LoraTrainer {
     p.once('close',code=>{
       clearInterval(timer);
       try{
-        for(const f of [flag,'D:/deepseek/_scratch/llama-pause-studio.flag']){
+        for(const f of [flag,path.join(localPaths.scratch, 'llama-pause-studio.flag')]){
           if(fs.existsSync(f)&&fs.readFileSync(f,'utf8')==='studio-'+p.pid)fs.rmSync(f,{force:true});
         }
         delete j.pid;

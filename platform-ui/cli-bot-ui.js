@@ -163,6 +163,21 @@
       .cbm-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; padding: 10px 12px; border-radius: 8px; background: rgba(0,0,0,.32); border: 1px solid rgba(128,128,128,.25); word-break: break-all; user-select: text; }
       .cbm-status-bar { font-size: 12px; padding: 8px 10px; border-radius: 8px; background: rgba(79,110,247,.1); border: 1px solid rgba(79,110,247,.25); }
       .cbm-status-bar.err { background: rgba(239,68,68,.12); border-color: rgba(239,68,68,.35); color: #fca5a5; }
+      .cbm-head h2 { min-width:0; flex-wrap:wrap }
+      #cbm-close { flex:0 0 36px; min-height:36px; align-self:flex-start }
+      .cbm-body { min-height:0; overscroll-behavior:contain }
+      .cbm-bot-card, .cbm-row > * { min-width:0; overflow-wrap:anywhere }
+      html[data-theme="light"] .cbm-status-bar.err { color:#922132 }
+      html[data-theme="light"] .cbm-badge.ok { color:#116142; background:#e5f6ee }
+      html[data-theme="light"] .cbm-code { color:#243347; background:#eff3fa }
+      @media (max-width:540px) {
+        dialog.cli-bot-dialog { max-width:calc(100vw - 20px); max-height:90dvh }
+        .cbm-shell { max-height:89dvh }
+        .cbm-head, .cbm-body { padding:10px 12px }
+        .cbm-tabs { gap:3px; padding:0 8px; flex:none }
+        .cbm-tab { min-width:0; flex:1; padding:9px 4px; line-height:1.4; font-size:12px; text-wrap:balance; opacity:1 }
+        .cbm-row input, .cbm-row select { max-width:100% }
+      }
     `;
     document.head.appendChild(style);
   }
@@ -183,7 +198,6 @@
     bots: [],
     statusText: '',
     statusErr: false,
-    pollTimer: null,
   };
 
   function normalizeAdapterModels(adapter) {
@@ -213,7 +227,7 @@
 
   window.openCliBotModal = async function openCliBotModal(initialTab = 'connect') {
     ensureStyles();
-    document.getElementById('cli-bot-dialog')?.remove();
+    document.getElementById('cli-bot-dialog')?.dismiss?.();
 
     const dlg = document.createElement('dialog');
     dlg.id = 'cli-bot-dialog';
@@ -234,20 +248,21 @@
     `;
     document.body.appendChild(dlg);
 
-    const stopPoll = () => {
-      if (state.pollTimer) {
-        clearInterval(state.pollTimer);
-        state.pollTimer = null;
-      }
-    };
-    dlg.addEventListener('close', () => {
-      stopPoll();
+    let timer = null, loading = false;
+    const active = () => dlg.isConnected && dlg.open;
+    dlg.dismiss = () => {
+      clearInterval(timer);
+      timer = null;
+      if (dlg.open) dlg.close();
       dlg.remove();
-    });
-    dlg.querySelector('#cbm-close').onclick = () => dlg.close();
+    };
+    dlg.addEventListener('close', dlg.dismiss, { once: true });
+    dlg.addEventListener('cancel', e => { e.preventDefault(); dlg.dismiss(); });
+    dlg.querySelector('#cbm-close').onclick = dlg.dismiss;
     dlg.showModal();
 
     state.tab = initialTab;
+    dlg.querySelectorAll('[data-cbm-tab]').forEach(btn => btn.classList.toggle('active', btn.dataset.cbmTab === initialTab));
     state.statusText = '';
     state.statusErr = false;
 
@@ -260,20 +275,27 @@
     });
 
     await refreshAdaptersAndBots(dlg);
-    if (!state.pollTimer) {
-      state.pollTimer = setInterval(async () => {
-        if (!dlg.isConnected || !dlg.open) return stopPoll();
-        if (state.tab === 'mounted') {
-          try {
-            const res = await collabRequest('/api/collab/cli-bots');
-            state.bots = res.bots || [];
-            const cntEl = dlg.querySelector('#cbm-mounted-count');
-            if (cntEl) cntEl.textContent = String(state.bots.length);
-            renderBody(dlg, { preserveFocus: true });
-          } catch {}
+    if (!active()) return;
+    timer = setInterval(async () => {
+      if (!active()) return dlg.dismiss();
+      if (state.tab !== 'mounted' || document.hidden || loading) return;
+      loading = true;
+      try {
+        const res = await collabRequest('/api/collab/cli-bots');
+        if (!active() || state.tab !== 'mounted') return;
+        const bots = res.bots || [];
+        if (JSON.stringify(bots) === JSON.stringify(state.bots) && !dlg.refreshDeferred) return;
+        state.bots = bots;
+        dlg.querySelector('#cbm-mounted-count').textContent = String(bots.length);
+        const body = dlg.querySelector('#cbm-body');
+        const y = body.scrollTop;
+        dlg.refreshDeferred = body.contains(document.activeElement) || !!body.querySelector('.cbm-switch-drawer:not([hidden])');
+        if (!dlg.refreshDeferred) {
+          renderBody(dlg, { preserveFocus: true });
+          body.scrollTop = y;
         }
-      }, 2500);
-    }
+      } catch {} finally { loading = false; }
+    }, 2500);
   };
 
   async function refreshAdaptersAndBots(dlg, forceRefresh = false) {
@@ -282,6 +304,7 @@
         collabRequest(`/api/collab/cli-bots/adapters${forceRefresh ? '?refresh=1' : ''}`),
         collabRequest('/api/collab/cli-bots'),
       ]);
+      if (!dlg.isConnected || !dlg.open) return;
       state.adapters = adRes.adapters || [];
       state.bots = botRes.bots || [];
       const cntEl = dlg.querySelector('#cbm-mounted-count');
@@ -293,6 +316,7 @@
       renderBody(dlg);
       await loadSessionsForSelected(dlg);
     } catch (err) {
+      if (!dlg.isConnected || !dlg.open) return;
       state.statusText = err.message;
       state.statusErr = true;
       renderBody(dlg);
@@ -302,6 +326,8 @@
   async function loadSessionsForSelected(dlg, { itemsOnly = false } = {}) {
     const adapter = state.adapters.find((a) => a.id === state.selectedAdapterId);
     if (!adapter) return;
+    const request = dlg.sessionRequest = (dlg.sessionRequest || 0) + 1;
+    const stale = () => !dlg.open || !dlg.isConnected || request !== dlg.sessionRequest;
     state.sessionsLoading = true;
     if (itemsOnly) renderSessionItemsOnly(dlg);
     else renderSessionListSection(dlg);
@@ -311,6 +337,7 @@
       const res = await collabRequest(
         `/api/collab/cli-bots/sessions?adapter=${encodeURIComponent(adapter.id)}&command=${encodeURIComponent(cmdIn)}&q=${q}&limit=30`,
       );
+      if (stale()) return;
       state.sessions = res.sessions || [];
       if (state.sessions.length && !state.selectedSessionId) {
         state.selectedSessionId = state.sessions[0].id;
@@ -320,8 +347,10 @@
         state.sessionMode = adapter.supportsLatest ? 'latest' : 'new';
       }
     } catch {
+      if (stale()) return;
       state.sessions = [];
     } finally {
+      if (stale()) return;
       state.sessionsLoading = false;
       if (itemsOnly) renderSessionItemsOnly(dlg);
       else renderSessionListSection(dlg);

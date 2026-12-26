@@ -1,3 +1,4 @@
+import { localPaths } from './platform-local-paths.js';
 // 总装：OneBot 事件接入 → 存储 → 编排器；HTTP API + SSE 给 UI。
 // Electron 主进程与 headless 服务器都从这里启动。
 import http from 'node:http';
@@ -1730,7 +1731,7 @@ export function createApp({ log = console.log } = {}) {
   // 整个"画图时关机"就静默失效，而且没有任何人会发现。
   // 这里跟三姐妹控制台用同一套自愈：先看锁文件里的 pid 还活不活，死了才拉起，绝不抢。
   async function ensureComfyGate() {
-    const SCRATCH = 'D:\\deepseek\\_scratch';
+    const SCRATCH = localPaths.scratch;
     const script = path.join(SCRATCH, 'comfy-gate.mjs');
     const lock = path.join(SCRATCH, 'comfy-gate.lock');
     try { if (!fs.existsSync(script)) return; } catch { return; }

@@ -5125,3 +5125,15 @@ html[data-theme="light"] #cs-ai-bridge .cs-ai-select-row select {
   white-space: nowrap;
   flex-shrink: 0;
 }
+
+/* Keep the hardware summary readable even when the host hasn't set Airy variables yet. */
+html[data-theme="light"] #workspace-comfy.comfy-studio {
+  --airy-ink: #202b3a;
+  --airy-ink-muted: #53637a;
+  --airy-canvas-bg: #f6f8fc;
+  --airy-panel-bg: #fff;
+  --px-canvas-bg: var(--airy-canvas-bg);
+  color-scheme: light;
+}
+html[data-theme="light"] #workspace-comfy .cs-hw-banner { background-color: #fff; color: var(--airy-ink); }
+html[data-theme="light"] #workspace-comfy .cs-hw-banner h3 { color: var(--airy-ink); }
