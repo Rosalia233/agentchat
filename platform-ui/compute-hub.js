@@ -1652,9 +1652,9 @@
       </section>
     ` : '';
 
-    // Combine all local models on disk for quick 1-click spawn
+    // Combine all local models on disk for quick 1-click spawn (excluding mmproj vision projectors)
     const localPool = [
-      ...ggufs.map((g) => ({ engine: 'llama', name: g.relPath, sizeLabel: fmtGB(g.sizeMB) })),
+      ...ggufs.filter((g) => !/(?:^|[\\/])mmproj/i.test(String(g.relPath || ''))).map((g) => ({ engine: 'llama', name: g.relPath, sizeLabel: fmtGB(g.sizeMB) })),
       ...ollamaModels.map((m) => ({ engine: 'ollama', name: m.name, sizeLabel: fmtGB(m.sizeMB) })),
     ];
     const recentFleetLogs = fleet
@@ -2063,7 +2063,7 @@
                 </div>
               `).join('')}
             </div>
-          ` : '<div class="ch-empty" style="padding:14px;">暂未扫描到本机 GGUF 或 Ollama 模型，可先去「模型引擎」设置 GGUF 目录或直下模型。</div>'}
+          ` : '<div class="ch-empty" style="padding:14px;">暂未扫描到本机 GGUF 或 Ollama 模型，可先去「模型库」设置 GGUF 目录或直下模型。</div>'}
         </div>
 
         <div class="ch-card" style="padding:12px 14px;gap:10px;">

@@ -2086,6 +2086,41 @@ export function createComputeHub({
   }
 
   // ---- Phase 2: Managed llama-server Launcher ----
+  function buildEngineSpawnEnv(binPath, extraEnv = {}) {
+    const merged = { ...process.env, ...(extraEnv || {}) };
+    if (process.platform !== 'win32') return merged;
+    const candidates = [];
+    if (binPath) candidates.push(path.dirname(binPath));
+    if (process.env.CUDA_PATH) candidates.push(path.join(process.env.CUDA_PATH, 'bin'));
+    const comfyDir = String(getComfyDir?.() || '').trim();
+    if (comfyDir) {
+      candidates.push(
+        path.join(comfyDir, 'python_embeded', 'Lib', 'site-packages', 'torch', 'lib'),
+        path.join(path.dirname(comfyDir), 'python_embeded', 'Lib', 'site-packages', 'torch', 'lib'),
+        path.join(comfyDir, 'venv', 'Lib', 'site-packages', 'torch', 'lib'),
+        path.join(comfyDir, '.venv', 'Lib', 'site-packages', 'torch', 'lib'),
+      );
+    }
+    const existingPath = String(merged.PATH || merged.Path || '');
+    const lowerSet = new Set(existingPath.split(';').map((s) => s.trim().toLowerCase()).filter(Boolean));
+    const additions = [];
+    for (const dir of candidates) {
+      if (!dir) continue;
+      const key = dir.toLowerCase();
+      if (lowerSet.has(key)) continue;
+      try {
+        if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+          additions.push(dir);
+          lowerSet.add(key);
+        }
+      } catch {}
+    }
+    if (additions.length) {
+      merged.PATH = `${additions.join(';')};${existingPath}`;
+    }
+    return merged;
+  }
+
   async function startLlamaServer(override = {}) {
     if (llamaStarting || (managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed)) {
       throw new Error('托管的 llama-server 正在启动或已在运行中，请先停止后再重新启动');
@@ -2135,9 +2170,10 @@ export function createComputeHub({
       llamaLogs.length = 0;
       pushLlamaLog(`${envKeys.length ? `环境变量: ${envKeys.map((k) => `${k}=${extraEnv[k]}`).join(' ')} | ` : ''}启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
       const child = spawnImpl(binPath, args, {
+        cwd: path.dirname(binPath),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        ...(envKeys.length ? { env: { ...process.env, ...extraEnv } } : {}),
+        env: buildEngineSpawnEnv(binPath, extraEnv),
       });
       managedLlamaProc = child;
       managedConfig = { ...cfg };
@@ -2287,9 +2323,10 @@ export function createComputeHub({
       strataLogs.length = 0;
       pushStrataLog(`${envKeys.length ? `环境变量: ${envKeys.map((k) => `${k}=${extraEnv[k]}`).join(' ')} | ` : ''}启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
       const child = spawnImpl(binPath, args, {
+        cwd: path.dirname(binPath),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        ...(envKeys.length ? { env: { ...process.env, ...extraEnv } } : {}),
+        env: buildEngineSpawnEnv(binPath, extraEnv),
       });
       managedStrataProc = child;
       managedStrataConfig = { ...cfg };
@@ -2787,9 +2824,10 @@ export function createComputeHub({
     try {
       pushFleetLog(id, `启动槽位 [${slot.name}]: ${path.basename(binPath)} ${args.join(' ')}`);
       const child = spawnImpl(binPath, args, {
+        cwd: path.dirname(binPath),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        ...(envKeys.length ? { env: { ...process.env, ...extraEnv } } : {}),
+        env: buildEngineSpawnEnv(binPath, extraEnv),
       });
       rec.proc = child;
       rec.startedAt = nowFn();
@@ -3757,7 +3795,19 @@ export function createComputeHub({
       llamaVramMB: engines.llama.vramMB,
     });
     const alerts = evaluateHardwareGuard(hardware);
-    const ggufModels = scanGgufModels(state.llamaConfig.modelsDir);
+    const ggufMap = new Map();
+    for (const m of scanGgufModels(state.llamaConfig.modelsDir)) {
+      const key = String(m.fullPath || m.relPath || '').toLowerCase();
+      if (key) ggufMap.set(key, m);
+    }
+    for (const cd of state.customModelDirs || []) {
+      if (!cd?.path) continue;
+      for (const m of scanGgufModels(cd.path)) {
+        const key = String(m.fullPath || m.relPath || '').toLowerCase();
+        if (key && !ggufMap.has(key)) ggufMap.set(key, { ...m, relPath: m.fullPath || m.relPath });
+      }
+    }
+    const ggufModels = [...ggufMap.values()];
     const strataDir = state.strataConfig.modelsDir || state.llamaConfig.modelsDir;
     const strataModels = scanStrataModels(strataDir);
     const formatCmd = (bin, fallbackBin, args, envVars) => {

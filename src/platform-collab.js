@@ -3095,7 +3095,7 @@ export function runHostNodeTestFallback(workspaceDir, requiredCommands = [], { t
     } catch { /* ignore invalid package.json */ }
   }
   if (!nodeArgs) return { executed: false };
-  const childEnv = { ...process.env };
+  const childEnv = { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
   delete childEnv.NODE_TEST_CONTEXT;
   const result = spawnSync(process.execPath, nodeArgs, {
     cwd: workspaceDir,

@@ -1750,6 +1750,18 @@ ipcMain.handle('agentchat:collab-bridge', async () => {
   try {
     const standalone = await probeStandaloneCollabBridge();
     if (standalone) return standalone;
+    if (!(await probePort(PORT))) {
+      console.warn(`[collab-bridge] 检测到桌面内置 :${PORT} 已离线，正在自动拉起守护进程…`);
+      const revived = await startDaemon().catch(() => ({ ok: false }));
+      if (!revived?.ok && !(await probePort(PORT))) {
+        try {
+          const { startPlatformServer } = await import('../src/platform-server.js');
+          platformServer = await startPlatformServer({ port: PORT });
+        } catch (reviveErr) {
+          console.warn(`[collab-bridge] 本进程兜底拉起 :${PORT} 失败：`, reviveErr?.message || reviveErr);
+        }
+      }
+    }
     fs.mkdirSync(dataDir, { recursive: true });
     const file = path.join(dataDir, '.collab-local-token');
     if (!fs.existsSync(file)) {
