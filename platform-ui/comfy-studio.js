@@ -305,6 +305,7 @@
   let bootstrapEpoch = 0;
   let catalogRequest = 0;
   let downloadRevision = 0;
+  let switchingDownloadSource = false;
   let quietRefreshSeq = 0;
   let openingStudio = null;
   function refreshLiveView() {
@@ -2850,7 +2851,7 @@
       let inFlight = false;
       const timer = state.dlPollTimer = setInterval(async () => {
         if (!state.open) { stopDownloadPolling(); return; }
-        if (document.hidden || inFlight || state.loading) return;
+        if (document.hidden || inFlight || state.loading || switchingDownloadSource) return;
         const epoch = bootstrapEpoch;
         inFlight = true;
         try {
@@ -2978,6 +2979,14 @@
     }
   }
 
+  // Per-task choices and an automatic fallback can differ from the saved default.
+  function currentDownloadMirror(bs) {
+    const active = (bs?.downloads?.tasks || []).filter(t => ['queued', 'downloading'].includes(t.status));
+    const sources = new Set(active.map(t => t.mirror).filter(Boolean));
+    const current = sources.size === 1 ? [...sources][0] : bs?.config?.downloadMirror;
+    return current === 'huggingface' ? 'huggingface' : 'hf-mirror';
+  }
+
   function renderDownloadDockHtml() {
     const bs = state.bootstrap;
     if (!bs?.localExecution) return '';
@@ -3010,7 +3019,7 @@
       `;
     }
 
-    const curMirror = bs.config?.downloadMirror === 'huggingface' ? 'huggingface' : 'hf-mirror';
+    const curMirror = currentDownloadMirror(bs);
     const nextMirror = curMirror === 'huggingface' ? 'hf-mirror' : 'huggingface';
     const switchMirrorLabel = nextMirror === 'huggingface' ? '切 HF 源' : '切国内镜像';
 
@@ -3023,7 +3032,7 @@
             <b>${esc(sumLabel)}</b>
           </div>
           <div class="cs-dl-dock-actions">
-            <button type="button" class="cs-btn sm" id="cs-dl-switch-mirror-btn" title="下载太慢时一键切换下载源（当前：${curMirror === 'huggingface' ? 'HuggingFace 官方' : 'HF-Mirror 国内镜像'}），并自动用新源续下">${switchMirrorLabel}</button>
+            <button type="button" class="cs-btn sm" id="cs-dl-switch-mirror-btn" data-mirror="${nextMirror}" ${switchingDownloadSource ? 'disabled' : ''} title="更改默认来源并重启其他来源的下载。若两边文件版本不同，会重新下载。">${switchMirrorLabel}</button>
             ${hasInactive ? `<button type="button" class="cs-btn sm" id="cs-dl-clear-inactive-btn" title="删除失败或已取消的下载记录并清理断点缓存">清失败</button>` : ''}
             ${partCaches.length ? `<button type="button" class="cs-btn sm" id="cs-dl-cleanup-btn" title="清理未完成的 .agentchat.part 临时文件">清缓存(${partCaches.length})</button>` : ''}
             <button type="button" class="cs-btn sm" id="cs-dl-dock-toggle" title="折叠下载悬浮窗为紧凑胶囊">收起 ▼</button>
@@ -3089,38 +3098,54 @@
     });
     $('#cs-dl-switch-mirror-btn', dockHost)?.addEventListener('click', async (ev) => {
       const btn = ev.currentTarget;
-      const curMirror = state.bootstrap?.config?.downloadMirror === 'huggingface' ? 'huggingface' : 'hf-mirror';
-      const nextMirror = curMirror === 'huggingface' ? 'hf-mirror' : 'huggingface';
+      if (switchingDownloadSource) return;
+      const nextMirror = btn.dataset.mirror;
+      switchingDownloadSource = true;
+      downloadRevision++;
       btn.disabled = true;
       btn.textContent = '切源中…';
       try {
-        const running = (state.bootstrap?.downloads?.tasks || []).filter((t) => ['queued', 'downloading'].includes(t.status) && t.presetId && t.slot);
+        const running = (state.bootstrap?.downloads?.tasks || []).filter(t =>
+          ['queued', 'downloading'].includes(t.status) && t.presetId && t.slot && t.mirror !== nextMirror);
         await comfyApi('/api/collab/comfy/config', {
           method: 'PUT',
           body: JSON.stringify({ downloadMirror: nextMirror }),
         });
         if (state.bootstrap?.config) state.bootstrap.config.downloadMirror = nextMirror;
-        // Cancel current slow tasks and immediately restart them on the new mirror
         const grouped = new Map();
+        let failed = 0, restarted = 0;
         for (const t of running) {
-          await comfyApi(`/api/collab/comfy/downloads/${encodeURIComponent(t.id)}/cancel`, { method: 'POST', body: '{}' }).catch(() => {});
-          const k = `${t.presetId}|${t.tier || ''}`;
-          if (!grouped.has(k)) grouped.set(k, { presetId: t.presetId, tier: t.tier || undefined, slots: [] });
-          grouped.get(k).slots.push(t.slot);
+          try {
+            const res = await comfyApi(`/api/collab/comfy/downloads/${encodeURIComponent(t.id)}/cancel`, { method: 'POST', body: '{}' });
+            if (res.task && res.task.status !== 'cancelled') continue;
+            const k = `${t.presetId}|${t.tier || ''}`;
+            if (!grouped.has(k)) grouped.set(k, { presetId: t.presetId, tier: t.tier || undefined, slots: [] });
+            grouped.get(k).slots.push(t.slot);
+          } catch { failed++; }
         }
         for (const g of grouped.values()) {
-          const dlRes = await comfyApi('/api/collab/comfy/downloads', {
-            method: 'POST',
-            body: JSON.stringify({ presetId: g.presetId, tier: g.tier, slots: g.slots }),
-          });
-          if (state.bootstrap) state.bootstrap.downloads = { tasks: dlRes.tasks || [], partCaches: dlRes.partCaches || [] };
+          try {
+            const dlRes = await comfyApi('/api/collab/comfy/downloads', {
+              method: 'POST', body: JSON.stringify({ ...g, mirror: nextMirror }),
+            });
+            if (state.bootstrap) state.bootstrap.downloads = { tasks: dlRes.tasks || [], partCaches: dlRes.partCaches || [] };
+            restarted += g.slots.length;
+          } catch { failed += g.slots.length; }
         }
-        showToast(`已切换为「${nextMirror === 'huggingface' ? 'HuggingFace 官方源' : 'HF-Mirror 国内镜像'}」${running.length ? `，正在重新拉起 ${running.length} 个任务` : ''}`, 'ok', 3600);
-        syncDownloadPolling();
-        updateDownloadDockInPlace();
+        if (failed) {
+          const latest = await comfyApi('/api/collab/comfy/downloads').catch(() => null);
+          if (latest?.tasks && state.bootstrap) state.bootstrap.downloads = latest;
+          showToast(`已更新默认来源，${failed} 个任务未能切换，请检查列表并重试`, 'warn', 4500);
+        } else {
+          showToast(`已切换为「${nextMirror === 'huggingface' ? 'HuggingFace 官方源' : 'HF-Mirror 国内镜像'}」${restarted ? `，已重新排队 ${restarted} 个任务` : ''}`, 'ok', 3600);
+        }
       } catch (err) {
         showToast('切换下载源失败：' + (err?.message || err), 'error', 4000);
-        btn.disabled = false;
+      } finally {
+        switchingDownloadSource = false;
+        downloadRevision++;
+        syncDownloadPolling();
+        updateDownloadDockInPlace();
       }
     });
     $('#cs-dl-clear-inactive-btn', dockHost)?.addEventListener('click', async () => {
@@ -15023,11 +15048,12 @@
       state.selectedWorkflowId = workflowId;
       safeStorageSet('agent-chat-comfy-last-wf', workflowId);
       state.viewTab = 'workbench';
-    } else if (hasVisited) {
-      state.viewTab = 'workbench';
+    } else {
+      state.studioMode = 'image';
+      safeStorageSet('agent-chat-comfy-studio-mode', 'image');
+      if (hasVisited) state.viewTab = 'workbench';
     }
-    // loadBootstrap already chooses the workbench for returning users without a saved tab.
-    await loadBootstrap(false, { preferWorkbench: Boolean(workflowId) });
+    await loadBootstrap(false, { preferWorkbench: true });
   }
 
   function stopDirectorPolling() {
