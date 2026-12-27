@@ -1738,7 +1738,12 @@ export function createPrivateGroupCoordinator({
               }
               let pub = null;
               try {
-                pub = await onBotReply(step, { ...res, text: tailItem.bText, innerThought: '' });
+                pub = await onBotReply(step, {
+                  ...res,
+                  msgId: res?.msgId ? `${res.msgId}_${tailItem.bIdx}` : '',
+                  text: tailItem.bText,
+                  innerThought: '',
+                });
               } catch (error) {
                 onError('[private-group] publish failed:', step.id, error?.message || error);
                 dropPendingIds([tailItem.pendingId]);
@@ -1941,7 +1946,7 @@ export function createPrivateGroupCoordinator({
         const deadlineAt = startedAt + Math.max(30 * 1000, maxDurationMs);
         const plannedHops = reason === 'milestone'
           ? (rng() < 0.45 ? 3 : 2)
-          : (rng() < 0.5 ? 4 : 3);
+          : (rng() < 0.45 ? 3 : 2);
         const starterPool = candidates.filter((c) => String(c.id) !== String(lastStarterId || ''));
         const starter = shuffle(starterPool.length ? starterPool : candidates, rng)[0];
         starterId = String(starter?.id || '');
@@ -1991,7 +1996,9 @@ export function createPrivateGroupCoordinator({
 
           const isStarterHop = hop === 0;
           const lastEntry = state.timeline[state.timeline.length - 1] || null;
-          const priorEntries = isStarterHop ? state.timeline.slice() : state.timeline.slice(0, -1);
+          const priorEntries = isStarterHop
+            ? (reason === 'chatter' ? state.timeline.slice(-6) : state.timeline.slice())
+            : state.timeline.slice(0, -1);
           const groupHistory = buildHistoryForBot(priorEntries, step.id);
 
           let currentPromptText = '';
@@ -2000,7 +2007,7 @@ export function createPrivateGroupCoordinator({
           if (isStarterHop || !lastEntry) {
             currentPromptText = reason === 'milestone'
               ? `（距上次群里说话已过去约 ${elapsedMins} 分钟，群主此刻还没发言。请由 ${step.name} 先在群里自然发一条近况动态：顺着之前约定的去向/事情往下推进进度${isReturnPhase ? '（此刻时间已够久，适合说起买完/忙完正准备回来或刚到家收尾）' : '（说说路上的小事、到了哪儿或刚买到什么）'}；1-2 句短话，口语自然，不要编造没提过的大事）`
-              : `（现在群里安静了约 ${elapsedMins} 分钟，群主暂未回消息。请由 ${step.name} 先在群里起个轻轻松松的小话头跟姐妹随口聊一两句——比如手边小事、吃的喝的、天气或刚才的趣事；1-2 句短白话，别硬找群主、别自言自语长篇抒情）`;
+              : `（现在群里安静了约 ${elapsedMins} 分钟，群主暂未回消息。请由 ${step.name} 另起一个新鲜、轻松的当下小话头跟姐妹随口聊 1-2 句——比如手边刚刷到的事、此刻夜里/白天的小感受、想吃喝的东西；别接着早就聊完的旧话题硬接，别硬找群主，也别提前说“我先去忙/晚点聊”）`;
           } else {
             currentSenderName = lastEntry.senderName;
             fromBot = lastEntry.role === 'bot';
@@ -2013,7 +2020,7 @@ export function createPrivateGroupCoordinator({
             ? '【本轮闲聊收尾一句（群主暂未回复）】先温和顺着刚才那句回应完，再自然带一句“我先去忙点别的/先回屋收拾/晚点再聊”之类的轻松收尾，让这轮对话自然落停；不要仓促硬断，也不要再抛出需要姐妹继续追问的新问题'
             : (reason === 'milestone' && isStarterHop
               ? `【时间线推进（${isReturnPhase ? '回程收尾阶段' : '中途进展阶段'}）】只按真实过去的时间推进进度，1-2 句短白话`
-              : '【姐妹轻度互聊】顺着上一句轻松回 1-2 句短话即可，口语自然，别长篇描写，也别替不在场的人下决定');
+              : '【姐妹轻度互聊】顺着上一句轻松回 1-2 句短话即可，口语自然，别长篇描写，也先别抢着说“先去忙/晚点再聊”提前撤退');
 
           let res = null;
           try {

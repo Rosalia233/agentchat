@@ -3,6 +3,7 @@ import path from 'path';
 import net from 'net';
 import dns from 'dns/promises';
 import crypto from 'crypto';
+import { localEndpoint } from '../local-knowledge/local-vectors.js';
 import { validateAuthorizedRoot, isLoopbackUrl } from '../local-knowledge/knowledge-hub.js';
 
 const MAX_WORKFLOWS = 24;
@@ -136,7 +137,22 @@ export function matchCronField(expr, val, min, max) {
   return false;
 }
 
+export function validCron(expr) {
+  const fields=String(expr||'').trim().split(/\s+/);
+  return fields.length===5 && fields.every((field,i)=>{
+    const [min,max]=[[0,59],[0,23],[1,31],[1,12],[0,6]][i];
+    return field.split(',').every(part=>{
+      const m=part.match(/^(\*|[0-9]{1,2}(?:-[0-9]{1,2})?)(?:\/([0-9]{1,2}))?$/);
+      if (!m || (m[2] && (+m[2]<1 || +m[2]>max-min+1))) return false;
+      if (m[1]==='*') return true;
+      const [start,end=start]=m[1].split('-').map(Number);
+      return start>=min && end<=max && start<=end && (!m[2] || m[1].includes('-'));
+    });
+  });
+}
+
 export function cronMatchesDate(cronExpr, date) {
+  if (!validCron(cronExpr)) return false;
   const fields = String(cronExpr || '').trim().split(/\s+/);
   if (fields.length !== 5) return false;
   return (
@@ -194,6 +210,8 @@ export function createAutomationHub({
   lookupFn = (h) => dns.lookup(h, { all: true }),
   nowFn = () => Date.now(),
   enableScheduler = true,
+  runTimeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+  isEnabled = () => true,
 } = {}) {
   if (!dataDir) throw new Error('createAutomationHub requires dataDir');
   const rootDir = path.join(dataDir, 'local-automation');
@@ -204,7 +222,9 @@ export function createAutomationHub({
   const watchers = new Map();           // workflowId -> fs.FSWatcher
   const watchDebounce = new Map();      // workflowId -> timeout
   const selfWrittenFiles = new Map();   // normalizedPath -> expireTs
-  let cronTimer = null;
+  let cronTimer = null, disposed = false;
+  const privateNotices = new Map();
+  const pendingRuns = new Set();
 
   function loadState() {
     try {
@@ -214,6 +234,7 @@ export function createAutomationHub({
         version: 1,
         workflows: Array.isArray(raw?.workflows) ? raw.workflows : [],
         runs: Array.isArray(raw?.runs) ? raw.runs.slice(-MAX_RUN_HISTORY) : [],
+        notices: Array.isArray(raw?.notices) ? raw.notices.slice(-60) : [],
       };
     } catch {
       return { version: 1, workflows: [], runs: [] };
@@ -221,16 +242,48 @@ export function createAutomationHub({
   }
 
   let state = loadState();
+  state.notices ||= [];
+  // Persist only delivery metadata for private notices. Text lives in RAM.
+  function takeNotices(ownerId, readyGroups = []) {
+    if (!ownerId || !isEnabled() || disposed) return [];
+    const allowed = new Set(Array.isArray(readyGroups) ? readyGroups.map(String) : []);
+    const selected = state.notices.filter(n=>n.ownerId===ownerId &&
+      (n.type==='notify_local' || (n.type==='notify_group' && n.approved===true && !n.private && allowed.has(n.groupId))));
+    if (!selected.length) return [];
+    const prior=state.notices;
+    state.notices=prior.filter(n=>!selected.includes(n));
+    try { saveState(); } catch(err) { state.notices=prior; throw err; }
+    return selected.map(n=>{
+      const text=privateNotices.get(n.id) || n.text;
+      privateNotices.delete(n.id);
+      return {...n,text};
+    });
+  }
+
+  function clearNotices(id) {
+    for (const n of state.notices) if (n.workflowId===id) privateNotices.delete(n.id);
+    state.notices=state.notices.filter(n=>n.workflowId!==id);
+  }
+
+  function assertOwner(id,ownerId) {
+    const wf=state.workflows.find(w=>w.id===id);
+    if (wf?.ownerId && wf.ownerId!==ownerId) throw Object.assign(new Error('工作流无权访问'),{status:403});
+  }
   function saveState() {
     state.runs = state.runs.slice(-MAX_RUN_HISTORY);
     atomicWriteJson(statePath, state);
   }
 
   function validateWorkflowDirs(wf) {
+    if (wf.trigger?.type==='folder_watch' && !wf.trigger.watchDir) throw new Error('请填写监听目录');
     const watchDir = wf.trigger?.type === 'folder_watch' && wf.trigger.watchDir ? validateAuthorizedRoot(wf.trigger.watchDir) : '';
+    if (watchDir && !fs.statSync(watchDir).isDirectory()) throw new Error('监听路径必须为目录');
     for (const step of wf.steps || []) {
+      if (step.type==='read_folder' && !fs.statSync(validateAuthorizedRoot(step.dir || watchDir)).isDirectory()) throw new Error('读取路径必须为目录');
+      if (step.type==='write_file' && !step.outputDir) throw new Error('请填写输出目录');
       if (step.type === 'write_file' && step.outputDir) {
         const outReal = validateAuthorizedRoot(step.outputDir);
+        if (!fs.statSync(outReal).isDirectory()) throw new Error('输出路径必须为目录');
         if (watchDir && isSameOrSubDir(outReal, watchDir)) {
           throw new Error('防死循环拦截：输出目录不能与监听目录相同或是其子目录');
         }
@@ -249,13 +302,20 @@ export function createAutomationHub({
       intervalMin: trigType === 'interval' ? Math.max(5, Math.min(1440, Math.round(Number(triggerRaw.intervalMin) || 60))) : 0,
       watchDir: trigType === 'folder_watch' ? String(triggerRaw.watchDir || '').trim().slice(0, 320) : '',
     };
+    if (trigger.type==='cron' && !validCron(trigger.cron)) throw new Error('Cron 应为有效的五段表达式');
+    if (trigger.type==='interval' && (!Number.isInteger(Number(triggerRaw.intervalMin)) || Number(triggerRaw.intervalMin)!==trigger.intervalMin)) throw new Error('间隔应为 5 到 1440 分钟');
     const stepsRaw = Array.isArray(raw.steps) ? raw.steps : (existing?.steps || []);
     if (!stepsRaw.length || stepsRaw.length > MAX_STEPS) {
       throw new Error(`工作流步骤数需在 1 ~ ${MAX_STEPS} 之间`);
     }
-    const validStepTypes = new Set(['fetch_url', 'rss_fetch', 'read_folder', 'kb_search', 'mcp_tool', 'local_llm', 'write_file']);
+    const validStepTypes = new Set(['fetch_url', 'rss_fetch', 'read_folder', 'kb_search', 'mcp_tool', 'local_llm', 'write_file', 'notify_local', 'notify_group']);
     const steps = stepsRaw.map((s, idx) => {
-      const type = validStepTypes.has(s?.type) ? s.type : 'local_llm';
+      if (!validStepTypes.has(s?.type)) throw new Error('未知节点类型');
+      const type = s.type;
+      if (type==='notify_group' && (s.confirmGroupPush!==true || typeof s.groupId!=='string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(s.groupId)))
+        throw new Error('群聊推送需要选定固定群并显式授权');
+      if (type==='write_file' && s.fileNameTemplate && /[\\/:*?"<>|]|\{\{\s*prev\s*\}\}/.test(s.fileNameTemplate))
+        throw new Error('请填写安全的文件名模板');
       return {
         ...s,
         id: String(s?.id || `s${idx + 1}`).slice(0, 32),
@@ -271,6 +331,8 @@ export function createAutomationHub({
       enabled: Boolean(raw.enabled ?? existing?.enabled ?? false),
       trigger,
       steps,
+      ownerId:existing?.ownerId || '',
+      lastWatchKey:existing?.lastWatchKey || '',
       lastTriggeredMinuteKey: existing?.lastTriggeredMinuteKey || '',
       lastRunAt: existing?.lastRunAt || 0,
       createdAt: existing?.createdAt || nowFn(),
@@ -285,7 +347,9 @@ export function createAutomationHub({
       try { w.close(); } catch {}
       watchers.delete(id);
     }
-    if (!enableScheduler) return;
+    for (const t of watchDebounce.values()) clearTimeout(t);
+    watchDebounce.clear();
+    if (!enableScheduler || disposed || !isEnabled()) return;
     for (const wf of state.workflows) {
       if (!wf.enabled || wf.trigger?.type !== 'folder_watch' || !wf.trigger.watchDir) continue;
       try {
@@ -299,36 +363,51 @@ export function createAutomationHub({
           clearTimeout(watchDebounce.get(wf.id));
           const t = setTimeout(() => {
             watchDebounce.delete(wf.id);
-            runWorkflow(wf.id, { unattended: true, triggerPayload: { file: fname, dir: realWatch } }).catch(() => {});
+            if (disposed || !isEnabled() || runningControllers.has(wf.id) || !state.workflows.includes(wf)) return;
+            try {
+              const st=fs.lstatSync(path.join(realWatch,fname));
+              if (!st.isFile()) return;
+              const key=crypto.createHash('sha256').update(JSON.stringify([fname,st.size,st.mtimeMs,st.ino])).digest('hex');
+              if (wf.lastWatchKey===key) return;
+              wf.lastWatchKey=key;
+              saveState();
+              runWorkflow(wf.id, { unattended: true, triggerPayload: { file: fname, dir: realWatch } }).catch(() => {});
+            } catch {}
           }, 1500);
           t.unref?.();
           watchDebounce.set(wf.id, t);
         });
+        watcher.on('error',()=>{watcher.close();watchers.delete(wf.id);});
         watchers.set(wf.id, watcher);
       } catch {}
     }
   }
 
-  function getOverview() {
+  function getOverview(ownerId = '') {
     return {
       ok: true,
-      workflows: state.workflows.map((wf) => ({
+      workflows: state.workflows.filter(w=>!w.ownerId || w.ownerId===ownerId).map((wf) => ({
         ...wf,
         running: runningControllers.has(wf.id),
       })),
-      runs: state.runs.slice(-20).reverse(),
+      runs: state.runs.filter(r=>!r.ownerId || r.ownerId===ownerId).slice(-20).reverse(),
+      pendingNotices:state.notices.filter(n=>n.ownerId===ownerId).length,
       templates: AUTOMATION_TEMPLATES,
     };
   }
 
-  function upsertWorkflow(raw = {}) {
+  function upsertWorkflow(raw = {}, ownerId = '') {
     const incomingId = String(raw?.id || '').trim();
     const idx = incomingId ? state.workflows.findIndex((w) => w.id === incomingId) : -1;
     if (idx < 0 && state.workflows.length >= MAX_WORKFLOWS) {
       throw new Error(`最多支持创建 ${MAX_WORKFLOWS} 条本地自动化工作流`);
     }
     const existing = idx >= 0 ? state.workflows[idx] : null;
+    assertOwner(incomingId,ownerId);
+    if (runningControllers.has(incomingId)) throw new Error('运行中不能修改工作流');
     const clean = sanitizeWorkflow(raw, existing);
+    clean.ownerId=ownerId;
+    if (existing) clearNotices(existing.id);
     if (idx >= 0) state.workflows[idx] = clean;
     else state.workflows.push(clean);
     saveState();
@@ -341,6 +420,7 @@ export function createAutomationHub({
     const idx = state.workflows.findIndex((w) => w.id === cleanId);
     if (idx < 0) throw new Error('找不到目标工作流');
     cancelWorkflow(cleanId);
+    clearNotices(cleanId);
     state.workflows.splice(idx, 1);
     saveState();
     refreshWatchers();
@@ -351,7 +431,6 @@ export function createAutomationHub({
     const ctrl = runningControllers.get(id);
     if (ctrl) {
       ctrl.abort();
-      runningControllers.delete(id);
       return { ok: true, cancelled: true };
     }
     return { ok: true, cancelled: false };
@@ -374,6 +453,7 @@ export function createAutomationHub({
       }
       const targetUrl = renderTemplateVars(step.url, vars);
       const safeUrl = await assertSafePublicUrl(targetUrl, { lookupFn });
+      signal.throwIfAborted();
       const ctrl = new AbortController();
       const onAbort = () => ctrl.abort();
       signal?.addEventListener?.('abort', onAbort, { once: true });
@@ -395,12 +475,12 @@ export function createAutomationHub({
     }
 
     if (step.type === 'read_folder') {
-      const targetDir = step.dir || ctx.triggerPayload?.dir || '';
+      const targetDir = step.dir || ctx.watchDirReal || '';
       const realDir = validateAuthorizedRoot(targetDir);
       // Reading local user folder marks context as local_private irreversibly
       ctx.taintedPrivate = true;
       const entries = fs.readdirSync(realDir, { withFileTypes: true })
-        .filter((e) => e.isFile() && !TEMP_FILE_RE.test(e.name))
+        .filter((e) => e.isFile() && !TEMP_FILE_RE.test(e.name) && !/(^\.|secret|token|password|credential|\.key$|\.pem$)/i.test(e.name))
         .map((e) => {
           const full = path.join(realDir, e.name);
           const st = fs.statSync(full);
@@ -423,11 +503,11 @@ export function createAutomationHub({
       // Irreversible local_private taint (龙妈 P0)
       ctx.taintedPrivate = true;
       const q = renderTemplateVars(step.query || prev, vars);
-      const res = kbHub.search({
+      const res = await (kbHub.searchHybrid || kbHub.search).call(kbHub, {
         query: q,
         kbIds: Array.isArray(step.kbIds) && step.kbIds.length ? step.kbIds : null,
         topK: Math.max(1, Math.min(8, Number(step.topK) || 5)),
-      });
+      }, signal);
       if (!res?.hits?.length) return '(本地知识库未命中相关片段)';
       return kbHub.formatRagInjectionBlock(res.hits, { maxChars: 2400 });
     }
@@ -449,6 +529,7 @@ export function createAutomationHub({
         taintedPrivate: ctx.taintedPrivate,
         signal,
       });
+      if (!mcpHub.isServerRemote?.(step.serverId)) ctx.taintedPrivate = true;
       return res.output || '';
     }
 
@@ -457,8 +538,9 @@ export function createAutomationHub({
       if (ctx.taintedPrivate && !isLoopbackUrl(endpoint)) {
         throw new Error('隐私隔离拦截：含本机私密数据的工作流严禁发送到非本机 (non-loopback) 模型端点');
       }
+      if (!isLoopbackUrl(endpoint)) throw new Error('仅支持本机回环模型');
       const prompt = renderTemplateVars(step.prompt || '{{prev}}', vars);
-      const resp = await fetchImpl(`${endpoint}/chat/completions`, {
+      const resp = await fetchImpl(`${localEndpoint(endpoint).href.replace(/\/+$/,'')}/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -478,6 +560,17 @@ export function createAutomationHub({
       return String(d?.choices?.[0]?.message?.content || '').trim();
     }
 
+    if (step.type==='notify_local' || step.type==='notify_group') {
+      const group=step.type==='notify_group';
+      if (group && (ctx.taintedPrivate || ctx.hasPrivateSource)) throw new Error('隐私隔离拦截：私密工作流禁止推送群聊');
+      if (group && (!ctx.ownerId || step.confirmGroupPush!==true || !/^[a-zA-Z0-9_-]{1,96}$/.test(step.groupId))) throw new Error('群聊推送未授权');
+      const text=renderTemplateVars(step.message || '{{prev}}',vars).trim().slice(0,1800);
+      if (!text) throw new Error('通知内容为空');
+      ctx.notices.push({id:safeId('notice'),ownerId:ctx.ownerId,workflowId:ctx.workflowId,type:step.type,
+        groupId:group?step.groupId:'',approved:group,private:ctx.taintedPrivate,ts:nowFn(),text});
+      return prev || text;
+    }
+
     if (step.type === 'write_file') {
       const outDir = validateAuthorizedRoot(step.outputDir);
       if (ctx.watchDirReal && isSameOrSubDir(outDir, ctx.watchDirReal)) {
@@ -485,32 +578,49 @@ export function createAutomationHub({
       }
       const rawName = renderTemplateVars(step.fileNameTemplate || `report-${dateStr}.md`, vars);
       const cleanName = path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1f]/g, '_') || `report-${dateStr}.md`;
+      if (!cleanName || cleanName==='.' || cleanName==='..' || /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(cleanName)) throw new Error('输出文件名无效');
       const fullOut = path.join(outDir, cleanName);
+      if (fs.existsSync(fullOut) && (fs.lstatSync(fullOut).isSymbolicLink() || !fs.statSync(fullOut).isFile())) throw new Error('输出文件不能为链接');
+      for (const [file,until] of selfWrittenFiles) if (until<=nowFn()) selfWrittenFiles.delete(file);
       selfWrittenFiles.set(fullOut.toLowerCase(), nowFn() + 10_000);
-      fs.writeFileSync(fullOut, String(prev || ''), 'utf8');
-      return `已安全写入：${fullOut}`;
+      const tmp=path.join(outDir,'.'+safeId('output')+'.tmp');
+      try {
+        fs.writeFileSync(tmp,String(prev || ''),{flag:'wx',mode:0o600});
+        fs.renameSync(tmp,fullOut);
+      } finally { try {fs.unlinkSync(tmp);} catch {} }
+      return prev;
     }
 
     throw new Error(`不支持的步骤类型：${step.type}`);
   }
 
-  async function runWorkflow(workflowId, { unattended = false, triggerPayload = {} } = {}) {
+  function runWorkflow(workflowId, options = {}) {
+    const task=executeWorkflow(workflowId,options);
+    pendingRuns.add(task);
+    task.finally(()=>pendingRuns.delete(task)).catch(()=>{});
+    return task;
+  }
+  async function executeWorkflow(workflowId, { unattended = false, triggerPayload = {} } = {}) {
+    if (disposed || !isEnabled()) throw new Error('自动化已关闭');
     const wf = state.workflows.find((w) => w.id === workflowId);
     if (!wf) throw new Error('找不到目标工作流');
     if (runningControllers.has(wf.id)) {
       throw new Error(`工作流「${wf.name}」正在运行中，已防止重复触发`);
     }
 
+    validateWorkflowDirs(wf);
     const ctrl = new AbortController();
     runningControllers.set(wf.id, ctrl);
-    const runTimer = setTimeout(() => ctrl.abort(), DEFAULT_RUN_TIMEOUT_MS);
-    runTimer.unref?.();
+    const runTimer = setTimeout(() => ctrl.abort(), Math.min(DEFAULT_RUN_TIMEOUT_MS,Math.max(1,Number(runTimeoutMs)||DEFAULT_RUN_TIMEOUT_MS)));
 
     const runId = safeId('run');
     const startedAt = nowFn();
     const stepLogs = [];
     const ctx = {
-      taintedPrivate: false,
+      taintedPrivate: wf.trigger.type==='folder_watch' || Boolean(triggerPayload?.file || triggerPayload?.dir),
+      ownerId:wf.ownerId,workflowId:wf.id,notices:[],
+      hasPrivateSource:wf.steps.some(s=>['kb_search','read_folder'].includes(s.type) ||
+        (s.type==='mcp_tool' && !getMcpHub()?.isServerRemote?.(s.serverId))),
       unattended: Boolean(unattended),
       triggerPayload,
       prevOutput: '',
@@ -523,7 +633,9 @@ export function createAutomationHub({
       for (const step of wf.steps) {
         if (ctrl.signal.aborted) throw new Error('工作流已超时或被取消');
         const st0 = nowFn();
+        if (!isEnabled()) throw new Error('自动化已关闭');
         const out = await executeStep(step, ctx, ctrl.signal);
+        if (ctrl.signal.aborted || disposed) throw new Error('工作流已超时或被取消');
         ctx.prevOutput = out;
         stepLogs.push({
           stepId: step.id,
@@ -533,16 +645,17 @@ export function createAutomationHub({
           taintedPrivate: ctx.taintedPrivate,
           latencyMs: Math.max(1, nowFn() - st0),
           // Privacy redaction: do not persist raw private text in run history
-          preview: ctx.taintedPrivate ? `[local_private 已脱敏 · ${String(out).length} 字符]` : String(out || '').slice(0, 200),
+          preview: `[${ctx.taintedPrivate ? 'local_private 已脱敏' : '已完成'} · ${String(out).length} 字符]`,
         });
       }
     } catch (err) {
       status = 'error';
       const rawErr = String(err?.message || err);
-      // Redact exception messages under local_private unless they are known safe policy guard errors (龙妈 P0)
-      errorMsg = (ctx.taintedPrivate && !/^(隐私隔离拦截|权限拦截|无人值守暂停|防死循环拦截|SSRF|工作流已超时)/.test(rawErr))
-        ? '执行异常（local_private 模式已脱敏错误详情）'
-        : rawErr.slice(0, 200);
+      if (ctrl.signal.aborted) errorMsg = '工作流已超时或被取消';
+      else if (/未声明离线无外传权限/.test(rawErr)) errorMsg = '隐私隔离拦截：工具未声明离线无外传权限';
+      else if (/^隐私隔离拦截/.test(rawErr)) errorMsg = '隐私隔离拦截：禁止私密内容外传';
+      else if (ctx.taintedPrivate) errorMsg = '执行异常（local_private 模式已脱敏错误详情）';
+      else errorMsg = /^(权限拦截|无人值守暂停|防死循环拦截|SSRF|通知内容为空|群聊推送未授权|仅支持本机回环模型)/.exec(rawErr)?.[0] || '节点执行失败，请核对配置和本机服务';
       stepLogs.push({ stepId: 'error', name: '执行中断', type: 'error', ok: false, error: errorMsg });
     } finally {
       clearTimeout(runTimer);
@@ -551,7 +664,7 @@ export function createAutomationHub({
 
     const runRecord = {
       id: runId,
-      workflowId: wf.id,
+      workflowId: wf.id, ownerId:wf.ownerId,
       workflowName: wf.name,
       status,
       error: errorMsg,
@@ -561,20 +674,33 @@ export function createAutomationHub({
       finishedAt: nowFn(),
       steps: stepLogs,
     };
-    wf.lastRunAt = startedAt;
+    if (disposed) return {ok:false,run:runRecord};
+    if (status==='ok' && isEnabled() && state.workflows.includes(wf)) {
+      for (const notice of ctx.notices) {
+        if (notice.type==='notify_group' && ctx.taintedPrivate) continue;
+        if (notice.private) {
+          privateNotices.set(notice.id,notice.text);
+          notice.text='本机私密工作流已完成，请在本机查看结果。';
+        }
+        state.notices.push(notice);
+        if (state.notices.length>60) privateNotices.delete(state.notices.shift().id);
+      }
+    }
+    wf.lastRunAt = Math.max(wf.lastRunAt || 0,startedAt);
     state.runs.push(runRecord);
     saveState();
     return { ok: status === 'ok', run: runRecord };
   }
 
   function tickScheduler(date = new Date(nowFn())) {
+    if (disposed || !isEnabled()) return [];
     const mKey = minuteKeyOf(date);
     const nowMs = date.getTime();
     const dueIds = [];
     for (const wf of state.workflows) {
       if (!wf.enabled || runningControllers.has(wf.id)) continue;
+      if (wf.lastTriggeredMinuteKey === mKey) continue;
       if (wf.trigger?.type === 'cron') {
-        if (wf.lastTriggeredMinuteKey === mKey) continue; // Cross-restart deduplication (龙妈 P0)
         if (cronMatchesDate(wf.trigger.cron, date)) {
           wf.lastTriggeredMinuteKey = mKey;
           dueIds.push(wf.id);
@@ -588,6 +714,8 @@ export function createAutomationHub({
       }
     }
     if (dueIds.length) {
+      // Claim each interval before the first effect, including the crash window.
+      for (const wf of state.workflows) if (dueIds.includes(wf.id)) wf.lastRunAt = nowMs;
       saveState();
       for (const id of dueIds) {
         runWorkflow(id, { unattended: true }).catch(() => {});
@@ -597,19 +725,21 @@ export function createAutomationHub({
   }
 
   if (enableScheduler) {
-    cronTimer = setInterval(() => { tickScheduler(); }, 30_000);
+    cronTimer = setInterval(() => { try { tickScheduler(); } catch {} }, 30_000);
     cronTimer.unref?.();
     refreshWatchers();
   }
 
   function dispose() {
+    disposed=true;
     if (cronTimer) { clearInterval(cronTimer); cronTimer = null; }
     for (const t of watchDebounce.values()) clearTimeout(t);
     watchDebounce.clear();
     for (const w of watchers.values()) { try { w.close(); } catch {} }
     watchers.clear();
     for (const ctrl of runningControllers.values()) { try { ctrl.abort(); } catch {} }
-    runningControllers.clear();
+    privateNotices.clear();
+    return Promise.allSettled([...pendingRuns]);
   }
 
   return {
@@ -619,6 +749,7 @@ export function createAutomationHub({
     runWorkflow,
     cancelWorkflow,
     tickScheduler,
+    assertOwner, takeNotices,
     dispose,
   };
 }

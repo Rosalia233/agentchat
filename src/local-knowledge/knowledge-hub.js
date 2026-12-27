@@ -1,3 +1,5 @@
+import { extractPdf } from './pdf-text.js';
+import { localEndpoint, embeddingConfig, buildVectors, rankVectors, fuseRanks } from './local-vectors.js';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -13,7 +15,7 @@ const DEFAULT_CHUNK_OVERLAP = 100;
 const DEFAULT_MIN_SCORE = 0.65;
 
 const ALLOWED_TEXT_EXTS = new Set([
-  '.md', '.markdown', '.txt', '.json', '.jsonl', '.yaml', '.yml', '.csv', '.tsv',
+  '.pdf', '.md', '.markdown', '.txt', '.json', '.jsonl', '.yaml', '.yml', '.csv', '.tsv',
   '.xml', '.html', '.htm', '.ini', '.conf', '.cfg', '.toml', '.log',
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.py', '.java', '.go', '.rs',
   '.c', '.cc', '.cpp', '.h', '.hpp', '.cs', '.rb', '.php', '.sh', '.ps1', '.sql', '.css', '.scss',
@@ -43,10 +45,7 @@ function atomicWriteJson(filePath, data) {
 
 export function isLoopbackUrl(rawUrl) {
   try {
-    const u = new URL(String(rawUrl || '').trim());
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-    const host = u.hostname.toLowerCase();
-    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+    return Boolean(localEndpoint(String(rawUrl || '').trim()));
   } catch {
     return false;
   }
@@ -106,7 +105,7 @@ function computeFileFingerprint(filePath, stat) {
     // Full-file SHA-256 (max file is 5MB -> <5ms) catches middle-of-file edits with identical size & mtime (龙妈 P1)
     const buf = fs.readFileSync(filePath);
     const probeLen = Math.min(4096, buf.length);
-    if (buf.subarray(0, probeLen).includes(0)) return { binary: true, fingerprint: '' };
+    if (!/\.pdf$/i.test(filePath) && buf.subarray(0, probeLen).includes(0)) return { binary: true, fingerprint: '' };
     hash.update(buf);
   }
   return { binary: false, fingerprint: hash.digest('hex').slice(0, 32) };
@@ -297,7 +296,7 @@ export function formatRagInjectionBlock(hits = [], { maxChars = 2400 } = {}) {
   return body ? `${header}${body}${footer}` : '';
 }
 
-export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
+export function createKnowledgeHub({ dataDir, nowFn = () => Date.now(), fetchImpl = globalThis.fetch, usePdfConverter = true } = {}) {
   if (!dataDir) throw new Error('createKnowledgeHub requires dataDir');
   const rootDir = path.join(dataDir, 'local-knowledge');
   const indexDir = path.join(rootDir, 'index');
@@ -310,6 +309,11 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
   // LRU memory cache: kbId -> { version, index, lastUsedAt }
   const indexCache = new Map();
   const indexingLocks = new Set();
+  const progress = new Map();
+  const shutdown = new AbortController();
+  const assertMutable = kb => {
+    if (indexingLocks.has(kb.id)) throw new Error('请等待本次索引完成');
+  };
   const recentLogs = [];
 
   function pushLog(msg) {
@@ -394,6 +398,7 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
       kbs: state.kbs.map((kb) => ({
         ...kb,
         indexing: indexingLocks.has(kb.id),
+        progress: progress.get(kb.id) || null,
       })),
       bindings: state.bindings,
       limits: {
@@ -406,13 +411,15 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
     };
   }
 
-  function createKb({ name, description = '' } = {}) {
+  function createKb({ name, description = '', embedding = null, includePdf = true } = {}, character = null) {
     const cleanName = String(name || '').trim().slice(0, 64);
     if (!cleanName) throw new Error('知识库名称不能为空');
     if (state.kbs.length >= 24) throw new Error('本地知识库数量已达上限 (24)');
     const kb = {
       id: safeId('kb'),
       name: cleanName,
+      ...(character ? {characterId:character.id,characterOwner:character.ownerId} : {}),
+      embedding: embeddingConfig(embedding), includePdf: includePdf !== false,
       description: String(description || '').trim().slice(0, 200),
       sources: [], // { id, kind: 'dir'|'file'|'note', path, label, addedAt }
       createdAt: nowFn(),
@@ -424,18 +431,22 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
     };
     state.kbs.push(kb);
     saveRegistry();
-    pushLog(`新建本地知识库「${kb.name}」(${kb.id})`);
+    pushLog('新建知识库 ' + kb.id);
     return { ok: true, kb };
   }
 
-  function updateKb({ id, name, description } = {}) {
+  function updateKb({ id, name, description, embedding, includePdf } = {}) {
     const kb = state.kbs.find((x) => x.id === id);
     if (!kb) throw new Error('找不到目标知识库');
+    assertMutable(kb);
+    const vector = embedding === undefined ? kb.embedding : embeddingConfig(embedding);
     if (name !== undefined) {
       const cleanName = String(name || '').trim().slice(0, 64);
       if (!cleanName) throw new Error('知识库名称不能为空');
       kb.name = cleanName;
     }
+    kb.embedding = vector;
+    if (includePdf !== undefined) kb.includePdf = includePdf === true;
     if (description !== undefined) {
       kb.description = String(description || '').trim().slice(0, 200);
     }
@@ -467,13 +478,14 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
     const kbNotesDir = path.join(notesDir, id);
     try { if (fs.existsSync(kbNotesDir)) fs.rmSync(kbNotesDir, { recursive: true, force: true }); } catch {}
     saveRegistry();
-    pushLog(`已删除本地知识库「${removed.name}」`);
+    pushLog('删除知识库 ' + id);
     return { ok: true, id };
   }
 
   function addSource({ kbId, kind = 'dir', targetPath = '', title = '', content = '' } = {}) {
     const kb = state.kbs.find((x) => x.id === kbId);
     if (!kb) throw new Error('找不到目标知识库');
+    assertMutable(kb);
     if (kb.sources.length >= 32) throw new Error('单个知识库最多绑定 32 个数据源');
 
     if (kind === 'note') {
@@ -492,7 +504,7 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
       kb.sources.push(src);
       kb.updatedAt = nowFn();
       saveRegistry();
-      pushLog(`知识库「${kb.name}」新增内联文档：${src.label}`);
+      pushLog('索引或数据源已更新 ' + kb.id);
       return { ok: true, source: src, kb };
     }
 
@@ -503,7 +515,7 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
       const base = path.basename(real);
       if (isSensitiveFileName(base)) throw new Error(`安全策略禁止索引敏感文件：${base}`);
       const ext = path.extname(base).toLowerCase();
-      if (!ALLOWED_TEXT_EXTS.has(ext)) throw new Error(`首版暂不支持该文件格式 (${ext || '无扩展名'})，支持 Markdown / 文本 / JSON / 常见源码`);
+      if (!ALLOWED_TEXT_EXTS.has(ext)) throw new Error(`暂不支持该文件格式 (${ext || '无扩展名'})，支持文本 PDF / Markdown / 文本 / JSON / 常见源码`);
     }
     if (kb.sources.some((s) => s.path.toLowerCase() === real.toLowerCase())) {
       throw new Error('该路径已绑定在当前知识库中');
@@ -518,13 +530,14 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
     kb.sources.push(src);
     kb.updatedAt = nowFn();
     saveRegistry();
-    pushLog(`知识库「${kb.name}」绑定本地${actualKind === 'dir' ? '目录' : '文件'}：${src.label}`);
+    pushLog('索引或数据源已更新 ' + kb.id);
     return { ok: true, source: src, kb };
   }
 
   function removeSource({ kbId, sourceId } = {}) {
     const kb = state.kbs.find((x) => x.id === kbId);
     if (!kb) throw new Error('找不到目标知识库');
+    assertMutable(kb);
     const idx = kb.sources.findIndex((s) => s.id === sourceId);
     if (idx < 0) throw new Error('找不到目标数据源');
     const [removed] = kb.sources.splice(idx, 1);
@@ -533,7 +546,7 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
     }
     kb.updatedAt = nowFn();
     saveRegistry();
-    pushLog(`知识库「${kb.name}」移除数据源：${removed.label}`);
+    pushLog('索引或数据源已更新 ' + kb.id);
     return { ok: true, kb };
   }
 
@@ -548,7 +561,7 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
     if (src.kind === 'file' || src.kind === 'note') {
       try {
         const real = fs.realpathSync(src.path);
-        if (src.kind !== 'note' && !isPathInsideRoot(real, rootReal)) {
+        if (!isPathInsideRoot(real, rootReal) || fs.lstatSync(src.path).isSymbolicLink()) {
           skippedReasons.push(`${src.label}: 符号链接越界已跳过`);
           return files;
         }
@@ -612,6 +625,8 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
     if (!kb) throw new Error('找不到目标知识库');
     if (indexingLocks.has(kb.id)) throw new Error('该知识库正在后台索引中，请稍候');
     indexingLocks.add(kb.id);
+    const step = (stage,done,total) => progress.set(kb.id,{stage,done,total});
+    step('扫描',0,0);
 
     try {
       const skippedReasons = [];
@@ -644,13 +659,20 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
       let indexedFiles = 0;
 
       for (let i = 0; i < allFiles.length; i++) {
-        // Yield event loop every 20 files so :3320 stays responsive
+        shutdown.signal.throwIfAborted();
+        step('提取',i,allFiles.length);
         if (i > 0 && i % 20 === 0) {
           await new Promise((r) => setImmediate(r));
         }
         const f = allFiles[i];
+        const pdf = /\.pdf$/i.test(f.fullPath);
+        if (pdf && kb.includePdf === false) { skippedReasons.push(`${f.relPath}: 已关闭 PDF`); continue; }
         let stat;
-        try { stat = fs.statSync(f.fullPath); } catch { continue; }
+        try {
+          if (fs.realpathSync(f.fullPath) !== f.fullPath) throw new Error();
+          stat = fs.statSync(f.fullPath);
+          if (!stat.isFile()) throw new Error();
+        } catch { skippedReasons.push(`${f.relPath}: 文件已变化或无法访问`); continue; }
         if (stat.size > MAX_FILE_BYTES) {
           skippedReasons.push(`${f.relPath}: 超过单文件 5MB 上限`);
           continue;
@@ -670,7 +692,9 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
         const prevDocs = prevChunksByRel.get(f.relPath);
         let fileChunks = null;
 
-        if (prevMeta && prevMeta.fingerprint === fpInfo.fingerprint && prevDocs?.length) {
+        let textBytes = stat.size;
+        if (prevMeta && prevMeta.sourceId === f.sourceId && prevMeta.fingerprint === fpInfo.fingerprint && prevDocs?.length) {
+          textBytes = prevMeta.textBytes ?? stat.size;
           fileChunks = prevDocs.map((d) => ({
             id: d.id,
             relPath: d.relPath,
@@ -681,7 +705,14 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
           }));
         } else {
           let raw = '';
-          try { raw = fs.readFileSync(f.fullPath, 'utf8'); } catch { continue; }
+          try {
+            if (pdf) {
+              const result = await extractPdf(fs.readFileSync(f.fullPath), {useConverter:usePdfConverter,signal:shutdown.signal});
+              if (result.skipped) { skippedReasons.push(`${f.relPath}: ${result.skipped}`); continue; }
+              raw = result.text;
+              textBytes = Buffer.byteLength(raw);
+            } else raw = fs.readFileSync(f.fullPath,'utf8');
+          } catch { skippedReasons.push(`${f.relPath}: 提取失败`); continue; }
           const rawChunks = chunkDocumentText(raw);
           fileChunks = rawChunks.map((c, idx) => ({
             id: `${f.sourceId}:${indexedFiles}:${idx}`,
@@ -693,14 +724,16 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
           }));
         }
 
+        if (totalTextBytes + textBytes > MAX_KB_TEXT_BYTES) { skippedReasons.push('达到单库文本上限'); break; }
         if (nextChunks.length + fileChunks.length > MAX_KB_CHUNKS) {
           skippedReasons.push(`达到单库 ${MAX_KB_CHUNKS} 切片上限`);
           break;
         }
         for (const ch of fileChunks) nextChunks.push(ch);
-        totalTextBytes += stat.size;
+        totalTextBytes += textBytes;
         indexedFiles += 1;
         nextManifest[f.relPath] = {
+          sourceId:f.sourceId, textBytes,
           fingerprint: fpInfo.fingerprint,
           size: stat.size,
           mtimeMs: Math.round(stat.mtimeMs),
@@ -709,7 +742,13 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
       }
 
       // Build new versioned index and swap atomically (old version stays intact on any failure)
+      step('BM25',0,nextChunks.length);
       const built = buildBm25Index(nextChunks);
+      if (kb.embedding) {
+        step('向量',0,nextChunks.length);
+        built.vectors = await buildVectors(built.docs,kb.embedding,fetchImpl,(n,total)=>step('向量',n,total),shutdown.signal);
+      }
+      shutdown.signal.throwIfAborted();
       const nextVersion = (Number(kb.activeIndexVersion) || 0) + 1;
       const nextPath = indexFilePath(kb.id, nextVersion);
       atomicWriteJson(nextPath, built);
@@ -724,7 +763,8 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
         chunkCount: nextChunks.length,
         textBytes: totalTextBytes,
         skippedCount: skippedReasons.length,
-        skippedReasons: skippedReasons.slice(0, 12),
+        skippedReasons: skippedReasons.slice(0, 200),
+        matchMode: built.vectors ? 'rrf' : 'bm25',
       };
       saveRegistry();
 
@@ -740,23 +780,26 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
         } catch {}
       }
 
-      pushLog(`知识库「${kb.name}」索引完成：${indexedFiles} 份文档 / ${nextChunks.length} 个切片`);
+      pushLog('索引或数据源已更新 ' + kb.id);
       return { ok: true, kb, stats: kb.stats };
     } finally {
       indexingLocks.delete(kb.id);
+      progress.delete(kb.id);
     }
   }
 
   function setBindings({ targetType, targetId, kbIds = [] } = {}) {
+    if (!['room','group'].includes(targetType)) throw new Error('绑定类型无效');
     const cleanTargetId = String(targetId || '').trim();
+    if (Object.hasOwn(Object.prototype,cleanTargetId)) throw new Error('绑定目标无效');
     if (!cleanTargetId) throw new Error('绑定目标 ID 不能为空');
-    const validIds = new Set(state.kbs.map((k) => k.id));
+    const validIds = new Set(state.kbs.filter(k=>!k.characterId).map((k) => k.id));
     const cleanKbIds = [...new Set((Array.isArray(kbIds) ? kbIds : []).map((x) => String(x || '').trim()).filter((x) => validIds.has(x)))];
     const bucket = targetType === 'room' ? state.bindings.roomIds : state.bindings.groupIds;
     if (cleanKbIds.length) bucket[cleanTargetId] = cleanKbIds;
     else delete bucket[cleanTargetId];
     saveRegistry();
-    pushLog(`更新 ${targetType === 'room' ? '协作室' : '模型组'} (${cleanTargetId}) 知识库绑定：${cleanKbIds.length} 个`);
+    pushLog('更新知识库绑定 ' + targetType + ' ' + cleanKbIds.length);
     return { ok: true, bindings: state.bindings };
   }
 
@@ -764,10 +807,16 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
    * Server-side authorization intersection (龙妈 P0):
    * Callers cannot arbitrarily specify unbound kbIds when scoped to a group/room.
    */
-  function resolveAuthorizedKbIds({ targetType = '', targetId = '', requestedKbIds = null } = {}) {
-    if (targetType && targetId) {
+  function resolveAuthorizedKbIds({ targetType = '', targetId = '', requestedKbIds = null, ownerId = '' } = {}) {
+    if (targetType==='bot') {
+      if (!targetId || !ownerId) return [];
+      return state.kbs.filter(k=>k.characterOwner===ownerId && k.characterId===targetId &&
+        (!requestedKbIds?.length || requestedKbIds.includes(k.id))).map(k=>k.id);
+    }
+    if (targetType || targetId) {
+      if (!['room','group'].includes(targetType) || typeof targetId !== 'string' || !targetId.trim()) return [];
       const bucket = targetType === 'room' ? state.bindings.roomIds : state.bindings.groupIds;
-      const bound = Array.isArray(bucket[targetId]) ? bucket[targetId] : [];
+      const bound = Object.hasOwn(bucket,targetId) && Array.isArray(bucket[targetId]) ? bucket[targetId] : [];
       if (!bound.length) return [];
       if (Array.isArray(requestedKbIds) && requestedKbIds.length) {
         const boundSet = new Set(bound);
@@ -776,45 +825,58 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
       return bound;
     }
     // Direct local UI test search (only when no scoped targetType/targetId is provided)
-    const validSet = new Set(state.kbs.map((k) => k.id));
+    const validSet = new Set(state.kbs.filter(k=>!k.characterOwner || k.characterOwner===ownerId).map(k=>k.id));
     if (Array.isArray(requestedKbIds) && requestedKbIds.length) {
       return requestedKbIds.filter((id) => validSet.has(id));
     }
-    return state.kbs.map((k) => k.id);
+    return [...validSet];
   }
 
-  function search({ query, kbIds = null, targetType = '', targetId = '', topK = 5, minScore = DEFAULT_MIN_SCORE } = {}) {
-    const cleanQuery = String(query || '').trim();
-    if (!cleanQuery) return { ok: true, query: '', hits: [], matchMode: 'bm25' };
-    const authorizedIds = resolveAuthorizedKbIds({ targetType, targetId, requestedKbIds: kbIds });
-    if (!authorizedIds.length) return { ok: true, query: cleanQuery, hits: [], matchMode: 'bm25' };
-
-    const qTokens = tokenizeText(cleanQuery);
-    if (!qTokens.length) return { ok: true, query: cleanQuery, hits: [], matchMode: 'bm25' };
-
-    const limit = Math.max(1, Math.min(20, Number(topK) || 5));
-    const allHits = [];
-    for (const id of authorizedIds) {
-      const kb = state.kbs.find((k) => k.id === id);
-      if (!kb) continue;
-      const idx = loadKbIndex(kb);
-      if (!idx) continue;
-      const scored = scoreBm25(idx, qTokens, { topK: limit, minScore });
-      for (const item of scored) {
-        allHits.push({
-          kbId: kb.id,
-          kbName: kb.name,
-          relPath: item.doc.relPath,
-          heading: item.doc.heading || '',
-          chunkIndex: item.doc.chunkIndex,
-          score: Number(item.score.toFixed(3)),
-          text: item.doc.text,
-        });
-      }
+  function prepare({ query, ownerId = '', kbIds = null, targetType = '', targetId = '', topK = 5, minScore = DEFAULT_MIN_SCORE } = {}) {
+    const text = String(query || '').trim().slice(0,8192);
+    const ids = resolveAuthorizedKbIds({ targetType, targetId, requestedKbIds:kbIds, ownerId });
+    const tokens = tokenizeText(text);
+    const limit = Math.max(1, Math.min(20, Math.floor(Number(topK) || 5)));
+    const libraries = [], lexical = [];
+    if (text) for (const id of new Set(ids)) {
+      const kb = state.kbs.find(k=>k.id===id);
+      const index = loadKbIndex(kb);
+      if (!index) continue;
+      libraries.push({kb,index});
+      for (const item of scoreBm25(index,tokens,{topK:limit*4,minScore})) lexical.push({...item,kb});
     }
-    allHits.sort((a, b) => b.score - a.score);
-    const hits = allHits.slice(0, limit);
-    return { ok: true, query: cleanQuery, hits, matchMode: 'bm25' };
+    lexical.sort((a,b)=>b.score-a.score);
+    return {text, limit, lexical, libraries};
+  }
+
+  function results({text,limit,lexical}, semantic = null) {
+    const ranked = semantic ? fuseRanks(lexical,semantic,limit) : lexical.slice(0,limit);
+    return { ok:true, query:text, matchMode:semantic ? 'rrf' : 'bm25',
+      hits:ranked.map(({kb,doc,score})=>({
+        kbId:kb.id,kbName:kb.name,relPath:doc.relPath,heading:doc.heading || '',
+        chunkIndex:doc.chunkIndex,score:Number(score.toFixed(6)),text:doc.text,
+      })) };
+  }
+
+  function search(options) { return results(prepare(options)); }
+
+  async function searchHybrid(options = {}, signal = shutdown.signal) {
+    const prepared = prepare(options);
+    const semantic = [];
+    let hybrid = false;
+    const budget = AbortSignal.timeout(6000);
+    for (const {kb,index} of prepared.libraries) {
+      const matches = await rankVectors(index,kb.embedding,prepared.text,fetchImpl,AbortSignal.any([signal,budget]))
+        .catch(() => null);
+      signal.throwIfAborted();
+      if (!matches) continue;
+      hybrid = true;
+      for (const item of matches.slice(0,prepared.limit*4)) semantic.push({...item,kb});
+    }
+    // An owner can revoke a binding while the loopback request is outstanding.
+    const allowed = new Set(resolveAuthorizedKbIds({...options,requestedKbIds:options.kbIds}));
+    if (prepared.libraries.some(({kb})=>!allowed.has(kb.id) || !state.kbs.includes(kb))) return results(prepare(options));
+    return results(prepared,hybrid ? semantic : null);
   }
 
   return {
@@ -828,6 +890,8 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now() } = {}) {
     setBindings,
     resolveAuthorizedKbIds,
     search,
+    searchHybrid,
+    dispose: () => shutdown.abort(),
     formatRagInjectionBlock,
     isLoopbackUrl,
   };

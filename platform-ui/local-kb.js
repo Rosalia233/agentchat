@@ -23,20 +23,13 @@
   }
 
   async function kbFetch(path, options = {}) {
-    if (typeof window.collabFetch === 'function') {
-      return window.collabFetch(path, options);
-    }
-    const resp = await fetch(path, {
-      ...options,
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || data?.ok === false) throw new Error(data?.error || `请求失败 (${resp.status})`);
-    return data;
+    if (!window.AgentChatCollabBridge?.privateLocalApi) throw new Error('本机引擎加载中，请稍后刷新');
+    return window.AgentChatCollabBridge.privateLocalApi(path, options);
   }
 
   function mount(container) {
     ensureCss();
+    let disposed = false, progressTimer, polling = false;
     const state = {
       overview: null,
       groups: [],
@@ -84,17 +77,20 @@
     }
 
     function render() {
+      if (disposed) return;
+      const scroll = container.querySelector('.lkb-root')?.scrollTop || 0;
       const ov = state.overview || { kbs: [], bindings: { groupIds: {}, roomIds: {} }, limits: {} };
       const kbs = ov.kbs || [];
       const active = currentKb();
       const groupBindings = ov.bindings?.groupIds || {};
+      const embed = active?.embedding;
 
       container.innerHTML = `
         <div class="lkb-root">
           <div class="lkb-banner">
             <div class="lkb-banner-left">
               <span class="lkb-badge">100% 本机离线 · 严禁云端同步</span>
-              <span class="lkb-muted">支持 Obsidian 笔记库、Markdown、设定集与代码文档；绑定至本机模型组后自动注入参考片段。</span>
+              <span class="lkb-muted">支持文本 PDF、笔记和代码。仅本机可用。</span>
             </div>
             <div class="lkb-row">
               <span id="lkb-status" class="lkb-status">${esc(state.statusMsg)}</span>
@@ -147,6 +143,18 @@
                     </div>
                   </div>
 
+                  <div id="lkb-progress" aria-live="polite" ${active.indexing || polling ? '' : 'hidden'}><span>准备索引…</span><progress></progress></div>
+                  <details class="lkb-settings">
+                    <summary>检索设置 · ${active.stats?.matchMode === 'rrf' ? 'BM25 + 向量' : 'BM25'}</summary>
+                    <div class="lkb-row"><label><input type="checkbox" id="lkb-pdf" ${active.includePdf!==false?'checked':''}> 提取文本 PDF</label></div>
+                    <label>本机向量增强<select class="lkb-input" id="lkb-provider">
+                      <option value="">关闭 · BM25</option><option value="ollama" ${embed?.provider==='ollama'?'selected':''}>Ollama</option>
+                      <option value="llama" ${embed?.provider?.startsWith('llama')?'selected':''}>llama-server</option></select></label>
+                    <label>回环地址<input class="lkb-input" id="lkb-endpoint" value="${esc(embed?.endpoint || '')}" placeholder="http://127.0.0.1:11434"></label>
+                    <label>向量模型<input class="lkb-input" id="lkb-model" value="${esc(embed?.model || '')}" placeholder="Ollama 必填"></label>
+                    <button class="lkb-btn" id="lkb-settings-save" ${state.busy || active.indexing ? 'disabled':''}>保存并重建</button>
+                    <span class="lkb-muted">模型离线时自动使用 BM25</span>
+                  </details>
                   <div class="lkb-row">
                     <button type="button" class="lkb-btn ${state.addTab === 'dir' ? 'primary' : ''}" data-lkb-addtab="dir">绑定本机目录 / 文件</button>
                     <button type="button" class="lkb-btn ${state.addTab === 'note' ? 'primary' : ''}" data-lkb-addtab="note">直接粘贴导入文本</button>
@@ -180,7 +188,10 @@
                   </div>
 
                   ${active.stats?.skippedCount ? `
-                    <div class="lkb-muted">上次索引跳过 ${active.stats.skippedCount} 项：${esc((active.stats.skippedReasons || []).slice(0, 3).join('；'))}</div>
+                    <details class="lkb-skips"><summary>跳过 ${active.stats.skippedCount} 项</summary>
+                      ${(active.stats.skippedReasons || []).map(x=>`<div>${esc(x)}</div>`).join('')}
+                      ${active.stats.skippedCount>200 ? '<small>仅显示前 200 项</small>':''}
+                    </details>
                   ` : ''}
                 </div>
 
@@ -195,11 +206,16 @@
                       return `<label class="lkb-bind-chip"><input type="checkbox" data-lkb-bind-group="${esc(g.id)}" ${bound ? 'checked' : ''} /><span>${esc(g.name)}</span></label>`;
                     }).join('') : '<span class="lkb-muted">尚未在「算力中枢 → 模型控制台」中融合创建模型组。</span>'}
                   </div>
+                  <h4 class="lkb-card-title">协作室</h4>
+                  <div class="lkb-row">
+                    ${(ov.rooms || []).map(room=>`<label class="lkb-bind-chip"><input type="checkbox" data-lkb-bind-room="${esc(room.id)}" ${ov.bindings?.roomIds?.[room.id]?.includes(active.id)?'checked':''}><span>${esc(room.name)}</span></label>`).join('') || '<span class="lkb-muted">暂无本人托管的房间</span>'}
+                  </div>
+                  <span class="lkb-muted">在房间助手栏点「本机知识」，内容不写入房间记录。</span>
                 </div>
 
                 <div class="lkb-card">
                   <div class="lkb-card-head">
-                    <h4 class="lkb-card-title">离线检索测试台（BM25 中英混合）</h4>
+                    <h4 class="lkb-card-title">离线检索测试</h4>
                   </div>
                   <div class="lkb-row">
                     <input type="text" id="lkb-search-input" class="lkb-input" style="flex:1;min-width:200px;" value="${esc(state.searchQuery)}" placeholder="输入问题测试本库召回效果…" />
@@ -226,10 +242,60 @@
       `;
 
       bindEvents();
+      container.querySelector('.lkb-root').scrollTop = scroll;
+      clearTimeout(progressTimer);
+      if (polling || active?.indexing) progressTimer = setTimeout(updateProgress, 600);
+    }
+
+    async function updateProgress() {
+      if (disposed || !container.isConnected) return;
+      try {
+        const ov = await kbFetch('/api/collab/comfy/kb/overview');
+        if (disposed) return;
+        const kb = ov.kbs?.find(k=>k.id===state.selectedKbId);
+        const p = kb?.progress;
+        const bar = container.querySelector('#lkb-progress');
+        if (bar && p) {
+          bar.hidden = false;
+          bar.querySelector('span').textContent = p.stage + ' · ' + p.done + ' / ' + p.total;
+          bar.querySelector('progress').max = p.total || 1;
+          bar.querySelector('progress').value = p.done;
+        }
+        if (!kb?.indexing && !polling) {
+          if (currentKb()?.indexing) { state.overview = ov; render(); }
+          return;
+        }
+      } catch {}
+      if (!disposed && (polling || currentKb()?.indexing)) {
+        clearTimeout(progressTimer);
+        progressTimer = setTimeout(updateProgress, 650);
+      }
+    }
+
+    async function reindex(kbId) {
+      polling = true;
+      clearTimeout(progressTimer);
+      progressTimer = setTimeout(updateProgress, 400);
+      try { return await kbFetch('/api/collab/comfy/kb/reindex', {method:'POST',body:JSON.stringify({kbId})}); }
+      finally { clearTimeout(progressTimer); polling = false; }
     }
 
     function bindEvents() {
       const q = (sel) => container.querySelector(sel);
+      q('#lkb-settings-save')?.addEventListener('click', async () => {
+        const id = currentKb().id, provider = q('#lkb-provider').value;
+        const payload = { id, includePdf:q('#lkb-pdf').checked,
+          embedding:provider ? {provider,endpoint:q('#lkb-endpoint').value,model:q('#lkb-model').value} : null };
+        state.busy = true; render();
+        try {
+          const saved = await kbFetch('/api/collab/comfy/kb/update',{method:'POST',body:JSON.stringify(payload)});
+          state.overview = saved.overview;
+          const res = await reindex(id);
+          state.overview = res.overview;
+          setStatus(res.stats?.matchMode==='rrf'?'已启用混合检索':'已启用 BM25');
+        } catch(e) { setStatus(e.message); }
+        finally { state.busy=false; render(); }
+      });
       q('#lkb-refresh')?.addEventListener('click', () => loadAll());
       q('#lkb-toggle-create')?.addEventListener('click', () => { state.showCreateForm = !state.showCreateForm; render(); });
       q('#lkb-create-cancel')?.addEventListener('click', () => { state.showCreateForm = false; render(); });
@@ -274,7 +340,7 @@
         state.busy = true; setStatus('正在校验路径并建立索引…'); render();
         try {
           await kbFetch('/api/collab/comfy/kb/add-source', { method: 'POST', body: JSON.stringify({ kbId: active.id, kind: 'dir', targetPath }) });
-          const r2 = await kbFetch('/api/collab/comfy/kb/reindex', { method: 'POST', body: JSON.stringify({ kbId: active.id }) });
+          const r2 = await reindex(active.id);
           state.overview = r2.overview || state.overview;
           state.statusMsg = `已绑定并索引 ${r2.stats?.fileCount || 0} 份文档`;
         } catch (err) {
@@ -292,7 +358,7 @@
         state.busy = true; setStatus('正在导入并建立索引…'); render();
         try {
           await kbFetch('/api/collab/comfy/kb/add-source', { method: 'POST', body: JSON.stringify({ kbId: active.id, kind: 'note', title, content }) });
-          const r2 = await kbFetch('/api/collab/comfy/kb/reindex', { method: 'POST', body: JSON.stringify({ kbId: active.id }) });
+          const r2 = await reindex(active.id);
           state.overview = r2.overview || state.overview;
           state.statusMsg = `导入完成，共 ${r2.stats?.chunkCount || 0} 个切片`;
         } catch (err) {
@@ -309,7 +375,7 @@
           state.busy = true; render();
           try {
             await kbFetch('/api/collab/comfy/kb/remove-source', { method: 'POST', body: JSON.stringify({ kbId: active.id, sourceId: btn.dataset.lkbRmSrc }) });
-            const r2 = await kbFetch('/api/collab/comfy/kb/reindex', { method: 'POST', body: JSON.stringify({ kbId: active.id }) });
+            const r2 = await reindex(active.id);
             state.overview = r2.overview || state.overview;
             state.statusMsg = '已移除数据源并更新索引';
           } catch (err) {
@@ -325,7 +391,7 @@
         if (!active) return;
         state.busy = true; setStatus('正在后台增量重建索引…'); render();
         try {
-          const res = await kbFetch('/api/collab/comfy/kb/reindex', { method: 'POST', body: JSON.stringify({ kbId: active.id }) });
+          const res = await reindex(active.id);
           state.overview = res.overview || state.overview;
           state.statusMsg = `索引完成：${res.stats?.fileCount || 0} 份文档 / ${res.stats?.chunkCount || 0} 切片`;
         } catch (err) {
@@ -351,24 +417,27 @@
         }
       });
 
-      container.querySelectorAll('[data-lkb-bind-group]').forEach((chk) => {
+      container.querySelectorAll('[data-lkb-bind-group],[data-lkb-bind-room]').forEach((chk) => {
         chk.addEventListener('change', async () => {
           const active = currentKb();
           if (!active) return;
-          const groupId = chk.dataset.lkbBindGroup;
-          const prev = Array.isArray(state.overview?.bindings?.groupIds?.[groupId]) ? [...state.overview.bindings.groupIds[groupId]] : [];
+          const targetType = chk.dataset.lkbBindRoom ? 'room' : 'group';
+          const groupId = chk.dataset.lkbBindRoom || chk.dataset.lkbBindGroup;
+          const bucket = targetType === 'room' ? 'roomIds':'groupIds';
+          chk.disabled = true;
+          const prev = Array.isArray(state.overview?.bindings?.[bucket]?.[groupId]) ? [...state.overview.bindings[bucket][groupId]] : [];
           const next = chk.checked ? [...new Set([...prev, active.id])] : prev.filter((x) => x !== active.id);
           try {
             const res = await kbFetch('/api/collab/comfy/kb/bindings', {
               method: 'POST',
-              body: JSON.stringify({ targetType: 'group', targetId: groupId, kbIds: next }),
+              body: JSON.stringify({ targetType, targetId: groupId, kbIds: next }),
             });
             state.overview = res.overview || state.overview;
-            setStatus(chk.checked ? '已绑定到该本机模型组' : '已解除绑定');
+            setStatus(chk.checked ? '已绑定' : '已解除绑定');
           } catch (err) {
             chk.checked = !chk.checked;
             setStatus(err.message);
-          }
+          } finally { chk.disabled = false; }
         });
       });
 
@@ -407,8 +476,45 @@
     }
 
     loadAll();
-    return () => { container.replaceChildren(); };
+    return () => { disposed = true; clearTimeout(progressTimer); container.replaceChildren(); };
   }
 
-  window.AgentChatLocalKB = { mount };
+  async function openRoom(roomId) {
+    if (!roomId) return;
+    ensureCss();
+    document.querySelector('#lkb-room-dialog')?.close();
+    const dlg = document.createElement('dialog');
+    dlg.id = 'lkb-room-dialog';
+    dlg.className = 'lkb-card';
+    dlg.innerHTML = `<div class="lkb-card-head"><b>本机知识</b><button class="lkb-btn" type="button">关闭</button></div>
+      <form class="lkb-settings"><label>回答方式<select class="lkb-input"><option value="">仅检索原文</option></select></label>
+      <input class="lkb-input" maxlength="2000" required placeholder="检索当前房间绑定的资料" aria-label="检索内容">
+      <button class="lkb-btn primary" disabled>查询</button></form><output aria-live="polite">检查房间绑定…</output>`;
+    const q = s=>dlg.querySelector(s), out=q('output'), submit=q('form button');
+    q('button').onclick=()=>dlg.close();
+    dlg.onclose=()=>dlg.remove();
+    document.body.append(dlg); dlg.showModal();
+    try {
+      const ov=await kbFetch('/api/collab/comfy/kb/overview');
+      if (!ov.bindings?.roomIds?.[roomId]?.length) {out.textContent='请先到「记忆 → 本地知识库」勾选此房间。';return;}
+      const models=await kbFetch('/api/collab/comfy/compute/fleet/v1/models').catch(()=>null);
+      for(const m of models?.data || []) q('select').add(new Option(m.name,m.id));
+      out.textContent='仅在本机展示，不进入协作记录。';
+      submit.disabled=false;
+      q('form').onsubmit=async e=>{
+        e.preventDefault();
+        const query=q('input').value.trim(), model=q('select').value;
+        if(!query || submit.disabled)return;
+        submit.disabled=true; out.textContent='查询中…';
+        try {
+          const body=model ? {roomId,model,messages:[{role:'user',content:query}]} : {targetType:'room',targetId:roomId,query};
+          const data=await kbFetch('/api/collab/comfy/'+(model?'compute/fleet/v1/chat/completions':'kb/search'),{method:'POST',body:JSON.stringify(body)});
+          out.textContent=(model ? data.choices?.[0]?.message?.content : data.hits?.map(h=>h.relPath+'\n'+h.text).join('\n\n')) || '未找到匹配内容';
+        } catch { out.textContent='无法查询，请检查房间权限与本机模型。'; }
+        finally { submit.disabled=false; }
+      };
+    } catch { out.textContent='仅限本机房主使用。'; }
+  }
+
+  window.AgentChatLocalKB = { mount, openRoom };
 })();

@@ -828,7 +828,9 @@ function inspectZcodeStartPlanCapability(guiPathOrCli = '', home = os.homedir())
 
   const reason = cliSupportsStartPlanLock
     ? 'ZCode CLI 已支持锁定 Start Plan 路由'
-    : 'ZCode 0.18.3 独立 CLI 仅支持 Individual Coding Plan 凭据校验，无法在命令行锁定 Start Plan 免费路由（存在回退或鉴权失败风险），已安全拦截；Start Plan 免费额度请直接在 ZCode 桌面端内使用。';
+    : (startPlanEntitledInCache
+      ? '已检测到 ZCode Start Plan 免费额度可用；协作室将通过临时个人配置透传所选模型与当前可用路由执行'
+      : 'ZCode CLI 将沿用本机当前已激活的 Start Plan 或个人 Coding Plan / API Key 路由执行');
 
   return {
     startPlanEntitledInCache,
@@ -4538,6 +4540,106 @@ async function commandOnPath(names, opts) {
   return all[0] || '';
 }
 
+function prepareZcodeRunEnv({ cmd = '', model = '', home = os.homedir(), tmpDir = os.tmpdir() } = {}) {
+  const baseEnv = resolveZcodeBuiltinEnv(cmd);
+  const personalPath = baseEnv.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE || path.join(home, '.zcode', 'v2', 'provider_config.json');
+  const builtinPath = baseEnv.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE || '';
+  const targetModel = String(model || '').trim();
+  if (!targetModel || !fs.existsSync(personalPath)) {
+    return { env: baseEnv, tempConfigFile: '' };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(personalPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return { env: baseEnv, tempConfigFile: '' };
+    const cfg = parsed.config && typeof parsed.config === 'object' ? parsed.config : (parsed.config = {});
+
+    // Read available account plans from coding-plan-cache.json (Start Plan / Individual Coding Plan)
+    const availableAccountProviders = [];
+    try {
+      const cacheFile = path.join(home, '.zcode', 'v2', 'coding-plan-cache.json');
+      if (fs.existsSync(cacheFile)) {
+        const cache = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+        const items = cache?.entryStatus?.items || {};
+        const map = [
+          ['builtin:zai-start-plan', 'account:zai-start-plan'],
+          ['builtin:bigmodel-start-plan', 'account:bigmodel-start-plan'],
+          ['builtin:zai-coding-plan', 'account:zai-individual-coding-plan'],
+          ['builtin:bigmodel-coding-plan', 'account:bigmodel-individual-coding-plan'],
+        ];
+        for (const [k, pid] of map) {
+          if (items[k]?.status === 'available') availableAccountProviders.push(pid);
+        }
+      }
+    } catch { /* ignore cache errors */ }
+
+    // Map builtin models per account provider
+    const builtinModelsByProvider = new Map();
+    if (builtinPath && fs.existsSync(builtinPath)) {
+      try {
+        const b = JSON.parse(fs.readFileSync(builtinPath, 'utf8'))?.config;
+        for (const r of b?.providerConfigRules?.providerRules || []) {
+          if (r?.providerId && Array.isArray(r?.config?.builtinModelIds)) {
+            builtinModelsByProvider.set(r.providerId, r.config.builtinModelIds.map((x) => String(x).toLowerCase()));
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
+    const lowerModel = targetModel.toLowerCase();
+    const userRules = Array.isArray(cfg?.providerConfigRules?.providerRules) ? cfg.providerConfigRules.providerRules : [];
+    const curSel = cfg.defaultModelSelection;
+    let chosenProviderId = '';
+
+    // 1. Prefer available Start Plan / Coding Plan account provider if it supports the requested model
+    for (const pid of availableAccountProviders) {
+      const ms = builtinModelsByProvider.get(pid);
+      if (!ms || ms.includes(lowerModel)) {
+        chosenProviderId = pid;
+        break;
+      }
+    }
+    // 2. Otherwise keep user's existing defaultModelSelection provider if configured
+    if (!chosenProviderId && curSel?.providerId) {
+      chosenProviderId = String(curSel.providerId);
+    }
+    // 3. Otherwise pick first user provider with a configured apiKey that supports the model (or has no explicit restriction)
+    if (!chosenProviderId) {
+      const order = Array.isArray(cfg.providerOrder) ? cfg.providerOrder : userRules.map((r) => r?.providerId);
+      for (const pid of order) {
+        const rule = userRules.find((r) => r?.providerId === pid);
+        if (!rule) continue;
+        const hasKey = Boolean(String(rule?.config?.access?.apiKey || '').trim());
+        if (!hasKey) continue;
+        const personalModels = Array.isArray(rule?.config?.personalModelIds) ? rule.config.personalModelIds.map((x) => String(x).toLowerCase()) : [];
+        if (!personalModels.length || personalModels.includes(lowerModel)) {
+          chosenProviderId = pid;
+          break;
+        }
+      }
+    }
+
+    if (!chosenProviderId) {
+      return { env: baseEnv, tempConfigFile: '' };
+    }
+
+    cfg.defaultModelSelection = { providerId: chosenProviderId, modelId: targetModel };
+    if (Array.isArray(cfg.providerOrder)) {
+      cfg.providerOrder = [chosenProviderId, ...cfg.providerOrder.filter((x) => x !== chosenProviderId)];
+    }
+    const tempConfigFile = path.join(tmpDir, `agentchat-zcode-provider-${process.pid}-${Date.now().toString(36)}.json`);
+    fs.writeFileSync(tempConfigFile, JSON.stringify(parsed, null, 2), 'utf8');
+    return {
+      env: {
+        ...baseEnv,
+        ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: tempConfigFile,
+      },
+      tempConfigFile,
+    };
+  } catch {
+    return { env: baseEnv, tempConfigFile: '' };
+  }
+}
+
 // guiPathOrCli：ZCode.exe 路径，或内置 CLI zcode.cjs 路径（<安装目录>/resources/glm/zcode.cjs）。
 function resolveZcodeBuiltinEnv(guiPathOrCli) {
   const p = String(guiPathOrCli || '');
@@ -6306,6 +6408,11 @@ export function createCollabRoutes({
   };
   const comfyStudio = createComfyStudioManager({
     dataDir,
+    listKnowledgeRooms(ownerId) {
+      return rooms.filter(r => r && ownerId && String(r.ownerId) === ownerId &&
+        (!r.hostUserId || String(r.hostUserId) === ownerId) && !r.deletedAt)
+        .map(r=>({id:r.id, name:r.name || '协作室'}));
+    },
     async mobileSync(owner,input,allowed){
       const mine=rooms.filter(r=>r&&String(r.ownerId)===String(owner)&&(!r.hostUserId||String(r.hostUserId)===String(owner)));
       const clean=t=>redactHostPathsAndSecrets(String(t||''));
@@ -6375,6 +6482,7 @@ export function createCollabRoutes({
     },
     ...(comfyStudioOptions || {}),
   });
+  apiBots?.setLocalMcpProvider?.(comfyStudio.getLocalMcpHub);
   const winRoomSandbox = createWinRoomSandbox({
     dataDir,
     validateWorkspacePath: validateCreativeWorkspacePath,
@@ -8188,7 +8296,7 @@ export function createCollabRoutes({
         defaultModel: ZCODE_START_PLAN_MODEL,
         startPlanCapability: inspectZcodeStartPlanCapability(zcodeCliPath || zcodeGuiPath, home),
         hint: zcodeCliPath
-          ? `已检测到 ZCode CLI（${zcodeCliPath}）；注：ZCode CLI 仅支持 Individual Coding Plan，Start Plan 免费额度请直接在 ZCode 桌面端使用`
+          ? `已检测到 ZCode CLI（${zcodeCliPath}）；支持本机 Start Plan 免费额度与个人 Coding Plan / API Key 路由`
           : (zcodeGuiPath ? '已检测到 ZCode 桌面端，但未找到可用的 CLI 入口' : '未检测到 ZCode CLI'),
       },
       ...(Array.isArray(extraCliEntries) ? extraCliEntries : []),
@@ -8614,12 +8722,17 @@ export function createCollabRoutes({
     const cmd = String(member.command || '').trim();
     if (!cmd) throw Object.assign(new Error(`「${member.name}」所选工具尚未在本机安装或可用，请先在左侧点击「↻ 扫描」或改选其他已就绪成员`), { collabNoSideEffects: true, collabPreDispatchValidation: true, collabCliFailedCalls: priorFailedCalls });
 
+    let tempZcodeConfigFile = '';
+    let zcodeEnvExtra = {};
     if (member.kind === 'zcode-cli') {
-      // shortcut: Standalone ZCode only provisions Individual Coding Plan accounts and can
-      // fall back when its configured default is unavailable. Enable once the CLI supports
-      // an exact Start Plan model selection with no fallback.
-      const model = String(member.model || '').trim() || ZCODE_START_PLAN_MODEL;
-      throw Object.assign(new Error('ZCode CLI 暂不支持锁定 Start Plan 路由执行模型 ' + model + '，已取消调用。'), { collabNoSideEffects: true, collabPreDispatchValidation: true, collabCliFailedCalls: priorFailedCalls });
+      const zcPrep = prepareZcodeRunEnv({
+        cmd,
+        model: String(member.model || '').trim(),
+        home: os.homedir(),
+        tmpDir: os.tmpdir(),
+      });
+      zcodeEnvExtra = zcPrep.env || {};
+      tempZcodeConfigFile = zcPrep.tempConfigFile || '';
     }
 
     const workDir = cwd && fs.existsSync(cwd) ? cwd : os.tmpdir();
@@ -8969,6 +9082,7 @@ export function createCollabRoutes({
     const childEnv = buildWorkspaceCommandEnv(mergeWindowsRegistryPathEnv({
       ...process.env,
       ...envExtra,
+      ...zcodeEnvExtra,
       ...memberCustomEnv,
       AGENTCHAT_COLLAB_MEMBER: member.id,
       AGENTCHAT_COLLAB_ROLE: member.role || 'worker',
@@ -9104,6 +9218,10 @@ export function createCollabRoutes({
       if (tempPromptFile) {
         try { fs.unlinkSync(tempPromptFile); } catch {}
         tempPromptFile = '';
+      }
+      if (tempZcodeConfigFile) {
+        try { fs.unlinkSync(tempZcodeConfigFile); } catch {}
+        tempZcodeConfigFile = '';
       }
       if (tempDshPatchFile) {
         try { fs.unlinkSync(tempDshPatchFile); } catch {}
@@ -27529,6 +27647,7 @@ export {
   probeCliExecutable,
   resolveCliSpawn,
   resolveZcodeBuiltinEnv,
+  prepareZcodeRunEnv,
   readZcodeLocalModels,
   readZcodeBuiltinModelIds,
   inspectZcodeStartPlanCapability,

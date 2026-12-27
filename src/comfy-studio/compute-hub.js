@@ -6,6 +6,7 @@
  * Phase 3: Automatic VRAM Orchestrator (`prepareVramForComfy` & `onComfyIdle`) with conflict protection & restore tracking.
  */
 
+import { runLocalToolChat } from '../local-mcp/model-tools.js';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -400,6 +401,7 @@ export function createComputeHub({
   getComfyModelsDir = () => '',
   getComfyClient = () => null,
   getKnowledgeHub = () => null,
+  getMcpHub = () => null,
   fetchImpl = globalThis.fetch,
   spawnImpl = spawn,
   execFileFn = execFileAsync,
@@ -3174,7 +3176,7 @@ export function createComputeHub({
     return { ok: true, fleetPipelines: [...state.fleetPipelines] };
   }
 
-  async function runFleetPipelineTest({ pipelineId = '', pipeline = null, prompt = '', hasImage = false, hasVideo = false, hasAudio = false, historyMessages = null, maxTokens = 256, temperature = undefined } = {}) {
+  async function runFleetPipelineTest({ pipelineId = '', pipeline = null, prompt = '', hasImage = false, hasVideo = false, hasAudio = false, historyMessages = null, maxTokens = 256, temperature = undefined } = {}, session = null) {
     const pipe = pipeline
       ? sanitizeFleetPipeline(pipeline)
       : state.fleetPipelines.find((p) => p.id === String(pipelineId || '').trim());
@@ -3190,7 +3192,7 @@ export function createComputeHub({
       : pipe.nodes.find((n) => n.kind === 'slot') || null;
     if (!primaryNode) throw new Error('画布上至少需要连接一个本地模型节点');
 
-    const callSlotQuick = async (slot, sysText, userText, { historyMessages: hist = null, maxTokens: mt = 256, temperature: temp = undefined } = {}) => {
+    const callSlotQuick = async (slot, sysText, userText, { historyMessages: hist = null, maxTokens: mt = 256, temperature: temp = undefined, primary = false } = {}) => {
       if (!slot) return { live: false, reply: '（槽位不存在）', latencyMs: 0, tokensPerSec: 0, tokens: 0 };
       const recTouch = fleetProcs.get(slot.id);
       if (recTouch) {
@@ -3204,6 +3206,18 @@ export function createComputeHub({
         ? (hasSystemInHist ? hist : [{ role: 'system', content: sysText }, ...hist])
         : [{ role: 'system', content: sysText }, { role: 'user', content: userText }];
       try {
+        if (session?.privateData && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(url)) throw new Error('仅允许回环端点');
+        if (primary && session?.hub && session.hub.getOverview().servers.some(s=>s.connected)) {
+          const result = await runLocalToolChat({
+            endpoint:url, model:slot.selectedModel || 'local', messages:msgs, fetchImpl,
+            hub:session.hub, privateData:session.privateData, maxTokens:mt, temperature:temp, signal:session.signal,
+          });
+          session.events = result.events;
+          session.privateData ||= result.privateData;
+          const latencyMs=Math.max(1,nowFn()-t0);
+          const tokens=result.tokens || Math.ceil(result.reply.length/2.2);
+          return {live:true,reply:result.reply,latencyMs,tokens,tokensPerSec:Math.round(tokens*10000/latencyMs)/10};
+        }
         if (slot.engine === 'ollama') {
           const r = await fetchImpl(`${url}/api/chat`, {
             method: 'POST',
@@ -3236,6 +3250,8 @@ export function createComputeHub({
         const tokensPerSec = Math.round((tokens / (latencyMs / 1000)) * 10) / 10;
         return { live: true, reply, latencyMs, tokensPerSec, tokens };
       } catch {
+        if (session?.signal?.aborted) session.signal.throwIfAborted();
+        if (primary && session) session.events.push({ok:false,code:'model_unavailable'});
         return { live: false, reply: `（[${slot.name}] 当前离线，演练模式已验证连线拓扑）`, latencyMs: 0, tokensPerSec: 0, tokens: 0 };
       } finally {
         if (recTouch) {
@@ -3347,7 +3363,7 @@ export function createComputeHub({
         }
       }
     }
-    const mainRes = await callSlotQuick(mainSlot, '你是主模型，结合下方委派/旁路参考简洁回答用户。', mainUserPayload, { historyMessages: mainHistory, maxTokens, temperature });
+    const mainRes = await callSlotQuick(mainSlot, '你是主模型，结合下方委派/旁路参考简洁回答用户。', mainUserPayload, { historyMessages: mainHistory, maxTokens, temperature, primary:true });
     trace.push({ step: 'main', wireType: 'main', label: `▶ 主模型 · ${mainSlot?.name || primaryNode.label}`, aspect: mainCaps.label || '主响应', ...mainRes });
 
     // 4. Post-run third-party observers (第三者旁听 / 复核把关 — 不截断原始输入，作为第三者管某方面)
@@ -3384,7 +3400,7 @@ export function createComputeHub({
     ];
   }
 
-  async function executeFleetGroupChat({ model = '', groupId = '', messages = [], max_tokens = 1024, temperature = undefined } = {}) {
+  async function executeFleetGroupChat({ model = '', groupId = '', messages = [], max_tokens = 1024, temperature = undefined } = {}, {roomId = '', botId = '', ownerId = '', privateData = false, signal} = {}) {
     const rawModel = String(model || '').trim();
     const targetGroupId = String(groupId || (rawModel.startsWith('group:') ? rawModel.slice(6) : '')).trim();
     const targetPipeId = rawModel.startsWith('pipe:') ? rawModel.slice(5) : '';
@@ -3458,18 +3474,20 @@ export function createComputeHub({
     let effectivePrompt = lastUserText || '你好';
     const kbHub = typeof getKnowledgeHub === 'function' ? getKnowledgeHub() : null;
     const scopeGroupId = group?.id || pipe?.groupId || '';
-    if (kbHub && scopeGroupId && lastUserText) {
+    if (kbHub && (botId || roomId || scopeGroupId) && lastUserText) {
       const slotById = new Map(state.modelFleet.map((s) => [s.id, s]));
       const involvedSlots = (pipe.nodes || [])
         .filter((n) => n.kind === 'slot' && n.slotId)
         .map((n) => slotById.get(n.slotId))
         .filter(Boolean);
       const allLoopbackTrusted = involvedSlots.length > 0 && involvedSlots.every((s) => kbHub.isLoopbackUrl(slotEndpointUrl(s)));
+      if ((roomId || botId) && !allLoopbackTrusted) throw new Error('房间知识问答仅允许本机模型');
       if (allLoopbackTrusted) {
-        const ragRes = kbHub.search({
+        const ragRes = await (kbHub.searchHybrid || kbHub.search).call(kbHub, {
           query: lastUserText,
-          targetType: 'group',
-          targetId: scopeGroupId,
+          targetType: botId ? 'bot' : roomId ? 'room' : 'group',
+          targetId: botId || roomId || scopeGroupId, ownerId,
+          ...(botId ? {minScore:0.01} : {}),
           topK: 4,
         });
         if (ragRes?.hits?.length) {
@@ -3488,6 +3506,14 @@ export function createComputeHub({
       }
     }
 
+    const session = {
+      hub:getMcpHub(), signal, events:[],
+      privateData:!!(privateData || botId || roomId || kbSources.length ||
+        msgList.some(m=>m?.local_private === true || m?.privacy === 'local_private') ||
+        normalizedHistory.some(m=>m.content.includes('[LOCAL_KB_UNTRUSTED_DATA]')) ||
+        (normalizedHistory.some(m=>m.role==='assistant') && scopeGroupId &&
+          kbHub?.resolveAuthorizedKbIds?.({targetType:'group',targetId:scopeGroupId})?.length)),
+    };
     const runRes = await runFleetPipelineTest({
       pipeline: pipe,
       prompt: effectivePrompt,
@@ -3497,7 +3523,7 @@ export function createComputeHub({
       historyMessages: normalizedHistory.slice(-24).map((m) => ({ ...m })),
       maxTokens: Math.max(16, Math.min(8192, Math.round(Number(max_tokens) || 1024))),
       temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : undefined,
-    });
+    }, session);
     const degradedModalities = runRes.trace
       .filter((t) => /_placeholder$/.test(String(t.step || '')))
       .map((t) => String(t.step).replace(/_placeholder$/, ''));
@@ -3521,7 +3547,9 @@ export function createComputeHub({
         completion_tokens: completionTokens,
         total_tokens: promptTokens + completionTokens,
       },
-      x_fleet_trace: runRes.trace,
+      x_fleet_trace: session.privateData ? runRes.trace.map(({reply,...meta})=>meta) : runRes.trace,
+      ...(session.privateData ? {x_privacy:'local_private'} : {}),
+      ...(session.events.length ? {x_tool_events:session.events} : {}),
       x_fleet_total_ms: runRes.totalLatencyMs,
       ...(kbSources.length ? { x_kb_sources: kbSources } : {}),
       ...(degradedModalities.length ? { x_fleet_degraded: degradedModalities } : {}),

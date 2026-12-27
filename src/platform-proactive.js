@@ -70,6 +70,7 @@ export class ProactiveScheduler {
   #getBot;
   #listSisterIds;
   #getLatestPrivateSession;
+  #getLastActivityAt;
   #getSystemPrompt;
   #mergeRoles;
   #appendProactiveMessage;
@@ -87,6 +88,9 @@ export class ProactiveScheduler {
     this.#getLatestPrivateSession = typeof opts.getLatestPrivateSession === 'function'
       ? opts.getLatestPrivateSession
       : () => null;
+    this.#getLastActivityAt = typeof opts.getLastActivityAt === 'function'
+      ? opts.getLastActivityAt
+      : () => 0;
     this.#getSystemPrompt = typeof opts.getSystemPrompt === 'function' ? opts.getSystemPrompt : null;
     this.#mergeRoles = typeof opts.mergeRoles === 'function' ? opts.mergeRoles : (msgs) => msgs;
     this.#appendProactiveMessage = typeof opts.appendProactiveMessage === 'function'
@@ -138,14 +142,16 @@ export class ProactiveScheduler {
     const session = this.#getLatestPrivateSession(botId);
     const msgs = Array.isArray(session?.messages) ? session.messages.filter((m) => m && !m.failed && !m.test) : [];
     const lastMsg = msgs.at(-1);
-    const lastAt = Number(lastMsg?.at) || Number(session?.updatedAt) || 0;
-    const idleMs = lastAt > 0 ? Math.max(0, now - lastAt) : DAILY_ARC_IDLE_MS;
+    const lastPrivateAt = Number(lastMsg?.at) || Number(session?.updatedAt) || 0;
+    const lastAnyAt = Math.max(lastPrivateAt, Number(this.#getLastActivityAt(botId)) || 0);
+    const idleMs = lastPrivateAt > 0 ? Math.max(0, now - lastPrivateAt) : DAILY_ARC_IDLE_MS;
+    const globalIdleMs = lastAnyAt > 0 ? Math.max(0, now - lastAnyAt) : idleMs;
 
     if (lastMsg && lastMsg.role === 'assistant' && lastMsg.source === 'proactive' && !force) {
       return { allowed: false, reason: 'unanswered-proactive', idleMs };
     }
-    if (!force && lastAt > 0 && idleMs < IDLE_REQUIRED_MS) {
-      return { allowed: false, reason: 'recent-chat-idle-too-short', idleMs };
+    if (!force && lastAnyAt > 0 && globalIdleMs < IDLE_REQUIRED_MS) {
+      return { allowed: false, reason: 'recent-chat-idle-too-short', idleMs: globalIdleMs };
     }
     return { allowed: true, reason: 'ok', idleMs };
   }

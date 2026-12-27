@@ -1166,6 +1166,7 @@ export function createComfyStudioManager({
   comfyClientFactory = (baseUrl) => createComfyClient({ baseUrl }),
   hardwareProfiler = probeLocalHardware,
   detectComfyDirFn = detectDefaultComfyDir,
+  listKnowledgeRooms = () => [],
   resolveWorkflowRoom = null,mobileRoom=null,mobileOrigin="",mobileSync=null,
   statfsFn = (p) => fs.statfsSync(p),
   mirrorOutputMaxBytes = MIRROR_OUTPUT_MAX_BYTES,
@@ -1835,6 +1836,21 @@ async function polishForStudio(ownerId,wf,input) {
   });
 
   const knowledgeHub = createKnowledgeHub({ dataDir });
+  function requireOwnedRoom(ownerId, roomId) {
+    if (!roomId || !listKnowledgeRooms(ownerId).some(r=>r.id===roomId)) {
+      throw Object.assign(new Error('只能访问本人在本机托管的房间'), {status:403});
+    }
+  }
+  function knowledgeOverview(ownerId) {
+    const ov = knowledgeHub.getOverview();
+    const rooms = listKnowledgeRooms(ownerId);
+    const roomIds = Object.fromEntries(rooms.filter(r=>ov.bindings.roomIds[r.id]).map(r=>[r.id,ov.bindings.roomIds[r.id]]));
+    return {...ov,rooms,kbs:ov.kbs.filter(k=>!k.characterOwner || k.characterOwner===ownerId),bindings:{...ov.bindings,roomIds}};
+  }
+  function requireKbOwner(ownerId,id) {
+    const kb=knowledgeHub.getOverview().kbs.find(k=>k.id===id);
+    if (kb?.characterOwner && kb.characterOwner!==ownerId) throw Object.assign(new Error('无权访问此知识库'),{status:403});
+  }
   extensionHost.registerBuiltInExtension({
     manifest: {
       manifestVersion: 1,
@@ -1853,8 +1869,8 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'read_status',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ json }) => {
-          json(200, knowledgeHub.getOverview());
+        handler: async ({ json, ownerId }) => {
+          json(200, knowledgeOverview(ownerId));
         },
       },
       {
@@ -1863,11 +1879,11 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
           const resData = knowledgeHub.createKb(input || {});
-          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+          json(200, { ...resData, overview: knowledgeOverview(ownerId) });
         },
       },
       {
@@ -1876,11 +1892,12 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          requireKbOwner(ownerId,input?.id);
           const resData = knowledgeHub.updateKb(input || {});
-          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+          json(200, { ...resData, overview: knowledgeOverview(ownerId) });
         },
       },
       {
@@ -1889,11 +1906,12 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          requireKbOwner(ownerId,input?.id);
           const resData = knowledgeHub.deleteKb(input?.id);
-          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+          json(200, { ...resData, overview: knowledgeOverview(ownerId) });
         },
       },
       {
@@ -1902,11 +1920,12 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(6 * 1024 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误或超出大小限制' }); return; }
+          requireKbOwner(ownerId,input?.kbId);
           const resData = knowledgeHub.addSource(input || {});
-          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+          json(200, { ...resData, overview: knowledgeOverview(ownerId) });
         },
       },
       {
@@ -1915,11 +1934,12 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          requireKbOwner(ownerId,input?.kbId);
           const resData = knowledgeHub.removeSource(input || {});
-          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+          json(200, { ...resData, overview: knowledgeOverview(ownerId) });
         },
       },
       {
@@ -1928,11 +1948,12 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          requireKbOwner(ownerId,input?.kbId || input?.id);
           const resData = await knowledgeHub.reindexKb(input?.kbId || input?.id);
-          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+          json(200, { ...resData, overview: knowledgeOverview(ownerId) });
         },
       },
       {
@@ -1941,10 +1962,11 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'read_status',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
-          const resData = knowledgeHub.search(input || {});
+          if (input?.targetType === 'room') requireOwnedRoom(ownerId, input.targetId);
+          const resData = await knowledgeHub.searchHybrid({...input,ownerId});
           json(200, resData);
         },
       },
@@ -1954,11 +1976,13 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
-          const resData = knowledgeHub.setBindings(input || {});
-          json(200, { ...resData, overview: knowledgeHub.getOverview() });
+          if (input?.targetType === 'room') requireOwnedRoom(ownerId, input.targetId);
+          knowledgeHub.setBindings(input || {});
+          const overview = knowledgeOverview(ownerId);
+          json(200, { ok:true, bindings:overview.bindings, overview });
         },
       },
     ],
@@ -2074,8 +2098,9 @@ async function polishForStudio(ownerId,wf,input) {
 
   const automationHub = createAutomationHub({
     dataDir,
-    getKnowledgeHub: () => knowledgeHub,
-    getMcpHub: () => mcpHub,
+    isEnabled: () => !config.disabledStudioExtensions?.includes('local-automation'),
+    getKnowledgeHub: () => config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
+    getMcpHub: () => config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
   });
   extensionHost.registerBuiltInExtension({
     manifest: {
@@ -2090,12 +2115,19 @@ async function polishForStudio(ownerId,wf,input) {
     },
     routes: [
       {
+        method:'POST',path:'/api/collab/comfy/automation/notices',actionType:'config',localOnly:true,allowWhenDisabled:false,
+        handler:async ({readBody,json,ownerId}) => {
+          const input=await readBody(32*1024);
+          json(200,{ok:true,notices:automationHub.takeNotices(ownerId,input?.groups)});
+        },
+      },
+      {
         method: 'GET',
         path: '/api/collab/comfy/automation/overview',
         actionType: 'read_status',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ json }) => { json(200, automationHub.getOverview()); },
+        handler: async ({ json, ownerId }) => { json(200, automationHub.getOverview(ownerId)); },
       },
       {
         method: 'POST',
@@ -2103,11 +2135,11 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
-          const resData = automationHub.upsertWorkflow(input || {});
-          json(200, { ...resData, overview: automationHub.getOverview() });
+          const resData = automationHub.upsertWorkflow(input || {},ownerId);
+          json(200, { ...resData, overview: automationHub.getOverview(ownerId) });
         },
       },
       {
@@ -2116,11 +2148,12 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          automationHub.assertOwner(input?.id,ownerId);
           const resData = automationHub.deleteWorkflow(input?.id);
-          json(200, { ...resData, overview: automationHub.getOverview() });
+          json(200, { ...resData, overview: automationHub.getOverview(ownerId) });
         },
       },
       {
@@ -2129,11 +2162,12 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          automationHub.assertOwner(input?.id,ownerId);
           const resData = await automationHub.runWorkflow(input?.id, { unattended: false, triggerPayload: input?.triggerPayload || {} });
-          json(200, { ...resData, overview: automationHub.getOverview() });
+          json(200, { ...resData, overview: automationHub.getOverview(ownerId) });
         },
       },
       {
@@ -2142,11 +2176,12 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json }) => {
+        handler: async ({ readBody, json, ownerId }) => {
           let input;
           try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
+          automationHub.assertOwner(input?.id,ownerId);
           const resData = automationHub.cancelWorkflow(input?.id);
-          json(200, { ...resData, overview: automationHub.getOverview() });
+          json(200, { ...resData, overview: automationHub.getOverview(ownerId) });
         },
       },
     ],
@@ -2159,7 +2194,8 @@ async function polishForStudio(ownerId,wf,input) {
     getComfyDir: () => config.comfyDir,
     getComfyModelsDir: () => config.comfyModelsDir,
     getComfyClient: () => comfyClientFactory(config.comfyUrl),
-    getKnowledgeHub: () => knowledgeHub,
+    getMcpHub: () => config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
+    getKnowledgeHub: () => config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
   });
   extensionHost.registerBuiltInExtension({
     manifest: {
@@ -2596,10 +2632,11 @@ async function polishForStudio(ownerId,wf,input) {
         actionType: 'config',
         localOnly: true,
         allowWhenDisabled: false,
-        handler: async ({ readBody, json, res }) => {
+        handler: async ({ readBody, json, res, ownerId }) => {
           let input;
           try { input = await readBody(512 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
-          const result = await computeHub.executeFleetGroupChat(input || {});
+          if (input?.roomId != null) requireOwnedRoom(ownerId, input.roomId);
+          const result = await computeHub.executeFleetGroupChat(input || {}, {roomId: input?.roomId || ''});
           if (input?.stream === true && res) {
             if (res.writableEnded || res.destroyed) return;
             res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
@@ -9747,6 +9784,7 @@ async function polishForStudio(ownerId,wf,input) {
     handleDevice:deviceHub.handle,
     handleRoute,
     createCollabComfyTools,
+    getLocalMcpHub: () => disposed || config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
     startDirectorLongVideoFromAction,
     getCreativeWorkspaceDir,
     inspectEnvironment,
@@ -9787,6 +9825,7 @@ async function polishForStudio(ownerId,wf,input) {
       jobSubscribers.clear();
       processManager.dispose();
       automationHub.dispose();
+      knowledgeHub.dispose();
       mcpHub.dispose().catch(() => {});
       computeHub.dispose().catch(() => {});
       promptPolisher.dispose().catch(() => {});

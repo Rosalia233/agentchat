@@ -4215,7 +4215,7 @@
                   <button type="button" data-perm="auto">全自动</button>
                 </div>
               <span class="collab-assistant-mode-pill"><svg class="pa-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5.5c0 4.3-3 8-7 9.5-4-1.5-7-5.2-7-9.5V6z"/><path d="M9 12l2 2 4-4"/></svg>只读助手<em>·</em>改代码先出派发单，改配置可一键撤销</span>
-              <div class="pa-modebar-right">
+              <div class="pa-modebar-right">\n                <button type="button" class="pa-ghost-btn" id="collab-private-knowledge" hidden>本机知识</button>
 
                 <label class="pa-switch pa-autodisp-switch" title="空闲时助手整理出派发单后直接交给后台工作流（带附件、后台繁忙或只读工作区仍需手动确认）">
                   <input type="checkbox" id="collab-assistant-autodisp-chk">
@@ -4252,6 +4252,7 @@
               <button type="button" class="collab-btn warn" id="collab-pause-btn" hidden title="暂停当前进度并保存断点，稍后可一键续跑">⏸ 暂停</button>
               <button type="button" class="collab-btn danger" id="collab-stop-btn" hidden title="彻底中止本轮任务并清空断点">彻底停止</button>
               <button type="button" class="collab-btn danger" id="collab-assistant-stop-btn" hidden title="仅停止当前个人助手回复，不影响后台正在运行的工作流">停止</button>
+              <button type="button" class="collab-btn" id="collab-enqueue-btn" hidden title="不打断当前任务，将本条指令排入队列，前单完成后自动按顺序执行（可连续下多单挂机）">+ 排队</button>
               <button type="submit" class="collab-btn primary" id="collab-run-btn">开始协作</button>
             </form>
           </footer>
@@ -4984,6 +4985,58 @@
       }
     };
     window.__collabSendRoomControl = sendRoomControl;
+    $('#collab-enqueue-btn', sec).onclick = async () => {
+      if (!studio.currentRoom) return;
+      if (studio.pendingAttachments.some((item) => item.loading)) { showToast('附件正在读取，请稍后加入排队', 'warn'); return; }
+      const ta = $('#collab-prompt');
+      const draftText = ta ? ta.value : '';
+      const prompt = draftText.trim();
+      const atts = (studio.pendingAttachments || []).slice();
+      if (!prompt && !atts.length) {
+        ta?.focus();
+        showToast('请输入要排队的下一单任务目标或添加附件', 'warn');
+        return;
+      }
+      const btn = $('#collab-enqueue-btn', sec);
+      const roomId = studio.currentRoom.id;
+      const finalPrompt = composeQuotedPrompt(prompt) || '请查看并处理我发送的附件。';
+      const payload = {
+        prompt: finalPrompt,
+        attachments: atts.map(({ name, data }) => ({ name, data })),
+      };
+      if (btn) btn.disabled = true;
+      try {
+        const res = studio.currentRoom.isRemote
+          ? await platformApiJson(`/api/collab-relay/rooms/${encodeURIComponent(roomId)}/run`, { method: 'POST', body: JSON.stringify(payload) })
+          : await apiJson(`/api/collab/rooms/${encodeURIComponent(roomId)}/run`, {
+              method: 'POST',
+              signal: atts.length ? AbortSignal.timeout(COLLAB_UPLOAD_TIMEOUT_MS) : undefined,
+              body: JSON.stringify(payload),
+            });
+        if (ta && ta.value === draftText) { ta.value = ''; syncPromptHeight(ta); }
+        studio.pendingQuote = null;
+        renderQuoteBar();
+        if (atts.length) {
+          studio.pendingAttachments = studio.pendingAttachments.filter((item) => !atts.includes(item));
+          renderAttachBar();
+        }
+        if (res?.queueItem && studio.currentRoom?.id === roomId) {
+          const curQ = Array.isArray(studio.currentRoom.commandQueue) ? studio.currentRoom.commandQueue : [];
+          if (!curQ.some((x) => x?.id === res.queueItem.id)) {
+            studio.currentRoom.commandQueue = [...curQ, res.queueItem];
+          }
+          renderQueueBar();
+        }
+        updateRunningUi();
+        const total = Array.isArray(studio.currentRoom?.commandQueue) ? studio.currentRoom.commandQueue.length : 1;
+        showToast(`已排入第 ${total} 单，前序任务完成后将自动按顺序执行（可继续连续加单）`, 'ok', 4000);
+      } catch (err) {
+        showToast('加入排队失败：' + (err?.message || err), 'error', 4500);
+      } finally {
+        if (btn && btn.isConnected) btn.disabled = false;
+      }
+    };
+
     $('#collab-pause-btn', sec).onclick = async () => {
       if (!studio.currentRoom) return;
       const btn = $('#collab-pause-btn', sec);
@@ -9906,6 +9959,11 @@
     const creative = isCreativeRoom(room);
     if (aModeBar) {
       aModeBar.hidden = !isAssistant;
+      const kbButton = aModeBar.querySelector('#collab-private-knowledge');
+      if (kbButton) {
+        kbButton.hidden = !room?.id || studio.harnesses?.localExecution === false || !window.AgentChatLocalKB;
+        kbButton.onclick = () => window.AgentChatLocalKB?.openRoom(room.id);
+      }
       const pill = aModeBar.querySelector('.collab-assistant-mode-pill');
       const csPerm = String(room?.assistantComfyPermission || (room?.comfyStudioEnabled ? 'observe' : '')) || 'observe';
       const csPermEl = aModeBar.querySelector('#collab-cs-perm');
@@ -11692,6 +11750,7 @@
     const phaseBar = $('#collab-phase-bar');
     if (phaseBar && !running) phaseBar.classList.add('hidden');
     const runBtn = $('#collab-run-btn');
+    const enqueueBtn = $('#collab-enqueue-btn');
     const pauseBtn = $('#collab-pause-btn');
     const stopBtn = $('#collab-stop-btn');
     const aStopBtn = $('#collab-assistant-stop-btn');
@@ -11703,6 +11762,7 @@
         runBtn.disabled = assistantRunning;
         runBtn.textContent = assistantRunning ? '思考中…' : '发送';
       }
+      if (enqueueBtn) enqueueBtn.hidden = true;
       if (pauseBtn) pauseBtn.hidden = true;
       if (stopBtn) stopBtn.hidden = true;
       if (aStopBtn) aStopBtn.hidden = !assistantRunning;
@@ -11726,6 +11786,11 @@
     const pausedCo = isCoCommanderPaused(studio.currentRoom);
     const canControl = !isCoCommanderView(studio.currentRoom) || !pausedCo;
     const hasPaused = Boolean(!running && canControl && studio.currentRoom?.pausedRun);
+    const qCount = Array.isArray(studio.currentRoom?.commandQueue) ? studio.currentRoom.commandQueue.length : 0;
+    if (enqueueBtn) {
+      enqueueBtn.hidden = !running || !canControl;
+      enqueueBtn.textContent = qCount > 0 ? `+ 排队 (${qCount})` : '+ 排队';
+    }
     if (pauseBtn) pauseBtn.hidden = !running || !canControl;
     if (stopBtn) stopBtn.hidden = !hasPaused;
     if (attachBtn) attachBtn.hidden = !studio.currentRoom || pausedCo;
@@ -14570,15 +14635,15 @@
     );
     bar.hidden = false;
     bar.innerHTML = `
-      <div class="collab-queue-head">📥 待办队列（${q.length} 条）</div>
+      <div class="collab-queue-head">📥 排队队列（${q.length} 单待发 · 当前单完成后自动按顺序执行，可连续加单挂机）</div>
       <div class="collab-queue-items">
-        ${q.map((item) => {
+        ${q.map((item, idx) => {
           const canManage = isOwner || (myUid && String(item.userId || '') === myUid);
           return `
           <div class="collab-queue-item" data-q-row="${esc(item.id)}">
-            <span class="collab-queue-who">${esc(item.displayName || item.userId)}</span>
+            <span class="collab-queue-who">#${idx + 1} · ${esc(item.displayName || item.userId)}</span>
             <span class="collab-queue-txt" title="${esc(item.prompt)}">${esc(String(item.prompt || '').slice(0, 80))}</span>
-            ${isOwner ? `<button type="button" class="collab-btn sm" data-q-op="promote" data-q-id="${esc(item.id)}" title="置顶优先执行">⚡ 插队</button>` : ''}
+            ${isOwner && idx > 0 ? `<button type="button" class="collab-btn sm" data-q-op="promote" data-q-id="${esc(item.id)}" title="置顶优先执行">⚡ 插队</button>` : ''}
             ${canManage ? `<button type="button" class="collab-btn sm" data-q-edit="${esc(item.id)}" title="修改待办内容">✎ 编辑</button><button type="button" class="collab-btn sm danger" data-q-op="cancel" data-q-id="${esc(item.id)}" title="取消并移除">×</button>` : ''}
           </div>`;
         }).join('')}
@@ -18361,7 +18426,35 @@
     document.querySelectorAll(EMO_SCOPE).forEach(iconizeEmoji);
   }
 
-  window.AgentChatCollabBridge = { apiJson, collabFetch, ensureDesktopCollabBridge };
+  // Local knowledge, tools and automations may carry private text. Do not
+  // retry a failed POST on another engine or follow an HTTP redirect.
+  async function privateLocalApi(route, options = {}, retryAuth = true) {
+    if (!/^\/api\/collab\/comfy\/(?:kb|mcp|automation|compute|characters)\/[\w/-]+$/.test(route) || route.includes('..')) throw new Error('本机请求路径无效');
+    await ensureDesktopCollabBridge();
+    const target=baseCandidates().find(row=>{
+      try {
+        const u=new URL(row.base || location.origin);
+        return ['http:','https:'].includes(u.protocol) && ['localhost','127.0.0.1','[::1]'].includes(u.hostname)
+          && !u.username && !u.password && u.pathname==='/' && !u.hash && !u.search;
+      } catch {return false;}
+    });
+    if (!target) throw new Error('请连接本机 Agent Chat 引擎');
+    const auth=target.isDesktopCollab && target.bridgeToken ? {authorization:'Bearer '+target.bridgeToken} : authHeaderFor(target.isLocalBridge);
+    const res=await fetch((target.base||'').replace(/\/+$/,'')+route,{
+      method:options.method || 'GET',body:options.body,headers:{...auth,'Content-Type':'application/json'},
+      credentials:target.base?'omit':'same-origin',signal:options.signal || AbortSignal.timeout(150000),
+      redirect:'error',cache:'no-store',targetAddressSpace:'loopback'
+    });
+    if(res.status===401 && retryAuth && target.isDesktopCollab) {
+      studio.desktopBridge=undefined;
+      if(studio.activeEngine?.isDesktopCollab)studio.activeEngine=null;
+      return privateLocalApi(route,options,false);
+    }
+    const data=await res.json().catch(()=>null);
+    if(!res.ok || !data || (data.ok===false && !data.run))throw new Error(data?.error || '本机请求失败 '+res.status);
+    return data;
+  }
+  window.AgentChatCollabBridge = { apiJson, collabFetch, ensureDesktopCollabBridge, privateLocalApi };
 
   function ensureComfyStudioAssets() {
     try {

@@ -75,6 +75,7 @@ import { drawImageTool, drawImage, drawingSupported } from './platform-drawing.j
 // tools-computer.js but were never loaded here, so the Bot could only *say* it would
 // open a browser.
 import { buildComputerTools } from './tools-computer.js';
+import { localBotToolSession } from './local-mcp/model-tools.js';
 import { capabilityInfo, runCapability } from './local-bots/agentchat-local-capabilities.mjs';
 // Independent tool trace: the daemon spawns the server with stdio 'ignore', so console
 // output is lost. Write dispatch records to a dedicated file instead.
@@ -665,6 +666,7 @@ export function steppedSliceTurns(arr, minKeep, maxKeep) {
 export function mergePrivateGroupUnreadTail(fittedHistory = [], {
   statusTag = '',
   memoryPrefix = '',
+  payloadDivider = '',
   userPayload = '',
 } = {}) {
   const items = Array.isArray(fittedHistory) ? fittedHistory : [];
@@ -675,7 +677,8 @@ export function mergePrivateGroupUnreadTail(fittedHistory = [], {
     cut -= 1;
   }
   const unreadTexts = items.slice(cut).map((m) => String(m.content || '').trim()).filter(Boolean);
-  const chronologicalUnread = [...unreadTexts, String(userPayload || '').trim()].filter(Boolean).join('\n');
+  const livePart = payloadDivider ? `${payloadDivider}${String(userPayload || '').trim()}` : String(userPayload || '').trim();
+  const chronologicalUnread = [...unreadTexts, livePart].filter(Boolean).join('\n');
   return {
     historyPrefix: items.slice(0, cut),
     mergedUserText: `${String(memoryPrefix || '')}${String(statusTag || '')}${chronologicalUnread}`,
@@ -1575,6 +1578,11 @@ function everydaySisterPersona(persona, includePrivateDeclaration) {
 }
 
 export class ApiBotStore {
+  #localMcpProvider = null;
+  setLocalMcpProvider(provider) {
+    this.#localMcpProvider = typeof provider === 'function' ? provider : null;
+  }
+
   #memoryCache = new Map();
   // F03: versioned trace cache. Key includes a permission version that bumps whenever
   // a scope is revoked, a source deleted, or an entry edited; TTL alone is never trusted.
@@ -1596,9 +1604,23 @@ export class ApiBotStore {
   #latestPrivateSession(botId) {
     const b = this.bots.get(botId);
     if (!b) return null;
-    const list = this.sessions(b.ownerId, botId).filter(s => !s.groupId && Array.isArray(s.messages) && s.messages.length > 0);
+    const list = this.sessions(b.ownerId, botId).filter(s => !s.groupId && !s.test && !/^群聊：/.test(String(s.title || '')) && Array.isArray(s.messages) && s.messages.length > 0);
     list.sort((a, c) => (Number(c.updatedAt) || Number(c.createdAt) || 0) - (Number(a.updatedAt) || Number(a.createdAt) || 0));
     return list[0] || null;
+  }
+
+  #latestAnyActivityAt(botId) {
+    const b = this.bots.get(botId);
+    if (!b) return 0;
+    let latest = 0;
+    for (const s of this.sessions(b.ownerId, botId, { scope: 'all' })) {
+      if (!s || s.test) continue;
+      const msgs = Array.isArray(s.messages) ? s.messages : [];
+      const last = msgs.at(-1);
+      const t = Math.max(Number(last?.at || 0), Number(s.updatedAt || 0));
+      if (t > latest) latest = t;
+    }
+    return latest;
   }
 
   setProactivePush(fn) {
@@ -1629,18 +1651,20 @@ export class ApiBotStore {
     const cached = this.#visionCaps.get(origin);
     if (cached && (Date.now() - cached.at) < 60000) return cached.vision;
     let vision = false;
+    let verifiedLive = false;
     try {
       const resp = await fetch(`${origin}/props`, { signal: AbortSignal.timeout(1500) });
       if (resp.ok) {
         const data = await resp.json();
         vision = Boolean(data?.modalities?.vision);
+        verifiedLive = true;
       } else {
-        vision = !origin.endsWith(':18088');
+        vision = !origin.endsWith(':18085');
       }
     } catch {
-      vision = !origin.endsWith(':18088');
+      vision = !origin.endsWith(':18085');
     }
-    this.#visionCaps.set(origin, { vision, at: Date.now() });
+    if (verifiedLive) this.#visionCaps.set(origin, { vision, at: Date.now() });
     return vision;
   }
 
@@ -1729,6 +1753,7 @@ export class ApiBotStore {
       getBot: (botId) => this.bots.get(botId),
       listSisterIds: () => [...SISTER_EVERYDAY_PROMPTS.keys()],
       getLatestPrivateSession: (botId) => this.#latestPrivateSession(botId),
+      getLastActivityAt: (botId) => this.#latestAnyActivityAt(botId),
       getSystemPrompt: (botId) => SISTER_EVERYDAY_PROMPTS.get(String(botId)) || this.bots.get(botId)?.systemPrompt || '',
       mergeRoles: mergeAdjacentRoles,
       appendProactiveMessage: (botId, entry) => this.appendProactiveMessage(botId, entry),
@@ -2944,16 +2969,9 @@ export class ApiBotStore {
       }
       // 调试：payload 里有 NaN / undefined 会让 llama.cpp 的 JSON 解析炸掉
       const bodyText = JSON.stringify(payload);
-      // 命令模式下把 payload 存下来，方便对比"为什么模型不调工具"
-      if (process.env.QQA_DEBUG_MODEL === '1' && Array.isArray(options.tools) && options.tools.length) {
-        try { saveModelDebug('_cmd-payload.json', bodyText); } catch {}
-      }
+      // Never persist local prompts, tool inputs or tool results in diagnostics.
       if (process.env.QQA_DEBUG_MODEL === '1') {
-        // 把完整 payload 存到文件，失败时可以原样重放
-        try {
-          saveModelDebug('_last-payload.json', bodyText);
-          console.log('[model] payload saved:', bodyText.length, 'bytes | messages:', messages.length);
-        } catch (e) { console.log('[model] save failed:', e.message); }
+        saveModelDebug('_last-payload.json',JSON.stringify({bytes:bodyText.length,messages:messages.length,tools:options.tools?.length || 0}));
       }
       const modelStarted = performance.now();
       const modelStartedAt = Date.now();
@@ -2989,22 +3007,30 @@ export class ApiBotStore {
       });
       let response;
       try {
-        try {
-          response = await doLocalFetch(0);
-        } catch (firstErr) {
-          const isUserAbort = Boolean(options.signal?.aborted);
-          const isTimeout = firstErr?.name === 'TimeoutError' || firstErr?.name === 'AbortError';
-          const isTransientFetch = /fetch failed|ECONNRESET|UND_ERR_SOCKET|EPIPE|other side closed/i.test(
-            `${firstErr?.message || ''} ${firstErr?.cause?.code || ''} ${firstErr?.cause?.message || ''}`
-          );
-          if (isUserAbort || isTimeout || !isTransientFetch) throw firstErr;
-          // COLD-START (2026-12-19): the local model is no longer kept alive by a daemon,
-          // so a "connection refused" here means it is simply asleep. Wake it and wait.
-          const woke = await wakeLocalModel();
-          if (woke) console.log('[local-model] 已冷启动，继续本次请求');
-          console.warn(`[local-model] 瞬时连接异常 (${firstErr?.cause?.code || firstErr?.message})，350ms 后自动重建连接重试 1 次…`);
-          await new Promise((r) => setTimeout(r, 350));
-          response = await doLocalFetch(1);
+        for (let busyTry = 0; busyTry < 4; busyTry += 1) {
+          try {
+            response = await doLocalFetch(busyTry);
+          } catch (firstErr) {
+            const isUserAbort = Boolean(options.signal?.aborted);
+            const isTimeout = firstErr?.name === 'TimeoutError' || firstErr?.name === 'AbortError';
+            const isTransientFetch = /fetch failed|ECONNRESET|UND_ERR_SOCKET|EPIPE|other side closed/i.test(
+              `${firstErr?.message || ''} ${firstErr?.cause?.code || ''} ${firstErr?.cause?.message || ''}`
+            );
+            if (isUserAbort || isTimeout || !isTransientFetch || busyTry > 0) throw firstErr;
+            // COLD-START (2026-12-19): the local model is no longer kept alive by a daemon,
+            // so a "connection refused" here means it is simply asleep. Wake it and wait.
+            const woke = await wakeLocalModel();
+            if (woke) console.log('[local-model] 已冷启动，继续本次请求');
+            console.warn(`[local-model] 瞬时连接异常 (${firstErr?.cause?.code || firstErr?.message})，350ms 后自动重建连接重试 1 次…`);
+            await new Promise((r) => setTimeout(r, 350));
+            response = await doLocalFetch(1);
+          }
+          if (response.status === 503 && busyTry < 3 && !options.signal?.aborted) {
+            console.warn(`[local-model] 返回 503（模型加载中），2 秒后重试 (${busyTry + 1}/3)…`);
+            await new Promise((r) => setTimeout(r, 2000));
+            continue;
+          }
+          break;
         }
       } catch (error) {
         this.#failMemoryRequest(options.memoryAccess, memoryRequest);
@@ -3366,12 +3392,14 @@ export class ApiBotStore {
     };
 
     if (options.skipAllTools) return callModel(messages, options);
+    const localMcp = localBotToolSession(bot, options, this.#localMcpProvider);
     const useTools = bot.commandMode === true && commandModeSupported();
     const offerMemoryTools = options.memoryAccess && !options.skipMemoryTools;
     const offerPublicSearch = options.publicSearchAllowed && !options.memoryAccess?.requireEvidence;
-    if (!offerPublicSearch && !useTools && !offerMemoryTools && (!options.memoryAccess || !options.memoryWrite)) return callModel(messages, options);
+    if (!localMcp && !offerPublicSearch && !useTools && !offerMemoryTools && (!options.memoryAccess || !options.memoryWrite)) return callModel(messages, options);
 
     const tools = useTools ? commandTools() : [];
+    if (localMcp) tools.push(...localMcp.definitions);
     if (offerPublicSearch) tools.push(publicSearchTool);
     traceToolCall({ event: 'tool-list-start', useTools, commandMode: bot.commandMode, supported: commandModeSupported() });
     // Computer tools run through the same OpenAI function-calling loop.
@@ -3403,7 +3431,7 @@ export class ApiBotStore {
     if (options.memoryWrite) tools.push(...memoryWriteTools);
     let working = messages.slice();
     let totalPrompt = 0, totalCompletion = 0;
-    const memoryOnly = offerMemoryTools && !useTools && !offerPublicSearch && !options.memoryWrite;
+    const memoryOnly = !localMcp && offerMemoryTools && !useTools && !offerPublicSearch && !options.memoryWrite;
     const enforceMemoryBudget = memoryOnly && memoryFeature('QQA_R651_ISOLATED_CANDIDATE');
     const boundedMemoryLookup = options.terminalBackground && memoryOnly;
     const fitFollowup = enforceMemoryBudget && memoryFeature('QQA_R651_MEMORY_FOLLOWUP_BUDGET');
@@ -3458,7 +3486,7 @@ export class ApiBotStore {
       return null;
     };
     for (let round = 0; round < MAX_ROUNDS; round += 1) {
-      const roundTools = options.memoryAccess?.reserveSourceRead
+      const roundTools = localMcp?.used ? (round<3 ? localMcp.definitions : []) : options.memoryAccess?.reserveSourceRead
         ? tools.filter(tool=>tool.function?.name==='read_memory') : tools;
       const fitted = await prepareFollowup(working, roundTools);
       if (!fitted) break;
@@ -3467,7 +3495,10 @@ export class ApiBotStore {
         { ...options, tools: roundTools, everydayCap: round === 0 ? options.everydayCap : false, ...(offerPublicSearch ? { onDelta: undefined } : {}) }, reserve?.responseBot);
       totalPrompt += Number(result.promptTokens) || 0;
       totalCompletion += Number(result.completionTokens) || 0;
-      console.log('[cmd-round] round=' + round + ' text=' + JSON.stringify((result.text||'').slice(0,50)) + ' toolCalls=' + JSON.stringify(result.toolCalls));
+      if (process.env.QQA_DEBUG_MODEL === '1') console.log('[cmd-round]',round,result.toolCalls?.length || 0);
+      if (localMcp?.used && round>=3 && result.toolCalls?.length) {
+        return {text:'已达到本轮工具调用上限。',usedTools:true,promptTokens:totalPrompt,completionTokens:totalCompletion};
+      }
 
       if (!result.toolCalls || !result.toolCalls.length) {
         if (offerPublicSearch && round === 0) {
@@ -3482,7 +3513,7 @@ export class ApiBotStore {
         return { text: unavailable ? '没有找到可核实的记录，无法确认这个细节。' : result.text, usedTools: round > 0, outputLimitReached: result.outputLimitReached, promptTokens: totalPrompt, completionTokens: totalCompletion };
       }
 
-      const searchCall = offerPublicSearch && result.toolCalls.find(call => call?.function?.name === publicSearchTool.function.name);
+      const searchCall = !localMcp?.used && offerPublicSearch && result.toolCalls.find(call => call?.function?.name === publicSearchTool.function.name);
       if (searchCall) {
         const args = normalizeToolArguments(searchCall.function.arguments);
         return answerPublicSearch(publicSearchQueryFromTool(args?.query), totalPrompt, totalCompletion);
@@ -3491,14 +3522,18 @@ export class ApiBotStore {
       working = [...working, { role: 'assistant', content: result.text || null, tool_calls: result.toolCalls }];
       for (const call of result.toolCalls) {
         const name = call?.function?.name || '';
-        traceToolCall({ event: 'dispatch', bot: bot.name, name, args: String(call?.function?.arguments || '').slice(0, 300) });
+        traceToolCall({ event: 'dispatch', name, argumentBytes: Buffer.byteLength(String(call?.function?.arguments || '')) });
         // D07: unstable local models sometimes emit arguments as text. Only a structured
         // JSON object is accepted; free text is never executed as a memory command.
         let args = normalizeToolArguments(call?.function?.arguments) || {};
 
         let output;
         const toolPhase = options.timing?.begin('tool');
-        if (options.memoryAccess && ['search_memory', 'read_memory', 'timeline_memory'].includes(name)) {
+        if (localMcp && name.startsWith('mcp_')) {
+          output = JSON.stringify(await localMcp.dispatch(call, round));
+        } else if (localMcp?.used) {
+          output = JSON.stringify({ok:false,code:'private_denied'});
+        } else if (options.memoryAccess && ['search_memory', 'read_memory', 'timeline_memory'].includes(name)) {
           try {
             output = executeMemoryTool(options.memoryAccess, name, args);
             if (name === 'read_memory' && options.memoryAccess.toolSources) {
@@ -5387,9 +5422,13 @@ ${senderVerifiedNote}
       const groupStatusTag = intimatePrivateChat
         ? `${silentGuardTag}${compactIntimacyTag}`
         : (chillPrivateEveryday ? `${silentGuardTag}${gapTransitionTag}${everydayTimelineHintTag}${postIntimateAftercareTag}${compactMoodTag}${everydayVarietyTag}${everydayGroupTurnHintTag}` : `${silentGuardTag}${everydayTimelineHintTag}${everydayGroupTurnHintTag}`);
+      const payloadDivider = (options.proactiveGroupTurn === true && options.skipUserRecord === true && sessionGapMs >= 10 * 60 * 1000)
+        ? `[—— 时间线分隔：距上面旧消息已过去 ${elapsedChinese(sessionGapMs)}，以下是此刻 ${nowForPrompt.toLocaleTimeString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false, hour: '2-digit', minute: '2-digit' })} 新起的话题 ——]\n`
+        : '';
       const merged = mergePrivateGroupUnreadTail(fitted.history, {
         statusTag: groupStatusTag,
         memoryPrefix,
+        payloadDivider,
         userPayload: userPromptPayload,
       });
       promptHistory = merged.historyPrefix;

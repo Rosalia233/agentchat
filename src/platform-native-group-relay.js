@@ -436,10 +436,14 @@ export function startNativeGroupRelays({dataDir,apiBots,safetyGuard=null,cloudBa
         const effectiveAttachments=!step.isFollowUp&&Array.isArray(ctx.turnAttachments)?ctx.turnAttachments:[];
         const canSee=effectiveAttachments.length>0?((await apiBots.botSupportsVision?.(step.id))??true):false;
         const {images:grpAttachments,map:imageDataByUrl}=canSee&&effectiveAttachments.length>0?await hydrateRemoteImages(effectiveAttachments,cloudBase):{images:[],map:undefined};
-        if(ctx.currentSenderIsOwner&&!mText.trim()&&mAtts.length>0&&(!canSee||!imageDataByUrl?.size)){
+        if(ctx.currentSenderIsOwner&&!mText.trim()&&mAtts.length>0&&!canSee){
           return {silent:true,text:''};
         }
-        const input=[...(ctx.groupHistory||[]),{role:'user',content:`[${ctx.currentSenderName}] ${ctx.currentPromptText}`}];
+        const imageFetchMissed=ctx.currentSenderIsOwner&&!mText.trim()&&mAtts.length>0&&canSee&&(!imageDataByUrl||!imageDataByUrl.size);
+        const promptBody=imageFetchMissed
+          ? `[${ctx.currentSenderName}] （主人刚发了图片，但图片暂时没拉取成功；直接自然说一句图没加载出来让他重发一下，别猜测图片内容）`
+          : `[${ctx.currentSenderName}] ${ctx.currentPromptText}`;
+        const input=[...(ctx.groupHistory||[]),{role:'user',content:promptBody}];
         const timelineHint=timelineLedger.formatPromptNote(gKey,Date.now());
         return apiBots.chatGroup(latest.ownerId,step.id,input,{
           groupId,channelId:channelId||'',groupName:groupName||'',ownerName:ownerName||(mObj?.senderName||''),
