@@ -39,7 +39,10 @@ import { handleStickerMarket } from './qqc-sticker-market/index.js';
 // 聊天历史/记忆保存在 Agent 本地，平台仅投递；用户看不到别人的会话。
 
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { getCompressedStaticBody } from './platform-static-cache.js';
+const execFileAsync = promisify(execFile);
 import { botCanSpeakIn, groupResponseDecision, normalizeGroupResponse } from './platform-bot-group-policy.js';
 import { readQqaHistory } from './platform-qqa-history.js';
 
@@ -1153,22 +1156,6 @@ function mediaOwnerOf(name) { return MEDIA_OWNERS[name] || ''; }
 
 const MEDIA_HASHES = new Map(); // sha256 -> 已存在的文件名
 
-(function indexMedia() {
-
-  try {
-
-    for (const name of fs.readdirSync(MEDIA_DIR)) {
-
-      const m = /^([a-f0-9]{24})\.[a-z0-9]+$/i.exec(name);
-
-      if (m) MEDIA_HASHES.set(m[1], name);
-
-    }
-
-  } catch { /* 目录还没有 */ }
-
-})();
-
 // 给历史头像补 128px 方缩略图：新上传的在保存时生成，老启动时补一遍。
 
 // 头像框只有 34~42px，用 128px 小图比拿 1000px 原图缩放清晰得多。
@@ -1355,6 +1342,7 @@ async function generateChatPreviewWebp(originalPath, previewPath) {
         if (!outBuf || outBuf.length === 0 || (isGif && origSize > 0 && outBuf.length >= origSize)) return null;
         const tmp = `${previewPath}.${process.pid}.${++chatPreviewTmpSeq}.tmp`;
         try {
+          await mediaReady;
           await fs.promises.writeFile(tmp, outBuf);
           await fs.promises.rename(tmp, previewPath);
           if (mediaTotalBytes !== null) mediaTotalBytes += outBuf.length;
@@ -1473,55 +1461,30 @@ const MEDIA_TOTAL_LIMIT = Number(process.env.QQA_PLATFORM_MEDIA_LIMIT) > 0
   : 30 * 1024 * 1024 * 1024;
 let mediaTotalBytes = null;
 
-function mediaUsedBytes() {
-
-  if (mediaTotalBytes !== null) return mediaTotalBytes;
-
-  let total = 0;
-
-  // 只统计文件，跳过目录（2026-11-05）。
-
-  // 原来直接 statSync().size，遇到子目录会把目录本身的大小算进去，
-
-  // 而且不递归，统计出来的数字和实际占用对不上。
-
-  const walk = (dir) => {
-
-    let entries;
-
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-
+// Index names and quota once, off the event loop. Uploads wait for an accurate
+// total before reserving any space. Other requests can already be served.
+const mediaReady = (async function indexMedia() {
+  let total=0;
+  async function walk(dir) {
+    const entries=await fs.promises.readdir(dir,{withFileTypes:true}).catch(()=>[]);
     for (const entry of entries) {
-
-      const full = path.join(dir, entry.name);
-
-      try {
-
-        if (entry.isDirectory()) { walk(full); continue; }
-
-        if (entry.isFile()) total += fs.statSync(full).size;
-
-      } catch { /* 文件刚被删 */ }
-
+      const full=path.join(dir,entry.name);
+      if(entry.isDirectory()) await walk(full);
+      if(!entry.isFile()) continue;
+      if(dir===MEDIA_DIR) {
+        const match=/^([a-f0-9]{24})\.[a-z0-9]+$/i.exec(entry.name);
+        if(match) MEDIA_HASHES.set(match[1],entry.name);
+      }
+      const stat=await fs.promises.stat(full).catch(()=>null);
+      if(stat)total+=stat.size;
     }
+  }
+  await walk(MEDIA_DIR);
+  mediaTotalBytes=total;
+})();
+const pendingMediaWrites=new Map();
 
-  };
-
-  walk(MEDIA_DIR);
-
-  mediaTotalBytes = total;
-
-  return total;
-
-}
-
-console.log(`[media] total limit=${(MEDIA_TOTAL_LIMIT / 1024 ** 3).toFixed(1)}GB, used=${(mediaUsedBytes() / 1024 ** 3).toFixed(2)}GB`);
-
-// IMAGE-TO-BOT（2026-11-19）：把聊天里的图片附件转成模型可读的 data URL。
-// 病根：/api/apibots/:id/chat 此前只传 text，attachments 被直接丢掉 ——
-// 前端明明上传好了图（/api/media 返回 url），模型却永远收不到。
-// 只读本地 MEDIA_DIR 的 /media/<name>，单张上限 8MB，非图片一律跳过。
-function mediaUrlToDataUrl(url) {
+async function mediaUrlToDataUrl(url) {
   try {
     let raw = String(url || '').trim();
     if (!raw) return '';
@@ -1550,19 +1513,19 @@ function mediaUrlToDataUrl(url) {
       const name = path.basename(decodeURIComponent(u.slice('/stickers/'.length)));
       const dir = path.join(DATA_DIR, 'stickers');
       file = path.join(dir, name);
-      if (!fs.existsSync(file)) {
+      if (!await fs.promises.access(file).then(()=>true,()=>false)) {
         // 收藏表情可能存成 <id>.<ext>，按前缀找一次
         try {
-          const hit = fs.existsSync(dir) ? fs.readdirSync(dir).find((n) => n.startsWith(name + '.')) : null;
+          const hit = (await fs.promises.readdir(dir)).find((n) => n.startsWith(name + '.'));
           if (hit) file = path.join(dir, hit);
         } catch { /* 忽略 */ }
       }
     } else return '';
-    const stat = fs.statSync(file);
+    const stat = await fs.promises.stat(file);
     if (!stat.isFile() || stat.size > 8 * 1024 * 1024) return '';
     const mime = ({ '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' })[path.extname(file).toLowerCase()];
     if (!mime) return '';
-    const bytes = fs.readFileSync(file);
+    const bytes = await fs.promises.readFile(file);
     return 'data:' + (imageBufferType(bytes) || mime) + ';base64,' + bytes.toString('base64');
   } catch { return ''; }
 }
@@ -1602,7 +1565,7 @@ async function describeAttachments(attachments) {
   if (!images.length) return '';
   const lines = [];
   for (let i = 0; i < images.length; i += 1) {
-    const dataUrl = mediaUrlToDataUrl(images[i].url);
+    const dataUrl = await mediaUrlToDataUrl(images[i].url);
     if (process.env.QQA_DEBUG_MEDIA === '1') console.log('[media] url=', images[i].url, 'dataUrlLen=', dataUrl.length);
     if (!dataUrl) continue;
     const desc = await describeImageWithVision(dataUrl);
@@ -1626,19 +1589,19 @@ function normalizeApiBotChatAttachments(raw) {
     });
 }
 
-function buildImageDataByUrl(attachments) {
+async function buildImageDataByUrl(attachments) {
   const map = new Map();
   for (const a of Array.isArray(attachments) ? attachments : []) {
     if (!a || !a.url) continue;
     if (a.kind && a.kind !== 'image') continue;
-    const dataUrl = mediaUrlToDataUrl(a.url);
+    const dataUrl = await mediaUrlToDataUrl(a.url);
     if (dataUrl) map.set(String(a.url), dataUrl);
   }
   return map;
 }
 
-function buildSessionImageDataByUrl(apiBotsStore, ownerId, botId, sessionId, currentAttachments) {
-  const map = buildImageDataByUrl(currentAttachments);
+async function buildSessionImageDataByUrl(apiBotsStore, ownerId, botId, sessionId, currentAttachments) {
+  const map = await buildImageDataByUrl(currentAttachments);
   if (!sessionId || map.size >= 6) return map;
   try {
     const sess = apiBotsStore?.session?.(ownerId, botId, sessionId, { limit: 6 });
@@ -1649,7 +1612,7 @@ function buildSessionImageDataByUrl(apiBotsStore, ownerId, botId, sessionId, cur
         if (!a || !a.url || (a.kind && a.kind !== 'image')) continue;
         const key = String(a.url);
         if (map.has(key)) continue;
-        const dataUrl = mediaUrlToDataUrl(key);
+        const dataUrl = await mediaUrlToDataUrl(key);
         if (dataUrl) {
           map.set(key, dataUrl);
           historyAdded += 1;
@@ -1679,6 +1642,7 @@ async function storeMediaAsync(data, declaredExt) {
 
   const short = hash.slice(0, 24);
 
+  await mediaReady;
   const existing = MEDIA_HASHES.get(short);
 
   if (existing) {
@@ -1693,56 +1657,24 @@ async function storeMediaAsync(data, declaredExt) {
 
   const name = `${short}${ext}`;
 
-  if (mediaUsedBytes() + data.length > MEDIA_TOTAL_LIMIT) throw Object.assign(new Error("媒体空间已满（" + Math.round(MEDIA_TOTAL_LIMIT / 1024 / 1024 / 1024 * 10) / 10 + "GB），先删掉一些旧图片再发"), { status: 507 });
-
-  await ensureMediaDir();
-
-  await fs.promises.writeFile(path.join(MEDIA_DIR, name), data);
-
-  MEDIA_HASHES.set(short, name);
-
-  mediaTotalBytes = mediaUsedBytes() + data.length;
-
-  metrics.mediaBytes += data.length;
-
-  return { name, reused: false };
-
-}
-
-function storeMedia(data, declaredExt) {
-
-  const hash = crypto.createHash('sha256').update(data).digest('hex');
-
-  const short = hash.slice(0, 24);
-
-  const existing = MEDIA_HASHES.get(short);
-
-  if (existing) {
-
-    try { fs.accessSync(path.join(MEDIA_DIR, existing)); return { name: existing, reused: true }; } catch { MEDIA_HASHES.delete(short); }
-
+  if (pendingMediaWrites.has(short)) {
+    const stored = await pendingMediaWrites.get(short);
+    return {name:stored.name,reused:true};
   }
+  if (mediaTotalBytes + data.length > MEDIA_TOTAL_LIMIT) throw Object.assign(new Error("媒体空间已满（" + Math.round(MEDIA_TOTAL_LIMIT / 1024 / 1024 / 1024 * 10) / 10 + "GB），先删掉一些旧图片再发"), { status: 507 });
 
-  // 魔数优先；认不出来才退回客户端声明的类型（例如纯文本 .txt 不在支持范围，但保险）。
-
-  const ext = sniffMediaExt(data) || declaredExt;
-
-  const name = `${short}${ext}`;
-
-  if (mediaUsedBytes() + data.length > MEDIA_TOTAL_LIMIT) throw Object.assign(new Error("媒体空间已满（" + Math.round(MEDIA_TOTAL_LIMIT / 1024 / 1024 / 1024 * 10) / 10 + "GB），先删掉一些旧图片再发"), { status: 507 });
-
-  fs.mkdirSync(MEDIA_DIR, { recursive: true });
-
-  fs.writeFileSync(path.join(MEDIA_DIR, name), data);
-
-  MEDIA_HASHES.set(short, name);
-
-  mediaTotalBytes = mediaUsedBytes() + data.length;
-
-  metrics.mediaBytes += data.length;
-
-  return { name, reused: false };
-
+  mediaTotalBytes += data.length;
+  const write = (async()=>{
+    await ensureMediaDir();
+    await fs.promises.writeFile(path.join(MEDIA_DIR,name),data);
+    MEDIA_HASHES.set(short,name);
+    metrics.mediaBytes += data.length;
+    return {name,reused:false};
+  })();
+  pendingMediaWrites.set(short,write);
+  try { return await write; }
+  catch (err) { mediaTotalBytes -= data.length; throw err; }
+  finally { pendingMediaWrites.delete(short); }
 }
 
 function storedTracks(name) {
@@ -2808,7 +2740,6 @@ function flushOutbox(item) {
 }
 
 const STATIC_COMPRESSIBLE_EXT = new Set(['.js', '.css', '.html', '.json', '.svg', '.webmanifest', '.txt', '.map']);
-const STATIC_COMPRESSED_CACHE = new Map(); // key -> { br: Buffer|null, gzip: Buffer|null }
 const STATIC_COMPRESS_MAX_BYTES = 8 * 1024 * 1024;
 const pickStaticEncoding = (accept = '') => {
   const parts = String(accept || '').toLowerCase().split(',');
@@ -2829,33 +2760,11 @@ const pickStaticEncoding = (accept = '') => {
     if (name === 'br' && q > brQ) brQ = q;
     if (name === 'gzip' && q > gzipQ) gzipQ = q;
   }
-  const canBr = brQ > 0 && typeof zlib.brotliCompressSync === 'function';
+  const canBr = brQ > 0 && typeof zlib.brotliCompress === 'function';
   if (canBr && brQ >= gzipQ) return 'br';
   if (gzipQ > 0) return 'gzip';
   return '';
 };
-const getCompressedStaticBody = (targetPath, stat, encoding) => {
-  const key = `${targetPath}\u0000${stat.size}\u0000${Math.floor(stat.mtimeMs)}`;
-  let entry = STATIC_COMPRESSED_CACHE.get(key);
-  if (!entry) {
-    entry = { raw: null, br: undefined, gzip: undefined };
-    if (STATIC_COMPRESSED_CACHE.size > 400) STATIC_COMPRESSED_CACHE.delete(STATIC_COMPRESSED_CACHE.keys().next().value);
-    STATIC_COMPRESSED_CACHE.set(key, entry);
-  }
-  if (entry[encoding] === undefined) {
-    const raw = entry.raw || fs.readFileSync(targetPath);
-    if (encoding === 'br') {
-      entry.br = zlib.brotliCompressSync
-        ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 } })
-        : null;
-    } else if (encoding === 'gzip') {
-      entry.gzip = zlib.gzipSync(raw, { level: 6 });
-    }
-    entry.raw = null; // 释放原始 Buffer，只保留按需压缩后的缓存
-  }
-  return entry[encoding] || null;
-};
-
 function resolveUpdateCheck(platform, current) {
   const cur = String(current || '').trim();
   const res = updates.check(platform, cur);
@@ -3111,7 +3020,7 @@ async function handle(req, res) {
 
       usersOnline,
 
-      mediaFiles: (() => { try { return fs.readdirSync(MEDIA_DIR).length; } catch { return 0; } })(),
+      mediaFiles: await fs.promises.readdir(MEDIA_DIR).then(files=>files.length,()=>0),
 
       ...queueStats()
 
@@ -3344,7 +3253,7 @@ async function handle(req, res) {
         if (input.marketKey) {
           const found = market.resolve('plugins', String(input.marketKey));
           if (!found) return json(res, 404, { error: '市场里没有这个插件' });
-          buf = fs.readFileSync(found.file);
+          buf = await fs.promises.readFile(found.file);
           source = 'market';
           itemKey = String(input.marketKey);
         } else if (input.zip) {
@@ -4095,7 +4004,7 @@ async function handle(req, res) {
     return out;
   }
 
-  function readWindowsSystemProxyForUpdate() {
+  async function readWindowsSystemProxyForUpdate() {
     const envProxy = String(
       process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || ''
     ).trim();
@@ -4118,14 +4027,14 @@ async function handle(req, res) {
     if (fromEnv) return fromEnv;
     if (process.platform !== 'win32') return '';
     try {
-      const enableOut = execFileSync(
+      const { stdout: enableOut } = await execFileAsync(
         'reg',
         ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyEnable'],
         { encoding: 'utf8', timeout: 2000, windowsHide: true }
       );
       const enMatch = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(enableOut);
       if (!enMatch || Number.parseInt(enMatch[1], 16) === 0) return '';
-      const serverOut = execFileSync(
+      const { stdout: serverOut } = await execFileAsync(
         'reg',
         ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'],
         { encoding: 'utf8', timeout: 2000, windowsHide: true }
@@ -4162,7 +4071,7 @@ async function handle(req, res) {
     } catch { /* direct fetch failed; try system proxy below */ }
 
     if (!jsonData) {
-      const proxyUrl = readWindowsSystemProxyForUpdate();
+      const proxyUrl = await readWindowsSystemProxyForUpdate();
       if (proxyUrl) {
         let agent = null;
         try {
@@ -4519,7 +4428,7 @@ async function handle(req, res) {
 
     if (input.action === 'clear-fixed') {
 
-      tunnel.stopHard();
+      await tunnel.stopHard();
 
       tunnel.saveFixed(null);
 
@@ -4527,7 +4436,7 @@ async function handle(req, res) {
 
     }
 
-    const state = input.action === 'stop' ? tunnel.stopHard() : await tunnel.start();
+    const state = input.action === 'stop' ? await tunnel.stopHard() : await tunnel.start();
 
     return json(res, 200, { ok: true, tunnel: state });
 
@@ -4555,7 +4464,7 @@ async function handle(req, res) {
 
     if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) return json(res, 400, { error: '隧道名只能用字母数字和 - _。' });
 
-    tunnel.stopHard();
+    await tunnel.stopHard();
 
     // 授权那一步要等人，不能在 HTTP 请求里干等五分钟 —— 后台跑，前端轮询 GET。
 
@@ -4975,7 +4884,7 @@ async function handle(req, res) {
 
         const file=apiBots.capabilityMedia(me.id,id,extra);
 
-        const bytes=fs.readFileSync(file);res.writeHead(200,{'content-type':file.endsWith('.wav')?'audio/wav':file.endsWith('.jpg')?'image/jpeg':'image/png','cache-control':'no-store'});return res.end(bytes);
+        const bytes=await fs.promises.readFile(file);res.writeHead(200,{'content-type':file.endsWith('.wav')?'audio/wav':file.endsWith('.jpg')?'image/jpeg':'image/png','cache-control':'no-store'});return res.end(bytes);
 
       }
 
@@ -5246,14 +5155,14 @@ async function handle(req, res) {
 
             const chatAttachments = normalizeApiBotChatAttachments(input.attachments);
             const imageAttachments = chatAttachments.filter(a => a.kind !== 'file');
-            const imageDataByUrl = buildSessionImageDataByUrl(apiBots, me.id, id, String(input.sessionId || ''), imageAttachments);
+            const imageDataByUrl = await buildSessionImageDataByUrl(apiBots, me.id, id, String(input.sessionId || ''), imageAttachments);
             let visionNote = '';
             if (imageAttachments.length) {
               try { visionNote = await describeAttachments(imageAttachments); } catch { visionNote = ''; }
             }
             let filesNote = '';
             if (chatAttachments.some(a => a.kind === 'file')) {
-              try { filesNote = buildAttachmentFilesPromptBlock(chatAttachments, MEDIA_DIR); } catch { filesNote = ''; }
+              try { filesNote = await buildAttachmentFilesPromptBlock(chatAttachments, MEDIA_DIR); } catch { filesNote = ''; }
             }
             const extraParts = [];
             if (visionNote) extraParts.push('【用户发来的图片内容】\n' + visionNote);
@@ -5273,14 +5182,14 @@ async function handle(req, res) {
 
         const chatAttachments2 = normalizeApiBotChatAttachments(input.attachments);
         const imageAttachments2 = chatAttachments2.filter(a => a.kind !== 'file');
-        const imageDataByUrl2 = buildSessionImageDataByUrl(apiBots, me.id, id, String(input.sessionId || ''), imageAttachments2);
+        const imageDataByUrl2 = await buildSessionImageDataByUrl(apiBots, me.id, id, String(input.sessionId || ''), imageAttachments2);
         let visionNote2 = '';
         if (imageAttachments2.length) {
           try { visionNote2 = await describeAttachments(imageAttachments2); } catch { visionNote2 = ''; }
         }
         let filesNote2 = '';
         if (chatAttachments2.some(a => a.kind === 'file')) {
-          try { filesNote2 = buildAttachmentFilesPromptBlock(chatAttachments2, MEDIA_DIR); } catch { filesNote2 = ''; }
+          try { filesNote2 = await buildAttachmentFilesPromptBlock(chatAttachments2, MEDIA_DIR); } catch { filesNote2 = ''; }
         }
         const extraParts2 = [];
         if (visionNote2) extraParts2.push('【用户发来的图片内容】\n' + visionNote2);
@@ -5565,13 +5474,13 @@ async function handle(req, res) {
 
     if (!sniffMediaExt(data)) return json(res, 415, { error: '仅支持图片、视频和音频' });
 
-    const disk = RelayMetrics.diskUsedPercent(DATA_DIR);
+    const disk = await RelayMetrics.diskUsedPercent(DATA_DIR);
 
     if (disk && disk.freeBytes < 200 * 1024 * 1024) return json(res, 507, { error: '服务器磁盘空间不足，暂时不能保存文件' });
 
     let stored;
 
-    try { stored = storeMedia(data, ext || '.bin'); }
+    try { stored = await storeMediaAsync(data, ext || '.bin'); }
 
     catch (error) { return json(res, error.status || 500, { error: error.message }); }
 
@@ -6268,9 +6177,10 @@ async function handle(req, res) {
 
               // 只复制源码类文件，跳过 node_modules 和二进制
 
-              const copyTree = (from, to, rel = '') => {
+              let fileCount = 0;
+              const copyTree = async (from, to, rel = '') => {
 
-                for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+                for (const entry of await fs.promises.readdir(from, { withFileTypes: true })) {
 
                   if (entry.isSymbolicLink()) continue;
 
@@ -6280,19 +6190,20 @@ async function handle(req, res) {
 
                   const toPath = path.join(to, entry.name);
 
-                  if (entry.isDirectory()) { copyTree(fromPath, toPath, path.join(rel, entry.name)); continue; }
+                  if (entry.isDirectory()) { await copyTree(fromPath, toPath, path.join(rel, entry.name)); continue; }
 
                   if (!/\.(js|mjs|cjs|json|html|css|md|txt)$/i.test(entry.name)) continue;
 
-                  fs.mkdirSync(path.dirname(toPath), { recursive: true });
+                  await fs.promises.mkdir(path.dirname(toPath), { recursive: true });
 
-                  fs.copyFileSync(fromPath, toPath);
+                  await fs.promises.copyFile(fromPath, toPath);
+                  fileCount++;
 
                 }
 
               };
 
-              copyTree(fromDir, toDir);
+              await copyTree(fromDir, toDir);
 
               // enabled 决定开关状态：只有平台已适配的插件允许默认开启，
 
@@ -6304,7 +6215,7 @@ async function handle(req, res) {
 
                 enabled: plugin.adapter === 'native' && plugin.previouslyEnabled === true,
 
-                fileCount: fs.readdirSync(toDir, { recursive: true }).length,
+                fileCount,
 
               });
 
@@ -6411,7 +6322,7 @@ async function handle(req, res) {
 
     if (!sniffMediaExt(data)) return json(res, 415, { error: '仅支持图片、视频和音频' });
 
-    const disk = RelayMetrics.diskUsedPercent(DATA_DIR);
+    const disk = await RelayMetrics.diskUsedPercent(DATA_DIR);
 
     if (disk && disk.freeBytes < 200 * 1024 * 1024) return json(res, 507, { error: '服务器磁盘空间不足，暂时不能保存文件' });
 
@@ -6499,6 +6410,7 @@ async function handle(req, res) {
 
     const filePath = path.join(MEDIA_DIR, name);
 
+    await mediaReady;
     let deletedSize = 0;
 
     try { deletedSize = fs.statSync(filePath).size; } catch { /* ignore */ }
@@ -6546,7 +6458,7 @@ async function handle(req, res) {
 
     if (!data.length) return json(res, 400, { error: '文件为空' });
 
-    const disk = RelayMetrics.diskUsedPercent(DATA_DIR);
+    const disk = await RelayMetrics.diskUsedPercent(DATA_DIR);
 
     if (disk && disk.freeBytes < 200 * 1024 * 1024) return json(res, 507, { error: '服务器磁盘空间不足，暂时不能保存文件' });
 
@@ -6658,7 +6570,7 @@ async function handle(req, res) {
 
     let files = [];
 
-    try { files = fs.readdirSync(BUILTIN_STICKER_DIR).filter((n) => n.toLowerCase().endsWith('.png')).sort(); }
+    try { files = (await fs.promises.readdir(BUILTIN_STICKER_DIR)).filter((n) => n.toLowerCase().endsWith('.png')).sort(); }
 
     catch { files = []; }
 
@@ -7851,7 +7763,7 @@ async function handle(req, res) {
 
     try {
 
-      const data = fs.readFileSync(item.file);
+      const data = await fs.promises.readFile(item.file);
 
       res.writeHead(200, {
 
@@ -8028,7 +7940,7 @@ async function handle(req, res) {
 
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
 
-    res.end(fs.readFileSync(path.join(SITE_DIR, 'feedback-inbox.html')));
+    res.end(await fs.promises.readFile(path.join(SITE_DIR, 'feedback-inbox.html')));
 
     return;
 
@@ -8036,7 +7948,7 @@ async function handle(req, res) {
 
   if (route === '/' && SITE_ON) {
 
-    const data = fs.readFileSync(path.join(SITE_DIR, 'index.html'));
+    const data = await fs.promises.readFile(path.join(SITE_DIR, 'index.html'));
 
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
 
@@ -8050,7 +7962,8 @@ async function handle(req, res) {
 
     const idxOverride = path.join(UI_OVERRIDE_DIR, 'index.html');
 
-    const data = fs.readFileSync(fs.existsSync(idxOverride) ? idxOverride : path.join(UI_DIR, 'index.html'));
+    const indexPath = await fs.promises.access(idxOverride).then(()=>idxOverride,()=>path.join(UI_DIR, 'index.html'));
+    const data = await fs.promises.readFile(indexPath);
 
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
 
@@ -8074,7 +7987,7 @@ async function handle(req, res) {
     const siteEntry = siteRoutes.get(baseKey);
     if (siteEntry) {
       try {
-        const data = fs.readFileSync(path.join(SITE_DIR, siteEntry.file));
+        const data = await fs.promises.readFile(path.join(SITE_DIR, siteEntry.file));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' });
         res.end(data);
       } catch { json(res, 404, { error: siteEntry.missing }); }
@@ -8090,7 +8003,7 @@ async function handle(req, res) {
 
       const ico = route === '/favicon.ico';
 
-      const data = fs.readFileSync(ico ? path.join(UI_DIR, 'icons', 'favicon.ico') : path.join(SITE_DIR, 'favicon.svg'));
+      const data = await fs.promises.readFile(ico ? path.join(UI_DIR, 'icons', 'favicon.ico') : path.join(SITE_DIR, 'favicon.svg'));
 
       res.writeHead(200, { 'content-type': ico ? 'image/x-icon' : 'image/svg+xml', 'cache-control': 'no-cache' });
 
@@ -8112,7 +8025,7 @@ async function handle(req, res) {
 
     try {
 
-      const data = fs.readFileSync(full);
+      const data = await fs.promises.readFile(full);
 
       const ext = path.extname(full).toLowerCase();
 
@@ -8147,7 +8060,7 @@ async function handle(req, res) {
 
   if (!path.relative(UI_OVERRIDE_DIR, override).startsWith('..')) {
 
-    try { if (fs.statSync(override).isFile()) full = override; } catch { /* 没有就用包里的 */ }
+    try { if ((await fs.promises.stat(override)).isFile()) full = override; } catch { /* 没有就用包里的 */ }
 
   }
 
@@ -8174,12 +8087,14 @@ async function handle(req, res) {
       return;
     }
     res.writeHead(200, { 'content-type': contentType, 'content-length': stat.size, etag, 'last-modified': lastModified, 'cache-control': cacheControl });
-    if (stat.size > 256 * 1024) fs.createReadStream(targetPath).pipe(res);
-    else res.end(fs.readFileSync(targetPath));
+    if (req.method === 'HEAD') return res.end();
+    const stream = fs.createReadStream(targetPath);
+    res.once('close',()=>stream.destroy());
+    stream.on('error',()=>res.destroy()).pipe(res);
   };
 
-  // 静态文件压缩（使用模块级 STATIC_COMPRESSED_CACHE 跨请求缓存，且先判 304 再压缩，避免重复同步压缩卡顿事件循环）
-  const serveStaticCompressed = (targetPath, stat) => {
+  // 静态文件压缩（先判 304，异步压缩共享缓存，未命中时可以回退文件流）
+  const serveStaticCompressed = async (targetPath, stat) => {
     const ext = path.extname(targetPath).toLowerCase();
     const encoding = STATIC_COMPRESSIBLE_EXT.has(ext) && stat.size <= STATIC_COMPRESS_MAX_BYTES ? pickStaticEncoding(req.headers['accept-encoding']) : '';
     if (!encoding) return serveStaticFile(targetPath, stat);
@@ -8195,7 +8110,7 @@ async function handle(req, res) {
       return;
     }
     let body;
-    try { body = getCompressedStaticBody(targetPath, stat, encoding); } catch { return serveStaticFile(targetPath, stat); }
+    try { body = await getCompressedStaticBody(targetPath, stat, encoding); } catch { return serveStaticFile(targetPath, stat); }
     if (!body || body.length >= stat.size) return serveStaticFile(targetPath, stat);
     const contentType = ({ '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json', '.json': 'application/json; charset=utf-8', '.txt': 'text/plain; charset=utf-8' })[ext] || 'application/octet-stream';
     res.writeHead(200, {
@@ -8206,7 +8121,7 @@ async function handle(req, res) {
   };
 
   try {
-    const stat = fs.statSync(full);
+    const stat = await fs.promises.stat(full);
     if (stat.isFile()) return serveStaticCompressed(full, stat);
   } catch { /* 本地无此静态文件时，下面对鱼缸/小游戏资源走按需缓存代理 */ }
 
@@ -8215,7 +8130,7 @@ async function handle(req, res) {
     const cacheFile = path.resolve(cacheRoot, file);
     if (!path.relative(cacheRoot, cacheFile).startsWith('..')) {
       try {
-        const cachedStat = fs.statSync(cacheFile);
+        const cachedStat = await fs.promises.stat(cacheFile);
         if (cachedStat.isFile()) return serveStaticFile(cacheFile, cachedStat);
       } catch { /* 本地缓存未命中，尝试从官方静态源按需拉取 */ }
 
@@ -8237,7 +8152,7 @@ async function handle(req, res) {
             const tmpFile = `${cacheFile}.tmp-${process.pid}-${Date.now()}`;
             fs.writeFileSync(tmpFile, buf);
             fs.renameSync(tmpFile, cacheFile);
-            const cachedStat = fs.statSync(cacheFile);
+            const cachedStat = await fs.promises.stat(cacheFile);
             if (cachedStat.isFile()) return serveStaticFile(cacheFile, cachedStat);
           }
         } catch { /* 离线或上游不可达时退回 404 */ }

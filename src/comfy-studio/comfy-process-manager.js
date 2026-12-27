@@ -11,7 +11,9 @@
  */
 
 import crypto from 'node:crypto';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+const execFileAsync = promisify(execFile);
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,19 +71,19 @@ function atomicWriteJson(filePath, data) {
   fs.renameSync(tmp, filePath);
 }
 
-function readLogTail(logPath, maxLines = 25) {
+async function readLogTail(logPath, maxLines = 25) {
   try {
-    if (!logPath || !fs.existsSync(logPath)) return [];
-    const st = fs.statSync(logPath);
+    if (!logPath) return [];
+    const st = await fs.promises.stat(logPath);
     const readSize = Math.min(st.size, 32 * 1024);
     if (readSize <= 0) return [];
-    const fd = fs.openSync(logPath, 'r');
+    const fd = await fs.promises.open(logPath, 'r');
     try {
       const buf = Buffer.alloc(readSize);
-      fs.readSync(fd, buf, 0, readSize, st.size - readSize);
+      await fd.read(buf, 0, readSize, st.size - readSize);
       return buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim()).slice(-maxLines);
     } finally {
-      fs.closeSync(fd);
+      await fd.close();
     }
   } catch {
     return [];
@@ -210,12 +212,18 @@ export function createComfyProcessManager({
   let idleHandledForAt = 0;
   let disposed = false;
 
+  let preparingHelper;
   function ensureHelperExe() {
+    preparingHelper ??= prepareHelper().finally(()=>{preparingHelper=null;});
+    return preparingHelper;
+  }
+
+  async function prepareHelper() {
     if (platform !== 'win32') return '';
     if (!fs.existsSync(csSourcePath)) {
       throw new Error(`缺失 Windows ComfyUI 托管进程管理器源码：${csSourcePath}`);
     }
-    const csBuf = fs.readFileSync(csSourcePath);
+    const csBuf = await fs.promises.readFile(csSourcePath);
     const hash12 = crypto.createHash('sha256').update(csBuf).digest('hex').slice(0, 12);
     if (compiledExePath && compiledHash === hash12 && fs.existsSync(compiledExePath)) {
       return compiledExePath;
@@ -230,8 +238,8 @@ export function createComfyProcessManager({
       // Packaged Electron apps store win-comfy-job.cs inside app.asar, which native csc.exe cannot read directly.
       const tmpCs = path.join(binDir, `win-comfy-job-${hash12}.${process.pid}.tmp.cs`);
       try {
-        fs.writeFileSync(tmpCs, csBuf);
-        execFileSync(cscPath, ['/nologo', '/optimize', `/out:${tmpExe}`, tmpCs], {
+        await fs.promises.writeFile(tmpCs, csBuf);
+        await execFileAsync(cscPath, ['/nologo', '/optimize', `/out:${tmpExe}`, tmpCs], {
           windowsHide: true,
           encoding: 'utf8',
           timeout: 30_000,
@@ -289,13 +297,13 @@ export function createComfyProcessManager({
     }
   }
 
-  function defaultInspectProcess(pid) {
+  async function defaultInspectProcess(pid) {
     const num = Number(pid);
     if (!Number.isInteger(num) || num <= 0) return { alive: false, pid: num };
     if (platform === 'win32') {
       try {
-        const exe = ensureHelperExe();
-        const out = execFileSync(exe, ['--inspect', String(num)], {
+        const exe = await ensureHelperExe();
+        const {stdout:out} = await execFileAsync(exe, ['--inspect', String(num)], {
           windowsHide: true,
           encoding: 'utf8',
           timeout: 5_000,
@@ -329,13 +337,13 @@ export function createComfyProcessManager({
     return defaultInspectProcess(pid);
   }
 
-  function defaultGetPortOwners(port) {
+  async function defaultGetPortOwners(port) {
     const p = Number(port);
     if (!Number.isInteger(p) || p <= 0) return [];
     if (platform === 'win32') {
       try {
         const ps = `Get-NetTCPConnection -LocalPort ${p} -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess`;
-        const out = execFileSync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps], {
+        const {stdout:out} = await execFileAsync('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', ps], {
           windowsHide: true,
           encoding: 'utf8',
           timeout: 5_000,
@@ -356,11 +364,11 @@ export function createComfyProcessManager({
     return defaultGetPortOwners(port);
   }
 
-  function isPidInJob(jobName, pid) {
+  async function isPidInJob(jobName, pid) {
     if (platform !== 'win32' || !jobName || !Number.isInteger(Number(pid)) || Number(pid) <= 0) return false;
     try {
-      const exe = ensureHelperExe();
-      const out = execFileSync(exe, ['--in-job', String(jobName), String(pid)], {
+      const exe = await ensureHelperExe();
+      const {stdout:out} = await execFileAsync(exe, ['--in-job', String(jobName), String(pid)], {
         windowsHide: true,
         encoding: 'utf8',
         timeout: 5_000,
@@ -420,13 +428,13 @@ export function createComfyProcessManager({
     return { ok: true, origin, port, listenHost, comfyDir, pythonPath: pyCheck.value };
   }
 
-  function verifyManagedOwnership(rec, { checkPort = true } = {}) {
+  async function verifyManagedOwnership(rec, { checkPort = true } = {}) {
     if (!rec || !rec.pid) return { valid: false, reason: 'no_record' };
     // Ownership is immutable launch identity (PID + CreationTime + imagePath + Job Object + rec.port).
     // Config changes (port / comfyDir / comfyModelsDir) are surfaced as `needsRestartForConfig: true`
     // in getStatus() while keeping `managedByUs: true` so the user can ALWAYS Stop the old managed process!
 
-    const meta = inspectProcess(rec.pid);
+    const meta = await inspectProcess(rec.pid);
     if (!meta?.alive) return { valid: false, reason: 'dead' };
     if (rec.processCreateTime && String(meta.createTime || '') !== String(rec.processCreateTime)) {
       return { valid: false, reason: 'pid_reused' };
@@ -439,16 +447,20 @@ export function createComfyProcessManager({
       return { valid: false, reason: 'image_mismatch' };
     }
     if (platform === 'win32' && !inspectProcessFn && !portOwnerFn && rec.jobName) {
-      if (!isPidInJob(rec.jobName, rec.pid)) {
+      if (!await isPidInJob(rec.jobName, rec.pid)) {
         return { valid: false, reason: 'not_in_job' };
       }
     }
 
     if (checkPort && rec.port) {
-      const owners = getPortOwners(rec.port);
+      const owners = await getPortOwners(rec.port);
       if (Array.isArray(owners) && owners.length > 0 && !owners.includes(Number(rec.pid))) {
-        const ownedInJob = platform === 'win32' && !portOwnerFn && rec.jobName
-          && owners.some((ownerPid) => isPidInJob(rec.jobName, ownerPid));
+        let ownedInJob = false;
+        if (platform === 'win32' && !portOwnerFn && rec.jobName) {
+          for (const ownerPid of owners) {
+            if (await isPidInJob(rec.jobName, ownerPid)) { ownedInJob = true; break; }
+          }
+        }
         if (!ownedInJob) {
           return { valid: false, reason: 'port_owned_by_other', portOwners: owners };
         }
@@ -457,12 +469,15 @@ export function createComfyProcessManager({
     return { valid: true, record: rec, meta };
   }
 
-  function getActiveManagedRecord() {
+  async function getActiveManagedRecord() {
     const rec = readJsonSafe(statePath, null);
     if (!rec) return null;
-    const verified = verifyManagedOwnership(rec, { checkPort: false });
+    const verified = await verifyManagedOwnership(rec, { checkPort: false });
     if (!verified.valid) {
-      if (['dead', 'pid_reused'].includes(verified.reason)) clearManagedRecord();
+      if (['dead', 'pid_reused'].includes(verified.reason)) {
+        const current = readJsonSafe(statePath, null);
+        if (current?.pid === rec.pid && current.processCreateTime === rec.processCreateTime) clearManagedRecord();
+      }
       return null;
     }
     return rec;
@@ -473,9 +488,9 @@ export function createComfyProcessManager({
     return validateConfigForLaunch(cfg);
   }
 
-  function getStatus({ health = null } = {}) {
+  async function getStatus({ health = null } = {}) {
     const cfg = getConfig?.() || {};
-    const rec = getActiveManagedRecord();
+    const rec = await getActiveManagedRecord();
     const launchCheck = validateConfigForLaunch(cfg);
     const online = health ? Boolean(health.online) : false;
     let needsRestartForConfig = false;
@@ -529,7 +544,7 @@ export function createComfyProcessManager({
       idlePolicy: cfg.idlePolicy || 'none',
       idleTimeoutSec: Number(cfg.idleTimeoutSec) || 600,
       lastActivityAt,
-      logTail: readLogTail(logPath, 20),
+      logTail: await readLogTail(logPath, 20),
     };
   }
 
@@ -618,7 +633,7 @@ export function createComfyProcessManager({
     }
     if (platform === 'win32' && !inspectProcessFn && spawnFn === spawn) {
       try {
-        const exe = ensureHelperExe();
+        const exe = await ensureHelperExe();
         const jobName = `AgentChatComfy_${launchSpec.port}_${crypto.randomBytes(4).toString('hex')}`;
         const metaOut = path.join(rootDir, `launch-${crypto.randomBytes(4).toString('hex')}.meta.json`);
         const child = spawn(
@@ -681,7 +696,7 @@ export function createComfyProcessManager({
       throw new Error('启动 ComfyUI 子进程失败，未获取到有效 PID');
     }
     await sleep(60);
-    const meta = inspectProcess(child.pid);
+    const meta = await inspectProcess(child.pid);
     return {
       pid: Number(child.pid),
       holderPid: 0,
@@ -704,9 +719,9 @@ export function createComfyProcessManager({
       const client = getClient();
       const firstHealth = await client.health().catch(() => ({ online: false }));
       if (firstHealth.online) {
-        const rec = getActiveManagedRecord();
+        const rec = await getActiveManagedRecord();
         markActivity();
-        return { ok: true, alreadyOnline: true, managedByUs: Boolean(rec), status: getStatus({ health: firstHealth }) };
+        return { ok: true, alreadyOnline: true, managedByUs: Boolean(rec), status: await getStatus({ health: firstHealth }) };
       }
 
       const launchSpec = validateConfigForLaunch(getConfig?.() || {});
@@ -727,12 +742,12 @@ export function createComfyProcessManager({
         const h = await client.health().catch(() => ({ online: false }));
         if (h.online) {
           markActivity();
-          return { ok: true, alreadyOnline: false, managedByUs: true, status: getStatus({ health: h }) };
+          return { ok: true, alreadyOnline: false, managedByUs: true, status: await getStatus({ health: h }) };
         }
-        const meta = inspectProcess(record.pid);
+        const meta = await inspectProcess(record.pid);
         if (!meta?.alive) {
           clearManagedRecord();
-          const tail = readLogTail(logPath, 15);
+          const tail = await readLogTail(logPath, 15);
           const hint = tail.length ? `\n最近日志：\n${tail.join('\n')}` : '';
           throw Object.assign(new Error(`ComfyUI 进程在就绪前意外退出（PID ${record.pid}）${hint}`), {
             status: 500,
@@ -742,7 +757,7 @@ export function createComfyProcessManager({
         await sleep(700);
       }
 
-      const tail = readLogTail(logPath, 15);
+      const tail = await readLogTail(logPath, 15);
       throw Object.assign(new Error('等待 ComfyUI 启动就绪超时，请检查日志'), {
         status: 504,
         logTail: tail,
@@ -761,9 +776,9 @@ export function createComfyProcessManager({
 
   async function defaultGracefulStop(rec) {
     if (platform === 'win32') {
-      const exe = ensureHelperExe();
+      const exe = await ensureHelperExe();
       try {
-        execFileSync(exe, ['--graceful', String(rec.pid), String(rec.processCreateTime || ''), String(gracefulTimeoutMs)], {
+        await execFileAsync(exe, ['--graceful', String(rec.pid), String(rec.processCreateTime || ''), String(gracefulTimeoutMs)], {
           windowsHide: true,
           encoding: 'utf8',
           timeout: Math.max(8_000, gracefulTimeoutMs + 3_000),
@@ -788,8 +803,8 @@ export function createComfyProcessManager({
 
   async function defaultTerminateJob(rec) {
     if (platform === 'win32') {
-      const exe = ensureHelperExe();
-      execFileSync(exe, ['--terminate-job', String(rec.jobName || ''), String(rec.pid), String(rec.processCreateTime || '')], {
+      const exe = await ensureHelperExe();
+      await execFileAsync(exe, ['--terminate-job', String(rec.jobName || ''), String(rec.pid), String(rec.processCreateTime || '')], {
         windowsHide: true,
         encoding: 'utf8',
         timeout: 10_000,
@@ -838,7 +853,7 @@ export function createComfyProcessManager({
           return { ok: true, stopped: false, alreadyStopped: true };
         }
 
-        const verified = verifyManagedOwnership(rawRec, { checkPort: true });
+        const verified = await verifyManagedOwnership(rawRec, { checkPort: true });
         if (!verified.valid) {
           if (['dead', 'pid_reused'].includes(verified.reason)) {
             clearManagedRecord();
@@ -895,8 +910,8 @@ export function createComfyProcessManager({
           ? await gracefulStopFn(rawRec, { timeoutMs: gracefulTimeoutMs, reason })
           : await defaultGracefulStop(rawRec);
 
-        const afterGraceful = inspectProcess(rawRec.pid);
-        if (!afterGraceful?.alive || gracefulOk === true && !inspectProcess(rawRec.pid)?.alive) {
+        const afterGraceful = await inspectProcess(rawRec.pid);
+        if (!afterGraceful?.alive || gracefulOk === true && !(await inspectProcess(rawRec.pid))?.alive) {
           clearManagedRecord();
           return { ok: true, stopped: true, forced: false, pid: rawRec.pid };
         }
@@ -913,7 +928,7 @@ export function createComfyProcessManager({
         }
 
         // Re-verify right before forced Job termination
-        const recheck = verifyManagedOwnership(rawRec, { checkPort: false });
+        const recheck = await verifyManagedOwnership(rawRec, { checkPort: false });
         if (!recheck.valid) {
           return { ok: false, stopped: false, status: 409, error: `强制停止前归属复核失败（${recheck.reason}）` };
         }
@@ -922,7 +937,7 @@ export function createComfyProcessManager({
         } else {
           await defaultTerminateJob(rawRec);
         }
-        const postForce = inspectProcess(rawRec.pid);
+        const postForce = await inspectProcess(rawRec.pid);
         if (!postForce?.alive) {
           clearManagedRecord();
           return { ok: true, stopped: true, forced: true, pid: rawRec.pid };
@@ -966,7 +981,7 @@ export function createComfyProcessManager({
       return { ok: true, action: 'free_vram', freed };
     }
 
-    const rec = getActiveManagedRecord();
+    const rec = await getActiveManagedRecord();
     if (!rec) {
       idleHandledForAt = lastActivityAt;
       return { skipped: true, reason: 'unmanaged_external' };

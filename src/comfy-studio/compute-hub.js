@@ -10,6 +10,8 @@ import { runLocalToolChat, hasPrivateMarker } from '../local-mcp/model-tools.js'
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import { createScanCache, dirSizeBytes, probeDrives, scanGgufModels, scanStrataModels, within } from './compute-inventory.js';
+export { scanLocalModelFiles, scanGgufModels, scanStrataModels } from './compute-inventory.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -20,10 +22,10 @@ const WIN_NVIDIA_SMI_CANDIDATES = [
   'C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe',
 ];
 
-function resolveNvidiaSmiBin() {
+async function resolveNvidiaSmiBin() {
   if (process.platform === 'win32') {
     for (const p of WIN_NVIDIA_SMI_CANDIDATES) {
-      try { if (fs.existsSync(p)) return p; } catch {}
+      try { if ((await fs.promises.stat(p)).isFile()) return p; } catch {}
     }
   }
   return 'nvidia-smi';
@@ -133,7 +135,7 @@ export const COMPUTE_PROFILES = Object.freeze({
 
 const VALID_PROFILE_IDS = new Set(Object.keys(COMPUTE_PROFILES));
 const ENGINE_PROBE_CACHE_MS = 1800;
-const ENGINE_PROBE_TIMEOUT_MS = 1200;
+const ENGINE_PROBE_TIMEOUT_MS = 500;
 const MAX_ACTION_LOGS = 24;
 const MAX_LLAMA_LOGS = 80;
 
@@ -284,70 +286,14 @@ function validateLoopbackUrl(raw, fallback) {
   }
 }
 
-function isInsideRoot(rootReal, targetPath) {
+async function isInsideRoot(rootReal, targetPath) {
   try {
-    const targetReal = fs.realpathSync(targetPath);
+    const targetReal = await fs.promises.realpath(targetPath);
     const rel = path.relative(rootReal, targetReal);
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   } catch {
     return false;
   }
-}
-
-export function scanLocalModelFiles(modelsDir = '', exts = ['.gguf']) {
-  const raw = String(modelsDir || '').trim();
-  if (!raw || /[\0\r\n]/.test(raw)) return [];
-  let rootReal;
-  try {
-    const resolved = path.resolve(raw);
-    const lst = fs.lstatSync(resolved);
-    if (lst.isSymbolicLink() || !lst.isDirectory()) return [];
-    rootReal = fs.realpathSync(resolved);
-  } catch {
-    return [];
-  }
-
-  const lowerExts = exts.map((e) => String(e).toLowerCase());
-  const out = [];
-  const walk = (dir, baseRel = '', depth = 0) => {
-    if (depth > 2 || out.length >= 200) return;
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const ent of entries) {
-      if (!ent || !ent.name || ent.name.startsWith('.')) continue;
-      const full = path.join(dir, ent.name);
-      if (ent.isSymbolicLink() && !isInsideRoot(rootReal, full)) continue;
-      const rel = baseRel ? `${baseRel}/${ent.name}` : ent.name;
-      if (ent.isDirectory()) {
-        walk(full, rel, depth + 1);
-      } else if (ent.isFile() && lowerExts.some((ext) => ent.name.toLowerCase().endsWith(ext))) {
-        let sizeMB = 0;
-        try {
-          sizeMB = Math.round(fs.statSync(full).size / (1024 * 1024));
-        } catch {}
-        out.push({
-          name: ent.name,
-          relPath: rel,
-          sizeMB,
-        });
-      }
-    }
-  };
-  walk(rootReal);
-  out.sort((a, b) => a.relPath.localeCompare(b.relPath));
-  return out;
-}
-
-export function scanGgufModels(modelsDir = '') {
-  return scanLocalModelFiles(modelsDir, ['.gguf']);
-}
-
-export function scanStrataModels(modelsDir = '') {
-  return scanLocalModelFiles(modelsDir, ['.gguf', '.strata', '.safetensors']);
 }
 
 export function computeVramBreakdown(gpus = [], { comfyVramMB = 0, ollamaVramMB = 0, llamaVramMB = 0 } = {}) {
@@ -539,8 +485,18 @@ export function createComputeHub({
   process.once('exit', onHostExit);
   let cachedGpuExt = null;
   let cachedGpuExtAt = 0;
-  let cachedStorage = null;
-  let cachedStorageAt = 0;
+  const storageCache = createScanCache(readStorageSnapshot, 120_000, nowFn, lifecycle.signal);
+  const modelCache = createScanCache(readModelSnapshot, 60_000, nowFn, lifecycle.signal);
+  function invalidateInventory() {
+    storageCache.invalidate();
+    modelCache.invalidate();
+  }
+  function libraryKey() {
+    return JSON.stringify([state.llamaConfig.modelsDir, state.strataConfig.modelsDir, state.customModelDirs]);
+  }
+  function diskKey() {
+    return JSON.stringify([libraryKey(), getComfyDir?.(), getComfyModelsDir?.()]);
+  }
   let smiBin = '';
   let ollamaPullJob = null;
 
@@ -1138,45 +1094,40 @@ export function createComputeHub({
   }
 
   // ---- Module 4: AI Disk Storage Scanner ----
-  function dirSizeBytes(dirPath, maxDepth = 4) {
-    if (!dirPath) return { bytes: 0, files: 0 };
-    let rootReal;
-    try {
-      const resolved = path.resolve(dirPath);
-      const lst = fs.lstatSync(resolved);
-      if (lst.isSymbolicLink() || !lst.isDirectory()) return { bytes: 0, files: 0 };
-      rootReal = fs.realpathSync(resolved);
-    } catch {
-      return { bytes: 0, files: 0 };
-    }
-    let bytes = 0;
-    let files = 0;
-    const walk = (cur, depth) => {
-      if (depth > maxDepth || files > 8000) return;
-      let ents;
-      try { ents = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
-      for (const e of ents) {
-        if (!e || !e.name || e.name.startsWith('.')) continue;
-        const full = path.join(cur, e.name);
-        if (e.isSymbolicLink() && !isInsideRoot(rootReal, full)) continue;
-        if (e.isDirectory()) walk(full, depth + 1);
-        else if (e.isFile()) {
-          try {
-            bytes += fs.statSync(full).size || 0;
-            files += 1;
-          } catch {}
-        }
+  async function readModelSnapshot(signal) {
+    const primary = state.llamaConfig.modelsDir;
+    const strataDir = state.strataConfig.modelsDir || primary;
+    const custom = state.customModelDirs.slice();
+    const [ggufModels,strataModels] = await Promise.all([
+      scanGgufModels(primary,signal), scanStrataModels(strataDir,signal),
+    ]);
+    const seen = new Set(ggufModels.map(m=>path.resolve(primary,m.relPath).toLowerCase()));
+    for (const dir of custom) {
+      if (signal.aborted || !dir?.path) break;
+      for (const model of await scanGgufModels(dir.path,signal)) {
+        const fullPath = path.resolve(dir.path,model.relPath);
+        if (seen.has(fullPath.toLowerCase())) continue;
+        seen.add(fullPath.toLowerCase());
+        ggufModels.push({...model,relPath:fullPath,fullPath,modelsDir:dir.path,modelPath:model.relPath});
       }
-    };
-    walk(rootReal, 0);
-    return { bytes, files };
+    }
+    return {ggufModels,strataModels};
   }
 
-  async function scanAiStorage({ force = false } = {}) {
-    const now = nowFn();
-    if (!force && cachedStorage && (now - cachedStorageAt) < 30_000) {
-      return cachedStorage;
-    }
+  function storageView(entry) {
+    const value = entry.value || {scannedAt:0,totalAiGB:0,comfyFiles:0,categories:[],drives:[],customModelDirs:[...state.customModelDirs]};
+    return {...value, scanning:Boolean(entry.pending)};
+  }
+
+  async function scanAiStorage({force=false}={}) {
+    if (force) invalidateInventory();
+    const entry = storageCache.start(diskKey());
+    if (force) modelCache.start(libraryKey());
+    if (!entry.value && entry.pending) await within(entry.pending,150);
+    return storageView(entry);
+  }
+
+  async function readStorageSnapshot(signal) {
     const comfyDir = String(getComfyDir?.() || '').trim();
     const comfyModelsExtra = String(getComfyModelsDir?.() || '').trim();
     const comfyModelsRoot = comfyModelsExtra || (comfyDir ? path.join(comfyDir, 'models') : '');
@@ -1196,10 +1147,11 @@ export function createComputeHub({
     const categories = [];
     let comfyTotalBytes = 0;
     let comfyTotalFiles = 0;
-    if (comfyModelsRoot && fs.existsSync(comfyModelsRoot)) {
+    if (comfyModelsRoot) {
       for (const [sub, label] of comfySubs) {
         const subDir = path.join(comfyModelsRoot, sub);
-        const r = dirSizeBytes(subDir, 3);
+        if (signal.aborted) return;
+        const r = await dirSizeBytes(subDir, 3, signal);
         comfyTotalBytes += r.bytes;
         comfyTotalFiles += r.files;
         if (r.bytes > 0) {
@@ -1215,14 +1167,14 @@ export function createComputeHub({
       'C:\\ProgramData\\Ollama\\models',
     ].filter(Boolean);
     const seenDirs = new Set();
-    const addScannedDir = (key, group, label, dirPath, maxDepth = 3, isCustom = false, customId = '') => {
+    const addScannedDir = async (key, group, label, dirPath, maxDepth = 3, isCustom = false, customId = '') => {
       if (!dirPath) return 0;
       try {
         const norm = path.resolve(dirPath);
         const normKey = process.platform === 'win32' ? norm.toLowerCase() : norm;
-        if (seenDirs.has(normKey) || !fs.existsSync(norm)) return 0;
+        if (seenDirs.has(normKey) || signal.aborted) return 0;
         seenDirs.add(normKey);
-        const r = dirSizeBytes(norm, maxDepth);
+        const r = await dirSizeBytes(norm, maxDepth, signal);
         if (r.bytes > 0 || isCustom) {
           categories.push({
             key,
@@ -1245,8 +1197,9 @@ export function createComputeHub({
     if (comfyDir) {
       try {
         const yamlPath = path.join(comfyDir, 'extra_model_paths.yaml');
-        if (fs.existsSync(yamlPath)) {
-          const text = fs.readFileSync(yamlPath, 'utf8');
+        const info = await fs.promises.lstat(yamlPath);
+        if (info.isFile() && info.size <= 1024 * 1024 && !signal.aborted) {
+          const text = await fs.promises.readFile(yamlPath, {encoding:'utf8',signal});
           let idx = 0;
           for (const line of text.split(/\r?\n/)) {
             const m = line.match(/^\s*base_path\s*:\s*['"]?([^#'"\r\n]+?)['"]?\s*(?:#.*)?$/i);
@@ -1254,7 +1207,7 @@ export function createComputeHub({
             const bp = m[1].trim();
             if (!bp) continue;
             const abs = path.isAbsolute(bp) ? bp : path.resolve(comfyDir, bp);
-            comfyTotalBytes += addScannedDir(`comfy_extra_${idx++}`, 'comfy', `ComfyUI 扩展目录 (${path.basename(abs)})`, abs, 3);
+            comfyTotalBytes += await addScannedDir(`comfy_extra_${idx++}`, 'comfy', `ComfyUI 扩展目录 (${path.basename(abs)})`, abs, 3);
           }
         }
       } catch {}
@@ -1262,47 +1215,27 @@ export function createComputeHub({
 
     let extraAiBytes = 0;
     for (let i = 0; i < ollamaCandidates.length; i += 1) {
-      extraAiBytes += addScannedDir(`ollama_${i}`, 'ollama', 'Ollama 本地模型', ollamaCandidates[i], 3);
+      extraAiBytes += await addScannedDir(`ollama_${i}`, 'ollama', 'Ollama 本地模型', ollamaCandidates[i], 3);
     }
-    extraAiBytes += addScannedDir('gguf_cfg', 'llama', 'llama-server GGUF 目录', state.llamaConfig.modelsDir, 2);
-    extraAiBytes += addScannedDir('lmstudio_1', 'llama', 'LM Studio 模型库', path.join(os.homedir(), '.lmstudio', 'models'), 4);
-    extraAiBytes += addScannedDir('lmstudio_2', 'llama', 'LM Studio 缓存库', path.join(os.homedir(), '.cache', 'lm-studio', 'models'), 4);
+    extraAiBytes += await addScannedDir('gguf_cfg', 'llama', 'llama-server GGUF 目录', state.llamaConfig.modelsDir, 2);
+    extraAiBytes += await addScannedDir('lmstudio_1', 'llama', 'LM Studio 模型库', path.join(os.homedir(), '.lmstudio', 'models'), 4);
+    extraAiBytes += await addScannedDir('lmstudio_2', 'llama', 'LM Studio 缓存库', path.join(os.homedir(), '.cache', 'lm-studio', 'models'), 4);
     const hfDir = process.env.HF_HOME ? path.join(process.env.HF_HOME, 'hub') : path.join(os.homedir(), '.cache', 'huggingface', 'hub');
-    extraAiBytes += addScannedDir('hf_hub', 'other', 'HuggingFace 本地缓存', hfDir, 3);
+    extraAiBytes += await addScannedDir('hf_hub', 'other', 'HuggingFace 本地缓存', hfDir, 3);
 
     for (const cdir of state.customModelDirs) {
-      extraAiBytes += addScannedDir(`custom_${cdir.id}`, 'custom', cdir.label || path.basename(cdir.path), cdir.path, 4, true, cdir.id);
+      extraAiBytes += await addScannedDir(`custom_${cdir.id}`, 'custom', cdir.label || path.basename(cdir.path), cdir.path, 4, true, cdir.id);
     }
 
     categories.sort((a, b) => b.sizeGB - a.sizeGB);
     const totalAiGB = Math.round(((comfyTotalBytes + extraAiBytes) / (1024 ** 3)) * 100) / 100;
 
-    // Scan ALL mounted local drives (C:\ through Z:\ on Windows) via fs.statfsSync
-    const drives = [];
-    const probeRoots = process.platform === 'win32'
-      ? Array.from({ length: 24 }, (_, i) => `${String.fromCharCode(67 + i)}:\\`)
+    if (signal.aborted) return;
+    const roots = process.platform === 'win32'
+      ? Array.from({length:24},(_,i)=>String.fromCharCode(67+i)+':\\')
       : ['/', '/home', '/mnt', '/Volumes'];
-    for (const rootPath of probeRoots) {
-      try {
-        if (!fs.existsSync(rootPath)) continue;
-        const sf = fs.statfsSync(rootPath);
-        const totalBytes = Number(sf.blocks) * Number(sf.bsize);
-        const freeBytes = Number(sf.bavail) * Number(sf.bsize);
-        if (!Number.isFinite(totalBytes) || totalBytes <= 0) continue;
-        const totalGB = Math.round((totalBytes / (1024 ** 3)) * 10) / 10;
-        const freeGB = Math.round((freeBytes / (1024 ** 3)) * 10) / 10;
-        const usedPct = Math.max(0, Math.min(100, Math.round(((totalBytes - freeBytes) / totalBytes) * 1000) / 10));
-        drives.push({
-          label: process.platform === 'win32' ? rootPath.slice(0, 2) : rootPath,
-          totalGB,
-          freeGB,
-          usedPct,
-          level: freeGB < 10 ? 'critical' : (freeGB < 25 ? 'warn' : 'ok'),
-        });
-      } catch {}
-    }
-
-    cachedStorage = {
+    const drives = await probeDrives(roots);
+    return {
       scannedAt: nowFn(),
       totalAiGB,
       comfyFiles: comfyTotalFiles,
@@ -1310,8 +1243,6 @@ export function createComputeHub({
       drives,
       customModelDirs: [...state.customModelDirs],
     };
-    cachedStorageAt = cachedStorage.scannedAt;
-    return cachedStorage;
   }
 
   async function manageCustomModelDir({ action = 'add', id = '', label = '', dirPath = '' } = {}) {
@@ -1319,7 +1250,6 @@ export function createComputeHub({
       const targetId = String(id || '').trim();
       state.customModelDirs = state.customModelDirs.filter((d) => d.id !== targetId);
       saveState();
-      cachedStorage = null;
       pushLog('storage', '已移除自定义模型扫描目录');
       return scanAiStorage({ force: true });
     }
@@ -1329,7 +1259,7 @@ export function createComputeHub({
     }
     const resolved = path.resolve(rawPath);
     let lst;
-    try { lst = fs.lstatSync(resolved); } catch {
+    try { lst = await fs.promises.lstat(resolved); } catch {
       throw new Error(`目录不存在：${resolved}`);
     }
     if (lst.isSymbolicLink() || !lst.isDirectory()) {
@@ -1349,7 +1279,6 @@ export function createComputeHub({
     };
     state.customModelDirs.push(entry);
     saveState();
-    cachedStorage = null;
     pushLog('storage', `已添加自定义模型目录：${entry.label} (${resolved})`);
     return scanAiStorage({ force: true });
   }
@@ -1361,15 +1290,16 @@ export function createComputeHub({
       const target = `${url}${healthPath}`;
       const resp = await fetchImpl(target, {
         redirect: 'error',
-        signal: AbortSignal.timeout(900),
+        signal: AbortSignal.timeout(500),
       });
+      resp.body?.cancel().catch(() => {});
       return { name, url, online: resp.status > 0 && resp.status < 500, status: resp.status, latencyMs: Math.max(1, nowFn() - t0) };
     } catch {
       return { name, url, online: false, status: 0, latencyMs: null };
     }
   }
 
-  async function probePortMatrix(engines) {
+  async function probePortMatrix(enginesPromise) {
     const comfyUrl = validateLoopbackUrl(getComfyUrl?.(), 'http://127.0.0.1:8188');
     const ollamaUrl = validateLoopbackUrl(state.ollamaUrl, 'http://127.0.0.1:11434');
     const llamaUrl = validateLoopbackUrl(state.llamaUrl, 'http://127.0.0.1:8080');
@@ -1384,6 +1314,7 @@ export function createComputeHub({
       probePortQuick(state.extraEngines?.whisperName || '本地 Whisper', whisperUrl, '/'),
     ]);
 
+    const engines = await enginesPromise;
     return [
       p3323,
       p3322,
@@ -1402,7 +1333,7 @@ export function createComputeHub({
     if (!force && cachedGpuExt && (now - cachedGpuExtAt) < 2500) {
       return cachedGpuExt;
     }
-    const bin = smiBin || (smiBin = resolveNvidiaSmiBin());
+    const bin = smiBin || (smiBin = await resolveNvidiaSmiBin());
     const powerRanges = {};
     const processMap = new Map();
     const vramByPid = {};
@@ -1484,7 +1415,7 @@ export function createComputeHub({
     if (range?.maxW && targetW > range.maxW) {
       throw new Error(`GPU #${idx} 最高功耗墙为 ${range.maxW}W`);
     }
-    const bin = smiBin || (smiBin = resolveNvidiaSmiBin());
+    const bin = smiBin || (smiBin = await resolveNvidiaSmiBin());
     try {
       await execFileFn(bin, ['-i', String(idx), '-pl', String(targetW)], { timeout: 4000, windowsHide: true });
     } catch (err) {
@@ -1967,13 +1898,13 @@ export function createComputeHub({
         ggufDownloadJob.active = false;
         ggufDownloadJob.pct = 100;
         ggufDownloadJob.status = '下载完成';
+        invalidateInventory();
         ggufDownloadJob.speedMBs = 0;
         if (!state.llamaConfig.modelsDir) {
           state.llamaConfig.modelsDir = destDirReal;
           saveState();
         }
-        cachedStorage = null;
-        pushLog('download', `✅ 模型直下完成：${baseName} (${ggufDownloadJob.downloadedMB} MB)`);
+            pushLog('download', `✅ 模型直下完成：${baseName} (${ggufDownloadJob.downloadedMB} MB)`);
       } catch (err) {
         const aborted = ctrl.signal.aborted;
         ggufDownloadJob.active = false;
@@ -2089,7 +2020,7 @@ export function createComputeHub({
   }
 
   // ---- Phase 2: Managed llama-server Launcher ----
-  function buildEngineSpawnEnv(binPath, extraEnv = {}) {
+  async function buildEngineSpawnEnv(binPath, extraEnv = {}) {
     const merged = { ...process.env, ...(extraEnv || {}) };
     if (process.platform !== 'win32') return merged;
     const candidates = [];
@@ -2112,7 +2043,7 @@ export function createComputeHub({
       const key = dir.toLowerCase();
       if (lowerSet.has(key)) continue;
       try {
-        if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        if ((await fs.promises.stat(dir)).isDirectory()) {
           additions.push(dir);
           lowerSet.add(key);
         }
@@ -2134,18 +2065,18 @@ export function createComputeHub({
       const binPath = String(cfg.binPath || '').trim();
       const modelsDir = String(cfg.modelsDir || '').trim();
       const selectedModel = String(cfg.selectedModel || '').trim();
-      if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) {
+      if (!binPath || !(await fs.promises.stat(binPath).catch(()=>null))?.isFile()) {
         throw new Error('请先配置有效的 llama-server 可执行文件路径');
       }
-      if (!modelsDir || !fs.existsSync(modelsDir) || !fs.statSync(modelsDir).isDirectory()) {
+      if (!modelsDir || !(await fs.promises.stat(modelsDir).catch(()=>null))?.isDirectory()) {
         throw new Error('请先配置有效的 GGUF 模型目录');
       }
       if (!selectedModel || !selectedModel.toLowerCase().endsWith('.gguf')) {
         throw new Error('请先选择一个 .gguf 模型文件');
       }
-      const rootReal = fs.realpathSync(path.resolve(modelsDir));
+      const rootReal = await fs.promises.realpath(path.resolve(modelsDir));
       const modelAbs = path.resolve(rootReal, selectedModel);
-      if (!isInsideRoot(rootReal, modelAbs) || !fs.statSync(modelAbs).isFile()) {
+      if (!await isInsideRoot(rootReal, modelAbs) || !(await fs.promises.stat(modelAbs)).isFile()) {
         throw new Error('所选 GGUF 模型不存在或越出模型目录');
       }
 
@@ -2157,10 +2088,10 @@ export function createComputeHub({
       if (cfg.mmprojPath && String(cfg.mmprojPath).trim()) {
         const rawMm = String(cfg.mmprojPath).trim();
         const candidate = path.isAbsolute(rawMm) ? path.resolve(rawMm) : path.resolve(rootReal, rawMm);
-        if (!path.isAbsolute(rawMm) && !isInsideRoot(rootReal, candidate)) {
+        if (!path.isAbsolute(rawMm) && !await isInsideRoot(rootReal, candidate)) {
           throw new Error('mmproj 视觉投影文件路径越出模型目录');
         }
-        if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) {
+        if (!(await fs.promises.stat(candidate).catch(()=>null))?.isFile()) {
           throw new Error(`找不到 mmproj 文件：${candidate}`);
         }
         mmprojAbs = candidate;
@@ -2176,7 +2107,7 @@ export function createComputeHub({
         cwd: path.dirname(binPath),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: buildEngineSpawnEnv(binPath, extraEnv),
+        env: await buildEngineSpawnEnv(binPath, extraEnv),
       });
       managedLlamaProc = child;
       managedConfig = { ...cfg };
@@ -2300,17 +2231,17 @@ export function createComputeHub({
       const binPath = String(cfg.binPath || '').trim();
       const modelsDir = String(cfg.modelsDir || state.llamaConfig.modelsDir || '').trim();
       const selectedModel = String(cfg.selectedModel || '').trim();
-      if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) {
+      if (!binPath || !(await fs.promises.stat(binPath).catch(()=>null))?.isFile()) {
         throw new Error('请先配置有效的 Strata 可执行文件路径');
       }
       let modelAbs = '';
       if (selectedModel) {
-        if (!modelsDir || !fs.existsSync(modelsDir) || !fs.statSync(modelsDir).isDirectory()) {
+        if (!modelsDir || !(await fs.promises.stat(modelsDir).catch(()=>null))?.isDirectory()) {
           throw new Error('请先配置有效的 Strata 模型目录');
         }
-        const rootReal = fs.realpathSync(path.resolve(modelsDir));
+        const rootReal = await fs.promises.realpath(path.resolve(modelsDir));
         const candidate = path.resolve(rootReal, selectedModel);
-        if (!isInsideRoot(rootReal, candidate) || !fs.existsSync(candidate)) {
+        if (!await isInsideRoot(rootReal, candidate) || !(await fs.promises.stat(candidate).catch(()=>null))?.isFile()) {
           throw new Error('所选 Strata 模型不存在或越出模型目录');
         }
         modelAbs = candidate;
@@ -2329,7 +2260,7 @@ export function createComputeHub({
         cwd: path.dirname(binPath),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: buildEngineSpawnEnv(binPath, extraEnv),
+        env: await buildEngineSpawnEnv(binPath, extraEnv),
       });
       managedStrataProc = child;
       managedStrataConfig = { ...cfg };
@@ -2480,19 +2411,19 @@ export function createComputeHub({
 
   const ggufMetaCache = new Map(); // filePath -> { mtimeMs, caps }
 
-  function inspectLocalWeightCapabilities(filePath = '') {
+  async function inspectLocalWeightCapabilities(filePath = '') {
     const fp = String(filePath || '').trim();
     if (!fp) return { vision: false, video: false, audio: false, source: 'none' };
     try {
-      const st = fs.statSync(fp);
+      const st = await fs.promises.stat(fp);
       if (!st.isFile()) return { vision: false, video: false, audio: false, source: 'none' };
       const cached = ggufMetaCache.get(fp);
       if (cached && cached.mtimeMs === st.mtimeMs) return cached.caps;
-      const fd = fs.openSync(fp, 'r');
+      const fd = await fs.promises.open(fp, 'r');
       try {
         const readLen = Math.min(st.size, 131072);
         const buf = Buffer.allocUnsafe(readLen);
-        const bytesRead = fs.readSync(fd, buf, 0, readLen, 0);
+        const {bytesRead} = await fd.read(buf, 0, readLen, 0);
         const head = buf.subarray(0, bytesRead);
         let vision = false;
         let video = false;
@@ -2513,10 +2444,11 @@ export function createComputeHub({
           source = 'file_checked';
         }
         const caps = { vision, video, audio, source };
-        ggufMetaCache.set(fp, { mtimeMs: st.mtimeMs, caps });
+        if (ggufMetaCache.size >= 128) ggufMetaCache.delete(ggufMetaCache.keys().next().value);
+        ggufMetaCache.set(fp, { mtimeMs: st.mtimeMs, size:st.size, caps });
         return caps;
       } finally {
-        fs.closeSync(fd);
+        await fd.close();
       }
     } catch {
       return { vision: false, video: false, audio: false, source: 'none' };
@@ -2545,7 +2477,7 @@ export function createComputeHub({
     let source = slot?.mmprojPath ? 'mmproj' : 'default';
 
     if (online && url && (slot.engine === 'llama' || slot.engine === 'strata' || slot.engine === 'external')) {
-      const props = await fetchJsonQuick(`${url}/props`, { timeoutMs: 600 }).catch(() => null);
+      const props = await fetchJsonQuick(`${url}/props`, { timeoutMs: 500 }).catch(() => null);
       if (props?.modalities && typeof props.modalities === 'object') {
         if (typeof props.modalities.vision === 'boolean') vision = vision || props.modalities.vision;
         if (typeof props.modalities.video === 'boolean') video = video || props.modalities.video;
@@ -2561,7 +2493,7 @@ export function createComputeHub({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ model: slot.selectedModel }),
           redirect: 'error',
-          signal: AbortSignal.timeout(800),
+          signal: AbortSignal.timeout(500),
         });
         if (resp.ok) {
           const info = await resp.json().catch(() => null);
@@ -2576,7 +2508,7 @@ export function createComputeHub({
     }
     const weightPath = resolveSlotWeightPath(slot);
     if (weightPath) {
-      const wCap = inspectLocalWeightCapabilities(weightPath);
+      const wCap = await inspectLocalWeightCapabilities(weightPath);
       if (wCap.source === 'weight_header') {
         vision = vision || wCap.vision;
         video = video || wCap.video;
@@ -2680,8 +2612,8 @@ export function createComputeHub({
         const t0 = nowFn();
         try {
           const [health, models] = await Promise.all([
-            fetchJsonQuick(`${url}/health`, { timeoutMs: 900 }).catch(() => null),
-            fetchJsonQuick(`${url}/v1/models`, { timeoutMs: 900 }).catch(() => null),
+            fetchJsonQuick(`${url}/health`, { timeoutMs: 500 }).catch(() => null),
+            fetchJsonQuick(`${url}/v1/models`, { timeoutMs: 500 }).catch(() => null),
           ]);
           if (health || models) {
             online = true;
@@ -2692,8 +2624,8 @@ export function createComputeHub({
           }
         } catch {}
         if (online && !pid && slot.port > 0) {
-          if (!portPidMap) portPidMap = await probeListeningPidsByPort();
-          const detectedPid = portPidMap[slot.port] || 0;
+          portPidMap ??= probeListeningPidsByPort();
+          const detectedPid = (await portPidMap)[slot.port] || 0;
           if (detectedPid > 0) {
             pid = detectedPid;
             if (vramByPid[pid]) vramMB = vramByPid[pid];
@@ -2733,8 +2665,8 @@ export function createComputeHub({
       const url = `http://127.0.0.1:${c.port}`;
       const t0 = nowFn();
       const [health, models] = await Promise.all([
-        fetchJsonQuick(`${url}/health`, { timeoutMs: 700 }).catch(() => null),
-        fetchJsonQuick(`${url}/v1/models`, { timeoutMs: 700 }).catch(() => null),
+        fetchJsonQuick(`${url}/health`, { timeoutMs: 500 }).catch(() => null),
+        fetchJsonQuick(`${url}/v1/models`, { timeoutMs: 500 }).catch(() => null),
       ]);
       if (health || models) {
         const first = Array.isArray(models?.data) && models.data[0]?.id ? String(models.data[0].id).slice(0, 96) : '';
@@ -2911,17 +2843,17 @@ export function createComputeHub({
     const isStrata = slot.engine === 'strata';
     const binPath = String(slot.binPath || (isStrata ? state.strataConfig.binPath : state.llamaConfig.binPath) || '').trim();
     const modelsDir = String(slot.modelsDir || (isStrata ? state.strataConfig.modelsDir : state.llamaConfig.modelsDir) || state.llamaConfig.modelsDir || '').trim();
-    if (!binPath || !fs.existsSync(binPath) || !fs.statSync(binPath).isFile()) {
+    if (!binPath || !(await fs.promises.stat(binPath).catch(()=>null))?.isFile()) {
       throw new Error(`请先配置有效的 ${isStrata ? 'Strata' : 'llama-server'} 可执行文件路径`);
     }
     let modelAbs = '';
     if (slot.selectedModel) {
-      if (!modelsDir || !fs.existsSync(modelsDir) || !fs.statSync(modelsDir).isDirectory()) {
+      if (!modelsDir || !(await fs.promises.stat(modelsDir).catch(()=>null))?.isDirectory()) {
         throw new Error('请先配置有效的本地模型目录');
       }
-      const rootReal = fs.realpathSync(path.resolve(modelsDir));
+      const rootReal = await fs.promises.realpath(path.resolve(modelsDir));
       const candidate = path.resolve(rootReal, slot.selectedModel);
-      if (!isInsideRoot(rootReal, candidate) || !fs.existsSync(candidate)) {
+      if (!await isInsideRoot(rootReal, candidate) || !(await fs.promises.stat(candidate).catch(()=>null))?.isFile()) {
         throw new Error(`模型文件不存在或越出目录：${slot.selectedModel}`);
       }
       modelAbs = candidate;
@@ -2932,12 +2864,12 @@ export function createComputeHub({
     let mmprojAbs = '';
     if (!isStrata && slot.mmprojPath) {
       const rawMm = String(slot.mmprojPath).trim();
-      const rootReal = modelsDir ? fs.realpathSync(path.resolve(modelsDir)) : '';
+      const rootReal = modelsDir ? await fs.promises.realpath(path.resolve(modelsDir)) : '';
       const cand = path.isAbsolute(rawMm) ? path.resolve(rawMm) : path.resolve(rootReal, rawMm);
-      if (!path.isAbsolute(rawMm) && rootReal && !isInsideRoot(rootReal, cand)) {
+      if (!path.isAbsolute(rawMm) && rootReal && !await isInsideRoot(rootReal, cand)) {
         throw new Error('mmproj 路径越出模型目录');
       }
-      if (!fs.existsSync(cand) || !fs.statSync(cand).isFile()) {
+      if (!(await fs.promises.stat(cand).catch(()=>null))?.isFile()) {
         throw new Error(`找不到 mmproj 文件：${cand}`);
       }
       mmprojAbs = cand;
@@ -2957,7 +2889,7 @@ export function createComputeHub({
         cwd: path.dirname(binPath),
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: buildEngineSpawnEnv(binPath, extraEnv),
+        env: await buildEngineSpawnEnv(binPath, extraEnv),
       });
       rec.proc = child;
       rec.startedAt = nowFn();
@@ -3571,10 +3503,7 @@ export function createComputeHub({
       if (s.engine === 'external') continue;
       let weightMB = sizeByName.get(s.selectedModel) || 0;
       if (!weightMB && s.selectedModel) {
-        const wPath = resolveSlotWeightPath(s);
-        try {
-          if (wPath && fs.existsSync(wPath)) weightMB = Math.round(fs.statSync(wPath).size / (1024 * 1024));
-        } catch {}
+        weightMB = Math.round((ggufMetaCache.get(resolveSlotWeightPath(s))?.size || 0) / 1048576);
       }
       if (!weightMB) {
         const bMatch = String(s.selectedModel || s.name || '').match(/(\d+(?:\.\d+)?)\s*b\b/i);
@@ -3975,38 +3904,48 @@ export function createComputeHub({
     };
   }
 
-  async function getOverview({ force = false } = {}) {
-    const [hardware, engines, gpuExt, storage] = await Promise.all([
-      systemMonitor.getSnapshot({ force }),
-      probeEngines({ force }),
-      probeGpuExtended({ force }),
-      scanAiStorage({ force: false }),
+  let pendingTelemetry = null;
+  let lastTelemetry = null;
+  let deliveredTelemetry = null;
+  async function collectTelemetry(force) {
+    const enginesPromise = probeEngines({force});
+    const gpuPromise = probeGpuExtended({force});
+    const [hardware, engines, gpuExt, portMatrix, fleetProbe] = await Promise.all([
+      systemMonitor.getSnapshot({force}), enginesPromise, gpuPromise, probePortMatrix(enginesPromise),
+      Promise.all([gpuPromise, enginesPromise]).then(([gpu, engines])=>probeFleetSlots(gpu.vramByPid || {},engines)),
     ]);
-    const [portMatrix, fleetProbe] = await Promise.all([
-      probePortMatrix(engines),
-      probeFleetSlots(gpuExt.vramByPid || {}, engines),
-    ]);
+    return {hardware, engines, gpuExt, portMatrix, fleetProbe};
+  }
+
+  async function getOverview({ force = false, rescan = force } = {}) {
+    const disk = storageCache.start(diskKey(),rescan);
+    const models = modelCache.start(libraryKey(),rescan);
+    // A slow driver, netstat or disk must not hold the first HTTP response.
+    // Deliver a late sample once before starting another slow probe.
+    if (!pendingTelemetry && (force || deliveredTelemetry === lastTelemetry)) {
+      pendingTelemetry = collectTelemetry(force).then(result => {
+        if (!lifecycle.signal.aborted) lastTelemetry = result;
+      }).finally(()=>{pendingTelemetry = null;});
+    }
+    const waits = [pendingTelemetry];
+    if (!disk.value) waits.push(disk.pending);
+    if (!models.value) waits.push(models.pending);
+    await within(Promise.all(waits),125);
+    const collecting = Boolean(pendingTelemetry);
+    deliveredTelemetry = lastTelemetry;
+    const {hardware, engines, gpuExt, portMatrix, fleetProbe} = lastTelemetry || {
+      hardware:null, engines:{comfy:{},ollama:{},llama:{},strata:{}},
+      gpuExt:{powerRanges:{},processes:[]},portMatrix:[],fleetProbe:{slots:[],discovered:[]},
+    };
+    const storage = storageView(disk);
+    const {ggufModels,strataModels} = models.value || {ggufModels:[],strataModels:[]};
     const vramBreakdown = computeVramBreakdown(hardware?.gpus || [], {
       comfyVramMB: engines.comfy.vramMB,
       ollamaVramMB: engines.ollama.vramMB,
       llamaVramMB: engines.llama.vramMB,
     });
-    const alerts = evaluateHardwareGuard(hardware);
-    const ggufMap = new Map();
-    for (const m of scanGgufModels(state.llamaConfig.modelsDir)) {
-      const key = String(m.fullPath || m.relPath || '').toLowerCase();
-      if (key) ggufMap.set(key, m);
-    }
-    for (const cd of state.customModelDirs || []) {
-      if (!cd?.path) continue;
-      for (const m of scanGgufModels(cd.path)) {
-        const key = String(m.fullPath || m.relPath || '').toLowerCase();
-        if (key && !ggufMap.has(key)) ggufMap.set(key, { ...m, relPath: m.fullPath || m.relPath });
-      }
-    }
-    const ggufModels = [...ggufMap.values()];
+    const alerts = !hardware ? [] : evaluateHardwareGuard(hardware);
     const strataDir = state.strataConfig.modelsDir || state.llamaConfig.modelsDir;
-    const strataModels = scanStrataModels(strataDir);
     const formatCmd = (bin, fallbackBin, args, envVars) => {
       const envObj = parseSafeEnvVars(envVars);
       const envPrefix = Object.entries(envObj).map(([k, v]) => `${k}=${v}`).join(' ');
@@ -4034,6 +3973,9 @@ export function createComputeHub({
     );
     return {
       sampledAt: nowFn(),
+      collecting,
+      scanning: storage.scanning || Boolean(models.pending) || collecting,
+      modelsScanning: Boolean(models.pending),
       profile: state.profile,
       profileMeta: COMPUTE_PROFILES[state.profile] || COMPUTE_PROFILES.balanced,
       profiles: Object.values(COMPUTE_PROFILES),
@@ -4158,6 +4100,7 @@ export function createComputeHub({
     },
     dispose: async () => {
       lifecycle.abort();
+      invalidateInventory();
       clearInterval(bgGuardTimer);
       try { ggufDownloadAbort?.abort(); } catch {}
       process.off('exit', onHostExit);

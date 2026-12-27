@@ -430,7 +430,7 @@ export function createModelDownloader({
   getComfyDir,
   getComfyModelsDir = () => '',
   getMirror = () => 'hf-mirror',
-  statfsFn = (p) => fs.statfsSync(p),
+  statfsFn = (p) => fs.promises.statfs(p),
   dnsLookupFn = (hostname, opts) => dns.promises.lookup(hostname, opts),
   httpsModule = https,
   resolveSpecsFn = resolveCatalogDownloadSpecs,
@@ -787,9 +787,9 @@ export function createModelDownloader({
       }
     }
 
-    const assertDiskHeadroom = (neededBytes) => {
+    const assertDiskHeadroom = async (neededBytes) => {
       if (neededBytes <= 0) return;
-      const stFs = statfsFn(tgt.subPath);
+      const stFs = await statfsFn(tgt.subPath);
       const availBytes = Number(stFs?.bavail || 0) * Number(stFs?.bsize || 0);
       if (availBytes < neededBytes + minFreeHeadroomBytes) {
         const needGB = ((neededBytes + minFreeHeadroomBytes) / 1073741824).toFixed(2);
@@ -802,7 +802,7 @@ export function createModelDownloader({
       const approxDone = hasValidSegmentedMeta
         ? meta.segments.reduce((acc, s) => acc + (Number(s?.written) || 0), 0)
         : legacyOffset;
-      assertDiskHeadroom(Math.max(0, spec.expectedBytes - approxDone));
+      await assertDiskHeadroom(Math.max(0, spec.expectedBytes - approxDone));
     }
 
     let cleanupOnFailure = false;
@@ -904,7 +904,7 @@ export function createModelDownloader({
           }
 
           const alreadyWritten = segments.reduce((acc, s) => acc + s.written, 0);
-          assertDiskHeadroom(Math.max(0, totalBytes - alreadyWritten));
+          await assertDiskHeadroom(Math.max(0, totalBytes - alreadyWritten));
 
           const writeSegmentedMeta = () => {
             atomicWriteJson(tgt.metaPath, {
@@ -1147,7 +1147,7 @@ export function createModelDownloader({
           }
 
           if (totalBytes > 0) {
-            assertDiskHeadroom(Math.max(0, totalBytes - effectiveOffset));
+            await assertDiskHeadroom(Math.max(0, totalBytes - effectiveOffset));
           }
 
           atomicWriteJson(tgt.metaPath, {

@@ -2560,10 +2560,12 @@ html.airy-pixel-theme .profile {
 }
 @media (min-width: 760px) {
   /* 多聊分屏把 #home 变成 grid 时用的 Rail 列宽（multi-chat.js）；Rail 不显示时为 0 */
-  html:not(.airy-drawer-mode):not(.airy-compact-home) {
+  html:not(.airy-drawer-mode):not(.airy-compact-home),
+  html.airy-v6-on:not(.airy-compact-home) {
     --rail-col: var(--rail-w);
   }
-  html:not(.airy-drawer-mode):not(.airy-compact-home) #app-rail {
+  html:not(.airy-drawer-mode):not(.airy-compact-home) #app-rail,
+  html.airy-v6-on:not(.airy-compact-home) #app-rail {
     display: flex;
     flex-direction: column;
     flex: 0 0 var(--rail-w);

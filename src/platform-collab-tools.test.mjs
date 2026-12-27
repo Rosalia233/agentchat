@@ -507,10 +507,10 @@ assert.equal(splitShellCommandSegments('node -e "const x = 1; assert(x);"')?.len
     execFileSync('git', ['add', '.'], { cwd: tmpRepo, stdio: 'ignore' });
     execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
 
-    const fpBefore = buildWorkspaceFingerprint(tmpRepo);
+    const fpBefore = await buildWorkspaceFingerprint(tmpRepo);
     fs.mkdirSync(path.join(tmpRepo, '.collab-scratch', 'attempt-abc'), { recursive: true });
     fs.writeFileSync(path.join(tmpRepo, '.collab-scratch', 'attempt-abc', 'review_probe.mjs'), 'console.log("ok");\n');
-    const fpAfter = buildWorkspaceFingerprint(tmpRepo);
+    const fpAfter = await buildWorkspaceFingerprint(tmpRepo);
     assert.equal(fpAfter, fpBefore, '.collab-scratch probe files must NOT invalidate workspace fingerprint');
 
     // 19b. runHostRepoTestAsync auto-discovers test/*.test.mjs when package.json has no scripts.test
@@ -625,10 +625,10 @@ assert.equal(splitShellCommandSegments('node -e "const x = 1; assert(x);"')?.len
     const hvVitest = await runHostRepoTestAsync(tmpRepo, []);
     assert.equal(hvVitest.executed, false, 'vitest repo must NOT mis-run node --test');
 
-    const fp1 = buildWorkspaceFingerprint(tmpRepo, { bypassCache: true });
+    const fp1 = await buildWorkspaceFingerprint(tmpRepo, { bypassCache: true });
     fs.mkdirSync(path.join(tmpRepo, 'sub', '.collab-scratch'), { recursive: true });
     fs.writeFileSync(path.join(tmpRepo, 'sub', '.collab-scratch', 'leak.js'), 'export const x = 1;\n');
-    const fp2 = buildWorkspaceFingerprint(tmpRepo, { bypassCache: true });
+    const fp2 = await buildWorkspaceFingerprint(tmpRepo, { bypassCache: true });
     assert.notEqual(fp2, fp1, 'nested sub/.collab-scratch must NOT be ignored by root-anchored fingerprint filter');
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });

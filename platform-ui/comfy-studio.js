@@ -303,6 +303,8 @@
 
   let pendingStudioFrame = 0;
   let bootstrapEpoch = 0;
+  let quietRefreshSeq = 0;
+  let openingStudio = null;
   function refreshLiveView() {
     if (!state.open || pendingStudioFrame) return;
     const update = () => {
@@ -1773,8 +1775,10 @@
   }
 
   async function syncStudioBootstrapQuiet() {
+    const epoch = bootstrapEpoch, seq = ++quietRefreshSeq;
     try {
       const data = await comfyApi('/api/collab/comfy/bootstrap');
+      if (epoch !== bootstrapEpoch || seq !== quietRefreshSeq) return;
       if (data) state.bootstrap = data;
       panelState.lastBootAt = 0;
     } catch {}
@@ -2349,8 +2353,10 @@
   }
 
   async function refreshBoundRooms() {
+    const epoch = bootstrapEpoch;
     try {
       const res = await comfyApi('/api/collab/rooms');
+      if (epoch !== bootstrapEpoch) return state.boundRoomByWfId;
       const next = new Map();
       const wsDirNorm = String(state.bootstrap?.config?.workspaceDir || '').trim().toLowerCase().replace(/[\\/]+$/, '');
       let unifiedCandidate = null;
@@ -2480,6 +2486,7 @@
             <button type="button" class="cs-btn sm" id="cs-png-info-btn" title="拖入任意 ComfyUI / C 站 PNG 成品图，秒拆正负向提示词、Seed 与 LoRA">${csIcon('sparkle', 13)}<span>从 PNG 读取提示词</span></button>
             <button type="button" class="cs-btn sm" id="cs-extensions-btn" title="管理内置扩展模块与本机 extensions/*.ext.json 自定义魔改包">${csIcon('layers', 13)}<span>管理扩展</span></button>
             <button type="button" class="cs-btn sm" id="cs-free-vram-btn" title="安全释放 ComfyUI 空闲显存">${csIcon('zap', 13)}<span>释放显存</span></button>
+            <button type="button" class="cs-btn sm" id="cs-install-comfy-btn" title="未安装 ComfyUI？一键下载官方便携版、自动解压并关联目录">${csIcon('download', 13)}<span>一键安装 ComfyUI</span></button>
             <button type="button" class="cs-btn sm" id="cs-config-btn">${csIcon('sliders', 13)}<span>设置</span></button>
             <button type="button" class="cs-btn sm" id="cs-pro-ui-btn" title="切换极简默认视图与专业参数展开视图">${csIcon('sliders', 13)}<span id="cs-pro-ui-label">${state.proUi ? '切回极简视图' : '展开专业控件'}</span></button>
             <button type="button" class="cs-btn sm" id="cs-refresh-btn" title="刷新本地硬件与模型清单">${csIcon('refresh', 14)} 刷新</button>
@@ -2520,10 +2527,10 @@
         input?.scrollIntoView({block:'center'});input?.focus({preventScroll:true});
       }
     });
-    sec.addEventListener('click', e => {
+    sec.querySelector('.cs-shell').addEventListener('click', e => {
       if (!e.target.closest('.cs-tools') || e.target.closest('.cs-tools-list button')) tools.open = false;
     });
-    sec.addEventListener('keydown', e => {
+    sec.querySelector('.cs-shell').addEventListener('keydown', e => {
       if (e.key === 'Escape' && tools.open) { tools.open = false; tools.querySelector('summary').focus(); }
     });
     $('#cs-domain-image', sec).onclick = () => switchStudioMode('image');
@@ -2549,6 +2556,7 @@
     $('#cs-tab-civitai', sec).onclick = () => openCivitaiSearchModal();
     $('#cs-refresh-btn', sec).onclick = () => loadBootstrap(true);
     $('#cs-free-vram-btn', sec).onclick = () => handleFreeVram();
+    $('#cs-install-comfy-btn', sec).onclick = () => openComfyInstallerModal();
     $('#cs-devices-btn', sec).onclick = editDevices;
     $('#cs-config-btn', sec).onclick = () => openConfigModal();
     sec.dataset.comfyUi = state.proUi ? 'pro' : 'clean';
@@ -2839,18 +2847,23 @@
     const tasks = Array.isArray(dl?.tasks) ? dl.tasks : [];
     const hasActive = tasks.some((t) => ['queued', 'downloading', 'verifying'].includes(t.status));
     if (hasActive && !state.dlPollTimer && state.open) {
-      state.dlPollTimer = setInterval(async () => {
+      let inFlight = false;
+      const timer = state.dlPollTimer = setInterval(async () => {
         if (!state.open) { stopDownloadPolling(); return; }
+        if (document.hidden || inFlight || state.loading) return;
+        const epoch = bootstrapEpoch;
+        inFlight = true;
         try {
           const prevActive = (state.bootstrap?.downloads?.tasks || []).some((t) => ['queued', 'downloading', 'verifying'].includes(t.status));
           const res = await comfyApi('/api/collab/comfy/downloads');
-          if (!state.bootstrap) return;
+          if (!state.bootstrap || timer !== state.dlPollTimer || !state.open || epoch !== bootstrapEpoch) return;
           state.bootstrap.downloads = { tasks: res.tasks || [], partCaches: res.partCaches || [] };
           const stillActive = (res.tasks || []).some((t) => ['queued', 'downloading', 'verifying'].includes(t.status));
           if (prevActive && !stillActive) {
             stopDownloadPolling();
             try {
               const refreshed = await comfyApi('/api/collab/comfy/bootstrap?refresh=1');
+              if (!state.open || epoch !== bootstrapEpoch) return;
               if (refreshed?.ok) {
                 state.bootstrap = refreshed;
                 if (state.activeJob && refreshed.jobs?.length) {
@@ -2859,6 +2872,7 @@
                 }
               }
             } catch {}
+            if (!state.open || epoch !== bootstrapEpoch) return;
             updateHeaderPills();
             updateDownloadDockInPlace();
             showToast('模型下载完成，已自动扫描就绪状态', 'ok');
@@ -2868,7 +2882,7 @@
             return;
           }
           updateDownloadDockInPlace();
-        } catch {}
+        } catch {} finally { inFlight = false; }
       }, 1300);
     } else if (!hasActive) {
       stopDownloadPolling();
@@ -2979,6 +2993,10 @@
       `;
     }
 
+    const curMirror = bs.config?.downloadMirror === 'huggingface' ? 'huggingface' : 'hf-mirror';
+    const nextMirror = curMirror === 'huggingface' ? 'hf-mirror' : 'huggingface';
+    const switchMirrorLabel = nextMirror === 'huggingface' ? '切 HF 源' : '切国内镜像';
+
     return `
       <div class="cs-dl-dock">
         <div class="cs-dl-dock-head">
@@ -2988,6 +3006,7 @@
             <b>${esc(sumLabel)}</b>
           </div>
           <div class="cs-dl-dock-actions">
+            <button type="button" class="cs-btn sm" id="cs-dl-switch-mirror-btn" title="下载太慢时一键切换下载源（当前：${curMirror === 'huggingface' ? 'HuggingFace 官方' : 'HF-Mirror 国内镜像'}），并自动用新源续下">${switchMirrorLabel}</button>
             ${hasInactive ? `<button type="button" class="cs-btn sm" id="cs-dl-clear-inactive-btn" title="删除失败或已取消的下载记录并清理断点缓存">清失败</button>` : ''}
             ${partCaches.length ? `<button type="button" class="cs-btn sm" id="cs-dl-cleanup-btn" title="清理未完成的 .agentchat.part 临时文件">清缓存(${partCaches.length})</button>` : ''}
             <button type="button" class="cs-btn sm" id="cs-dl-dock-toggle" title="折叠下载悬浮窗为紧凑胶囊">收起 ▼</button>
@@ -2997,8 +3016,9 @@
           ${tasks.map((t) => {
             const isActive = ['queued', 'downloading', 'verifying'].includes(t.status);
             const segTag = Number(t.segments) > 1 ? ` · ${Number(t.segments)}线程` : '';
+            const mirrorBadge = t.mirror === 'huggingface' ? ' · HF' : (t.mirror === 'hf-mirror' ? ' · 镜像' : '');
             const statusTxt = t.status === 'downloading'
-              ? `${t.percent}% · ${formatDlBytes(t.bytesDownloaded)}/${formatDlBytes(t.totalBytes)}${t.speedBytesPerSec ? ` · ${formatDlBytes(t.speedBytesPerSec)}/s` : ''}${segTag}`
+              ? `${t.percent}% · ${formatDlBytes(t.bytesDownloaded)}/${formatDlBytes(t.totalBytes)}${t.speedBytesPerSec ? ` · ${formatDlBytes(t.speedBytesPerSec)}/s` : ''}${segTag}${mirrorBadge}`
               : (t.status === 'verifying'
                 ? '正在校验模型头与 SHA-256…'
                 : (t.status === 'queued'
@@ -3049,6 +3069,42 @@
       state.dlDockCollapsed = !state.dlDockCollapsed;
       safeStorageSet('agent-chat-comfy-dl-dock-collapsed', state.dlDockCollapsed ? '1' : '0');
       updateDownloadDockInPlace();
+    });
+    $('#cs-dl-switch-mirror-btn', dockHost)?.addEventListener('click', async (ev) => {
+      const btn = ev.currentTarget;
+      const curMirror = state.bootstrap?.config?.downloadMirror === 'huggingface' ? 'huggingface' : 'hf-mirror';
+      const nextMirror = curMirror === 'huggingface' ? 'hf-mirror' : 'huggingface';
+      btn.disabled = true;
+      btn.textContent = '切源中…';
+      try {
+        const running = (state.bootstrap?.downloads?.tasks || []).filter((t) => ['queued', 'downloading'].includes(t.status) && t.presetId && t.slot);
+        await comfyApi('/api/collab/comfy/config', {
+          method: 'POST',
+          body: JSON.stringify({ downloadMirror: nextMirror }),
+        });
+        if (state.bootstrap?.config) state.bootstrap.config.downloadMirror = nextMirror;
+        // Cancel current slow tasks and immediately restart them on the new mirror
+        const grouped = new Map();
+        for (const t of running) {
+          await comfyApi(`/api/collab/comfy/downloads/${encodeURIComponent(t.id)}/cancel`, { method: 'POST', body: '{}' }).catch(() => {});
+          const k = `${t.presetId}|${t.tier || ''}`;
+          if (!grouped.has(k)) grouped.set(k, { presetId: t.presetId, tier: t.tier || undefined, slots: [] });
+          grouped.get(k).slots.push(t.slot);
+        }
+        for (const g of grouped.values()) {
+          const dlRes = await comfyApi('/api/collab/comfy/downloads', {
+            method: 'POST',
+            body: JSON.stringify({ presetId: g.presetId, tier: g.tier, slots: g.slots }),
+          });
+          if (state.bootstrap) state.bootstrap.downloads = { tasks: dlRes.tasks || [], partCaches: dlRes.partCaches || [] };
+        }
+        showToast(`已切换为「${nextMirror === 'huggingface' ? 'HuggingFace 官方源' : 'HF-Mirror 国内镜像'}」${running.length ? `，正在重新拉起 ${running.length} 个任务` : ''}`, 'ok', 3600);
+        syncDownloadPolling();
+        updateDownloadDockInPlace();
+      } catch (err) {
+        showToast('切换下载源失败：' + (err?.message || err), 'error', 4000);
+        btn.disabled = false;
+      }
     });
     $('#cs-dl-clear-inactive-btn', dockHost)?.addEventListener('click', async () => {
       try {
@@ -3807,6 +3863,7 @@
       const tierShortLabel = (bs.catalog?.tiers || []).find((t) => t.id === effTier)?.shortLabel || effTier;
       const dlSlots = (item.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).map((a) => a.slot);
       const canDl = Boolean(bs.localExecution && bs.config?.comfyDirConfigured && dlSlots.length);
+      const needsDirForDl = Boolean(bs.localExecution && !bs.config?.comfyDirConfigured && dlSlots.length);
       const missGB = (item.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).reduce((acc, a) => acc + (Number(a.approxGB) || 0), 0);
       const mirrorTag = bs.config?.downloadMirror === 'huggingface' ? 'HF' : '国内镜像';
       return `
@@ -3853,9 +3910,12 @@
             ${canDl ? `
               <button type="button" class="cs-btn" data-dl-preset="${esc(item.id)}" data-dl-tier="${esc(effTier)}" data-dl-slots="${esc(dlSlots.join(','))}">${csIcon('download', 13)}<span>仅下载缺件 (${missGB.toFixed(1)}G · ${mirrorTag})</span></button>
               <button type="button" class="cs-btn primary" data-deploy-preset="${esc(item.id)}" data-dl-tier="${esc(effTier)}" data-dl-slots="${esc(dlSlots.join(','))}">${csIcon('sparkle', 13)}<span>一键部署 (${missGB.toFixed(1)}G)</span></button>
+            ` : (needsDirForDl ? `
+              <button type="button" class="cs-btn" data-create-preset="${esc(item.id)}">${csIcon('sparkle', 13)}<span>仅部署工作流</span></button>
+              <button type="button" class="cs-btn primary" data-dl-need-dir="${esc(item.id)}" title="先关联本机 ComfyUI 根目录或模型目录，保存后即可一键下载缺件">${csIcon('download', 13)}<span>下载缺件 (${missGB.toFixed(1)}G · 先关联目录)</span></button>
             ` : `
               <button type="button" class="cs-btn primary" data-create-preset="${esc(item.id)}">${csIcon('sparkle', 13)}<span>一键部署工作流</span></button>
-            `}
+            `)}
           </div>
         </article>
       `;
@@ -3939,6 +3999,12 @@
       btn.onclick = () => {
         const slots = String(btn.dataset.dlSlots || '').split(',').map((s) => s.trim()).filter(Boolean);
         startCatalogDownloads(btn.dataset.dlPreset, btn.dataset.dlTier || effTier, slots);
+      };
+    });
+    grid.querySelectorAll('[data-dl-need-dir]').forEach((btn) => {
+      btn.onclick = () => {
+        showToast('请先设置本机 ComfyUI 根目录或模型目录，保存后即可一键下载缺件', 'info', 4200);
+        openConfigModal();
       };
     });
     grid.querySelectorAll('[data-deploy-preset]').forEach((btn) => {
@@ -4241,6 +4307,7 @@
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             ${bs.localExecution ? `<button type="button" class="cs-btn" id="cs-cat-link-models-btn" title="已有本地模型或 ComfyUI-Desktop 共享模型库？点此直接关联并扫描">${csIcon('folder', 14)}<span>关联本地模型目录</span></button>` : ''}
+            ${bs.localExecution && !bs.config?.comfyDirConfigured ? `<button type="button" class="cs-btn primary" id="cs-cat-install-comfy-btn" title="还没装 ComfyUI？一键下载官方便携版、自动解压并关联目录">${csIcon('download', 14)}<span>一键部署 ComfyUI</span></button>` : ''}
             <details class="cs-read" data-read="external-import"><summary>已有工作流</summary>
             <button type="button" class="cs-btn" id="cs-cat-import-btn">${csIcon('import', 14)}<span>导入 JSON 文件</span></button></details>
             ${domainWfs.length ? `<button type="button" class="cs-btn primary" id="cs-cat-goto-wb">进入${isVideoMode ? '视频' : '生图'}工作台 (${domainWfs.length}) →</button>` : ''}
@@ -4305,6 +4372,7 @@
     rememberReading(root,'wb/'+state.selectedWorkflowId);
     $('#cs-cat-pick-ws', root)?.addEventListener('click', () => openWorkspaceModal());
     $('#cs-cat-link-models-btn', root)?.addEventListener('click', () => openConfigModal());
+    $('#cs-cat-install-comfy-btn', root)?.addEventListener('click', () => openComfyInstallerModal());
     $('#cs-cat-import-btn', root)?.addEventListener('click', () => openImportJsonModal());
     $('#cs-cat-goto-wb', root)?.addEventListener('click', () => { state.viewTab = 'workbench'; updateHeaderPills(); renderBody(); });
     $('#cs-clear-pending-i2v', root)?.addEventListener('click', () => { state.pendingI2vImage = ''; renderCatalogView(root); });
@@ -12906,14 +12974,190 @@
     });
   }
 
+  function openComfyInstallerModal() {
+    let pollTimer = null;
+    let statusData = null;
+    const fmtMb = (bytes) => bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : '0 MB';
+    const ctrlStyle = 'background:#23262b;color:#e5e7eb;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:7px 10px;font-size:12.5px;outline:none;height:34px;box-sizing:border-box;width:100%;';
+
+    showModal('一键下载部署 ComfyUI（官方便携版）', `
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        <p class="cs-muted" style="margin:0;line-height:1.6;">
+          自动拉取 ComfyUI 官方 Windows 便携版（自带独立 Python 与 PyTorch，免配环境），自动解压并关联到本地创作台。建议预留至少 <b>15 GB</b> 磁盘空间。
+        </p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;">
+            <span>显卡版本</span>
+            <select id="cs-inst-variant" style="${ctrlStyle}">
+              <option value="nvidia" style="background:#23262b;color:#e5e7eb;">NVIDIA 显卡版（CUDA，推荐）</option>
+              <option value="cpu" style="background:#23262b;color:#e5e7eb;">CPU 通用版（无 N 卡）</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;">
+            <span>下载源</span>
+            <select id="cs-inst-mirror" style="${ctrlStyle}">
+              <option value="ghproxy" style="background:#23262b;color:#e5e7eb;">国内 GitHub 加速镜像（推荐）</option>
+              <option value="github" style="background:#23262b;color:#e5e7eb;">GitHub 官方直连</option>
+            </select>
+          </label>
+        </div>
+        <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;">
+          <span>安装目录（推荐非 C 盘，自动新建文件夹）</span>
+          <div style="display:flex;gap:8px;">
+            <input id="cs-inst-dir" type="text" value="D:\\ComfyUI" placeholder="例如 D:\\ComfyUI" style="${ctrlStyle}flex:1;">
+            ${typeof window.AgentChatDesktop?.chooseCollabWorkspace === 'function' ? '<button type="button" class="cs-btn sm" id="cs-inst-pick-dir" style="height:34px;flex-shrink:0;">选文件夹</button>' : ''}
+          </div>
+        </label>
+        <div id="cs-inst-progress" style="display:none;padding:12px;border-radius:10px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:12.5px;">
+            <b id="cs-inst-stage">准备中…</b>
+            <span id="cs-inst-stat" class="cs-muted" style="font-size:11.5px;"></span>
+          </div>
+          <div class="cs-bar"><i id="cs-inst-bar" style="width:0%;"></i></div>
+          <div id="cs-inst-msg" class="cs-muted" style="margin-top:6px;font-size:11.5px;line-height:1.5;"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.08);">
+          <button type="button" class="cs-btn sm danger" id="cs-inst-cancel" style="display:none;">取消部署</button>
+          <button type="button" class="cs-btn sm primary" id="cs-inst-start">开始一键部署</button>
+          <button type="button" class="cs-btn sm primary" id="cs-inst-launch" style="display:none;">立即启动 ComfyUI</button>
+          <button type="button" class="cs-btn sm" id="cs-inst-close">关闭</button>
+        </div>
+      </div>
+    `, (modal, origClose) => {
+      const close = () => {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        origClose();
+      };
+      $('#cs-modal-x', modal).onclick = close;
+      $('#cs-inst-close', modal).onclick = close;
+      modal.onclick = (e) => { if (e.target === modal) close(); };
+
+      const dirIn = $('#cs-inst-dir', modal);
+      const varSel = $('#cs-inst-variant', modal);
+      const mirSel = $('#cs-inst-mirror', modal);
+      const progBox = $('#cs-inst-progress', modal);
+      const stageEl = $('#cs-inst-stage', modal);
+      const statEl = $('#cs-inst-stat', modal);
+      const barEl = $('#cs-inst-bar', modal);
+      const msgEl = $('#cs-inst-msg', modal);
+      const startBtn = $('#cs-inst-start', modal);
+      const cancelBtn = $('#cs-inst-cancel', modal);
+      const launchBtn = $('#cs-inst-launch', modal);
+
+      $('#cs-inst-pick-dir', modal)?.addEventListener('click', async () => {
+        try {
+          const picked = await window.AgentChatDesktop.chooseCollabWorkspace();
+          if (picked?.ok && picked.path) dirIn.value = picked.path;
+        } catch {}
+      });
+
+      const renderJob = (job) => {
+        if (!job) {
+          progBox.style.display = 'none';
+          cancelBtn.style.display = 'none';
+          launchBtn.style.display = 'none';
+          startBtn.style.display = '';
+          startBtn.disabled = false;
+          return;
+        }
+        progBox.style.display = '';
+        const running = ['resolving', 'downloading', 'extracting', 'configuring'].includes(job.status);
+        const stageMap = {
+          resolving: '正在解析最新版本…',
+          downloading: `下载中 ${job.percent || 0}%`,
+          extracting: '正在解压便携包…',
+          configuring: '正在关联 ComfyUI 目录…',
+          completed: '部署完成 ✓',
+          failed: '部署失败',
+          cancelled: '已取消',
+        };
+        stageEl.textContent = stageMap[job.status] || job.status;
+        statEl.textContent = job.status === 'downloading'
+          ? `${fmtMb(job.bytesDownloaded)} / ${fmtMb(job.totalBytes)}${job.speedBytesPerSec ? ` · ${formatDlBytes(job.speedBytesPerSec)}/s` : ''}`
+          : (job.releaseTag || '');
+        barEl.style.width = `${job.status === 'completed' ? 100 : (job.percent || 0)}%`;
+        msgEl.textContent = job.message || job.error || '';
+        msgEl.style.color = job.status === 'failed' ? '#f87171' : '';
+        startBtn.style.display = running || job.status === 'completed' ? 'none' : '';
+        startBtn.disabled = running;
+        cancelBtn.style.display = running ? '' : 'none';
+        launchBtn.style.display = job.status === 'completed' ? '' : 'none';
+      };
+
+      const refreshStatus = async (initial = false) => {
+        try {
+          const res = await comfyApi('/api/collab/comfy/installer/status');
+          statusData = res;
+          if (initial && !res.job) {
+            if (res.defaultDir) dirIn.value = res.defaultDir;
+            if (res.recommendedVariant) varSel.value = res.recommendedVariant;
+          }
+          renderJob(res.job);
+          if (res.job?.status === 'completed') {
+            loadBootstrap(true).catch(() => {});
+          }
+        } catch (err) {
+          if (initial) showToast(err?.message || '读取安装器状态失败', 'error', 3500);
+        }
+      };
+
+      startBtn.onclick = async () => {
+        const installDir = dirIn.value.trim();
+        if (!installDir) { showToast('请填写安装目录，例如 D:\\ComfyUI', 'error'); return; }
+        startBtn.disabled = true;
+        try {
+          const res = await comfyApi('/api/collab/comfy/installer/start', {
+            method: 'POST',
+            body: JSON.stringify({
+              installDir,
+              variant: varSel.value,
+              mirror: mirSel.value,
+            }),
+          });
+          renderJob(res.job);
+          showToast('已开始一键下载部署 ComfyUI', 'ok', 2800);
+        } catch (err) {
+          startBtn.disabled = false;
+          showToast(err?.message || '启动部署失败', 'error', 4200);
+        }
+      };
+
+      cancelBtn.onclick = async () => {
+        try {
+          const res = await comfyApi('/api/collab/comfy/installer/cancel', { method: 'POST', body: '{}' });
+          renderJob(res.job);
+          showToast('已取消部署', 'info', 2500);
+        } catch (err) {
+          showToast(err?.message || '取消失败', 'error');
+        }
+      };
+
+      launchBtn.onclick = async () => {
+        close();
+        await loadBootstrap(true);
+        handleComfyRuntimeAction();
+      };
+
+      refreshStatus(true);
+      pollTimer = setInterval(() => {
+        if (!modal.isConnected) { clearInterval(pollTimer); pollTimer = null; return; }
+        if (statusData?.job && ['resolving', 'downloading', 'extracting', 'configuring'].includes(statusData.job.status)) {
+          refreshStatus(false);
+        }
+      }, 1200);
+    }, true);
+  }
+
   function openCivitaiSearchModal() {
     let items = [];
     let nextCursor = '';
     let hasMore = false;
     let loading = false;
+    let lastError = '';
     let activeImports = [];
     let pollTimer = null;
     const completedIds = new Set();
+    const selectedVersionByModel = new Map();
 
     const fmtMb = (bytes) => bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : '未知大小';
 
@@ -12921,20 +13165,25 @@
 
     showModal('Civitai LoRA 搜索与一键导入', `
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
-        <input id="cs-civ-q" type="text" placeholder="搜英文/角色/画风关键词（如 anime, silk, silver hair...）" style="${ctrlStyle}flex:1;min-width:220px;">
-        <select id="cs-civ-base" style="${ctrlStyle}width:132px;cursor:pointer;">
+        <input id="cs-civ-q" type="text" placeholder="搜关键词、#标签、@作者，或直接贴 Civitai 链接 / 模型 ID…" style="${ctrlStyle}flex:1;min-width:220px;">
+        <select id="cs-civ-base" style="${ctrlStyle}width:136px;cursor:pointer;">
           <option value="" style="background:#23262b;color:#e5e7eb;">全部底模</option>
           <option value="Illustrious" style="background:#23262b;color:#e5e7eb;">Illustrious</option>
           <option value="NoobAI" style="background:#23262b;color:#e5e7eb;">NoobAI</option>
           <option value="Pony" style="background:#23262b;color:#e5e7eb;">Pony</option>
           <option value="SDXL 1.0" style="background:#23262b;color:#e5e7eb;">SDXL 1.0</option>
+          <option value="SDXL Turbo" style="background:#23262b;color:#e5e7eb;">SDXL Turbo</option>
           <option value="Flux.1 D" style="background:#23262b;color:#e5e7eb;">Flux.1 D</option>
           <option value="Flux.1 S" style="background:#23262b;color:#e5e7eb;">Flux.1 S</option>
+          <option value="Flux.2" style="background:#23262b;color:#e5e7eb;">Flux.2</option>
           <option value="SD 1.5" style="background:#23262b;color:#e5e7eb;">SD 1.5</option>
+          <option value="Wan Video" style="background:#23262b;color:#e5e7eb;">Wan Video</option>
+          <option value="Qwen" style="background:#23262b;color:#e5e7eb;">Qwen</option>
           <option value="Anima" style="background:#23262b;color:#e5e7eb;">Anima</option>
         </select>
         <select id="cs-civ-sort" style="${ctrlStyle}width:112px;cursor:pointer;">
-          <option value="Most Downloaded" style="background:#23262b;color:#e5e7eb;">最热下载</option>
+          <option value="Relevance" style="background:#23262b;color:#e5e7eb;">最相关</option>
+          <option value="Most Downloaded" style="background:#23262b;color:#e5e7eb;" selected>最热下载</option>
           <option value="Highest Rated" style="background:#23262b;color:#e5e7eb;">最高评分</option>
           <option value="Newest" style="background:#23262b;color:#e5e7eb;">最新发布</option>
         </select>
@@ -12944,9 +13193,9 @@
       <div id="cs-civ-jobs" style="margin-bottom:8px;"></div>
       <div id="cs-civ-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));grid-auto-rows:max-content;align-content:start;gap:12px;max-height:58vh;overflow-y:auto;padding:2px 4px 4px 2px;"></div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);gap:10px;flex-wrap:wrap;">
-        <span class="cs-muted" style="font-size:11.5px;">仅下载安全 .safetensors 并自动写入触发词与底模家族；受限模型需在设置填写 Civitai API Key。</span>
+        <span class="cs-muted" style="font-size:11.5px;">支持 LORA / LoCon / DoRA 安全 .safetensors、直接贴 C 站链接/ID，并自动写入触发词。</span>
         <div style="display:flex;gap:8px;flex-shrink:0;">
-          <button type="button" class="cs-btn sm" id="cs-civ-more" hidden>加载更多</button>
+          <button type="button" class="cs-btn sm" id="cs-civ-more" style="display:none;">加载更多</button>
           <button type="button" class="cs-btn sm" id="cs-civ-close">关闭</button>
         </div>
       </div>
@@ -12999,20 +13248,31 @@
       };
 
       const renderList = () => {
-        moreBtn.hidden = !hasMore || loading;
+        moreBtn.style.display = (!hasMore || loading) ? 'none' : '';
         if (loading && !items.length) {
           listEl.innerHTML = '<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;">正在搜索 Civitai…</div>';
           return;
         }
+        if (lastError && !items.length) {
+          listEl.innerHTML = `<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;display:flex;flex-direction:column;align-items:center;gap:10px;">
+            <div style="color:#f87171;">${esc(lastError)}</div>
+            <button type="button" class="cs-btn sm primary" id="cs-civ-retry">重新搜索</button>
+          </div>`;
+          $('#cs-civ-retry', listEl)?.addEventListener('click', () => doSearch(false));
+          return;
+        }
         if (!items.length) {
-          listEl.innerHTML = '<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;">未找到匹配的 SafeTensor LoRA，换个英文关键词或切换底模试试</div>';
+          listEl.innerHTML = '<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;">未找到匹配的 SafeTensor LoRA，可试试英文关键词、#标签，或直接粘贴 Civitai 详情页链接</div>';
           return;
         }
         listEl.innerHTML = items.map((it) => {
-          const runningJob = activeImports.find((j) => j.versionId === it.versionId && ['downloading', 'verifying'].includes(j.status));
-          const doneJob = activeImports.find((j) => j.versionId === it.versionId && j.status === 'completed');
-          const installed = it.alreadyInstalled || Boolean(doneJob);
-          const trigStr = (it.trainedWords || []).slice(0, 4).join(', ');
+          const vers = Array.isArray(it.versions) && it.versions.length ? it.versions : [it];
+          const chosenVid = selectedVersionByModel.get(it.modelId) || it.versionId;
+          const cur = vers.find((v) => v.versionId === chosenVid) || vers[0];
+          const runningJob = activeImports.find((j) => j.versionId === cur.versionId && ['downloading', 'verifying'].includes(j.status));
+          const doneJob = activeImports.find((j) => j.versionId === cur.versionId && j.status === 'completed');
+          const installed = cur.alreadyInstalled || Boolean(doneJob);
+          const trigStr = (cur.trainedWords || []).slice(0, 4).join(', ');
           const btnLabel = runningJob
             ? `下载中 ${runningJob.percent}%`
             : installed
@@ -13020,28 +13280,39 @@
               : '一键下载导入';
           return `<div style="display:flex;flex-direction:column;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,0.09);background:#22252a;min-height:268px;">
             <div style="position:relative;height:164px;flex-shrink:0;background:#181a1e;display:flex;align-items:center;justify-content:center;overflow:hidden;">
-              ${it.previewUrl
-                ? `<img src="${esc(it.previewUrl)}" alt="${esc(it.name)}" referrerpolicy="no-referrer" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none'">`
+              ${cur.previewUrl
+                ? `<img src="${esc(cur.previewUrl)}" alt="${esc(it.name)}" referrerpolicy="no-referrer" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none'">`
                 : '<span class="cs-muted" style="font-size:12px;">无预览图</span>'}
               <div style="position:absolute;inset:0;background:linear-gradient(to bottom,rgba(0,0,0,0.35) 0%,transparent 35%,transparent 65%,rgba(0,0,0,0.45) 100%);pointer-events:none;"></div>
-              <span style="position:absolute;top:7px;left:7px;padding:2px 7px;border-radius:6px;background:rgba(20,22,26,0.82);border:1px solid rgba(255,255,255,0.12);color:#e5e7eb;font-size:10.5px;font-weight:500;">${esc(it.baseModel || it.family || 'LoRA')}</span>
-              <span style="position:absolute;top:7px;right:7px;padding:2px 7px;border-radius:6px;background:rgba(20,22,26,0.82);border:1px solid rgba(255,255,255,0.12);color:#cbd5e1;font-size:10.5px;">${esc(fmtMb(it.sizeBytes))}</span>
+              <span style="position:absolute;top:7px;left:7px;padding:2px 7px;border-radius:6px;background:rgba(20,22,26,0.82);border:1px solid rgba(255,255,255,0.12);color:#e5e7eb;font-size:10.5px;font-weight:500;">${esc(cur.baseModel || cur.family || 'LoRA')}</span>
+              <span style="position:absolute;top:7px;right:7px;padding:2px 7px;border-radius:6px;background:rgba(20,22,26,0.82);border:1px solid rgba(255,255,255,0.12);color:#cbd5e1;font-size:10.5px;">${esc(fmtMb(cur.sizeBytes))}</span>
             </div>
             <div style="padding:10px;display:flex;flex-direction:column;gap:6px;flex:1;">
               <div style="font-weight:600;font-size:12.5px;color:#f1f5f9;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:34px;" title="${esc(it.name)}">${esc(it.name)}</div>
+              ${vers.length > 1 ? `
+                <select data-civ-ver-model="${esc(it.modelId)}" style="background:#1b1e23;color:#cbd5e1;border:1px solid rgba(255,255,255,0.1);border-radius:6px;padding:3px 6px;font-size:11px;width:100%;outline:none;">
+                  ${vers.map((v) => `<option value="${esc(v.versionId)}" ${v.versionId === cur.versionId ? 'selected' : ''} style="background:#1b1e23;color:#e5e7eb;">${esc(v.versionName || v.versionId)} (${esc(v.baseModel || 'LoRA')})</option>`).join('')}
+                </select>
+              ` : ''}
               <div class="cs-muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(trigStr)}">${trigStr ? `触发词：${esc(trigStr)}` : '无固定触发词'}</div>
               <div style="margin-top:auto;display:flex;gap:6px;align-items:center;padding-top:4px;">
-                <button type="button" class="cs-btn sm ${installed ? '' : 'primary'}" style="flex:1;height:30px;" data-civ-import="${esc(it.versionId)}" ${installed || runningJob ? 'disabled' : ''}>${esc(btnLabel)}</button>
+                <button type="button" class="cs-btn sm ${installed ? '' : 'primary'}" style="flex:1;height:30px;" data-civ-import="${esc(cur.versionId)}" data-civ-model="${esc(it.modelId)}" ${installed || runningJob ? 'disabled' : ''}>${esc(btnLabel)}</button>
                 <a href="${esc(it.modelUrl)}" target="_blank" rel="noopener noreferrer" class="cs-btn sm" style="height:30px;display:inline-flex;align-items:center;" title="在 Civitai 打开详情页">↗</a>
               </div>
             </div>
           </div>`;
         }).join('');
 
+        listEl.querySelectorAll('[data-civ-ver-model]').forEach((sel) => {
+          sel.onchange = () => {
+            selectedVersionByModel.set(sel.dataset.civVerModel, sel.value);
+            renderList();
+          };
+        });
         listEl.querySelectorAll('[data-civ-import]').forEach((b) => {
           b.onclick = async () => {
             const verId = b.dataset.civImport;
-            const item = items.find((x) => x.versionId === verId);
+            const item = items.find((x) => x.modelId === b.dataset.civModel) || items.find((x) => x.versionId === verId);
             b.disabled = true;
             b.textContent = '准备下载…';
             try {
@@ -13086,14 +13357,19 @@
       const doSearch = async (append = false) => {
         if (loading) return;
         loading = true;
+        lastError = '';
         if (!append) { items = []; nextCursor = ''; hasMore = false; }
         renderList();
         try {
           const q = $('#cs-civ-q', modal).value.trim();
           const baseModel = $('#cs-civ-base', modal).value;
-          const sort = $('#cs-civ-sort', modal).value;
+          const sortEl = $('#cs-civ-sort', modal);
+          if (q && !append && !sortEl.dataset.userPicked && sortEl.value === 'Most Downloaded') {
+            sortEl.value = 'Relevance';
+          }
+          const sort = sortEl.value;
           const nsfw = $('#cs-civ-nsfw', modal).checked ? '1' : '0';
-          const qs = new URLSearchParams({ q, baseModel, sort, nsfw, limit: '12' });
+          const qs = new URLSearchParams({ q, baseModel, sort, nsfw, limit: '20' });
           if (append && nextCursor) qs.set('cursor', nextCursor);
           const res = await comfyApi(`/api/collab/comfy/civitai/search?${qs.toString()}`);
           const nextItems = Array.isArray(res?.items) ? res.items : [];
@@ -13101,7 +13377,8 @@
           nextCursor = String(res?.nextCursor || '');
           hasMore = Boolean(res?.hasMore && nextCursor);
         } catch (err) {
-          showToast(err.message || '搜索 Civitai 失败', 'error', 4000);
+          lastError = err?.message || '搜索 Civitai 失败，请检查网络连接或稍后重试';
+          showToast(lastError, 'error', 4000);
         } finally {
           loading = false;
           renderList();
@@ -13111,7 +13388,7 @@
       $('#cs-civ-go', modal).onclick = () => doSearch(false);
       $('#cs-civ-q', modal).onkeydown = (ev) => { if (ev.key === 'Enter') doSearch(false); };
       $('#cs-civ-base', modal).onchange = () => doSearch(false);
-      $('#cs-civ-sort', modal).onchange = () => doSearch(false);
+      $('#cs-civ-sort', modal).onchange = (ev) => { ev.currentTarget.dataset.userPicked = '1'; doSearch(false); };
       $('#cs-civ-nsfw', modal).onchange = () => doSearch(false);
       moreBtn.onclick = () => doSearch(true);
 
@@ -14591,7 +14868,19 @@
     $('#cs-comic-export-png', root)?.addEventListener('click', () => exportComicCanvasPng(proj));
   }
 
-  async function openStudio({ workflowId = '' } = {}) {
+  function openStudio({ workflowId = '' } = {}) {
+    // Repeated navigation taps share only the current open. Closing or changing workflow invalidates it.
+    if (openingStudio?.id === workflowId && state.open && openingStudio.epoch === bootstrapEpoch)
+      return openingStudio.promise;
+    const promise = enterStudio(workflowId);
+    const entry = { id: workflowId, epoch: bootstrapEpoch, promise };
+    openingStudio = entry;
+    const release = () => { if (openingStudio === entry) openingStudio = null; };
+    promise.then(release,release);
+    return promise;
+  }
+
+  async function enterStudio(workflowId) {
     if (!ensureNavAndSection()) return;
     window.AiryShell?.close?.({ silent: true });
     if (window.AgentChatCollab?.isOpen?.()) {
@@ -14624,7 +14913,8 @@
     } else if (hasVisited) {
       state.viewTab = 'workbench';
     }
-    await loadBootstrap(false, { preferWorkbench: Boolean(workflowId) || hasVisited });
+    // loadBootstrap already chooses the workbench for returning users without a saved tab.
+    await loadBootstrap(false, { preferWorkbench: Boolean(workflowId) });
   }
 
   function stopDirectorPolling() {
@@ -14700,6 +14990,7 @@
     clearInterval(devicePoll);devicePoll=0;lastActivity='';studioHost=null;hostProbe=null;document.querySelector('dialog.cs-devices')?.close();
     stopTrainingPoll();trainUi.observer?.disconnect();
     state.open = false;
+    openingStudio = null;
     bootstrapEpoch++;
     state.loading = false;
     clearTimeout(pendingStudioFrame);

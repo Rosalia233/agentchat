@@ -34,17 +34,26 @@ const MAX_REDIRECTS = 5;
 const MAX_LORA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const API_TIMEOUT_MS = 15_000;
 
-const ALLOWED_SORTS = new Set(['Most Downloaded', 'Highest Rated', 'Newest']);
+const ALLOWED_SORTS = new Set(['Relevance', 'Most Downloaded', 'Highest Rated', 'Newest']);
 const ALLOWED_BASE_MODELS = new Map([
   ['Illustrious', 'Illustrious'],
   ['NoobAI', 'NoobAI'],
   ['Pony', 'Pony'],
+  ['Pony V7', 'Pony V7'],
   ['SDXL 1.0', 'SDXL 1.0'],
+  ['SDXL Turbo', 'SDXL Turbo'],
+  ['SDXL Lightning', 'SDXL Lightning'],
   ['Flux.1 D', 'Flux.1 D'],
   ['Flux.1 S', 'Flux.1 S'],
+  ['Flux.1 Kontext', 'Flux.1 Kontext'],
+  ['Flux.2', 'Flux.2'],
   ['SD 1.5', 'SD 1.5'],
+  ['Wan Video', 'Wan Video'],
+  ['Qwen', 'Qwen'],
   ['Anima', 'Anima'],
 ]);
+const CIVITAI_MODEL_URL_RE = /^(?:https?:\/\/)?(?:www\.)?civitai\.com\/models\/(\d{1,12})(?:[/?#].*)?$/i;
+const CIVITAI_PURE_ID_RE = /^(\d{3,12})$/;
 
 function stripControlChars(s = '') {
   return String(s || '').replace(/[\0-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -181,6 +190,15 @@ export function isBlockedIpAddress(ipRaw = '') {
   return true;
 }
 
+function isTunFakeIp(ipRaw = '') {
+  const ip = String(ipRaw || '').trim().toLowerCase().split('%')[0];
+  if (net.isIPv4(ip)) {
+    const [a, b] = ip.split('.').map(Number);
+    return a === 198 && (b === 18 || b === 19);
+  }
+  return false;
+}
+
 async function resolvePublicHost(urlStr, dnsLookupFn) {
   let u;
   try {
@@ -207,7 +225,7 @@ async function resolvePublicHost(urlStr, dnsLookupFn) {
     throw new Error(`DNS 解析失败：${host}`);
   }
   for (const rec of records) {
-    if (!rec?.address || isBlockedIpAddress(rec.address)) {
+    if (!rec?.address || (isBlockedIpAddress(rec.address) && !isTunFakeIp(rec.address))) {
       throw new Error(`安全限制：目标主机解析到受保护的内网地址 (${host})`);
     }
   }
@@ -319,86 +337,131 @@ export function createCivitaiClient({
     baseModel = '',
     sort = 'Most Downloaded',
     nsfw = false,
-    limit = 12,
+    limit = 20,
     cursor = '',
     page = 1,
   } = {}) {
-    const cleanQuery = stripControlChars(query).slice(0, 120);
-    const cleanLimit = Math.max(1, Math.min(24, Number(limit) || 12));
-    const cleanSort = ALLOWED_SORTS.has(sort) ? sort : 'Most Downloaded';
+    const cleanQuery = stripControlChars(query).slice(0, 160);
+    const cleanLimit = Math.max(1, Math.min(30, Number(limit) || 20));
+    const cleanSort = ALLOWED_SORTS.has(sort) ? sort : (cleanQuery ? 'Relevance' : 'Most Downloaded');
     const cleanBase = ALLOWED_BASE_MODELS.get(String(baseModel || '').trim()) || '';
     const cleanCursor = String(cursor || '').trim();
     const allowNsfw = nsfw === true || nsfw === 'true' || nsfw === '1';
 
-    const params = new URLSearchParams();
-    params.set('limit', String(cleanLimit));
-    params.set('types', 'LORA');
-    params.set('sort', cleanSort);
-    params.set('nsfw', allowNsfw ? 'true' : 'false');
-    if (cleanBase) params.set('baseModels', cleanBase);
-    if (cleanQuery) {
-      params.set('query', cleanQuery);
-      // Civitai forbids `page` when `query` is present — use validated `cursor` only!
-      if (cleanCursor && SAFE_CURSOR_RE.test(cleanCursor)) {
-        params.set('cursor', cleanCursor);
+    let rawItems = [];
+    let rawNextCursor = '';
+
+    // 1. Direct Civitai model URL or pure numeric model ID lookup
+    const urlMatch = cleanQuery.match(CIVITAI_MODEL_URL_RE) || cleanQuery.match(CIVITAI_PURE_ID_RE);
+    if (urlMatch) {
+      const directId = urlMatch[1];
+      const model = await fetchCivitaiJson(`/api/v1/models/${encodeURIComponent(directId)}`);
+      if (model && typeof model === 'object' && model.id) {
+        rawItems = [model];
       }
-    } else if (cleanCursor && SAFE_CURSOR_RE.test(cleanCursor)) {
-      params.set('cursor', cleanCursor);
     } else {
-      const cleanPage = Math.max(1, Math.min(50, Number(page) || 1));
-      if (cleanPage > 1) params.set('page', String(cleanPage));
+      const params = new URLSearchParams();
+      params.set('limit', String(cleanLimit));
+      params.append('types', 'LORA');
+      params.append('types', 'LoCon');
+      params.append('types', 'DoRA');
+      // Only pass `sort` when not doing Relevance keyword search (Civitai v1 API breaks relevance when forced to Most Downloaded)
+      if (cleanSort !== 'Relevance') {
+        params.set('sort', cleanSort);
+      }
+      params.set('nsfw', allowNsfw ? 'true' : 'false');
+      if (cleanBase) params.set('baseModels', cleanBase);
+
+      let hasSearchFilter = false;
+      if (cleanQuery.startsWith('#') && cleanQuery.length > 1) {
+        params.set('tag', cleanQuery.slice(1).trim());
+        hasSearchFilter = true;
+      } else if (cleanQuery.startsWith('@') && cleanQuery.length > 1) {
+        params.set('username', cleanQuery.slice(1).trim());
+        hasSearchFilter = true;
+      } else if (cleanQuery) {
+        params.set('query', cleanQuery);
+        hasSearchFilter = true;
+      }
+
+      if (hasSearchFilter) {
+        // Civitai forbids `page` when `query` is present — use validated `cursor` only!
+        if (cleanCursor && SAFE_CURSOR_RE.test(cleanCursor)) {
+          params.set('cursor', cleanCursor);
+        }
+      } else if (cleanCursor && SAFE_CURSOR_RE.test(cleanCursor)) {
+        params.set('cursor', cleanCursor);
+      } else {
+        const cleanPage = Math.max(1, Math.min(50, Number(page) || 1));
+        if (cleanPage > 1) params.set('page', String(cleanPage));
+      }
+
+      const data = await fetchCivitaiJson(`/api/v1/models?${params.toString()}`);
+      rawItems = Array.isArray(data?.items) ? data.items : [];
+      rawNextCursor = String(data?.metadata?.nextCursor || '').trim();
     }
 
-    const data = await fetchCivitaiJson(`/api/v1/models?${params.toString()}`);
-    const rawItems = Array.isArray(data?.items) ? data.items : [];
     const items = [];
+    const baseLower = cleanBase.toLowerCase();
 
     for (const m of rawItems) {
       const versions = Array.isArray(m?.modelVersions) ? m.modelVersions : [];
-      let chosenVer = null;
-      let chosenFile = null;
+      const validVersions = [];
       for (const v of versions) {
         const f = selectPrimarySafeTensorFile(v?.files);
         if (f && VERSION_ID_RE.test(String(v?.id || ''))) {
-          chosenVer = v;
-          chosenFile = f;
-          break;
+          const versionId = String(v.id);
+          const safeFile = sanitizeCivitaiFilename(f.name, versionId);
+          const trainedWords = Array.isArray(v.trainedWords)
+            ? v.trainedWords.map((w) => stripControlChars(w).slice(0, 120)).filter(Boolean).slice(0, 12)
+            : [];
+          const imgs = Array.isArray(v.images) ? v.images : [];
+          const safeImg = imgs.find((i) => !allowNsfw ? (Number(i?.nsfwLevel || 1) <= 1) : true) || imgs[0];
+          const previewUrl = sanitizeCivitaiPreviewUrl(safeImg?.url || '');
+          const baseModelStr = stripControlChars(v.baseModel || '').slice(0, 60);
+          const sha = String(f?.hashes?.SHA256 || '').trim().toLowerCase();
+          validVersions.push({
+            versionId,
+            versionName: stripControlChars(v.name || '').slice(0, 60),
+            baseModel: baseModelStr,
+            family: mapCivitaiBaseModelToFamily(baseModelStr),
+            trainedWords,
+            filename: safeFile,
+            sizeBytes: Math.max(0, Math.round(Number(f.sizeKB || 0) * 1024)),
+            sha256: SHA256_HEX_RE.test(sha) ? sha : '',
+            previewUrl,
+            alreadyInstalled: isFilenameInstalled(safeFile),
+          });
+          if (validVersions.length >= 12) break;
         }
       }
-      if (!chosenVer || !chosenFile) continue;
+      if (!validVersions.length) continue;
 
-      const versionId = String(chosenVer.id);
-      const safeFile = sanitizeCivitaiFilename(chosenFile.name, versionId);
-      const trainedWords = Array.isArray(chosenVer.trainedWords)
-        ? chosenVer.trainedWords.map((w) => stripControlChars(w).slice(0, 120)).filter(Boolean).slice(0, 12)
-        : [];
-      const imgs = Array.isArray(chosenVer.images) ? chosenVer.images : [];
-      const safeImg = imgs.find((i) => !allowNsfw ? (Number(i?.nsfwLevel || 1) <= 1) : true) || imgs[0];
-      const previewUrl = sanitizeCivitaiPreviewUrl(safeImg?.url || '');
-      const baseModelStr = stripControlChars(chosenVer.baseModel || '').slice(0, 60);
-      const sha = String(chosenFile?.hashes?.SHA256 || '').trim().toLowerCase();
+      const chosen = (baseLower
+        ? validVersions.find((v) => v.baseModel.toLowerCase().includes(baseLower))
+        : null) || validVersions[0];
 
       items.push({
         modelId: String(m.id || ''),
-        versionId,
+        versionId: chosen.versionId,
         name: stripControlChars(m.name || 'Unnamed LoRA').slice(0, 120),
-        versionName: stripControlChars(chosenVer.name || '').slice(0, 60),
+        versionName: chosen.versionName,
         creator: stripControlChars(m?.creator?.username || '').slice(0, 60),
-        baseModel: baseModelStr,
-        family: mapCivitaiBaseModelToFamily(baseModelStr),
-        trainedWords,
-        filename: safeFile,
-        sizeBytes: Math.max(0, Math.round(Number(chosenFile.sizeKB || 0) * 1024)),
-        sha256: SHA256_HEX_RE.test(sha) ? sha : '',
-        previewUrl,
+        baseModel: chosen.baseModel,
+        family: chosen.family,
+        trainedWords: chosen.trainedWords,
+        filename: chosen.filename,
+        sizeBytes: chosen.sizeBytes,
+        sha256: chosen.sha256,
+        previewUrl: chosen.previewUrl,
         nsfw: Boolean(m.nsfw),
         downloads: Number(m?.stats?.downloadCount || 0),
         modelUrl: `https://civitai.com/models/${encodeURIComponent(String(m.id || ''))}`,
-        alreadyInstalled: isFilenameInstalled(safeFile),
+        alreadyInstalled: chosen.alreadyInstalled,
+        versions: validVersions,
       });
     }
 
-    const rawNextCursor = String(data?.metadata?.nextCursor || '').trim();
     const nextCursor = rawNextCursor && rawNextCursor !== cleanCursor && SAFE_CURSOR_RE.test(rawNextCursor)
       ? rawNextCursor
       : '';

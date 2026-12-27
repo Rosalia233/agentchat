@@ -11,17 +11,20 @@ const ui = new URL('../platform-ui/', import.meta.url);
 
 function exercise() {
   const root = document.getElementById('workspace-compute');
-  let shell, calls = 0, saves = 0, confirmed = false, bridgeReads = 0;
+  let shell, forced = 0, created = 0, calls = 0, saves = 0, confirmed = false, bridgeReads = 0;
   const overview = {
     profile: 'balanced', hardware: { gpus: [{ index: 1, name: '演练显卡', memTotalMB: 8192, memUsedMB: 1024, powerLimitW: 120, tempC: 38 }] },
     gpuPowerRanges: { 1: { minW: 70, maxW: 190, limitW: 120, defaultW: 140 } },
-    engines: {}, profiles: [], logs: [],
+    engines: {}, profiles: [], logs: [], scanning:true, gpuProcesses:[{name:'测试进程',category:'other',vramMB:128,count:1}],
+    ggufModels:Array.from({length:24},(_,i)=>({relPath:i?i+'.gguf':'测试.gguf',sizeMB:1})),
   };
   const checks = {};
   window.AiryShell = { register(_, instance) { shell = instance; } };
   window.AgentChatDesktop = { collabBridge: async () => ({ baseUrl: 'http://127.0.0.1:1', token: String(++bridgeReads) }) };
   window.fetch = async (url, options) => {
     calls++;
+    if (url.includes('force=1')) forced++;
+    if (url.endsWith('/fleet/upsert') && JSON.parse(options.body).selectedModel==='测试.gguf') created++;
     if (calls === 1) return Response.json({}, { status: 401 });
     if (url.endsWith('/power-limit')) {
       const data = JSON.parse(options.body);
@@ -35,7 +38,23 @@ function exercise() {
     shell.mount(root);
     shell.show(root);
     await wait();
-    checks.auth = bridgeReads === 2 && calls === 2;
+    checks.auth = bridgeReads === 2 && calls === 2 && forced===0;
+    checks.scanning = root.innerText.includes('扫描中');
+    overview.scanning=false;
+    root.querySelector('#ch-refresh-btn').click();
+    await wait();
+    checks.manual = forced===1 && !root.innerText.includes('扫描中');
+    const processDetails = () => root.querySelector('.ch-proc-grid').closest('details');
+    processDetails().querySelector('summary').click();
+    for (let i=0;i<3;i++) {
+      overview.gpuProcesses[0].name='进程'+i;
+      await window.AgentChatComputeHub.refresh();
+    }
+    checks.processOpen=processDetails().open && processDetails().innerText.includes('进程2');
+    processDetails().querySelector('summary').click();
+    overview.gpuProcesses[0].vramMB++;
+    await window.AgentChatComputeHub.refresh();
+    checks.processClosed=!processDetails().open;
     const slider = root.querySelector('[data-ch-pl-slider]');
     slider.value = 125;
     slider.dispatchEvent(new Event('input'));
@@ -50,12 +69,33 @@ function exercise() {
     checks.apply = saves === 1;
     const shellEl = root.querySelector('.ch-shell');
     checks.width = shellEl.scrollWidth <= shellEl.clientWidth + 1;
-    shellEl.scrollTop = 50;
-    const oldY = shellEl.scrollTop;
+    root.scrollTop = 50;
+    const oldY = root.scrollTop;
     await window.AgentChatComputeHub.refresh();
-    checks.scroll = oldY > 0 && root.querySelector('.ch-shell').scrollTop === oldY;
+    checks.scroll = oldY > 0 && root.scrollTop === oldY && forced===1 && shellEl.scrollTop===0;
+    const width=shellEl.clientWidth;
+    root.querySelector('[data-ch-tab="fleet"]').click();
+    const rules=root.querySelector('details[data-ux-pref="compute.guards"]');
+    checks.fleet=rules && !rules.open && !!rules.querySelector('#ch-vp-minfree') && !root.querySelector('[data-ch-fl-quick-add]');
+    checks.fixed=root.querySelector('.ch-shell').clientWidth===width && root.scrollTop===0;
     root.querySelector('[data-ch-tab="engines"]').click();
     await wait();
+    const pool=()=>root.querySelector('.ch-fleet-pool');
+    pool().scrollTop=80;
+    const poolY=pool().scrollTop;
+    for(let i=0;i<3;i++){
+      overview.hardware.gpus[0].tempC++;
+      overview.ggufModels[2].relPath='更新'+i+'.gguf';
+      await window.AgentChatComputeHub.refresh();
+    }
+    checks.innerScroll=poolY>0 && pool().scrollTop===poolY && pool().innerText.includes('更新2.gguf');
+    const add=root.querySelector('[data-ch-fl-quick-add]');
+    checks.library=!!add && !!root.querySelector('#ch-cdir-add') && !!root.querySelector('#ch-storage') && !root.querySelector('#ch-lc-dir') && root.innerText.includes('本地模型商店');
+    add.click();
+    await wait();
+    checks.upsert=created===1;
+    root.querySelector('[data-ch-tab="settings"]').click();
+    checks.settings=!!root.querySelector('#ch-ee-tts') && !!root.querySelector('#ch-sc-bin') && !root.querySelector('#ch-storage') && root.querySelector('.ch-shell').clientWidth===width;
     const input = root.querySelector('#ch-lc-dir');
     input.value = '盘符 中文 长目录';
     input.focus();

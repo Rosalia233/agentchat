@@ -5804,10 +5804,10 @@ export const BASE_MODEL_CATALOG = [
           ultra_vram: 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors',
         },
         downloadSpecsByTier: {
-          low_vram: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', filename: 'ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', targetSubdir: 'diffusion_models', expectedBytes: 18721548408 },
-          mid_vram: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', filename: 'ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', targetSubdir: 'diffusion_models', expectedBytes: 18721548408 },
-          high_vram: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', filename: 'ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', targetSubdir: 'diffusion_models', expectedBytes: 18721548408 },
-          ultra_vram: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', filename: 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', targetSubdir: 'diffusion_models', expectedBytes: 21504034224 },
+          low_vram: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', filename: 'ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', targetSubdir: 'diffusion_models', sha256: '4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30', expectedBytes: 18721548408 },
+          mid_vram: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', filename: 'ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', targetSubdir: 'diffusion_models', sha256: '4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30', expectedBytes: 18721548408 },
+          high_vram: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', filename: 'ltx-2.5-22b-distilled-transformer-nvfp4.safetensors', targetSubdir: 'diffusion_models', sha256: '4b94231e734c1950f8f6826cb8bd8715d94be5b3e04f8256ee060c5bc3886c30', expectedBytes: 18721548408 },
+          ultra_vram: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', filename: 'ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors', targetSubdir: 'diffusion_models', sha256: 'c4279eeff115cbeaca494bd2183e7d768c38fe85a184dc6afbb7159157c44334', expectedBytes: 21504034224 },
         },
       },
       {
@@ -5819,7 +5819,7 @@ export const BASE_MODEL_CATALOG = [
         inventoryKeys: ['clips', 'textEncoders'],
         patterns: [/gemma4[_.-]?12b.*ltx[_.-]?2\.?5/i],
         recommendedFilename: 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors',
-        downloadSpec: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', filename: 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', targetSubdir: 'text_encoders', expectedBytes: 15372969374 },
+        downloadSpec: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', filename: 'gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors', targetSubdir: 'text_encoders', sha256: '6ce688a0aa98a5fa36a9f1e6c3f42152a498cc2b53ee8c15674c64244f91487f', expectedBytes: 15372969374 },
       },
       {
         slot: 'vae',
@@ -5830,7 +5830,7 @@ export const BASE_MODEL_CATALOG = [
         inventoryKeys: ['vaes'],
         patterns: [/ltx[_.-]?2\.?5[_.-]?video[_.-]?vae/i],
         recommendedFilename: 'ltx-2.5-video-vae-bf16.safetensors',
-        downloadSpec: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'vae/ltx-2.5-video-vae-bf16.safetensors', filename: 'ltx-2.5-video-vae-bf16.safetensors', targetSubdir: 'vae', expectedBytes: 1472223346 },
+        downloadSpec: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'vae/ltx-2.5-video-vae-bf16.safetensors', filename: 'ltx-2.5-video-vae-bf16.safetensors', targetSubdir: 'vae', sha256: '847e14ca7f3355debca0cea4eaa24ac0fbcdf0061da054ac89ca638a869ddba3', expectedBytes: 1472223346 },
       },
       {
         slot: 'audioVae',
@@ -5841,7 +5841,7 @@ export const BASE_MODEL_CATALOG = [
         inventoryKeys: ['vaes'],
         patterns: [/ltx[_.-]?2\.?5[_.-]?audio[_.-]?vae/i],
         recommendedFilename: 'ltx-2.5-audio-vae-bf16.safetensors',
-        downloadSpec: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'vae/ltx-2.5-audio-vae-bf16.safetensors', filename: 'ltx-2.5-audio-vae-bf16.safetensors', targetSubdir: 'vae', expectedBytes: 364866540 },
+        downloadSpec: { repo: 'Lightricks/LTX-2.5', revision: '69ecadd4932572caf956135d41cbcdbd697aa442', filePath: 'vae/ltx-2.5-audio-vae-bf16.safetensors', filename: 'ltx-2.5-audio-vae-bf16.safetensors', targetSubdir: 'vae', sha256: 'c52733d37f6a7fb7949c3dc0fb468c6cb2169e4d836983a73babb9f0d54837a5', expectedBytes: 364866540 },
       },
     ],
     tiers: {
@@ -5889,10 +5889,10 @@ export const BASE_MODEL_CATALOG = [
           ultra_vram: 'Skywork-SkyReels-V2-I2V-14B-540P-Q8_0.gguf',
         },
         downloadSpecsByTier: {
-          low_vram: { repo: 'ThePun1sher/SkyReels-V2-I2V-14B-540P-GGUF', revision: '779be9fe9b780e24db1d8f27799d572eb93235c0', filePath: 'Skywork-SkyReels-V2-I2V-14B-540P-Q3_K_M.gguf', filename: 'Skywork-SkyReels-V2-I2V-14B-540P-Q3_K_M.gguf', targetSubdir: 'unet', expectedBytes: 8105999744 },
-          mid_vram: { repo: 'ThePun1sher/SkyReels-V2-I2V-14B-540P-GGUF', revision: '779be9fe9b780e24db1d8f27799d572eb93235c0', filePath: 'Skywork-SkyReels-V2-I2V-14B-540P-Q4_K_M.gguf', filename: 'Skywork-SkyReels-V2-I2V-14B-540P-Q4_K_M.gguf', targetSubdir: 'unet', expectedBytes: 10860150144 },
-          high_vram: { repo: 'ThePun1sher/SkyReels-V2-I2V-14B-540P-GGUF', revision: '779be9fe9b780e24db1d8f27799d572eb93235c0', filePath: 'Skywork-SkyReels-V2-I2V-14B-540P-Q6_K.gguf', filename: 'Skywork-SkyReels-V2-I2V-14B-540P-Q6_K.gguf', targetSubdir: 'unet', expectedBytes: 13752745344 },
-          ultra_vram: { repo: 'ThePun1sher/SkyReels-V2-I2V-14B-540P-GGUF', revision: '779be9fe9b780e24db1d8f27799d572eb93235c0', filePath: 'Skywork-SkyReels-V2-I2V-14B-540P-Q8_0.gguf', filename: 'Skywork-SkyReels-V2-I2V-14B-540P-Q8_0.gguf', targetSubdir: 'unet', expectedBytes: 17663606144 },
+          low_vram: { repo: 'ThePun1sher/SkyReels-V2-I2V-14B-540P-GGUF', revision: '779be9fe9b780e24db1d8f27799d572eb93235c0', filePath: 'Skywork-SkyReels-V2-I2V-14B-540P-Q3_K_M.gguf', filename: 'Skywork-SkyReels-V2-I2V-14B-540P-Q3_K_M.gguf', targetSubdir: 'unet', sha256: 'cac42db45aa6d22d9c27349ac598a99dacaf4cbeb05fff831089f5a2616b66ce', expectedBytes: 8105999744 },
+          mid_vram: { repo: 'ThePun1sher/SkyReels-V2-I2V-14B-540P-GGUF', revision: '779be9fe9b780e24db1d8f27799d572eb93235c0', filePath: 'Skywork-SkyReels-V2-I2V-14B-540P-Q4_K_M.gguf', filename: 'Skywork-SkyReels-V2-I2V-14B-540P-Q4_K_M.gguf', targetSubdir: 'unet', sha256: '1350666c233a007b9e18ad91f2219be8ebd0b7bb6244adb9fd9ce6c3fc31ce7c', expectedBytes: 10860150144 },
+          high_vram: { repo: 'ThePun1sher/SkyReels-V2-I2V-14B-540P-GGUF', revision: '779be9fe9b780e24db1d8f27799d572eb93235c0', filePath: 'Skywork-SkyReels-V2-I2V-14B-540P-Q6_K.gguf', filename: 'Skywork-SkyReels-V2-I2V-14B-540P-Q6_K.gguf', targetSubdir: 'unet', sha256: '50eef7137edb3c7959e456baa00a60d6dd7b5129daa45803d06638aed954a365', expectedBytes: 13752745344 },
+          ultra_vram: { repo: 'ThePun1sher/SkyReels-V2-I2V-14B-540P-GGUF', revision: '779be9fe9b780e24db1d8f27799d572eb93235c0', filePath: 'Skywork-SkyReels-V2-I2V-14B-540P-Q8_0.gguf', filename: 'Skywork-SkyReels-V2-I2V-14B-540P-Q8_0.gguf', targetSubdir: 'unet', sha256: '0e4a18fe231b309e4f3bbac6f57b0f797c6fe41f3873c0ba9fec6e8e942f4461', expectedBytes: 17663606144 },
         },
       },
       {

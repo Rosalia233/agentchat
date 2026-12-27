@@ -328,7 +328,7 @@ test('7. cli-stream parser extracts sessionId across all CLI stream protocols', 
   assert.equal(validateCollabSessionId(extractSessionIdFromCliEvent({ sessionId: 'bad path/1' })), '');
 });
 
-test('8. shouldResumeWorkerInRunRework defaults to cold and buildZeroToolDiffSnapshot covers untracked files', () => {
+test('8. shouldResumeWorkerInRunRework defaults to cold and buildZeroToolDiffSnapshot covers untracked files', async () => {
   assert.equal(shouldResumeWorkerInRunRework({
     revRound: 0, escalatedFrom: '', reviewText: '漏掉边界条件 a === 0', hasEphemeralSession: true, taskHadValidEdits: true,
   }), true);
@@ -357,7 +357,7 @@ test('8. shouldResumeWorkerInRunRework defaults to cold and buildZeroToolDiffSna
     fs.writeFileSync(path.join(tmpRepo, 'tracked.js'), 'export const a = 2;\n', 'utf8');
     fs.writeFileSync(path.join(tmpRepo, 'new-untracked.js'), 'export function bug() { return 42; }\n', 'utf8');
 
-    const snap = buildZeroToolDiffSnapshot(tmpRepo);
+    const snap = await buildZeroToolDiffSnapshot(tmpRepo);
     assert.equal(snap.ok, true);
     assert.ok(snap.diffText.includes('tracked.js'));
     assert.ok(snap.untrackedFiles.includes('new-untracked.js'));
@@ -419,7 +419,7 @@ test('9. stripPrivateSessionFields & summarizeLeadSessionMeta redact private fie
   assert.equal('rawSessionId' in nested.snapshot.pausedRun, false);
 });
 
-test('10. CLI permission bucket isolation + content-hashed workspace fingerprint + compactToolHistory currentUser protection', () => {
+test('10. CLI permission bucket isolation + content-hashed workspace fingerprint + compactToolHistory currentUser protection', async () => {
   assert.equal(resolveCliPermissionBucket('readonly'), 'readonly');
   assert.equal(resolveCliPermissionBucket('plan'), 'plan');
   assert.equal(resolveCliPermissionBucket('full'), 'full');
@@ -462,16 +462,16 @@ test('10. CLI permission bucket isolation + content-hashed workspace fingerprint
 
     fs.writeFileSync(path.join(tmpRepo, 'a.js'), 'export const x = 2;\n', 'utf8');
     fs.writeFileSync(path.join(tmpRepo, 'u.js'), 'export const u = 1;\n', 'utf8');
-    const fp1 = buildWorkspaceFingerprint(tmpRepo);
+    const fp1 = await buildWorkspaceFingerprint(tmpRepo);
 
     // Second edit to SAME already-dirty file (porcelain still says ' M a.js') must change fp!
     fs.writeFileSync(path.join(tmpRepo, 'a.js'), 'export const x = 3;\n', 'utf8');
-    const fp2 = buildWorkspaceFingerprint(tmpRepo);
+    const fp2 = await buildWorkspaceFingerprint(tmpRepo);
     assert.notEqual(fp2, fp1);
 
     // Second edit to SAME already-untracked file must also change fp!
     fs.writeFileSync(path.join(tmpRepo, 'u.js'), 'export const u = 2;\n', 'utf8');
-    const fp3 = buildWorkspaceFingerprint(tmpRepo);
+    const fp3 = await buildWorkspaceFingerprint(tmpRepo);
     assert.notEqual(fp3, fp2);
   } finally {
     fs.rmSync(tmpRepo, { recursive: true, force: true });

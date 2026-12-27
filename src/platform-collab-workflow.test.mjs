@@ -303,7 +303,7 @@ try {
   await applyWorktreeChanges(repo, worktree, { patch, untracked });
   assert.match(fs.readFileSync(path.join(repo, 'tracked.txt'), 'utf8'), /changed/);
   assert.equal(fs.readFileSync(path.join(repo, 'new.txt'), 'utf8'), 'new\n');
-  const fastOk = detectLightFastReviewContext({
+  const fastOk = await detectLightFastReviewContext({
     workspaceDir: repo,
     taskOutputs: [{ task: { testResults: { 'node --test': { exitCode: 0 } } } }],
     hasContract: false,
@@ -312,7 +312,7 @@ try {
   assert.equal(fastOk.eligible, true, 'small clean diff with green tests should trigger light fast review');
   assert.equal(fastOk.changedFiles.length, 2);
   assert.match(fastOk.diffSnippet, /changed/);
-  const fastNoTest = detectLightFastReviewContext({
+  const fastNoTest = await detectLightFastReviewContext({
     workspaceDir: repo,
     taskOutputs: [{ output: '测试全部通过' }],
     hasContract: false,
@@ -320,7 +320,7 @@ try {
   });
   assert.equal(fastNoTest.eligible, false);
   assert.equal(fastNoTest.reason, 'no-green-test-evidence');
-  const fastReReview = detectLightFastReviewContext({
+  const fastReReview = await detectLightFastReviewContext({
     workspaceDir: repo,
     taskOutputs: [{ output: '测试通过' }],
     hasContract: false,
@@ -328,7 +328,7 @@ try {
   });
   assert.equal(fastReReview.eligible, false);
   assert.equal(fastReReview.reason, 're-review');
-  const fastTooManyFiles = detectLightFastReviewContext({
+  const fastTooManyFiles = await detectLightFastReviewContext({
     workspaceDir: repo,
     taskOutputs: [{ task: { testResults: { 'node --test': { exitCode: 0 } } } }],
     hasContract: false,
@@ -357,7 +357,7 @@ try {
   fs.mkdirSync(path.join(diskTmp, 'host', 'requests'), { recursive: true });
   fs.writeFileSync(path.join(diskTmp, 'host', 'requests', 'undefined.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(diskTmp, 'ok.txt'), 'hello', 'utf8');
-  const diskEv = buildWorkspaceDiskEvidence(diskTmp, Date.now() - 10000);
+  const diskEv = await buildWorkspaceDiskEvidence(diskTmp, Date.now() - 10000);
   assert.equal(diskEv.recentFiles.length, 2);
   assert.equal(diskEv.anomalies.length, 1);
   assert.match(diskEv.anomalies[0].rel, /undefined\.json/);
@@ -617,11 +617,11 @@ try {
   const fakeRoom = { id: 'room_cp_test', workspaceDir: wsDir, checkpoints: [] };
 
   // (a) Normal CLI run: record new, modified, and deleted files, then /rollback restores everything
-  const b1 = cpMgr.captureWorkspaceBaseline(fakeRoom, 'run_cli_1', wsDir);
+  const b1 = await cpMgr.captureWorkspaceBaseline(fakeRoom, 'run_cli_1', wsDir);
   fs.writeFileSync(path.join(wsDir, 'keep.txt'), 'modified-by-cli-longer', 'utf8');
   fs.writeFileSync(path.join(wsDir, 'created.txt'), 'new-file', 'utf8');
   fs.unlinkSync(path.join(wsDir, 'drop.txt'));
-  const res1 = cpMgr.commitWorkspaceDiffToCheckpoint(fakeRoom, 'run_cli_1', wsDir, b1, { revertUnauthorized: false });
+  const res1 = await cpMgr.commitWorkspaceDiffToCheckpoint(fakeRoom, 'run_cli_1', wsDir, b1, { revertUnauthorized: false });
   assert.equal(res1.recorded, 3, 'should record created, modified, and deleted files');
   assert.equal(fakeRoom.checkpoints.length, 1);
 
@@ -632,11 +632,11 @@ try {
   assert.equal(fs.existsSync(path.join(wsDir, 'created.txt')), false);
 
   // (b) Readonly enforcement: unauthorized CLI writes are reverted immediately
-  const b2 = cpMgr.captureWorkspaceBaseline(fakeRoom, 'run_cli_ro', wsDir);
+  const b2 = await cpMgr.captureWorkspaceBaseline(fakeRoom, 'run_cli_ro', wsDir);
   fs.writeFileSync(path.join(wsDir, 'keep.txt'), 'unauthorized-overwrite', 'utf8');
   fs.writeFileSync(path.join(wsDir, 'rogue.txt'), 'should-be-deleted', 'utf8');
   fs.unlinkSync(path.join(wsDir, 'drop.txt'));
-  const res2 = cpMgr.commitWorkspaceDiffToCheckpoint(fakeRoom, 'run_cli_ro', wsDir, b2, { revertUnauthorized: true });
+  const res2 = await cpMgr.commitWorkspaceDiffToCheckpoint(fakeRoom, 'run_cli_ro', wsDir, b2, { revertUnauthorized: true });
   assert.equal(res2.reverted.length, 3, 'readonly guard must revert create, modify, and delete');
   assert.equal(fs.readFileSync(path.join(wsDir, 'keep.txt'), 'utf8'), 'original-content');
   assert.equal(fs.readFileSync(path.join(wsDir, 'drop.txt'), 'utf8'), 'must-stay');
@@ -696,11 +696,11 @@ try {
   const room450 = { id: 'room_n3', workspaceDir: ws450, checkpoints: [] };
 
   // (a) Full 450-file baseline + 1 new file -> /rollback deletes only the new file
-  const base450 = mgr450.captureWorkspaceBaseline(room450, 'run_n3_full', ws450);
+  const base450 = await mgr450.captureWorkspaceBaseline(room450, 'run_n3_full', ws450);
   assert.equal(base450.files.size, 450);
   const newFileFull = path.join(ws450, 'brand_new_full.txt');
   fs.writeFileSync(newFileFull, 'created-in-run', 'utf8');
-  const diffFull = mgr450.commitWorkspaceDiffToCheckpoint(room450, 'run_n3_full', ws450, base450, { revertUnauthorized: false });
+  const diffFull = await mgr450.commitWorkspaceDiffToCheckpoint(room450, 'run_n3_full', ws450, base450, { revertUnauthorized: false });
   assert.equal(diffFull.recorded, 1);
   const rb450 = mgr450.rollbackCheckpoint(room450, 'run_n3_full');
   assert.equal(rb450.ok, true);
@@ -710,12 +710,12 @@ try {
   }
 
   // (b) Truncated scan (maxFiles=200 on 450 files) must still never delete unscanned pre-existing files
-  const baseTrunc = mgr450.captureWorkspaceBaseline(room450, 'run_n3_trunc', ws450, { maxFiles: 200 });
+  const baseTrunc = await mgr450.captureWorkspaceBaseline(room450, 'run_n3_trunc', ws450, { maxFiles: 200 });
   assert.equal(baseTrunc.truncated, true);
   assert.ok(baseTrunc.warning, 'truncated baseline must emit explicit warning');
   const newFileTrunc = path.join(ws450, 'zzz_brand_new_trunc.txt');
   fs.writeFileSync(newFileTrunc, 'created-under-trunc', 'utf8');
-  mgr450.commitWorkspaceDiffToCheckpoint(room450, 'run_n3_trunc', ws450, baseTrunc, { revertUnauthorized: false });
+  await mgr450.commitWorkspaceDiffToCheckpoint(room450, 'run_n3_trunc', ws450, baseTrunc, { revertUnauthorized: false });
   mgr450.rollbackCheckpoint(room450, 'run_n3_trunc');
   for (let i = 0; i < 450; i += 1) {
     assert.equal(fs.existsSync(path.join(ws450, `old_${String(i).padStart(3, '0')}.txt`)), true, `truncated rollback must preserve old_${i}`);
@@ -735,11 +735,11 @@ try {
   }
   const mgr200 = createCheckpointManager(cp200);
   const room200 = { id: 'room_n4', workspaceDir: ws200, checkpoints: [] };
-  const base200 = mgr200.captureWorkspaceBaseline(room200, 'run_n4', ws200);
+  const base200 = await mgr200.captureWorkspaceBaseline(room200, 'run_n4', ws200);
   assert.equal(base200.snapshotExisting, true, '>160 files must still enable pre-edit backup');
   assert.equal(base200.backups.size, 200);
   fs.writeFileSync(path.join(ws200, 'f_199.txt'), 'v2-edited', 'utf8');
-  const diff200 = mgr200.commitWorkspaceDiffToCheckpoint(room200, 'run_n4', ws200, base200, { revertUnauthorized: false });
+  const diff200 = await mgr200.commitWorkspaceDiffToCheckpoint(room200, 'run_n4', ws200, base200, { revertUnauthorized: false });
   assert.equal(diff200.recorded, 1);
   assert.equal(room200.checkpoints.length, 1);
   mgr200.rollbackCheckpoint(room200, 'run_n4');
@@ -747,7 +747,7 @@ try {
 } finally {
   try { fs.rmSync(n4Tmp, { recursive: true, force: true }); } catch {}
 }
-assert.match(collabSrc, /const commitCliBaseline = \(\) => \{/);
+assert.match(collabSrc, /const commitCliBaseline = async \(\) => \{/);
 assert.match(collabSrc, /finally\s*\{[\s\S]{0,200}commitCliBaseline\(\)/);
 
 // 20) N2 + N1 + N5: parallel-synth permission, Phase 4 synth baseline/readonly guard, dsh sandbox non-silent fallback
@@ -845,10 +845,10 @@ assert.match(collabSrc, /审查官自修改动核验清单（主控定稿前必�
   const revCp = createCheckpointManager(revCpDir);
   fs.writeFileSync(path.join(revWs, 'existing.js'), 'const a = 1;\n');
   const revRoom = { id: 'room_rev', workspaceDir: revWs, checkpoints: [] };
-  const base = revCp.captureWorkspaceBaseline(revRoom, 'run_rev_1', revWs);
+  const base = await revCp.captureWorkspaceBaseline(revRoom, 'run_rev_1', revWs);
   fs.writeFileSync(path.join(revWs, 'existing.js'), 'const a = 200; // modified by reviewer\n');
   fs.writeFileSync(path.join(revWs, 'added.js'), 'const b = 3;\n');
-  const revDiff = revCp.commitWorkspaceDiffToCheckpoint(revRoom, 'run_rev_1', revWs, base, { revertUnauthorized: false });
+  const revDiff = await revCp.commitWorkspaceDiffToCheckpoint(revRoom, 'run_rev_1', revWs, base, { revertUnauthorized: false });
   assert.ok(Array.isArray(revDiff.changedFiles) && revDiff.changedFiles.length === 2, 'changedFiles must record modified and created files');
   assert.ok(revDiff.changedFiles.some((f) => f.relPath === 'existing.js' && f.action === 'modified'));
   assert.ok(revDiff.changedFiles.some((f) => f.relPath === 'added.js' && f.action === 'created'));
@@ -961,7 +961,7 @@ try {
   const bAsync2 = await m1Mgr.captureWorkspaceBaselineAsync(m1Room, 'run_async_2', m1Ws, { maxFiles: 30 });
   assert.ok(bAsync2 && bAsync2.backups.size === 30);
   fs.writeFileSync(path.join(m1Ws, 'file_00.txt'), 'edited-by-task', 'utf8');
-  const m1Diff = m1Mgr.commitWorkspaceDiffToCheckpoint(m1Room, 'run_async_2', m1Ws, bAsync2, { revertUnauthorized: false });
+  const m1Diff = await m1Mgr.commitWorkspaceDiffToCheckpoint(m1Room, 'run_async_2', m1Ws, bAsync2, { revertUnauthorized: false });
   assert.equal(m1Diff.recorded, 1);
   const m1Rb = m1Mgr.rollbackCheckpoint(m1Room, 'run_async_2');
   assert.equal(m1Rb.ok, true, `rollback must succeed: ${JSON.stringify(m1Rb)}`);
@@ -1055,7 +1055,7 @@ try {
     const b3 = await mgr.captureWorkspaceBaselineAsync(roomObj, 'run_n2', ws);
     assert.ok(b3);
     fs.writeFileSync(verFile, 'BROKEN-TEXT', 'utf8');
-    const diff3 = mgr.commitWorkspaceDiffToCheckpoint(roomObj, 'run_n2', ws, b3, { revertUnauthorized: false });
+    const diff3 = await mgr.commitWorkspaceDiffToCheckpoint(roomObj, 'run_n2', ws, b3, { revertUnauthorized: false });
     assert.ok(diff3.recorded >= 1);
     const rb3 = mgr.rollbackCheckpoint(roomObj, 'run_n2');
     assert.equal(rb3.ok, true);
@@ -1103,7 +1103,7 @@ try {
     const bl = await mgr.captureWorkspaceBaselineAsync(roomObj, 'run_r1', ws);
     fs.writeFileSync(path.join(ws, 'keep.txt'), 'changed', 'utf8');
     fs.writeFileSync(path.join(ws, 'new.txt'), 'user-new', 'utf8');
-    const diffRes = mgr.commitWorkspaceDiffToCheckpoint(roomObj, 'run_r1', ws, bl, { revertUnauthorized: true });
+    const diffRes = await mgr.commitWorkspaceDiffToCheckpoint(roomObj, 'run_r1', ws, bl, { revertUnauthorized: true });
     assert.equal(diffRes.reverted.length, 2);
     assert.equal(fs.readFileSync(path.join(ws, 'keep.txt'), 'utf8'), 'original');
     assert.equal(fs.existsSync(path.join(ws, 'new.txt')), false);
@@ -1516,11 +1516,11 @@ try {
     fs.utimesSync(fullPath, mtime, mtime);
   }
   const worktreeStartedAt = actNow - 60_000;
-  const files = getRecentSupervisorWorktreeFiles({ worktreeDir: isolated, worktreeStartedAt }, actNow);
+  const files = await getRecentSupervisorWorktreeFiles({ worktreeDir: isolated, worktreeStartedAt }, actNow);
   assert.deepEqual(files.map((file) => file.rel), ['recent.js']);
   assert.equal(hasRecentSupervisorActivity(files, [], actNow), true);
-  assert.deepEqual(getRecentSupervisorWorktreeFiles({}, actNow), []);
-  assert.deepEqual(buildWorkspaceDiskEvidence(workspace, actNow - 180_000).recentFiles, [],
+  assert.deepEqual(await getRecentSupervisorWorktreeFiles({}, actNow), []);
+  assert.deepEqual((await buildWorkspaceDiskEvidence(workspace, actNow - 180_000)).recentFiles, [],
     'shared workspace evidence must exclude other worktrees');
 
   // 4) Routing: a short "continue" must go complex when a contract exists or tasks are unfinished.
@@ -1656,7 +1656,7 @@ try {
 
   const rwTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'collab-rw-diff-'));
   try {
-    assert.equal(buildReworkDiffContext(rwTmp, ['a.mjs']), '', 'non-git directory returns empty diff');
+    assert.equal(await buildReworkDiffContext(rwTmp, ['a.mjs']), '', 'non-git directory returns empty diff');
     execFileSync('git', ['init'], { cwd: rwTmp, stdio: 'ignore', windowsHide: true });
     execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: rwTmp, stdio: 'ignore', windowsHide: true });
     execFileSync('git', ['config', 'user.name', 'Test'], { cwd: rwTmp, stdio: 'ignore', windowsHide: true });
@@ -1671,7 +1671,7 @@ try {
     fs.mkdirSync(path.join(rwTmp, '.collab-scratch'), { recursive: true });
     fs.writeFileSync(path.join(rwTmp, '.collab-scratch', 'tmp.mjs'), 'console.log(1);\n', 'utf8');
 
-    const diffScoped = buildReworkDiffContext(rwTmp, ['a.mjs', 'c.mjs', '.collab-scratch/tmp.mjs'], 6000);
+    const diffScoped = await buildReworkDiffContext(rwTmp, ['a.mjs', 'c.mjs', '.collab-scratch/tmp.mjs'], 6000);
     assert.match(diffScoped, /a\.mjs/, 'includes changed tracked file from rework scope');
     assert.match(diffScoped, /c\.mjs[\s\S]*\+export const c = 3;/, 'includes untracked file created in rework scope');
     assert.doesNotMatch(diffScoped, /b\.mjs/, 'excludes dirty files outside rework scope when changedRelPaths specified');

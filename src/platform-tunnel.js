@@ -4,12 +4,14 @@
 // 固定网址的配置放在数据目录的 tunnel.json：
 //   { "mode": "named", "hostname": "chat.example.com", "tunnel": "agent-chat", "credentials": "C:\\...\\xxx.json" }
 // 也可以直接用环境变量 QQA_PLATFORM_ORIGIN=https://chat.example.com 指向别的反代。
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import { createWriteStream } from 'node:fs';
 
+const execFileAsync = promisify(execFile);
 const DOWNLOADS = {
   'win32-x64': 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe',
   'win32-ia32': 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-386.exe',
@@ -31,6 +33,23 @@ export class PlatformTunnel {
     this.child = null;
     this.buffer = '';
     this.fixed = this.readFixed();
+    this.generation = 0;
+  }
+
+  async listProcesses() {
+    const { stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
+    ], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
+    const rows = JSON.parse(stdout.trim() || '[]');
+    return Array.isArray(rows) ? rows : [rows];
+  }
+
+  matchesProcess(row, fixed = this.fixed) {
+    const args = String(row?.CommandLine || '').replace(/"/g, '').split(/\s+/);
+    const url = args.indexOf('--url');
+    const run = args.indexOf('run');
+    if (url < 0 || args[url + 1] !== `http://127.0.0.1:${this.port}`) return false;
+    return fixed?.tunnel ? run >= 0 && args[run + 1] === fixed.tunnel : run < 0;
   }
 
   /** 读固定网址配置；文件坏了就当没配，别让整个平台起不来。 */
@@ -198,6 +217,8 @@ export class PlatformTunnel {
    */
   async reuseExisting() {
     if (process.platform !== 'win32') return false;
+    const generation = this.generation;
+    const fixed = this.fixed;
     try {
       // 先确认自己的源站端口是通的（守护进程自己刚起来时可能还没绑上，这里给一点时间）。
       let sourceUp = false;
@@ -209,14 +230,9 @@ export class PlatformTunnel {
         await new Promise((r) => setTimeout(r, 200));
       }
       if (!sourceUp) return false;
-      const wantTunnel = this.fixed?.tunnel || '';
-      const wantPort = `127.0.0.1:${this.port}`;
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
-        "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | Select-Object -ExpandProperty CommandLine"
-      ], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
-      const lines = String(out || '').split(/\r?\n/).filter(Boolean);
-      const mine = lines.find((line) => line.includes(wantPort)
-        && (!wantTunnel || line.includes(`run ${wantTunnel}`) || line.includes(wantTunnel)));
+      const rows = await this.listProcesses();
+      if (generation !== this.generation || fixed !== this.fixed) return false;
+      const mine = rows.some(row => this.matchesProcess(row, fixed));
       if (!mine) return false;
       this.set({ status: 'running', url: this.fixed?.origin || this.state.url || '', error: '' });
       return true;
@@ -230,14 +246,12 @@ export class PlatformTunnel {
     if (!this.fixed) return;
     if (!['running', 'starting'].includes(this.state.status)) return;
     if (process.platform !== 'win32') return;
+    const { fixed, state } = this;
     try {
-      const wantTunnel = this.fixed.tunnel || '';
-      const wantPort = `127.0.0.1:${this.port}`;
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
-        "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | Select-Object -ExpandProperty CommandLine"
-      ], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
-      const lines = String(out || '').split(/\r?\n/).filter(Boolean);
-      const mine = lines.some((line) => line.includes(wantPort) && (!wantTunnel || line.includes(wantTunnel)));
+      this.checkPending ??= this.listProcesses().finally(() => { this.checkPending = null; });
+      const rows = await this.checkPending;
+      if (state !== this.state || fixed !== this.fixed) return;
+      const mine = rows.some(row => this.matchesProcess(row, fixed));
       if (!mine) {
         console.log('[tunnel] 心跳发现隧道进程不在了，标记为 idle 准备重连');
         this.set({ status: 'idle', url: '', error: '隧道进程不在了' });
@@ -245,12 +259,23 @@ export class PlatformTunnel {
     } catch { /* 查不到就当它还在，下一轮再查 */ }
   }
   async start() {
+    if (this.stopPending) await this.stopPending;
+    if (this.startPending) return this.startPending;
+    const pending = this.startOnce(this.generation);
+    this.startPending = pending;
+    try { return await pending; }
+    finally { if (pending === this.startPending) this.startPending = null; }
+  }
+
+  async startOnce(generation) {
     if (this.state.status === 'running' || this.state.status === 'starting') return this.snapshot();
     // 已经有隧道进程在跑（上一次主程序启动留下的 detached 进程）就直接复用，
     // 别再起第二条 —— 同一个 tunnel 起两条会互相踢，表现就是两个都连不稳。
     if (!this.child && await this.reuseExisting()) return this.snapshot();
     try {
+      if (generation !== this.generation) return this.snapshot();
       const binary = await this.ensureBinary();
+      if (generation !== this.generation) return this.snapshot();
       this.set({ status: 'starting', url: this.fixed?.origin || '', error: '' });
       const credentials = this.fixed?.credentials || '';
       if (this.fixed && credentials && !fs.existsSync(credentials)) {
@@ -273,6 +298,7 @@ export class PlatformTunnel {
       let ready = false;
       const succeed = (url) => { if (!ready) { ready = true; this.set({ status: 'running', url, error: '' }); } };
       const onData = (chunk) => {
+        if (this.child !== child) return;
         const text = String(chunk);
         // cloudflared 把地址打在 stderr 上，而且会掺 ANSI 颜色码。
         this.buffer = (this.buffer + text.replace(/\x1b\[[0-9;]*m/g, '')).slice(-8000);
@@ -287,10 +313,11 @@ export class PlatformTunnel {
       child.stdout.on('data', onData);
       child.stderr.on('data', onData);
       child.on('exit', (code) => {
+        if (this.child !== child) return;
         this.child = null;
         if (this.state.status !== 'idle') this.set({ status: code === 0 ? 'idle' : 'error', url: '', error: code === 0 ? '' : `cloudflared 退出了（代码 ${code}）` });
       });
-      child.on('error', (error) => { this.child = null; this.set({ status: 'error', url: '', error: error.message }); });
+      child.on('error', (error) => { if (this.child !== child) return; this.child = null; this.set({ status: 'error', url: '', error: error.message }); });
       // 心跳：detached 进程被系统/安全软件杀掉时，exit 事件不一定送得到这里，
       // state 会一直停在 'running'，可公网早就 502 了。每 45 秒自己核一次。
       if (this.watchTimer) clearInterval(this.watchTimer);
@@ -298,16 +325,18 @@ export class PlatformTunnel {
       if (this.watchTimer.unref) this.watchTimer.unref();
       // 最多等 25 秒；有些网络下 cloudflared 建连很慢。
       for (let i = 0; i < 100; i++) {
+        if (generation !== this.generation) return this.snapshot();
         if (this.state.status === 'running' || this.state.status === 'error') break;
         await new Promise((r) => setTimeout(r, 250));
       }
+      if (generation !== this.generation) return this.snapshot();
       if (this.state.status === 'starting') {
         this.stop();
         this.set({ status: 'error', url: '', error: this.fixed ? '固定网址隧道没连上。检查 tunnel.json 和 Cloudflare 那边隧道的 Public Hostname 配置。' : '隧道启动超时了。检查网络能不能访问 github.com / cloudflare.com。' });
       }
       return this.snapshot();
     } catch (error) {
-      this.set({ status: 'error', url: '', error: error.message });
+      if (generation === this.generation) this.set({ status: 'error', url: '', error: error.message });
       return this.snapshot();
     }
   }
@@ -316,34 +345,36 @@ export class PlatformTunnel {
     // 注意：这里故意不 kill cloudflared。
     // 它是 detached 的独立进程，主程序退出、更新、重启都跟它无关 —— 杀掉它网站就断了。
     // 真要停公网访问，走 stopHard()（只有用户明确点「关闭公网访问」时才调）。
-    const child = this.child;
+    this.generation++;
+    this.startPending = null;
+    clearInterval(this.watchTimer);
+    this.watchTimer = null;
     this.child = null;
     this.set({ status: 'idle', url: '', error: '', progress: 0 });
     return this.snapshot();
   }
 
   /** 真的把隧道进程杀掉 —— 用户点「关闭公网访问」时才用。 */
-  stopHard() {
-    const child = this.child;
-    this.child = null;
+  async stopHard() {
+    if (this.stopPending) return this.stopPending;
+    const { child, fixed } = this;
+    this.stop();
     if (child) { try { child.kill(); } catch { /* 已经退出 */ } }
-    // detached 的进程可能已经不在 this.child 里（主程序重启后认领不到），按命令行兜底找一遍。
-    if (process.platform === 'win32') {
-      try {
-        const wantTunnel = this.fixed?.tunnel || '';
-        const out = execFileSync('powershell.exe', ['-NoProfile', '-Command',
-          "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress"
-        ], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
-        const parsed = JSON.parse(out || '[]');
-        for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
-          const cmd = String(item.CommandLine || '');
-          if (!wantTunnel || cmd.includes(wantTunnel)) {
-            try { execFileSync('taskkill', ['/PID', String(item.ProcessId), '/F'], { windowsHide: true }); } catch { /* 已退 */ }
-          }
-        }
-      } catch { /* 找不到就算了 */ }
-    }
-    this.set({ status: 'idle', url: '', error: '', progress: 0 });
+    if (process.platform !== 'win32') return this.snapshot();
+    this.stopPending = this.stopDetached(fixed);
+    try { return await this.stopPending; }
+    finally { this.stopPending = null; }
+  }
+
+  async stopDetached(fixed) {
+    try {
+      for (const row of await this.listProcesses()) {
+        if (!this.matchesProcess(row, fixed) || !Number.isSafeInteger(row.ProcessId) || row.ProcessId <= 0) continue;
+        try {
+          await execFileAsync('taskkill', ['/PID', String(row.ProcessId), '/F'], { windowsHide: true, timeout: 5000 });
+        } catch { /* 已退 */ }
+      }
+    } catch { /* 找不到就算了 */ }
     return this.snapshot();
   }
 

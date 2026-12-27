@@ -54,13 +54,13 @@ function buildZip(entries) {
   return Buffer.concat([...localParts, cdBuf, eocd]);
 }
 
-test('extracts UTF-8 text, DOCX XML, and FlateDecode PDF streams cleanly', () => {
+test('extracts UTF-8 text, DOCX XML, and FlateDecode PDF streams cleanly', async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pfe-test-'));
   try {
     // 1. Plain UTF-8 markdown
     const mdFile = path.join(tmp, 'spec.md');
     fs.writeFileSync(mdFile, '# 产品规格说明书\n- 含量：99.8%\n- 包装：25kg/桶\n', 'utf8');
-    const rMd = extractFileTextFromDisk(mdFile, 'spec.md');
+    const rMd = await extractFileTextFromDisk(mdFile, 'spec.md');
     assert.equal(rMd.ok, true);
     assert.match(rMd.text, /产品规格说明书/);
     assert.match(rMd.text, /99\.8%/);
@@ -72,7 +72,7 @@ test('extracts UTF-8 text, DOCX XML, and FlateDecode PDF streams cleanly', () =>
       data: '<w:document><w:body><w:p><w:r><w:t>英文模板 &amp; 产品卖点</w:t></w:r></w:p><w:p><w:r><w:t>GMP 认证</w:t></w:r></w:p></w:body></w:document>',
     }]);
     fs.writeFileSync(docxFile, docxBuf);
-    const rDocx = extractFileTextFromDisk(docxFile, 'product.docx');
+    const rDocx = await extractFileTextFromDisk(docxFile, 'product.docx');
     assert.equal(rDocx.ok, true);
     assert.match(rDocx.text, /英文模板 & 产品卖点/);
     assert.match(rDocx.text, /GMP 认证/);
@@ -86,19 +86,19 @@ test('extracts UTF-8 text, DOCX XML, and FlateDecode PDF streams cleanly', () =>
       Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1'),
     ]);
     fs.writeFileSync(pdfFile, pdfBuf);
-    const rPdf = extractFileTextFromDisk(pdfFile, 'spec.pdf');
+    const rPdf = await extractFileTextFromDisk(pdfFile, 'spec.pdf');
     assert.equal(rPdf.ok, true);
     assert.match(rPdf.text, /Product Spec v2\.0/);
 
     // 4. Image-only PDF returns graceful explanation instead of crashing
     const emptyPdf = path.join(tmp, 'scan.pdf');
     fs.writeFileSync(emptyPdf, '%PDF-1.4\n%%EOF\n', 'latin1');
-    const rScan = extractFileTextFromDisk(emptyPdf, 'scan.pdf');
+    const rScan = await extractFileTextFromDisk(emptyPdf, 'scan.pdf');
     assert.equal(rScan.ok, false);
     assert.match(rScan.reason, /扫描|提取/);
 
     // 5. buildAttachmentFilesPromptBlock resolves /media/ safely and skips images
-    const block = buildAttachmentFilesPromptBlock([
+    const block = await buildAttachmentFilesPromptBlock([
       { kind: 'image', url: '/media/photo.png', name: 'photo.png' },
       { kind: 'file', url: 'https://agent-chat.top/media/product.docx?v=1', name: '产品规格.docx' },
       { kind: 'file', url: '/media/../../etc/passwd', name: 'passwd' },

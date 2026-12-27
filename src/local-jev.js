@@ -13,7 +13,8 @@
 //     （buildJevPrompt）—— 以后做 LoRA 蒸馏必须与线上逐字相同，绝不能有第二份实现。
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { getConfig, ROOT, DATA_DIR } from './config.js';
 
 const DEFAULT_PORT = 18080;
@@ -276,11 +277,10 @@ export async function ensureLocalJev({ log = () => {} } = {}) {
   }
   async function foreignServerExists() {
     try {
-      const { execSync } = await import('node:child_process');
-      const out = execSync(
-        'powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \\"name=\'llama-server.exe\'\\" | Select-Object ProcessId,CommandLine | ConvertTo-Json"',
-        { encoding: 'utf8', timeout: 4000, windowsHide: true }
-      );
+      const { stdout: out } = await promisify(execFile)('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        "Get-CimInstance Win32_Process -Filter \"name='llama-server.exe'\" | Select-Object ProcessId,CommandLine | ConvertTo-Json"
+      ], { encoding: 'utf8', timeout: 4000, windowsHide: true });
       const j = JSON.parse(out || '[]');
       const arr = Array.isArray(j) ? j : [j];
       // 外来 = 不是本进程拉起的（本进程的 st.proc.pid 是自己人），且命令行带同端口

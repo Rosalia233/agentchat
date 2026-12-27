@@ -83,6 +83,9 @@ export const TRUSTED_COMFY_NODE_CLASSES = new Set([
   'EmptyLatentImage',
   'EmptySD3LatentImage',
   'EmptyHunyuanLatentVideo',
+  // Built-in comfy_extras/nodes_hunyuan.py nodes used by the two 1.5 presets.
+  'EmptyHunyuanVideo15Latent',
+  'HunyuanVideo15ImageToVideo',
   'EmptyMochiLatentVideo',
   'EmptyLTXVLatentVideo',
   'EmptyWanLatentVideo',

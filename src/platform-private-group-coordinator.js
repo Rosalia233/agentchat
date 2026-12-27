@@ -640,6 +640,23 @@ export function findPenetrationTargetId({
   return botHits.length === 1 ? botHits[0] : '';
 }
 
+function isVerbalSpeculativeClause(rawClause = '') {
+  const txt = String(rawClause || '').trim();
+  if (!txt) return false;
+  const hasConcreteTouchVerb = /(?:插进?|塞[入进]?|捅开?|顶[进去撞]?|撞[进击]?|爆操|猛操|狠操|操[你我她死烂坏]|干[死烂坏]|后入|骑上来|坐上来|坐下去|跨坐|抠|扣[弄穴]?|指交|舔|吮|吸|含住|含着|揉|摸|捏|拍|扇|掰开?|踩|蹬|射[进出]|内射|亲亲|舌吻|吻)/.test(txt);
+  if (hasConcreteTouchVerb) return false;
+  return /(?:觉得|喜欢|选|好不好|好还是|怎么样|生个|男宝宝|女宝宝|多根肉棒|多了个小穴|长大|培养|小姨|帮忙解决|解决.{0,4}性欲|以后|将来|[？?]$)/.test(txt);
+}
+
+function detectPenetrationBodyDetails(rawText = '') {
+  const txt = String(rawText || '');
+  const hasAnal = /(?:屁眼|后庭|肛门|后穴)/.test(txt);
+  const hasVaginal = /(?:小穴|骚穴|骚逼|嫩穴|白虎|子宫|花心|阴道)/.test(txt);
+  const hole = hasAnal && !hasVaginal ? 'anal' : (hasVaginal ? 'vaginal' : '');
+  const pose = /(?:后入|趴[着在]?|撅起?屁股)/.test(txt) ? 'rear' : '';
+  return { hole, pose };
+}
+
 function splitOwnerClauses(rawText) {
   const clean = String(rawText || '').trim();
   if (!clean) return [];
@@ -723,6 +740,7 @@ export function analyzeOwnerTargetScope({
     return parts.map(text => ({ ...clause, text }));
   });
 
+  const allExplicitIdsInText = findOrderedMentions({ text: cleanText, candidates, aliasMap }).orderedMentionedIds;
   const askedToWait = new Set();
   const activeByBot = new Map(candIds.map((id) => [id, []]));
   const deferredByBot = new Map(candIds.map((id) => [id, []]));
@@ -734,6 +752,17 @@ export function analyzeOwnerTargetScope({
   for (const clause of clauses) {
     const mentionedIds = findClauseTargets(clause.text, candidates, aliasMap);
     const mentionsAll = GROUP_ALL_RE.test(clause.text) && !PAIR_SCOPED_RE.test(clause.text);
+    const pairScopedClause = mentionedIds.length === 0 && PAIR_SCOPED_RE.test(clause.text);
+    let pairTargets = [];
+    if (pairScopedClause && candIds.length >= 3) {
+      const excludedSet = allExplicitIdsInText.length > 0
+        ? new Set(allExplicitIdsInText)
+        : (priorActive.length === 1 ? new Set(priorActive) : null);
+      if (excludedSet) {
+        const restPair = candIds.filter((id) => !excludedSet.has(id));
+        if (restPair.length === 2) pairTargets = restPair;
+      }
+    }
     // A named request to stand back is not physical contact or a future promise.
     if (mentionedIds.length === 1 && /(?:别吵了?|先别插手|先别动|先让开|先退开|先别过来)[呀啊吧啦~～\s]*$/.test(clause.text)) {
       askedToWait.add(mentionedIds[0]);
@@ -766,6 +795,9 @@ export function analyzeOwnerTargetScope({
     if (mentionedIds.length > 0) {
       lastExplicitActive = mentionedIds;
       for (const id of mentionedIds) activeByBot.get(id)?.push(clause.text);
+    } else if (pairTargets.length > 0) {
+      lastExplicitActive = pairTargets;
+      for (const id of pairTargets) activeByBot.get(id)?.push(clause.text);
     } else if (mentionsAll) {
       lastExplicitActive = candIds.slice();
       for (const id of candIds) activeByBot.get(id)?.push(clause.text);
@@ -788,13 +820,16 @@ export function analyzeOwnerTargetScope({
     .filter((id) => (activeByBot.get(id) || []).some((cl) => !myClauseSet.has(cl)))
     .map(nameOf);
 
+  const verbalOnlyActive = activeClauses.length > 0
+    && activeClauses.every((cl) => isVerbalSpeculativeClause(cl))
+    && isVerbalSpeculativeClause(cleanText);
   let isDirectlyTouchedNow;
-  if (activeClauses.length > 0) {
+  if (activeClauses.length > 0 && !verbalOnlyActive) {
     isDirectlyTouchedNow = true;
-  } else if (deferredClauses.length > 0 || otherActiveBotIds.length > 0) {
+  } else if (verbalOnlyActive || deferredClauses.length > 0 || otherActiveBotIds.length > 0) {
     isDirectlyTouchedNow = false;
   } else {
-    isDirectlyTouchedNow = unattributedNonDeferred > 0 || clauses.length === 0;
+    isDirectlyTouchedNow = (unattributedNonDeferred > 0 || clauses.length === 0) && !isVerbalSpeculativeClause(cleanText);
   }
 
   const scopedOwnerText = !isDirectlyTouchedNow
@@ -806,17 +841,21 @@ export function analyzeOwnerTargetScope({
   if (standBack) {
     targetStateHint = '【本轮让位】对方让你先停下，安静给其他人留位置。可以沉默。';
   } else if (!isDirectlyTouchedNow) {
-    const namesText = otherActiveNames.join('、');
-    const contactPart = otherActiveNames.length
-      ? `正在和 ${namesText} 身体接触，`
-      : '';
-    const directedPart = otherActiveNames.length
-      ? `主人这句是直接对 ${namesText} 说的（不是在说你/不是在指挥你），不要把主人对 ${namesText} 的吐槽或指令当成在说自己！`
-      : '';
-    const deferredPart = deferredClauses.length
-      ? `；主人对你只是口头安抚/预告「${deferredClauses.join('，').slice(0, 80)}」`
-      : '';
-    targetStateHint = `【当前物理位置明确】${directedPart}主人此刻${contactPart}没有在碰或插你的身体${deferredPart}。你此刻是在旁边等待/观看/吃醋撒娇或配合，严禁把自己写成正在被插、被顶、被亲嘴或正在高潮！`;
+    if (verbalOnlyActive) {
+      targetStateHint = '【纯口头调侃】主人此刻只是在跟你纯口头调侃或假设提问，没有真的碰或插你的身体！自然接住话头拌嘴或撩拨即可，严禁自己凭空写被插、被顶或当场高潮！';
+    } else {
+      const namesText = otherActiveNames.join('、');
+      const contactPart = otherActiveNames.length
+        ? `正在和 ${namesText} 身体接触，`
+        : '';
+      const directedPart = otherActiveNames.length
+        ? `主人这句是直接对 ${namesText} 说的（不是在说你/不是在指挥你），不要把主人对 ${namesText} 的吐槽或指令当成在说自己！`
+        : '';
+      const deferredPart = deferredClauses.length
+        ? `；主人对你只是口头安抚/预告「${deferredClauses.join('，').slice(0, 80)}」`
+        : '';
+      targetStateHint = `【当前物理位置明确】${directedPart}主人此刻${contactPart}没有在碰或插你的身体${deferredPart}。你此刻是在旁边等待/观看/吃醋撒娇或配合，严禁把自己写成正在被插、被顶、被亲嘴或正在高潮！`;
+    }
   } else if (activeClauses.length > 0 && otherExclusiveNames.length > 0) {
     targetStateHint = `【当前物理位置明确】主人此刻对你做的具体动作只有：「${scopedOwnerText.slice(0, 100)}」；其余动作是对 ${otherExclusiveNames.join('、')} 做的，只写你自己被触碰部位的真实反应，绝不要把主人对 ${otherExclusiveNames.join('、')} 做的动作写到你身上！`;
   }
@@ -951,9 +990,21 @@ export function planSpeakers({
     }
 
     const plan = orderedMentionedIds.map((id) => ({ id, reason: 'addressed', allowSilent: false }));
-    if (rest.length > 0) {
+    let remainingRest = rest;
+    if (isIntimateScene && !addressesAll && PAIR_SCOPED_RE.test(text) && rest.length >= 2) {
+      const pairActiveRest = rest.filter((id) => {
+        const sc = analyzeOwnerTargetScope({ text, botId: id, candidates, aliasMap, activeTurnBotIds: primaryBotIds?.length ? primaryBotIds : lastTurnBots });
+        return sc.activeClauses.length > 0 && !sc.standBack;
+      });
+      if (pairActiveRest.length > 0) {
+        const pairSet = new Set(pairActiveRest);
+        for (const id of pairActiveRest) plan.push({ id, reason: 'addressed', allowSilent: false });
+        remainingRest = rest.filter((id) => !pairSet.has(id));
+      }
+    }
+    if (remainingRest.length > 0) {
       if (addressesAll || mentionList.includes('@all')) {
-        const shuffledRest = shuffle(rest, rng);
+        const shuffledRest = shuffle(remainingRest, rng);
         const reason = (isIntimateScene || hasSequentialCue) ? 'scene-ordered' : 'group-optional';
         const allowSilent = !(addressesAll || mentionList.includes('@all'));
         for (const id of shuffledRest) {
@@ -966,7 +1017,7 @@ export function planSpeakers({
             isIntimateScene &&
             activePenetrationBotId &&
             activePenetrationBotId !== quotedBotId &&
-            rest.includes(activePenetrationBotId)
+            remainingRest.includes(activePenetrationBotId)
           ) {
             plan.push({
               id: activePenetrationBotId,
@@ -974,7 +1025,7 @@ export function planSpeakers({
               allowSilent: true,
             });
           } else {
-            const observers = pickDynamicObservers(rest, {
+            const observers = pickDynamicObservers(remainingRest, {
               recentEntries,
               nowMs,
               rng,
@@ -986,11 +1037,12 @@ export function planSpeakers({
             plan.push(...observers);
           }
         } else {
-          const observers = pickDynamicObservers(rest, {
+          const twoExplicitActive = orderedMentionedIds.length >= 2;
+          const observers = pickDynamicObservers(remainingRest, {
             recentEntries,
             nowMs,
             rng,
-            emptyProb: 0.35,
+            emptyProb: twoExplicitActive ? 0.70 : 0.35,
             oneProb: 0.80,
             forceRejoinOnSoloTarget: isIntimateScene && orderedMentionedIds.length === 1 ? orderedMentionedIds[0] : '',
             observeReason: 'group-observe',
@@ -1386,6 +1438,8 @@ export function createPrivateGroupCoordinator({
       if (hasPenExitOnly || !preliminaryIntimate || penDeferredOut) {
         state.penetrationBotId = '';
         state.penetrationBotIdAt = 0;
+        state.penetrationHole = '';
+        state.penetrationPose = '';
         if (queuedNextNow) {
           state.queuedPenetrationBotId = queuedNextNow;
           state.queuedPenetrationBotIdAt = humanEntry.at;
@@ -1398,8 +1452,16 @@ export function createPrivateGroupCoordinator({
           state.primaryBotIdsAt = 0;
         }
       } else if (activePenetrationBotId && (isPenetrationTurn || state.penetrationBotId === activePenetrationBotId)) {
+        const prevPenBotId = state.penetrationBotId;
         state.penetrationBotId = activePenetrationBotId;
         state.penetrationBotIdAt = humanEntry.at;
+        if (isPenetrationTurn || prevPenBotId !== activePenetrationBotId) {
+          const penDetails = detectPenetrationBodyDetails(humanEntry.text);
+          if (penDetails.hole) state.penetrationHole = penDetails.hole;
+          else if (prevPenBotId !== activePenetrationBotId) state.penetrationHole = '';
+          if (penDetails.pose) state.penetrationPose = penDetails.pose;
+          else if (prevPenBotId !== activePenetrationBotId) state.penetrationPose = '';
+        }
         if (isPenetrationTurn && state.queuedPenetrationBotId === activePenetrationBotId) {
           state.queuedPenetrationBotId = '';
           state.queuedPenetrationBotIdAt = 0;
@@ -1538,14 +1600,20 @@ export function createPrivateGroupCoordinator({
           : null;
         const keepPenetratedTouch = Boolean(preliminaryIntimate && activePenetrationBotId && step.id === activePenetrationBotId && !hasPenExitOnly);
         if (targetScope && activePenetrationBotId) {
-          if (step.id !== activePenetrationBotId && isPenetrationTurn) {
+          const penName = candidates.find((c) => String(c?.id || '') === activePenetrationBotId)?.name || activePenetrationBotId;
+          const holeLabel = state.penetrationHole === 'anal' ? '后庭（屁眼）' : '小穴/骚穴';
+          if (step.id !== activePenetrationBotId && (isPenetrationTurn || isVerbalSpeculativeClause(humanEntry.text) || !targetScope.isDirectlyTouchedNow)) {
             targetScope.isDirectlyTouchedNow = false;
             targetScope.scopedOwnerText = '';
-            const penName = candidates.find((c) => String(c?.id || '') === activePenetrationBotId)?.name || activePenetrationBotId;
             targetScope.targetStateHint = `【当前物理位置明确】主人此刻下身正在抽插/进入的是 ${penName}，没有在插你！你此刻是在旁边配合/帮手或自己抚慰，严禁把自己写成正在被插、内壁痉挛、喊“太深了/顶穿我”、被顶到底或被操高潮！`;
           } else if (keepPenetratedTouch) {
             targetScope.isDirectlyTouchedNow = true;
-            if (isPenetrationTurn) targetScope.scopedOwnerText = humanEntry.text;
+            if (isPenetrationTurn) {
+              targetScope.scopedOwnerText = humanEntry.text;
+            } else if (!/(?:口交|含着|含住|帮我口|用嘴|吹|舔肉棒|舔鸡巴)/.test(humanEntry.text)) {
+              const poseNote = state.penetrationPose === 'rear' ? '（保持后入姿势）' : '';
+              targetScope.targetStateHint = `【当前体位锁定】主人此刻下身还插在你${holeLabel}里${poseNote}，并没有拔出来也没叫你用嘴口交！顺着身体还在被顶着/插着的感觉接话，严禁自己瞬移成跪在地上含住肉棒口交！`;
+            }
           }
         }
 
@@ -1584,7 +1652,7 @@ export function createPrivateGroupCoordinator({
         } else if (step.reason === 'third-person-react') {
           groupTurnHint = `【吃醋反应】主人（${humanEntry.senderName}）当面提了另一位成员，顺着当下画面自然表态、吃醋或插手互动（40～75 字）。`;
         } else if (step.allowSilent && isIntimateScene) {
-          groupTurnHint = `【亲密接话判断】前面已有成员接话，有自己的想法可以直接对同伴说，纯台词也行；若这轮只跟别人互动、你没必要插话，只输出 [沉默]（不写心声）。`;
+          groupTurnHint = `【亲密接话判断】前面已有成员接话；若主人本轮只跟另几人互动、完全没叫你，优先只输出 [沉默]（不写心声）；真要吃醋小声吐槽也只准口头说话，严禁凭空写有人舔/摸你或再重复自慰抠弄喊失禁喷水。`;
         } else if (step.allowSilent) {
           groupTurnHint = `【群聊插话判断】前面已有成员接话，有顺着主人最新状态想接的话或吐槽就回 1～2 句（15～65 字，不复述解说前面成员的话，不跟着追问或催促，绝不回空泛的“……好/……嗯”）；若刚那句只跟别人互动、你没必要插话，只输出 [沉默]（不写心声）。`;
         } else if (isIntimateScene) {
@@ -1625,6 +1693,15 @@ export function createPrivateGroupCoordinator({
           }
         }
 
+        if (isIntimateScene) {
+          const recentClimaxEntry = [...state.timeline]
+            .reverse()
+            .slice(0, 6)
+            .find((e) => e && e.role === 'bot' && e.agentId !== step.id && /(?:喷水|潮吹|失禁|高潮|要去了|脑子.*白)/.test(String(e.text || '')));
+          if (recentClimaxEntry?.senderName) {
+            groupTurnHint += `\n【最近画面归属】刚才高潮或喷水的是 ${recentClimaxEntry.senderName}，别把她的反应张冠李戴说成别的姐妹。`;
+          }
+        }
         let res = null;
         const promptBody = currentEntry.quotePrefix
           ? `${currentEntry.quotePrefix} ${currentEntry.text}`
@@ -1641,6 +1718,8 @@ export function createPrivateGroupCoordinator({
             turnAttachments,
             scopedOwnerText: targetScope ? targetScope.scopedOwnerText : undefined,
             isDirectlyTouchedNow: targetScope ? targetScope.isDirectlyTouchedNow : undefined,
+            ongoingPenetrationHole: keepPenetratedTouch ? (state.penetrationHole || '') : '',
+            ongoingPenetrationPose: keepPenetratedTouch ? (state.penetrationPose || '') : '',
             isIntimateScene,
             groupTurnHint,
             signal: turnController.signal,

@@ -490,17 +490,22 @@ function groupCategories(group) {
   return list.length ? list : [{ id: 'cat_default', name: '闲聊', order: 0 }];
 }
 function groupChannelsOf(group, categoryId) {
-  return [...(group?.channels || [])]
-    .filter((channel) => (channel.categoryId || groupCategories(group)[0].id) === categoryId)
-    .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+  const fallback = groupCategories(group)[0].id;
+  return (group?.channels || []).filter(ch => (ch.categoryId || fallback) === categoryId).sort(byChannelOrder);
 }
+function byChannelOrder(a,b) { return (Number(a.order)||0) - (Number(b.order)||0); }
 function groupAllChannels(group) {
   const cats = groupCategories(group);
-  const out = [];
-  for (const cat of cats) out.push(...groupChannelsOf(group, cat.id));
-  // 兜底：categoryId 指向不存在分组的孤儿频道也要能看见
+  const buckets = new Map(cats.map(c => [c.id, []]));
+  const orphaned = [];
   for (const channel of group?.channels || []) {
-    if (!out.some((item) => item.id === channel.id)) out.push(channel);
+    (buckets.get(channel.categoryId || cats[0].id) || orphaned).push(channel);
+  }
+  const out = [];
+  for (const bucket of buckets.values()) out.push(...bucket.sort(byChannelOrder));
+  if (orphaned.length) {
+    const ids = new Set(out.map(ch => ch.id));
+    for (const ch of orphaned) if (!ids.has(ch.id)) { out.push(ch); ids.add(ch.id); }
   }
   return out;
 }
@@ -511,17 +516,17 @@ function groupChannelById(group, channelId) {
 }
 function groupChannelKey(groupId, channelId) { return `group:${groupId}${channelId ? `:${channelId}` : ''}`; }
 // 左侧列表里群的"最后一句"：所有频道 + 老的无频道记录里取最新那条。
-function groupLatest(group) {
+function groupLatest(group, channels = groupAllChannels(group)) {
   let best = state.latest.get(`group:${group.id}`) || null;
-  for (const channel of groupAllChannels(group)) {
+  for (const channel of channels) {
     const item = state.latest.get(groupChannelKey(group.id, channel.id));
     if (item && (!best || Number(item.at || 0) >= Number(best.at || 0))) best = item;
   }
   return best;
 }
-function groupUnread(group) {
+function groupUnread(group, channels = groupAllChannels(group)) {
   let total = 0;
-  for (const channel of groupAllChannels(group)) {
+  for (const channel of channels) {
     const ck = groupChannelKey(group.id, channel.id);
     // 2026-11-12 反馈 #20：免打扰的频道不计红点
     if (state.mutedChats.has(ck)) continue;
@@ -4396,64 +4401,200 @@ addEventListener('focus', () => {
 });
 
 function botBadge() { return '<span class="bot-badge" title="Bot">BOT</span>'; }
-function conversationButton(item) {
-  const button = document.createElement('button');
+// A node owns its snapshot. A filtered or removed row can be collected immediately.
+const conversationRows = new WeakMap();
+function conversationButton(item, previous) {
+  const old = previous && conversationRows.get(previous);
   const active = state.target.kind === item.kind && state.target.id === item.id;
-  // 2026-11-12 反馈 #20：免打扰的会话不显示未读红点
-  const mutedKey = `${item.kind}:${item.id}`;
-  const count = state.mutedChats.has(mutedKey)
-    ? 0
-    : (item.kind === 'group'
-        ? groupUnread(state.groups.find((entry) => entry.id === item.id) || {})
-        : (state.unread.get(mutedKey) || 0));
-  const pinned = state.pinnedChats.has(`${item.kind}:${item.id}`);
-  button.className = `conversation-item ${active ? 'active' : ''}${pinned ? ' pinned' : ''}`;
-  // MULTI-CHAT-DATA：把 kind/id/name 写到 DOM 上，供多开会话脚本读取（不改任何行为）
-  try { button.dataset.chatKind = item.kind; button.dataset.chatId = item.id; button.dataset.chatName = item.name || ""; } catch {}
-  const channelTags = (item.unreadChannels || []).slice(0, 3)
-    .map((c) => `<em class="channel-unread-tag">#${esc(c.name)}${c.n > 1 ? ' ' + c.n : ''}</em>`).join('');
-  button.innerHTML = `${avatarMarkup(item.name, item.avatar, item.kind === 'group' ? 'group-avatar' : '')}<span class="conversation-copy"><b>${state.pinnedChats.has(item.kind + ':' + item.id) ? '<i class="pin-mark" title="已置顶">📌</i>' : ''}${item.kind === 'bot' || item.kind === 'apiBot' ? botBadge() : ''}${esc(item.name)}${state.mutedChats.has(item.kind + ':' + item.id) ? '<i class="muted-bell">🔕</i>' : ''}</b><small>${esc(item.sub || '')}</small>${channelTags ? '<span class="channel-unread-row">' + channelTags + '</span>' : ''}</span>${item.kind === 'bot' || item.kind === 'apiBot' || item.kind === 'friend' ? `<i class="presence ${item.online ? 'on online' : 'offline'}" title="${item.online ? '在线' : '离线'}"></i>` : ''}${count ? `<span class="unread unread-badge${item.kind !== 'group' ? ' dm-unread-badge' : ''}">${count > 99 ? '99+' : count}</span>` : ''}`;
+  const muted = state.mutedChats.has(item.key);
+  const count = muted ? 0 : item.kind === 'group' ? item.groupCount : (state.unread.get(item.key) || 0);
+  const className = 'conversation-item' + (active ? ' active' : '') + (item.pinned ? ' pinned' : '');
+  const tags = (item.unreadChannels || []).slice(0,3)
+    .map(c => `<em class="channel-unread-tag">#${esc(c.name)}${c.n > 1 ? ' ' + c.n : ''}</em>`).join('');
+  const reusable = old && old.user === state.myId && old.id === item.id && old.name === item.name &&
+    old.avatar === item.avatar && old.publicId === item.publicId;
+  const button = reusable ? previous : document.createElement('button');
+  if (!reusable) {
+    button.dataset.chatKind = item.kind;
+    button.dataset.chatId = item.id;
+    button.dataset.chatName = item.name || '';
+    if (item.kind === 'apiBot') button.dataset.apiBotId = item.id;
+    button.innerHTML = avatarMarkup(item.name, item.avatar, item.kind === 'group' ? 'group-avatar' : '') +
+      '<span class="conversation-copy"><b></b><small></small></span>' + (item.kind === 'group' ? '' : '<i class="presence"></i>');
+    bindConversationActions(button,item);
+  }
+  if (!reusable || old.active !== active || old.pinned !== item.pinned) button.className = className;
+  if (!reusable || old.muted !== muted || old.pinned !== item.pinned) {
+    button.querySelector('.conversation-copy b').innerHTML = (item.pinned ? '<i class="pin-mark" title="已置顶">📌</i>' : '') +
+      (item.kind === 'bot' || item.kind === 'apiBot' ? botBadge() : '') + esc(item.name) +
+      (muted ? '<i class="muted-bell">🔕</i>' : '');
+  }
+  if (!reusable || old.sub !== item.sub) button.querySelector('.conversation-copy small').textContent = item.sub || '';
+  if (!reusable || old.tags !== tags) {
+    const copy = button.querySelector('.conversation-copy');
+    copy.querySelector('.channel-unread-row')?.remove();
+    if (tags) copy.insertAdjacentHTML('beforeend', '<span class="channel-unread-row">'+tags+'</span>');
+  }
+  if (item.kind !== 'group' && (!reusable || old.online !== item.online)) {
+    const presence = button.querySelector('.presence');
+    presence.className = 'presence ' + (item.online ? 'on online' : 'offline');
+    presence.title = item.online ? '在线' : '离线';
+  }
+  if (!reusable || old.count !== count) {
+    const badge = button.querySelector('.unread');
+    if (count) {
+      const next = badge || document.createElement('span');
+      next.className = 'unread unread-badge' + (item.kind === 'group' ? '' : ' dm-unread-badge');
+      next.textContent = count > 99 ? '99+' : String(count);
+      if (!badge) button.append(next);
+    } else badge?.remove();
+  }
+  conversationRows.set(button,{...item,user:state.myId,active,muted,count,tags});
+  return button;
+}
+
+function bindConversationActions(btn,item) {
   // 群：多分组的先进分组选择区；单分组的直接进它唯一的频道。
-  button.onclick = () => {
+  btn.onclick = () => {
     if (item.kind !== 'group') return select(item.kind, item.id, item.name);
     const group = state.groups.find((entry) => entry.id === item.id);
     if (groupCategories(group).length > 1) return select('group', item.id, item.name, '__lobby__');
     const channel = groupChannelById(group, group?.defaultChannelId || '');
     return select('group', item.id, item.name, channel?.id || '');
   };
-  if(item.kind==='apiBot'){
-    button.dataset.apiBotId=item.id;
-    button.oncontextmenu=event=>{const items=[];if(typeof window.openApiBotEdit==='function')items.push({label:'⚙ 编辑 Bot 设置（人设 / 上下文）',onClick:()=>window.openApiBotEdit((window.apiBotState?.bots||[]).find(b=>b.id===item.id))});items.push({label:'打开详情面板',onClick:()=>openBotDataPanel('api',item.id,item.name)});items.push({label:'删除这个 Bot',danger:true,onClick:()=>deleteApiBotContact(item.id)});showContextMenu(event,items);};
-  } else if (item.kind === 'friend') {
-    button.oncontextmenu = (event) => showContextMenu(event, [
-      { label: '查看资料', onClick: () => show('status', `${item.name}（数字 ID ${item.publicId || item.id}）`) },
-      { separator: true },
-      { label: '删除好友', danger: true, onClick: () => removeFriend(item.id) }
-    ]);
-  } else if (item.kind === 'bot' && !state.agents.some(agent => String(agent.id) === String(item.id))) {
-    button.oncontextmenu = event => showContextMenu(event, [
-      { label: '和它聊天', onClick: () => select('bot', item.id, item.name) },
-      { separator: true },
-      { label: '移除这个 Bot', danger: true, onClick: () => removeFriendBotContact(item.id, item.name) }
-    ]);
-  } else if (item.kind === 'bot') {
-    button.oncontextmenu = (event) => showContextMenu(event, [
-      { label: '打开详情面板', onClick: () => openBotDataPanel('local', item.id, item.name) },
-      { label: '查看 Bot 资料', onClick: () => openProfile(item.id) },
-      { label: '清空上下文 / 新建会话', onClick: () => clearBotContext(item.id) },
-      { separator: true },
-      { label: '删除这个 Bot', danger: true, onClick: () => removeAgent(item.id) }
-    ]);
-  } else {
-    const group = state.groups.find((entry) => entry.id === item.id);
-    const owner = group && group.ownerId === state.myId;
-    button.oncontextmenu = (event) => showContextMenu(event, [
-      owner
-        ? { label: '解散群聊', danger: true, onClick: () => dissolveGroup(item.id) }
-        : { label: '退出群聊', danger: true, onClick: () => leaveGroup(item.id) }
-    ]);
+  // 菜单只在 buildConversationMenu 里写一次 —— 桌面右键和手机长按共用同一份，
+  // 以前手机长按是另写的一套，少了「免打扰」「查看资料」，两边行为对不上。
+  const buildConversationMenu = () => {
+    const chatKey = item.kind + ':' + item.id;
+    const muted = state.mutedChats.has(chatKey);
+    const items = [];
+
+    // 好友 / 本地 Bot / API Bot 都能看资料
+    if (item.kind === 'friend') {
+      items.push({ label: '查看资料', onClick: () => openFriendCard(item.id) });
+    } else if (item.kind === 'bot') {
+      if (state.agents.some((a) => String(a.id) === String(item.id))) {
+        items.push({ label: '查看资料', onClick: () => openProfile(item.id) });
+      } else {
+        items.push({ label: '查看 Bot 信息', onClick: () => show('status', `${item.name}${item.ownerName ? ' · 主人：' + item.ownerName : ' · 好友的 Bot'}`) });
+      }
+    } else if (item.kind === 'apiBot') {
+      // API Bot（含从 QQ Agent 一键导入的）：点开就是完整详情面板，
+      // 里面能改名字、头像、模型、人设，也能看技能/记忆/能力。
+      items.push({ label: '查看资料', onClick: () => openBotDataPanel('api', item.id, item.name) });
+      items.push({ label: '改名字和头像', onClick: () => openApiBotEditById(item.id) });
+    }
+
+    // 改备注：API Bot 也允许（只改自己看到的称呼，不动 Bot 本身）
+    items.push({ label: '改备注', onClick: () => openRemarkDialog(item.kind, item.id) });
+
+    // 置顶：好友 / Bot / 群都能置顶，列表里排最前面
+    {
+      const pinned = state.pinnedChats.has(chatKey);
+      items.push({
+        label: pinned ? '取消置顶' : '置顶',
+        onClick: () => {
+          if (pinned) state.pinnedChats.delete(chatKey);
+          else state.pinnedChats.add(chatKey);
+          try { localStorage.setItem('agent-chat-pinned-chats', JSON.stringify([...state.pinnedChats])); } catch { /* 忽略 */ }
+          renderConversations();
+          show('status', pinned ? `已取消置顶「${item.name}」` : `已置顶「${item.name}」`);
+        }
+      });
+    }
+
+    // 免打扰
+    items.push({
+      label: muted ? '取消免打扰' : '消息免打扰',
+      onClick: () => {
+        if (muted) state.mutedChats.delete(chatKey);
+        else state.mutedChats.add(chatKey);
+        saveMutedChats();
+        renderConversations();
+        show('status', muted ? '已恢复提醒' : '这个会话已免打扰');
+      }
+    });
+
+    // 群：可以单独设每个频道/分组的免打扰
+    if (item.kind === 'group') {
+      const group = state.groups.find((g) => g.id === item.id);
+      if (group) {
+        const categories = groupCategories(group);
+        const channels = groupAllChannels(group);
+        // 分组多的群先给分组免打扰
+        if (categories.length > 1) {
+          for (const cat of categories) {
+            const catKey = `group:${group.id}:category:${cat.id}`;
+            const catMuted = state.mutedChats.has(catKey);
+            items.push({
+              label: catMuted ? `「${cat.name}」恢复提醒` : `「${cat.name}」整个分组免打扰`,
+              onClick: () => {
+                if (catMuted) state.mutedChats.delete(catKey);
+                else state.mutedChats.add(catKey);
+                saveMutedChats();
+                renderConversations();
+                show('status', catMuted ? `「${cat.name}」恢复提醒` : `「${cat.name}」已免打扰`);
+              }
+            });
+          }
+        }
+        // 频道免打扰（频道少的时候也列出来）
+        if (channels.length > 1) {
+          for (const ch of channels) {
+            const chKey = groupChannelKey(group.id, ch.id);
+            const chMuted = state.mutedChats.has(chKey);
+            items.push({
+              label: chMuted ? `#${ch.name} 恢复提醒` : `#${ch.name} 免打扰`,
+              onClick: () => {
+                if (chMuted) state.mutedChats.delete(chKey);
+                else state.mutedChats.add(chKey);
+                saveMutedChats();
+                renderConversations();
+                show('status', chMuted ? `#${ch.name} 恢复提醒` : `#${ch.name} 已免打扰`);
+              }
+            });
+          }
+        }
+      }
+    }
+
+    items.push({ label: '打开聊天', onClick: () => select(item.kind, item.id, item.name) });
+    if(item.kind==='friend')items.push({separator:true},{label:'删除好友',danger:true,onClick:()=>removeFriend(item.id)});
+    if (item.kind === 'bot') {
+      if (state.agents.some((a) => String(a.id) === String(item.id))) {
+        items.push({ label: '打开详情面板', onClick: () => openBotDataPanel('local', item.id, item.name) }, { separator: true }, { label: '删除这个 Bot', danger: true, onClick: () => removeAgent(item.id) });
+      } else {
+        items.push({ separator: true }, { label: '移除这个 Bot', danger: true, onClick: () => removeFriendBotContact(item.id, item.name) });
+      }
+    }
+    return items;
+  };
+
+  // 桌面：右键
+  btn.oncontextmenu = (event) => {
+    event.preventDefault();
+    showContextMenu(event, buildConversationMenu());
+  };
+
+  // 手机：长按（和右键同一份菜单）
+  let holdTimer = null;
+  btn.addEventListener('touchstart', (event) => {
+    if (holdTimer) clearTimeout(holdTimer);
+    if (event.touches.length !== 1) return;
+    const touch = event.touches[0];
+    holdTimer = setTimeout(() => {
+      holdTimer = null;
+      if (!btn.isConnected) return;
+      try { if (window.AgentChatBridge?.vibrate) window.AgentChatBridge.vibrate(20); else navigator.vibrate?.(20); } catch { /* 忽略 */ }
+      showContextMenu(
+        { clientX: touch.clientX, clientY: touch.clientY, preventDefault() {}, stopPropagation() {} },
+        buildConversationMenu()
+      );
+    }, 550);
+  }, { passive: true });
+  for (const name of ['touchend', 'touchmove', 'touchcancel']) {
+    btn.addEventListener(name, () => { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } }, { passive: true });
   }
-  return button;
 }
 
 // 创建群聊弹窗里"挑哪些 Bot 一起进群"。之前这块是空的 —— 弹窗打开时没人填内容。
@@ -4614,26 +4755,61 @@ function renderInvitePicker() {
  * 第一次见到 = 刚加的好友，自然就排到上面。
  */
 const FIRST_SEEN_KEY = 'agent-chat-first-seen';
-function firstSeenAt(kind, id) {
-  const key = kind + ':' + id;
-  let map = {};
-  try { map = JSON.parse(localStorage.getItem(FIRST_SEEN_KEY) || '{}') || {}; } catch { map = {}; }
-  if (!map[key]) {
-    map[key] = Date.now();
-    try {
-      // 只留最近 500 条，别撑爆
-      const entries = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 500);
-      localStorage.setItem(FIRST_SEEN_KEY, JSON.stringify(Object.fromEntries(entries)));
-    } catch { /* 存不下就算了 */ }
+// Read the fallback timestamps once per list, never from the sort comparator.
+function sortConversationItems(list) {
+  let firstSeen, dirty = false;
+  const now = Date.now();
+  for (const item of list) {
+    item.key = item.kind + ':' + item.id;
+    item.pinned = state.pinnedChats.has(item.key);
+    item.at = Number(item.kind === 'group' ? item.latestAt : state.latest.get(item.key)?.at) || 0;
+    if (item.at) continue;
+    if (!firstSeen) {
+      firstSeen = Object.create(null);
+      try { Object.assign(firstSeen,JSON.parse(localStorage.getItem(FIRST_SEEN_KEY)||'{}')); } catch {}
+    }
+    if (!Number(firstSeen[item.key])) {
+      firstSeen[item.key] = now;
+      dirty = true;
+    }
+    item.at = Number(firstSeen[item.key]);
   }
-  return Number(map[key]) || 0;
+  if (dirty) {
+    const recent = Object.entries(firstSeen).sort((a,b)=>b[1]-a[1]).slice(0,500);
+    try { localStorage.setItem(FIRST_SEEN_KEY,JSON.stringify(Object.fromEntries(recent))); } catch {}
+  }
+  list.sort((a,b)=>Number(b.pinned)-Number(a.pinned) || b.at-a.at);
+}
+
+function reconcileConversationRows(box, header, list, filter) {
+  const previous = new Map();
+  for (const row of Array.from(box.children)) {
+    const snapshot = conversationRows.get(row);
+    if (snapshot) previous.set(snapshot.key,row);
+    else row.remove();
+  }
+  if (header.childNodes.length) box.prepend(header);
+  const desired = [];
+  for (const item of list) {
+    if (filter && !item.name.toLowerCase().includes(filter)) continue;
+    const row = conversationButton(item,previous.get(item.key));
+    desired.push(row);
+    previous.delete(item.key);
+  }
+  const keep = new Set(desired);
+  for (const row of Array.from(box.children)) if (conversationRows.has(row) && !keep.has(row)) row.remove();
+  let cursor = box.querySelector('.conversation-item');
+  for (const row of desired) {
+    if (row === cursor) cursor = cursor.nextElementSibling;
+    else if (row.parentNode === box && box.moveBefore) box.moveBefore(row,cursor);
+    else box.insertBefore(row,cursor);
+  }
 }
 
 function renderConversations() {
   const filter = $('conversation-search').value.trim().toLowerCase();
-  const box = $('conversations');
+  const box = document.createDocumentFragment();
   syncWorkspace();
-  box.replaceChildren();
   const apiContacts=typeof getApiBotContacts==='function'?getApiBotContacts():[];
   // 2026-11-15：会话列表的 sub 也要过滤屏蔽 —— 防止旧数据里 latest 还留着对方的话。
   const safeSub = (kind, id, fallback) => {
@@ -4676,8 +4852,8 @@ function renderConversations() {
     publicId: friend.publicId || friend.id
   }));
   const groups = state.groups.map((group) => {
-    const latest = groupLatest(group);
     const channelList = groupAllChannels(group);
+    const latest = groupLatest(group,channelList);
     // 多个频道时，最后一句前面标上"哪个区"：一个群几十个区，不标就不知道在聊什么。
     const tag = channelList.length > 1 && latest?.channelName ? `[${latest.channelName}] ` : '';
     // 有未读时，副标题优先说"哪里在响"
@@ -4697,49 +4873,25 @@ function renderConversations() {
     }
     return {
       kind: 'group', id: group.id, name: group.remark || group.name, avatar: '',
-      sub, unreadChannels
+      sub, unreadChannels, latestAt:latest?.at, groupCount:groupUnread(group,channelList)
     };
   });
   // 「消息」= 有聊天记录的会话（按最后一句排序），「好友」= Bot + 真人好友，「群聊」= 群。
   let list;
   // 通过申请批下来的 Bot，也当"好友"显示
-  const approved = (state.approvedBots || []).map((b) => ({
+  const onlineAgents = new Set(state.agents.filter(a=>a.online).map(a=>a.id));
+  const botIds = new Set(bots.map(b=>b.id));
+  const approved = (state.approvedBots || []).filter(b=>!botIds.has(b.id)).map((b) => ({
     kind: 'bot', id: b.id, name: b.name, avatar: b.avatar || '',
-    online: state.agents.some((a) => a.id === b.id && a.online) || false,
+    online: onlineAgents.has(b.id),
     sub: state.latest.get('bot:' + b.id)?.text || '已同意 · 可以聊天',
     approvedBot: true, ownerName: b.ownerName || ''
   }));
 
   if (state.view === 'groups') list = groups;
-  else if (state.view === 'friends') list = [...bots, ...approved.filter((b) => !bots.some((x) => x.id === b.id)), ...friends];
-  else {
-    list = [...bots, ...approved.filter((b) => !bots.some((x) => x.id === b.id)), ...friends, ...groups];
-  }
-  // 置顶排最前面，其余按「最后活跃时间」倒序。
-  // 群友反馈（2026-11-04）：新加的好友还没聊过天，没有任何消息时间，
-  // 排序时按 0 算就沉到最底下，找都找不到。这里补一个「关系建立时间」兜底：
-  // 刚加的好友用加好友那一刻的时间，这样会自然浮到最上面。
-  const recencyOf = (item) => {
-    // 1) 有消息就按最后一条消息
-    const lastAt = item.kind === 'group'
-      ? Number(groupLatest(state.groups.find((g) => g.id === item.id) || {})?.at || 0)
-      : Number(state.latest.get(`${item.kind}:${item.id}`)?.at || 0);
-    if (lastAt) return lastAt;
-    // 2) 没消息：用「第一次看到这个会话」的时间。
-    //    服务端 friends 只存 ID 数组，没有加好友时间，所以前端自己记一份。
-    return firstSeenAt(item.kind, item.id);
-  };
-
-  if (state.view !== 'groups' || true) {
-    list = list.slice().sort((a, b) => {
-      const ap = state.pinnedChats.has(`${a.kind}:${a.id}`) ? 1 : 0;
-      const bp = state.pinnedChats.has(`${b.kind}:${b.id}`) ? 1 : 0;
-      if (ap !== bp) return bp - ap;   // 置顶的永远在前
-      const at = recencyOf(a);
-      const bt = recencyOf(b);
-      return bt - at;
-    });
-  }
+  else if (state.view === 'friends') list = [...bots, ...approved, ...friends];
+  else list = [...bots, ...approved, ...friends, ...groups];
+  sortConversationItems(list);
   if (!list.length && !filter) {
     const hint = document.createElement('div');
     hint.className = 'list-empty';
@@ -4782,145 +4934,7 @@ function renderConversations() {
       box.append(divider);
     }
   }
-  for (const item of list) if (!filter || item.name.toLowerCase().includes(filter)) {
-    const btn = conversationButton(item);
-    // 好友/群：右键（手机长按）改备注
-    // apiBot 也要挂菜单：否则从 QQ Agent 导入的 Bot 右键什么都没有
-    if (item.kind === 'friend' || item.kind === 'group' || item.kind === 'bot' || item.kind === 'apiBot') {
-      // 菜单只在 buildConversationMenu 里写一次 —— 桌面右键和手机长按共用同一份，
-      // 以前手机长按是另写的一套，少了「免打扰」「查看资料」，两边行为对不上。
-      const buildConversationMenu = () => {
-        const chatKey = item.kind + ':' + item.id;
-        const muted = state.mutedChats.has(chatKey);
-        const items = [];
-
-        // 好友 / 本地 Bot / API Bot 都能看资料
-        if (item.kind === 'friend') {
-          items.push({ label: '查看资料', onClick: () => openFriendCard(item.id) });
-        } else if (item.kind === 'bot') {
-          if (state.agents.some((a) => String(a.id) === String(item.id))) {
-            items.push({ label: '查看资料', onClick: () => openProfile(item.id) });
-          } else {
-            items.push({ label: '查看 Bot 信息', onClick: () => show('status', `${item.name}${item.ownerName ? ' · 主人：' + item.ownerName : ' · 好友的 Bot'}`) });
-          }
-        } else if (item.kind === 'apiBot') {
-          // API Bot（含从 QQ Agent 一键导入的）：点开就是完整详情面板，
-          // 里面能改名字、头像、模型、人设，也能看技能/记忆/能力。
-          items.push({ label: '查看资料', onClick: () => openBotDataPanel('api', item.id, item.name) });
-          items.push({ label: '改名字和头像', onClick: () => openApiBotEditById(item.id) });
-        }
-
-        // 改备注：API Bot 也允许（只改自己看到的称呼，不动 Bot 本身）
-        items.push({ label: '改备注', onClick: () => openRemarkDialog(item.kind, item.id) });
-
-        // 置顶：好友 / Bot / 群都能置顶，列表里排最前面
-        {
-          const pinned = state.pinnedChats.has(chatKey);
-          items.push({
-            label: pinned ? '取消置顶' : '置顶',
-            onClick: () => {
-              if (pinned) state.pinnedChats.delete(chatKey);
-              else state.pinnedChats.add(chatKey);
-              try { localStorage.setItem('agent-chat-pinned-chats', JSON.stringify([...state.pinnedChats])); } catch { /* 忽略 */ }
-              renderConversations();
-              show('status', pinned ? `已取消置顶「${item.name}」` : `已置顶「${item.name}」`);
-            }
-          });
-        }
-
-        // 免打扰
-        items.push({
-          label: muted ? '取消免打扰' : '消息免打扰',
-          onClick: () => {
-            if (muted) state.mutedChats.delete(chatKey);
-            else state.mutedChats.add(chatKey);
-            saveMutedChats();
-            renderConversations();
-            show('status', muted ? '已恢复提醒' : '这个会话已免打扰');
-          }
-        });
-
-        // 群：可以单独设每个频道/分组的免打扰
-        if (item.kind === 'group') {
-          const group = state.groups.find((g) => g.id === item.id);
-          if (group) {
-            const categories = groupCategories(group);
-            const channels = groupAllChannels(group);
-            // 分组多的群先给分组免打扰
-            if (categories.length > 1) {
-              for (const cat of categories) {
-                const catKey = `group:${group.id}:category:${cat.id}`;
-                const catMuted = state.mutedChats.has(catKey);
-                items.push({
-                  label: catMuted ? `「${cat.name}」恢复提醒` : `「${cat.name}」整个分组免打扰`,
-                  onClick: () => {
-                    if (catMuted) state.mutedChats.delete(catKey);
-                    else state.mutedChats.add(catKey);
-                    saveMutedChats();
-                    renderConversations();
-                    show('status', catMuted ? `「${cat.name}」恢复提醒` : `「${cat.name}」已免打扰`);
-                  }
-                });
-              }
-            }
-            // 频道免打扰（频道少的时候也列出来）
-            if (channels.length > 1) {
-              for (const ch of channels) {
-                const chKey = groupChannelKey(group.id, ch.id);
-                const chMuted = state.mutedChats.has(chKey);
-                items.push({
-                  label: chMuted ? `#${ch.name} 恢复提醒` : `#${ch.name} 免打扰`,
-                  onClick: () => {
-                    if (chMuted) state.mutedChats.delete(chKey);
-                    else state.mutedChats.add(chKey);
-                    saveMutedChats();
-                    renderConversations();
-                    show('status', chMuted ? `#${ch.name} 恢复提醒` : `#${ch.name} 已免打扰`);
-                  }
-                });
-              }
-            }
-          }
-        }
-
-        items.push({ label: '打开聊天', onClick: () => select(item.kind, item.id, item.name) });
-        if(item.kind==='friend')items.push({separator:true},{label:'删除好友',danger:true,onClick:()=>removeFriend(item.id)});
-        if (item.kind === 'bot') {
-          if (state.agents.some((a) => String(a.id) === String(item.id))) {
-            items.push({ label: '打开详情面板', onClick: () => openBotDataPanel('local', item.id, item.name) }, { separator: true }, { label: '删除这个 Bot', danger: true, onClick: () => removeAgent(item.id) });
-          } else {
-            items.push({ separator: true }, { label: '移除这个 Bot', danger: true, onClick: () => removeFriendBotContact(item.id, item.name) });
-          }
-        }
-        return items;
-      };
-
-      // 桌面：右键
-      btn.oncontextmenu = (event) => {
-        event.preventDefault();
-        showContextMenu(event, buildConversationMenu());
-      };
-
-      // 手机：长按（和右键同一份菜单）
-      let holdTimer = null;
-      btn.addEventListener('touchstart', (event) => {
-        if (event.touches.length !== 1) return;
-        const touch = event.touches[0];
-        holdTimer = setTimeout(() => {
-          holdTimer = null;
-          try { if (window.AgentChatBridge?.vibrate) window.AgentChatBridge.vibrate(20); else navigator.vibrate?.(20); } catch { /* 忽略 */ }
-          showContextMenu(
-            { clientX: touch.clientX, clientY: touch.clientY, preventDefault() {}, stopPropagation() {} },
-            buildConversationMenu()
-          );
-        }, 550);
-      }, { passive: true });
-      for (const name of ['touchend', 'touchmove', 'touchcancel']) {
-        btn.addEventListener(name, () => { if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; } }, { passive: true });
-      }
-    }
-    box.append(btn);
-  }
+  reconcileConversationRows($('conversations'),box,list,filter);
 }
 
 function renderFriendBadge() {

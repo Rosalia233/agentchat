@@ -245,7 +245,7 @@ async function exercise(theme) {
     AgentChatComputeHub.open();
     await measure('compute','#workspace-compute');
     report.checks.modelSetup=hit(q('.ch-shortcuts [data-ch-tab-jump=engines]')) &&
-      hit(q('.ch-shortcuts [data-ch-tab-jump=orchestrator]')) && q('.ch-profile-bar').children.length===4;
+      hit(q('.ch-shortcuts [data-ch-section=storage]')) && q('[data-ch-tab=settings]').textContent==='框架设置' && q('.ch-profile-bar').children.length===4;
     openChapter('compute');
     clickGuide('[data-tour=go]');
     await wait(250);

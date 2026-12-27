@@ -50,7 +50,7 @@ const COMFY_EXPERIENCE_HANDBOOK = (room) => {
 // 2026-12-23 兼容：parseBatchPlanFromProse 是新增导出，老版本 creative-collab.js 没有该函数；按需解析，避免整包启动失败
 const parseBatchPlanFromProse = (...args) => (typeof __creativeCollabNS.parseBatchPlanFromProse === 'function' ? __creativeCollabNS.parseBatchPlanFromProse(...args) : null);
 
-import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { requestBotApi } from './platform-apibot-transport.js';
 import { createApiProfileStore, createEncryptedSecretBox, fetchRemoteModelsList } from './platform-api-profiles.js';
@@ -1731,11 +1731,11 @@ function hasRecentSupervisorActivity(files, monitors, now = Date.now(), windowMs
       && monitor.lastChunkAt >= now - winMs);
 }
 
-function getRecentSupervisorWorktreeFiles(monitor, now = Date.now(), windowMs = SUPERVISOR_ACTIVITY_WINDOW_MS) {
+async function getRecentSupervisorWorktreeFiles(monitor, now = Date.now(), windowMs = SUPERVISOR_ACTIVITY_WINDOW_MS) {
   if (!monitor.worktreeDir) return [];
   const winMs = Number(windowMs) > 0 ? Number(windowMs) : SUPERVISOR_ACTIVITY_WINDOW_MS;
   const startedAt = monitor.worktreeStartedAt;
-  const evidence = buildWorkspaceDiskEvidence(monitor.worktreeDir, startedAt, { budgetMs: 100 });
+  const evidence = await buildWorkspaceDiskEvidence(monitor.worktreeDir, startedAt, { budgetMs: 100 });
   return evidence.recentFiles.filter((file) =>
     file.mtimeMs >= now - winMs && file.mtimeMs > startedAt);
 }
@@ -1818,9 +1818,9 @@ function markCliExecutionFailure(error) {
   return error;
 }
 
-function buildWorkspaceDiskEvidence(workspaceDir, startedAt = 0, options = {}) {
+async function buildWorkspaceDiskEvidence(workspaceDir, startedAt = 0, options = {}) {
   const empty = { text: '', totalScanned: 0, recentFiles: [], anomalies: [], dirCounts: [] };
-  if (!workspaceDir || !fs.existsSync(workspaceDir)) return empty;
+  if (!workspaceDir) return empty;
   const deadline = Date.now() + (Number(options.budgetMs) || 380);
   const maxEntries = Number(options.maxEntries) || 2000;
   const maxDepth = Number(options.maxDepth) || 5;
@@ -1830,10 +1830,10 @@ function buildWorkspaceDiskEvidence(workspaceDir, startedAt = 0, options = {}) {
   const dirStats = new Map();
   let scanned = 0;
 
-  function walk(dir, depth) {
+  async function walk(dir, depth) {
     if (depth > maxDepth || scanned >= maxEntries || Date.now() > deadline) return;
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
     catch { return; }
     for (const ent of entries) {
       if (scanned >= maxEntries || Date.now() > deadline) break;
@@ -1841,10 +1841,10 @@ function buildWorkspaceDiskEvidence(workspaceDir, startedAt = 0, options = {}) {
       scanned += 1;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        walk(full, depth + 1);
+        await walk(full, depth + 1);
       } else if (ent.isFile()) {
         let st;
-        try { st = fs.statSync(full); } catch { continue; }
+        try { st = await fs.promises.stat(full); } catch { continue; }
         const rel = path.relative(workspaceDir, full).replace(/\\/g, '/');
         const parentRel = path.dirname(rel).replace(/\\/g, '/');
         const dRec = dirStats.get(parentRel) || { dir: parentRel, count: 0, recentCount: 0 };
@@ -1861,7 +1861,7 @@ function buildWorkspaceDiskEvidence(workspaceDir, startedAt = 0, options = {}) {
       }
     }
   }
-  walk(workspaceDir, 0);
+  await walk(workspaceDir, 0);
   recentFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
   const touchedDirs = [...dirStats.values()].filter((d) => d.recentCount > 0 || anomalies.some((a) => path.dirname(a.rel).replace(/\\/g, '/') === d.dir));
   const lines = ['【真实磁盘落地清单（系统自动核验，高于成员自述）】'];
@@ -1884,39 +1884,39 @@ function buildWorkspaceDiskEvidence(workspaceDir, startedAt = 0, options = {}) {
 }
 
 /** Build a compact workspace file map + package.json scripts summary for Planner pre-injection. */
-export function buildCompactWorkspaceMap(workspaceDir, { maxFiles = 180, maxChars = 4800 } = {}) {
-  if (!workspaceDir || !fs.existsSync(workspaceDir)) return '';
+export async function buildCompactWorkspaceMap(workspaceDir, { maxFiles = 180, maxChars = 4800 } = {}) {
+  if (!workspaceDir) return '';
   const skip = new Set(['.git', 'node_modules', 'dist', 'build', '.cache', '.venv', 'release', '__pycache__']);
   const files = [];
   let totalFiles = 0;
 
-  const walk = (dir, depth = 0) => {
+  const walk = async (dir, depth = 0) => {
     if (depth > 5) return;
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); }
     catch { return; }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const ent of entries) {
       if (skip.has(ent.name) || ent.name.startsWith('.collab-')) continue;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        walk(full, depth + 1);
+        await walk(full, depth + 1);
       } else if (ent.isFile()) {
         totalFiles += 1;
         const rel = path.relative(workspaceDir, full).replace(/\\/g, '/');
-        if (rel) files.push(rel);
+        if (rel && files.length < maxFiles) files.push(rel);
       }
     }
   };
-  walk(workspaceDir, 0);
+  await walk(workspaceDir, 0);
   if (!files.length) return '';
   files.sort();
 
   const lines = [`【工作区文件地图（已预扫描，禁止重复列目录 · 共 ${totalFiles} 个文件）】`];
   const pkgPath = path.join(workspaceDir, 'package.json');
-  if (fs.existsSync(pkgPath)) {
+  {
     try {
-      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const pkg = JSON.parse(await fs.promises.readFile(pkgPath, 'utf8'));
       const scripts = pkg?.scripts && typeof pkg.scripts === 'object' ? Object.entries(pkg.scripts) : [];
       if (scripts.length) {
         lines.push(`- package.json scripts: ${scripts.map(([k, v]) => `${k}=\`${String(v)}\``).join(' | ')}`);
@@ -7306,7 +7306,8 @@ export function createCollabRoutes({
     const errCount = tasks.filter((t) => t?.status === 'error').length;
     const runningList = tasks.filter((t) => t?.status === 'running').map((t) => t.title || t.assigneeName).slice(0, 4);
     const pendingList = tasks.filter((t) => t?.status === 'pending').map((t) => t.title || t.assigneeName).slice(0, 4);
-    const disk = room?.workspaceDir ? buildWorkspaceDiskEvidence(room.workspaceDir, runInfo?.startedAt || 0, { budgetMs: 250 }) : null;
+    // A stop must abort immediately. Reuse the latest completed supervisor scan.
+    const disk = runInfo?.lastDiskEvidence || null;
     const lines = [`**🛑 ${reason}**`, `- 停在阶段：${phaseText}`];
     if (tasks.length) {
       lines.push(`- 子任务进度：已完成 ${doneCount}/${tasks.length}${errCount ? `，失败 ${errCount}` : ''}${runningList.length ? `；中断中：${runningList.join('、')}` : ''}${pendingList.length ? `；未开始：${pendingList.join('、')}` : ''}`);
@@ -7315,7 +7316,7 @@ export function createCollabRoutes({
       const filesPreview = disk.recentFiles.slice(0, 10).map((f) => `\`${f.rel}\` (${f.size} B)`).join('、');
       lines.push(`- 本轮已落盘文件（${disk.recentFiles.length} 个）：${filesPreview}${disk.recentFiles.length > 10 ? ' 等' : ''}`);
     } else if (room?.workspaceDir) {
-      lines.push('- 本轮尚未在工作区检测到新增或修改的磁盘文件。');
+      lines.push(disk ? '- 最近一次检查未发现新增或修改的文件。' : '- 本轮没有完整的磁盘检查记录，请在工作区核对改动。');
     }
     if (disk?.anomalies?.length) {
       lines.push(`- ⚠️ 异常产物：${disk.anomalies.slice(0, 5).map((a) => `\`${a.rel}\` (${a.reason})`).join('、')}`);
@@ -10692,7 +10693,7 @@ export function createCollabRoutes({
       };
     };
 
-    const preWorkspaceFp = (!isHttp && initialResumeSid) ? buildWorkspaceFingerprint(cwd) : '';
+    const preWorkspaceFp = (!isHttp && initialResumeSid) ? await buildWorkspaceFingerprint(cwd) : '';
     let finalOut;
     let usedColdRetry = false;
     let currentEpoch = sessionLookup.epoch;
@@ -10705,7 +10706,7 @@ export function createCollabRoutes({
       if (signal?.aborted) throw err;
       const errMsg = String(err?.message || '');
       if (!isHttp && initialResumeSid) {
-        const postWorkspaceFp = buildWorkspaceFingerprint(cwd);
+        const postWorkspaceFp = await buildWorkspaceFingerprint(cwd);
         // Fail closed on side effects if workspace fingerprint could not be determined or changed.
         const cannotVerifySideEffects = !preWorkspaceFp || !postWorkspaceFp;
         const workspaceMutated = cannotVerifySideEffects || (postWorkspaceFp !== preWorkspaceFp);
@@ -11437,18 +11438,18 @@ export function createCollabRoutes({
     const cliBaseline = (canUseTools && execCwd && room.workspaceDir && fs.existsSync(execCwd))
       ? await checkpointManager.captureWorkspaceBaselineAsync(room, runId, execCwd)
       : null;
-    const readGitHeadSafe = (dir) => {
+    const readGitHeadSafe = async (dir) => {
       if (!dir || !fs.existsSync(dir)) return '';
       try {
-        return execFileSync('git', ['rev-parse', 'HEAD'], {
+        return (await execFileAsync('git', ['rev-parse', 'HEAD'], {
           cwd: dir, encoding: 'utf8', timeout: 2000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-        }).trim();
+        })).stdout.trim();
       } catch {
         return '';
       }
     };
     const baselineGitHead = (!tempWtDir && canUseTools && !enforceReadOnly && execCwd && room.workspaceDir)
-      ? readGitHeadSafe(execCwd)
+      ? await readGitHeadSafe(execCwd)
       : '';
     const readOnlyNotice = enforceReadOnly
       ? '\n\n【只读】禁止修改磁盘文件或执行写入命令（越权将自动回滚）。'
@@ -11456,18 +11457,18 @@ export function createCollabRoutes({
 
     let committedBaseline = false;
     let planScopeVerified = false;
-    const commitCliBaseline = () => {
+    const commitCliBaseline = async () => {
       if (!cliBaseline || committedBaseline) return null;
       if (!planScopeVerified && isPlanEnforcementActive && isCliMember && !tempWtDir) {
         planScopeVerified = true;
         try {
-          const abortChanges = detectCliBaselineChangedEntries(cliBaseline);
+          const abortChanges = await detectCliBaselineChangedEntries(cliBaseline);
           const { outOfPlan } = classifyOutOfPlanFiles(abortChanges, planScopeGuard.getApprovedFiles(), { workspaceDir: execCwd });
-          if (outOfPlan.length) revertCliBaselineFiles(cliBaseline, outOfPlan);
+          if (outOfPlan.length) await revertCliBaselineFiles(cliBaseline, outOfPlan);
         } catch {}
       }
       committedBaseline = true;
-      const diffRes = checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, execCwd, cliBaseline, {
+      const diffRes = await checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, execCwd, cliBaseline, {
         revertUnauthorized: enforceReadOnly,
       });
       if (task) {
@@ -11777,18 +11778,18 @@ export function createCollabRoutes({
           return { approved: false, outOfPlan, gitSummary: refreshed };
         }
         if (cliBaseline) {
-          revertCliBaselineFiles(cliBaseline, outOfPlan);
+          await revertCliBaselineFiles(cliBaseline, outOfPlan);
         }
         return { approved: false, outOfPlan, gitSummary: null };
       };
       if (isPlanEnforcementActive && isCliMember && !tempWtDir && cliBaseline) {
-        const preChanges = detectCliBaselineChangedEntries(cliBaseline);
+        const preChanges = await detectCliBaselineChangedEntries(cliBaseline);
         const gateRes = await handleCliOutOfPlanFiles(preChanges, execCwd, { isWorktree: false });
         if (!gateRes.approved && gateRes.outOfPlan.length) {
           finalText += `\n\n> 🛡️ **规划审阅已驳回并撤销计划外改动**：${gateRes.outOfPlan.join('、')}`;
         }
       }
-      const diffRes = commitCliBaseline();
+      const diffRes = await commitCliBaseline();
       if (diffRes?.reverted?.length) {
         finalText += `\n\n> 🛡️ **只读保护已拦截并撤销越权磁盘改动**：${diffRes.reverted.join('；')}`;
       }
@@ -11962,7 +11963,7 @@ export function createCollabRoutes({
         (t) => t && t.id !== task?.id && t.status === 'running' && !t.readOnly && !t.isReviewTask && !t.isSynthesis && t.noWorktree === true,
       );
       if (!tempWtDir && !hasConcurrentSharedWritable && baselineGitHead && execCwd && fs.existsSync(execCwd)) {
-        const currentGitHead = readGitHeadSafe(execCwd);
+        const currentGitHead = await readGitHeadSafe(execCwd);
         if (currentGitHead && currentGitHead !== baselineGitHead) {
           // Dragon Mom P0+P1:
           // 1) Verify baselineGitHead is a strict ancestor of currentGitHead (ignore branch switch / reset)
@@ -11970,7 +11971,7 @@ export function createCollabRoutes({
           //    and empty commits (`--allow-empty`) both evaluate to zero net diff!
           let isAncestor = false;
           try {
-            execFileSync('git', ['merge-base', '--is-ancestor', baselineGitHead, currentGitHead], {
+            await execFileAsync('git', ['merge-base', '--is-ancestor', baselineGitHead, currentGitHead], {
               cwd: execCwd, timeout: 2000, windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'],
             });
             isAncestor = true;
@@ -11978,12 +11979,12 @@ export function createCollabRoutes({
           if (isAncestor) {
             try {
               usedNetHeadBaselineDiff = true;
-              committedSinceBaselineFiles = execFileSync('git', ['diff', '--name-only', baselineGitHead], {
+              committedSinceBaselineFiles = (await execFileAsync('git', ['diff', '--name-only', baselineGitHead], {
                 cwd: execCwd, encoding: 'utf8', timeout: 3000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-              }).split(/\r?\n/).map((s) => s.trim()).filter((f) => f && !isCollabInternalPath(f));
-              committedSinceBaselineDiff = execFileSync('git', ['diff', baselineGitHead], {
+              })).stdout.split(/\r?\n/).map((s) => s.trim()).filter((f) => f && !isCollabInternalPath(f));
+              committedSinceBaselineDiff = (await execFileAsync('git', ['diff', baselineGitHead], {
                 cwd: execCwd, encoding: 'utf8', timeout: 4000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-              }).slice(0, 120000);
+              })).stdout.slice(0, 120000);
               if (task && committedSinceBaselineFiles.length) {
                 task.changedFiles = [...new Set([...(task.changedFiles || []), ...committedSinceBaselineFiles])];
               }
@@ -12030,7 +12031,7 @@ export function createCollabRoutes({
         && fs.existsSync(execCwd)) {
         let diffSnap = null;
         try {
-          diffSnap = buildZeroToolDiffSnapshot(execCwd, { maxDiffChars: 120000, maxUntrackedChars: 20000 });
+          diffSnap = await buildZeroToolDiffSnapshot(execCwd, { maxDiffChars: 120000, maxUntrackedChars: 20000 });
         } catch {
           diffSnap = null;
         }
@@ -12083,14 +12084,14 @@ export function createCollabRoutes({
       if (cliBaseline && !committedBaseline) {
         try { cleanupStrayWorkspaceTempFiles(execCwd, cliBaseline.files); } catch {}
       }
-      try { commitCliBaseline(); } catch {}
+      try { await commitCliBaseline(); } catch {}
       if (task) {
         task.runId = String(runId || task.runId || '');
         task.workspaceDir = canonicalizeDirPath(room.workspaceDir || '');
         task.execCwd = canonicalizeDirPath(execCwd || '');
         const hasFreshPass = [...testResults.values()].some((r) => r && !r.stale && !r.blocked && !r.timedOut && r.exitCode === 0);
         const attemptEndFp = (!tempWtDir && hasFreshPass && room.workspaceDir && fs.existsSync(room.workspaceDir))
-          ? buildWorkspaceFingerprint(room.workspaceDir)
+          ? await buildWorkspaceFingerprint(room.workspaceDir)
           : '';
         if (attemptEndFp) {
           for (const r of testResults.values()) {
@@ -12903,22 +12904,23 @@ export function createCollabRoutes({
     if (runInfo.externalRecord) runPromise.then(() => {
       runInfo.externalRecord.status = controller.signal.aborted ? 'stopped' : runInfo.failed ? 'failed' : 'done';
     }, () => { runInfo.externalRecord.status = 'failed'; });
-    const finishRecovery = interrupted => {
+    const finishRecovery = async interrupted => {
       if (activeRuns.get(room.id) !== runInfo || room.runRecovery?.originalRunId !== runInfo.runId) return;
       if (interrupted && !controller.signal.aborted) {
         const info = room.runRecovery;
         info.hasCurrentTasks = Boolean(runInfo.tasks?.length);
         info.priorUsageCollector = runInfo.usageCollector || info.priorUsageCollector;
-        info.workspaceFingerprint = buildWorkspaceFingerprint(room.workspaceDir, { bypassCache: true });
+        info.workspaceFingerprint = await buildWorkspaceFingerprint(room.workspaceDir, { bypassCache: true });
+        if (activeRuns.get(room.id)!==runInfo || room.runRecovery!==info || controller.signal.aborted) return;
         recoverInterrupted(room);
       } else delete room.runRecovery;
       saveRooms({ immediate: true });
     };
     runPromise
-      .then((runUsage) => {
+      .then(async (runUsage) => {
         if (controller.signal.aborted) return;
         const ok = !runInfo.failed;
-        finishRecovery(!ok && runInfo.transportInterrupted);
+        await finishRecovery(!ok && runInfo.transportInterrupted);
         emitEvent(room.id, 'run-end', {
           ok,
           ...(room.pausedRun ? { paused: true, pausedRun: sanitizeRoomForClient(room).pausedRun } : {}),
@@ -12939,7 +12941,7 @@ export function createCollabRoutes({
           errorMsg: ok ? '' : (runInfo.failureReason || room.supervisorState?.alert || '任务交付未通过验收'),
         });
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (controller.signal.aborted) return;
         if (!runInfo.paused && !runInfo.usageCommitted && Array.isArray(runInfo.usageCollector) && runInfo.usageCollector.length) {
           try {
@@ -12947,7 +12949,7 @@ export function createCollabRoutes({
             if (crashedUsage) room.lastRunUsage = crashedUsage;
           } catch {}
         }
-        finishRecovery(err?.collabTransient || runInfo.transportInterrupted);
+        await finishRecovery(err?.collabTransient || runInfo.transportInterrupted);
         settleStuckStreamingMessages(room, err.message);
         settleSupervisorStateOnStopOrFail(room, { stopped: false, errorMsg: err.message });
         const summary = buildRunStopOrFailSummary(room, runInfo, `执行失败：${err.message}`);
@@ -13083,9 +13085,10 @@ export function createCollabRoutes({
     }
     if (!run.workspaceSnapshotAttempted) {
       run.workspaceSnapshotAttempted = true;
-      try { run.workspaceSnapshot = collabUpdateManager.captureWorkspaceSnapshot(room); }
+      try { run.workspaceSnapshot = await collabUpdateManager.captureWorkspaceSnapshot(room); }
       catch (error) { run.workspaceSnapshotError = error.code || error.message; }
     }
+    if (signal.aborted) return null;
     run.reviewPassed = false;
     if (!members.length) {
       throw new Error('请先在右侧「成员与模型」中添加至少 1 个在线 Agent');
@@ -13166,7 +13169,7 @@ export function createCollabRoutes({
         emitEvent(room.id, 'phase', { phase: 'execute', label: `▶ 已整合 ${run.notes.length} 条补充，恢复执行` });
       } catch (error) {
         if (signal.aborted) return null;
-        room.pausedRun = { ...resumeFrom, prompt, notes: [...run.notes], pausedAt: Date.now(), workspaceFingerprint: buildWorkspaceFingerprint(room.workspaceDir) };
+        room.pausedRun = { ...resumeFrom, prompt, notes: [...run.notes], pausedAt: Date.now(), workspaceFingerprint: await buildWorkspaceFingerprint(room.workspaceDir) };
         throw new Error(`主控整合失败，断点和补充已保留，可发送「继续」重试：${error.message}`);
       }
     }
@@ -13361,7 +13364,7 @@ export function createCollabRoutes({
       const delVer = Number(room.deliverable?.version) || 0;
       const coldBb = roleType === 'direct' ? bb : bbLead;
       const existingEntry = room?.memberSessions?.byMember?.[leadMember.id] || null;
-      const wsDelta = existingEntry ? summarizeWorkspaceChanges(room.workspaceDir) : '';
+      const wsDelta = existingEntry ? await summarizeWorkspaceChanges(room.workspaceDir) : '';
       const deltaBb = existingEntry
         ? await buildBlackboardBlocks(room, {
             role: roleType,
@@ -13640,7 +13643,7 @@ export function createCollabRoutes({
                 };
                 emitEvent(room.id, 'supervisor-progress', room.supervisorState);
                 const directRwDiffSnap = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-                  ? buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 24000, maxUntrackedChars: 12000 })
+                  ? await buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 24000, maxUntrackedChars: 12000 })
                   : null;
                 const directRwDiffBlocks = [];
                 if (directRwDiffSnap?.ok) {
@@ -13719,7 +13722,7 @@ export function createCollabRoutes({
                     summary: answer,
                     changedFiles: directTask.changedFiles || [],
                     testStatus: 'direct-rework-done',
-                    workspaceFingerprint: room.workspaceDir ? buildWorkspaceFingerprint(room.workspaceDir) : '',
+                    workspaceFingerprint: room.workspaceDir ? await buildWorkspaceFingerprint(room.workspaceDir) : '',
                     roundNumber: revRound + 1,
                   })) {
                     saveRooms();
@@ -13894,14 +13897,16 @@ export function createCollabRoutes({
       supInFlightPromise = (async () => {
         try {
           const diskEvidence = room.workspaceDir
-            ? buildWorkspaceDiskEvidence(room.workspaceDir, Math.min(run.startedAt || now, now - effectiveSupervisorActivityWindowMs))
+            ? await buildWorkspaceDiskEvidence(room.workspaceDir, Math.min(run.startedAt || now, now - effectiveSupervisorActivityWindowMs))
             : null;
+          if (signal.aborted) return;
+          run.lastDiskEvidence = diskEvidence;
           const recentFilesIn = (evidence, at, since = 0) => (evidence?.recentFiles || [])
             .filter((file) => file.mtimeMs >= at - effectiveSupervisorActivityWindowMs && file.mtimeMs > since);
-          const scanWorktreeFiles = (at) => new Map([...liveTaskMonitors.values()].map((mon) =>
-            [mon, getRecentSupervisorWorktreeFiles(mon, at, effectiveSupervisorActivityWindowMs)]));
+          const scanWorktreeFiles = async (at) => new Map(await Promise.all([...liveTaskMonitors.values()].map(async (mon) =>
+            [mon, await getRecentSupervisorWorktreeFiles(mon, at, effectiveSupervisorActivityWindowMs)])));
           const sharedRecentFiles = recentFilesIn(diskEvidence, now);
-          const worktreeFilesByMonitor = scanWorktreeFiles(now);
+          const worktreeFilesByMonitor = await scanWorktreeFiles(now);
           const labeledWorktreeFiles = [...worktreeFilesByMonitor].flatMap(([mon, files]) =>
             files.map((file) => ({ ...file, rel: file.rel + ' [' + (mon.member?.name || '工作树') + ']' })));
           const recentDiskFiles = [...sharedRecentFiles, ...labeledWorktreeFiles]
@@ -14012,10 +14017,11 @@ export function createCollabRoutes({
           const active = wantsIntervention && (
             hasRecentSupervisorActivity(recentDiskFiles, activityMonitors, checkedAt, effectiveSupervisorActivityWindowMs)
             || (room.workspaceDir && hasRecentSupervisorActivity([
-              ...recentFilesIn(buildWorkspaceDiskEvidence(room.workspaceDir, checkedAt - effectiveSupervisorActivityWindowMs), checkedAt),
-              ...[...scanWorktreeFiles(checkedAt).values()].flat(),
+              ...recentFilesIn(await buildWorkspaceDiskEvidence(room.workspaceDir, checkedAt - effectiveSupervisorActivityWindowMs), checkedAt),
+              ...[...(await scanWorktreeFiles(checkedAt)).values()].flat(),
             ], activityMonitors, checkedAt, effectiveSupervisorActivityWindowMs))
           );
+          if (signal.aborted) return;
           if (active) {
             Object.assign(parsed, {
               velocity: 'normal', driftRisk: 'low', action: 'none', alert: '',
@@ -14592,7 +14598,7 @@ export function createCollabRoutes({
       const costRule = `\n【计划要求与施工蓝图】1) 纯闲聊/问答直回 \`{"directReply":"答复","tasks":[]}\`；2) 简单单文件小改可 \`{"fastDelegate":true,"planSummary":"原因","tasks":[...]}\`；${coreTaskDirective}。改动文件必审，不输出 skipReview。只输出合法 JSON：{"sharedContract":"接口/字段/错误码契约(单任务留空)","planSummary":"分工理由与审查重点","tasks":[{"assigneeId":"成员id","title":"短标题","complexity":"simple|complex","size":"small|medium|large|xlarge","files":["相对路径"],"dependsOn":[],"weight":1,"instruction":"目标、文件/符号定位、改法要点、边界与验收命令"}]}\n【快速规划纪律】已有【工作区文件地图】时禁止逐目录列举或替执行者通读全仓（最多抽查 1~3 入口文件），尽快收敛出 JSON；每条 instruction 限 120~350 字，禁贴大段代码/长文，转义好字符串引号。`;
       const planSystem = directLead ? "你是主控，规划期只读。所有实施任务仅分配给你自己，执行成员 ID 为 " + lead.id + "。多项反馈每项独立建任务，标题带原反馈编号，按指定顺序执行，分别列出验证命令。输出合法 JSON。" : `你是协作室主控「${lead.name}」，负责按复杂度和能力合理派工。可用资源：${workerDesc}。\n规划期固定只读探查源码（属正常分工，勿因只读拒接拆单），必须输出合法 JSON 派给有写权限的执行成员。${tierRule}${preferLightRule}${multiWorkerRule}${costRule}`;
       const planCwd = room.workspaceDir && fs.existsSync(room.workspaceDir) ? room.workspaceDir : os.tmpdir();
-      const workspaceMapBlock = room.workspaceDir ? buildCompactWorkspaceMap(room.workspaceDir) : '';
+      const workspaceMapBlock = room.workspaceDir ? await buildCompactWorkspaceMap(room.workspaceDir) : '';
       const planUser = {
         fixedBlocks: [
           bbLead.fixedText,
@@ -14902,7 +14908,7 @@ export function createCollabRoutes({
         planningWatchdog?.stop();
         if (planBaseline) {
           const planIsReadOnly = true;
-          const planDiff = checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, planCwd, planBaseline, {
+          const planDiff = await checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, planCwd, planBaseline, {
             revertUnauthorized: planIsReadOnly,
           });
           if (planDiff?.reverted?.length) {
@@ -15510,7 +15516,7 @@ export function createCollabRoutes({
                 || task.taskRoute === TASK_ROUTES.SINGLE_EXEC
                 || (task.taskRoute === TASK_ROUTES.SOLO && assignee.id === lead?.id),
               );
-              const leadDirectMapBlock = isDirectLeadTask && room.workspaceDir ? buildCompactWorkspaceMap(room.workspaceDir) : '';
+              const leadDirectMapBlock = isDirectLeadTask && room.workspaceDir ? await buildCompactWorkspaceMap(room.workspaceDir) : '';
               const isLeadAssignee = assignee.id === lead?.id;
               const sys = isDirectLeadTask
                 ? `你是${isLeadAssignee ? '单强主控兼核心执行' : '全仓直通执行者'}「${assignee.name}」（${assignee.specialty || assignee.role}，${task.taskRoute === TASK_ROUTES.SINGLE_EXEC ? '单执行器直通模式' : '主控直做模式'}）。请结合下方【工作区文件地图】直奔关键文件完成全部设计、实现与自测（已知地图时禁做冗余全仓 list_dir）。\n${PLAIN_REPORT_STYLE}\n${EVIDENCE_WORKER_PROMPT_RULE}`
@@ -15946,12 +15952,12 @@ export function createCollabRoutes({
 
     const numberedOutputs = !room.enableReview || skipReviewByPlan ? [] : taskOutputs.filter(o => feedbackNumber(o.task) && !o.task.readOnly && !o.task.isRework);
     if (numberedOutputs.length < 2 || new Set(numberedOutputs.map(o => feedbackNumber(o.task))).size !== numberedOutputs.length) numberedOutputs.length = 0;
-    function pickReworkTargets(revTxt, outputs, reviewer) {
+    async function pickReworkTargets(revTxt, outputs, reviewer) {
       const eligible = (outputs || []).filter((r) => r?.member && r.member.id !== reviewer?.id);
       if (!eligible.length) return [];
       const txt = String(revTxt || '');
       if (numberedOutputs.length) {
-        const fp = buildWorkspaceFingerprint(room.workspaceDir);
+        const fp = await buildWorkspaceFingerprint(room.workspaceDir);
         const rows = feedbackReviewRows(numberedOutputs, txt, room.tasks, fp, room.workspaceDir);
         for (const row of rows) row.original.task.reviewedFingerprint = row.locked ? fp : '';
         return rankFeedbackRework(rows.filter(r => eligible.includes(r.original) && !r.task.replayUnsafe),
@@ -15994,9 +16000,9 @@ export function createCollabRoutes({
         finalVerdict: null,
       };
     }
-    const evalRunTestGate = (taskList, extraOpts = {}) => {
+    const evalRunTestGate = async (taskList, extraOpts = {}) => {
       const currentFp = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-        ? buildWorkspaceFingerprint(room.workspaceDir)
+        ? await buildWorkspaceFingerprint(room.workspaceDir)
         : '';
       return evaluateCollabTests(taskList, requiredTests, {
         currentWorkspaceFingerprint: currentFp,
@@ -16007,7 +16013,7 @@ export function createCollabRoutes({
         ...extraOpts,
       });
     };
-    const collectChangedFilesForHostTest = () => {
+    const collectChangedFilesForHostTest = async () => {
       const fromTasks = (room.tasks || []).flatMap((t) => [
         ...(Array.isArray(t?.changedFiles) ? t.changedFiles : []),
         ...(Array.isArray(t?.files) ? t.files : []),
@@ -16015,7 +16021,7 @@ export function createCollabRoutes({
       let fromGit = [];
       if (room.workspaceDir && fs.existsSync(room.workspaceDir)) {
         try {
-          fromGit = buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 0, maxUntrackedChars: 0 })?.changedFiles || [];
+          fromGit = (await buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 0, maxUntrackedChars: 0 }))?.changedFiles || [];
         } catch {}
       }
       return [...new Set([...fromTasks, ...fromGit].map((f) => String(f || '').trim()).filter(Boolean))];
@@ -16023,7 +16029,7 @@ export function createCollabRoutes({
     const runHostCheck = async (label, commands, timeoutMs) => {
       if (!room.workspaceDir || !fs.existsSync(room.workspaceDir)) return { executed: false };
       const wsCanon = canonicalizeDirPath(room.workspaceDir || '');
-      const currentFp = buildWorkspaceFingerprint(room.workspaceDir);
+      const currentFp = await buildWorkspaceFingerprint(room.workspaceDir);
       // 任何工作区指纹变动后，立即令历史 hostGateTasks 中的旧 PASS 失效，防止旧证据残留误解锁直交。
       for (const priorGate of hostGateTasks) {
         if ((priorGate?.workspaceFingerprint && currentFp && priorGate.workspaceFingerprint !== currentFp)
@@ -16038,7 +16044,7 @@ export function createCollabRoutes({
       try {
         res = await runHostRepoTestAsync(room.workspaceDir, commands, {
           timeoutMs,
-          changedFiles: collectChangedFilesForHostTest(),
+          changedFiles: await collectChangedFilesForHostTest(),
           promptText: prompt,
           signal,
           resolveNodeArgs: resolveHostNodeTestArgs,
@@ -16046,7 +16052,7 @@ export function createCollabRoutes({
       } finally {
         phaseTelemetry.endPhase('test');
       }
-      const fpAfter = buildWorkspaceFingerprint(room.workspaceDir);
+      const fpAfter = await buildWorkspaceFingerprint(room.workspaceDir);
       const stableFp = (currentFp && fpAfter && currentFp === fpAfter) ? fpAfter : '';
       if (res?.executed) {
         const resolvedPkg = Boolean(res.resolvedFromPackageTestScript);
@@ -16119,7 +16125,7 @@ export function createCollabRoutes({
     // 只有全部执行任务均确实遇到真实环境/沙箱阻塞文本（而非弱模型 empty_changes / hitCap 失败）且无落盘改动时，才判定全员环境受阻。
     const allDoersEnvBlocked = taskOutputs.length > 0
       && taskOutputs.every((t) => isCollabEnvBlockedText(t?.output || t?.task?.output || '') && !(t?.task?.changedFiles?.length));
-    let preReviewTestGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+    let preReviewTestGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
     if (mode === 'orchestrated'
       && room.workspaceDir
       && fs.existsSync(room.workspaceDir)
@@ -16133,7 +16139,7 @@ export function createCollabRoutes({
       if (hasWritableTaskOutputs && (usedParallelWorkers || preReviewTestGate.status !== 'passed' || (room.enableReview && room.reviewPolicy !== 'strict' && !latestHostVerify?.executed))) {
         const hv = await recordHostVerify(usedParallelWorkers ? '并行合入后主机全量验证' : '审前主机全量验证');
         if (hv?.executed) {
-          preReviewTestGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+          preReviewTestGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
           pushRoomMessage(room, {
             type: 'system',
             senderName: '测试门禁',
@@ -16205,7 +16211,7 @@ export function createCollabRoutes({
         };
         room.tasks.push(repairTask);
         emitEvent(room.id, 'task-update', { task: repairTask });
-        const repairDiff = buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 12000, maxUntrackedChars: 6000 });
+        const repairDiff = await buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 12000, maxUntrackedChars: 6000 });
         const repairRelatedTests = discoverRelatedRepoTests(room.workspaceDir, repairDiff.changedFiles || [], { maxResults: 8 });
         const repairVerifyFirstRule = preReviewTestGate.status === 'not-run' && incompleteParallelTasks.length === 0
           ? '【先验后改】当前尚未观测到合入后测试结果，请先运行下方既有测试确认是否真有失败；若实测全绿则直接收尾汇报，不要盲目改代码。'
@@ -16289,7 +16295,7 @@ export function createCollabRoutes({
             repairTask.output = capNote;
             if (room.workspaceDir && fs.existsSync(room.workspaceDir)) {
               try {
-                const postCapSnap = buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 2000, maxUntrackedChars: 1000 });
+                const postCapSnap = await buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 2000, maxUntrackedChars: 1000 });
                 if (Array.isArray(postCapSnap?.changedFiles) && postCapSnap.changedFiles.length) {
                   repairTask.changedFiles = [...new Set([...(repairTask.changedFiles || []), ...postCapSnap.changedFiles])];
                 }
@@ -16315,7 +16321,7 @@ export function createCollabRoutes({
           taskOutputs.push({ member: lead, task: repairTask, output: String(repairOut || ''), timedOut: repairTimedOut });
         }
         const postRepairHv = await recordHostVerify('主控外科修复后主机复验');
-        preReviewTestGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+        preReviewTestGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
         if (postRepairHv?.executed) {
           const postRepairSummary = parseHostVerifySummary(postRepairHv.outputSnippet || '');
           const repairSec = Math.max(1, Math.round((Date.now() - repairStartedAt) / 1000));
@@ -16420,7 +16426,7 @@ export function createCollabRoutes({
           }
           taskOutputs.push({ member: strongPick.member, task: escTask, output: String(escOut || '') });
           await recordHostVerify('小任务升强兜底后主机复验');
-          preReviewTestGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+          preReviewTestGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
           const escDeliveryOk = !(Array.isArray(escTask.deliveryGateViolations) && escTask.deliveryGateViolations.length > 0);
           const soloAfter = evaluateSoloEscalation({
             testGateStatus: latestHostVerify?.timedOut ? 'timeout' : preReviewTestGate.status,
@@ -16470,7 +16476,7 @@ export function createCollabRoutes({
       const preReviewVerifyClass = latestHostVerify?.executed
         ? classifyHostVerifyFailure(latestHostVerify, room.workspaceDir)
         : { tier: 'not_executed', reason: preReviewTestGate.reason || '未执行宿主测试' };
-      const taskOnlyPreReviewGate = evalRunTestGate(room.tasks || []);
+      const taskOnlyPreReviewGate = await evalRunTestGate(room.tasks || []);
       if (!shouldTriggerPreReviewGreenFix({
         testGateStatus: preReviewTestGate.status,
         hostVerifyClass: preReviewVerifyClass,
@@ -16535,7 +16541,7 @@ export function createCollabRoutes({
       emitEvent(room.id, 'task-update', { task: greenFixTask });
       const greenFixSys = `你是${greenFixActor.id === lead?.id ? '主控执行者' : '全仓直通执行者'}「${greenFixActor.name}」。审前测试门禁未绿，请先修通全部本地测试，确认绿灯后再输出简明总结。\n${PLAIN_REPORT_STYLE}\n${EVIDENCE_WORKER_PROMPT_RULE}`;
       const greenFixDiffSnap = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-        ? buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 8000, maxUntrackedChars: 4000 })
+        ? await buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 8000, maxUntrackedChars: 4000 })
         : null;
       const greenFixUsr = buildCompactReworkPromptSpec({
         goalText: prompt,
@@ -16614,13 +16620,13 @@ export function createCollabRoutes({
         }
         if (fixOut) taskOutputs.push({ member: greenFixActor, task: greenFixTask, output: String(fixOut) });
         await recordHostVerify('审前修绿后主机复验');
-        preReviewTestGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+        preReviewTestGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
         if (!signal.aborted && greenFixActor.id === lead?.id && (preReviewTestGate.status === 'passed' || preReviewTestGate.status === 'not-required')) {
           if (recordIsolatedReworkOutcome(room, greenFixActor.id, {
             summary: fixOut,
             changedFiles: greenFixTask.changedFiles || [],
             testStatus: preReviewTestGate.status,
-            workspaceFingerprint: room.workspaceDir ? buildWorkspaceFingerprint(room.workspaceDir) : '',
+            workspaceFingerprint: room.workspaceDir ? await buildWorkspaceFingerprint(room.workspaceDir) : '',
             roundNumber: 1,
           })) {
             saveRooms();
@@ -16679,7 +16685,7 @@ export function createCollabRoutes({
       let lastReworkChangedFiles = [];
       let lastProbeFailureSummary = '';
       let reviewDiffSnapshot = room.workspaceDir && fs.existsSync(room.workspaceDir)
-        ? buildZeroToolDiffSnapshot(room.workspaceDir)
+        ? await buildZeroToolDiffSnapshot(room.workspaceDir)
         : { ok: false, changedFiles: [], totalChangedLines: 0, diffStat: '', diffText: '', untrackedText: '', totalPayloadChars: 0 };
       const preReviewHostClass = latestHostVerify?.executed
         ? classifyHostVerifyFailure(latestHostVerify, room.workspaceDir)
@@ -16692,7 +16698,7 @@ export function createCollabRoutes({
       const initEvidenceFlags = collectTaskEvidenceFlags();
       const hasMergeConflicts = taskOutputs.some((r) => r?.task?.mergeConflict === true);
       const preReviewCurrentFp = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-        ? buildWorkspaceFingerprint(room.workspaceDir)
+        ? await buildWorkspaceFingerprint(room.workspaceDir)
         : '';
       const preReviewRelatedTests = (room.workspaceDir && fs.existsSync(room.workspaceDir) && reviewDiffSnapshot?.changedFiles?.length)
         ? discoverRelatedRepoTests(room.workspaceDir, reviewDiffSnapshot.changedFiles, { maxResults: 6 })
@@ -16885,11 +16891,11 @@ export function createCollabRoutes({
         const isDeepEscalate = revRound >= 2;
         const roundTestGate = revRound === 0
           ? preReviewTestGate
-          : evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+          : await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
         const roundDiffSnapshot = revRound === 0
           ? reviewDiffSnapshot
           : (room.workspaceDir && fs.existsSync(room.workspaceDir)
-              ? buildZeroToolDiffSnapshot(room.workspaceDir)
+              ? await buildZeroToolDiffSnapshot(room.workspaceDir)
               : reviewDiffSnapshot);
         const roundEvidenceFlags = collectTaskEvidenceFlags();
         const roundHostGreenVerified = Boolean(latestHostVerify?.executed && latestHostVerify.exitCode === 0 && roundTestGate?.status === 'passed');
@@ -16928,7 +16934,7 @@ export function createCollabRoutes({
         const isDiffOnlyAudit = reviewDecision.mode === 'diff-only';
         run.reviewMode = reviewDecision.mode;
         const fastReviewCtx = !isDiffOnlyAudit && !isExecProbe && !isReReview && !isDeepEscalate
-          ? detectLightFastReviewContext({
+          ? await detectLightFastReviewContext({
               workspaceDir: room.workspaceDir,
               taskOutputs,
               hasContract: Boolean(room.activeContract?.fullText),
@@ -17081,7 +17087,7 @@ export function createCollabRoutes({
           ? `【⚡ 轻量快审预附改动快照（${fastReviewCtx.changedFiles.length} 文件 / ${fastReviewCtx.totalChangedLines} 行）】\n变更文件：${fastReviewCtx.changedFiles.join('、')}\n${fastReviewCtx.diffStat ? `\n${fastReviewCtx.diffStat}\n` : ''}${fastReviewCtx.diffSnippet ? `\n\`\`\`diff\n${fastReviewCtx.diffSnippet}\n\`\`\`` : ''}`
           : '';
         const reworkDiffSnippet = isReReview
-          ? buildReworkDiffContext(room.workspaceDir, lastReworkChangedFiles, 10000)
+          ? await buildReworkDiffContext(room.workspaceDir, lastReworkChangedFiles, 10000)
           : '';
         const reworkDiffBlock = reworkDiffSnippet
           ? `【🔁 本轮返工改动 Diff 快照${lastReworkChangedFiles.length ? `（涉及：${lastReworkChangedFiles.join('、')}）` : ''}】\n\`\`\`diff\n${reworkDiffSnippet}\n\`\`\``
@@ -17093,7 +17099,7 @@ export function createCollabRoutes({
           ? `【上轮审查打回缺陷清单】\n${lastProbeFailureSummary}`
           : '';
         const affectedCallsitesText = isReReview && room.workspaceDir
-          ? collectAffectedCallsitesSummary(
+          ? await collectAffectedCallsitesSummary(
               room.workspaceDir,
               lastReworkChangedFiles.length ? lastReworkChangedFiles : roundDiffSnapshot.changedFiles,
               2500,
@@ -17102,7 +17108,7 @@ export function createCollabRoutes({
         const reReviewCallsitesBlock = affectedCallsitesText
           ? `【受影响调用点摘要】\n${affectedCallsitesText}`
           : '';
-        const diskEvidence = room.workspaceDir ? buildWorkspaceDiskEvidence(room.workspaceDir, run.startedAt).text : '';
+        const diskEvidence = room.workspaceDir ? (await buildWorkspaceDiskEvidence(room.workspaceDir, run.startedAt)).text : '';
         const executedMemberIds = new Set(taskOutputs.map((r) => r.member?.id).filter(Boolean));
         const uninvolvedMembers = members.filter((m) => m.id !== reviewer.id && m.role !== 'lead' && !executedMemberIds.has(m.id));
         const unsubstantiatedNotes = taskOutputs
@@ -17184,7 +17190,7 @@ export function createCollabRoutes({
         );
         const executeReviewAttempt = async (candidate, { forceReadOnly = false, roleSuffix = '', targetTask = revTask } = {}) => {
           preReviewWorkspaceFp = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-            ? buildWorkspaceFingerprint(room.workspaceDir)
+            ? await buildWorkspaceFingerprint(room.workspaceDir)
             : '';
           const revBaseline = (room.workspaceDir && fs.existsSync(room.workspaceDir))
             ? await checkpointManager.captureWorkspaceBaselineAsync(room, runId, room.workspaceDir)
@@ -17262,7 +17268,7 @@ export function createCollabRoutes({
               try { fs.rmSync(path.join(room.workspaceDir, '.collab-scratch'), { recursive: true, force: true }); } catch {}
             }
             if (revBaseline) {
-              const revDiff = checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, room.workspaceDir, revBaseline, {
+              const revDiff = await checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, room.workspaceDir, revBaseline, {
                 revertUnauthorized: true,
               });
               const toolCachePathRe = /(?:^|\/)(?:\.pytest_cache|__pycache__|\.mypy_cache|\.ruff_cache|\.hypothesis|\.tox|\.nyc_output|\.coverage(?:\.[^/]+)?)(?:\/|$)/i;
@@ -17458,7 +17464,7 @@ export function createCollabRoutes({
         let hostOverrideStagnated = false;
         if (verdict.passed) {
           postReviewWorkspaceFp = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-            ? buildWorkspaceFingerprint(room.workspaceDir)
+            ? await buildWorkspaceFingerprint(room.workspaceDir)
             : '';
           // 宿主一致性核验：若审查判 PASS 时工作区有改动且宿主尚无匹配当前指纹的复验结果，先补跑一次异步宿主复验。
           if (room.permissionMode !== 'readonly'
@@ -17475,14 +17481,14 @@ export function createCollabRoutes({
             ? classifyHostVerifyFailure(latestHostVerify, room.workspaceDir)
             : { tier: 'not_executed', mustOverridePass: false };
           const currentAfterReviewFp = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-            ? buildWorkspaceFingerprint(room.workspaceDir)
+            ? await buildWorkspaceFingerprint(room.workspaceDir)
             : '';
           const workspaceChangedAfterVerify = Boolean(
             (postReviewWorkspaceFp && currentAfterReviewFp && currentAfterReviewFp !== postReviewWorkspaceFp)
             || (latestHostVerify?.executed && latestHostVerify.workspaceFingerprint && currentAfterReviewFp && currentAfterReviewFp !== latestHostVerify.workspaceFingerprint),
           );
-          const postReviewGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
-          const taskOnlyGate = evalRunTestGate(room.tasks || []);
+          const postReviewGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+          const taskOnlyGate = await evalRunTestGate(room.tasks || []);
           const roundReviewerBot = roundReviewer?.kind === 'apibot'
             ? (lastDiscovered?.apiBots || []).find((b) => b.id === roundReviewer.botId)
             : null;
@@ -17579,7 +17585,7 @@ export function createCollabRoutes({
         }
         if (verdict.envBlocked) {
           const curVerdictFp = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-            ? buildWorkspaceFingerprint(room.workspaceDir)
+            ? await buildWorkspaceFingerprint(room.workspaceDir)
             : '';
           const hostFreshForEnvCheck = Boolean(
             latestHostVerify?.executed
@@ -17642,7 +17648,7 @@ export function createCollabRoutes({
         lastProbeFailureSummary = String(reviewText || '').slice(0, 1500);
 
         let reworkTargets = resolveReviewReworkTargets({
-          rawTargets: pickReworkTargets(reviewText, taskOutputs, roundReviewer),
+          rawTargets: await pickReworkTargets(reviewText, taskOutputs, roundReviewer),
           taskRoute,
           lead,
           leadCanExecute: Boolean(leadExecMode.leadCanExecute),
@@ -17723,7 +17729,7 @@ export function createCollabRoutes({
         let reworkQuotaAborted = false;
         const roundReworkChangedFiles = new Set();
         const reworkDiffSnap = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-          ? buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 24000, maxUntrackedChars: 12000 })
+          ? await buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 24000, maxUntrackedChars: 12000 })
           : null;
         const reworkDiffBlocks = [];
         if (reworkDiffSnap?.ok) {
@@ -17856,7 +17862,7 @@ export function createCollabRoutes({
               rwTask.output = capNote;
               if (room.workspaceDir && fs.existsSync(room.workspaceDir)) {
                 try {
-                  const postRwSnap = buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 2000, maxUntrackedChars: 1000 });
+                  const postRwSnap = await buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 2000, maxUntrackedChars: 1000 });
                   if (Array.isArray(postRwSnap?.changedFiles) && postRwSnap.changedFiles.length) {
                     rwTask.changedFiles = [...new Set([...(rwTask.changedFiles || []), ...postRwSnap.changedFiles])];
                   }
@@ -17891,7 +17897,7 @@ export function createCollabRoutes({
                 summary: updatedOut,
                 changedFiles: rwTask.changedFiles || [],
                 testStatus: latestHostVerify?.executed ? (latestHostVerify.exitCode === 0 ? 'passed' : `exit=${latestHostVerify.exitCode}`) : 'rework-completed',
-                workspaceFingerprint: room.workspaceDir ? buildWorkspaceFingerprint(room.workspaceDir) : '',
+                workspaceFingerprint: room.workspaceDir ? await buildWorkspaceFingerprint(room.workspaceDir) : '',
                 roundNumber: revRound + 1,
               })) {
                 saveRooms();
@@ -18034,13 +18040,13 @@ export function createCollabRoutes({
       reviewerSelfEditCount: reviewerSelfEdits.size,
     })) {
       const only = taskOutputs[taskOutputs.length - 1];
-      const testGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
-      const taskOnlyGate = evalRunTestGate(room.tasks || []);
+      const testGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+      const taskOnlyGate = await evalRunTestGate(room.tasks || []);
       const phase4HostClass = latestHostVerify?.executed
         ? classifyHostVerifyFailure(latestHostVerify, room.workspaceDir)
         : { tier: 'not_executed', mustOverridePass: false };
       const currentPhase4Fp = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-        ? buildWorkspaceFingerprint(room.workspaceDir)
+        ? await buildWorkspaceFingerprint(room.workspaceDir)
         : '';
       const workspaceFingerprintDrifted = Boolean(
         (postReviewWorkspaceFp && currentPhase4Fp && currentPhase4Fp !== postReviewWorkspaceFp)
@@ -18161,7 +18167,7 @@ export function createCollabRoutes({
       return finalizeRunUsage(onlyFinalMsg);
     }
 
-    let fastPassTestGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+    let fastPassTestGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
     const hasBlockedCleanup = (room.tasks || []).some((task) => task?.cleanupBlocked);
     const allDoersSucceeded = taskOutputs.length > 0 && taskOutputs.every((r) => r?.task?.status === 'done');
     const reviewHasFreshStandardPass = Boolean(
@@ -18178,7 +18184,7 @@ export function createCollabRoutes({
       || !fs.existsSync(room.workspaceDir)
       || (
         (!preReviewWorkspaceFp || preReviewWorkspaceFp === postReviewWorkspaceFp)
-        && buildWorkspaceFingerprint(room.workspaceDir) === postReviewWorkspaceFp
+        && await buildWorkspaceFingerprint(room.workspaceDir) === postReviewWorkspaceFp
       ),
     );
     const incompleteDoerTasks = taskOutputs.filter((r) => r?.task?.status !== 'done').map((r) => r?.task).filter(Boolean);
@@ -18186,7 +18192,7 @@ export function createCollabRoutes({
       [
         ...(room.tasks || []).flatMap((t) => (Array.isArray(t?.changedFiles) ? t.changedFiles : [])),
         ...((room.workspaceDir && fs.existsSync(room.workspaceDir))
-          ? (buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 0, maxUntrackedChars: 0 })?.changedFiles || [])
+          ? ((await buildZeroToolDiffSnapshot(room.workspaceDir, { maxDiffChars: 0, maxUntrackedChars: 0 }))?.changedFiles || [])
           : []),
       ].map((f) => String(f || '').replace(/\\/g, '/').toLowerCase()).filter(Boolean),
     );
@@ -18219,13 +18225,13 @@ export function createCollabRoutes({
       && room.workspaceDir
       && fs.existsSync(room.workspaceDir)) {
       const wsCanonPhase4 = canonicalizeDirPath(room.workspaceDir || '');
-      const fpBeforePhase4 = buildWorkspaceFingerprint(room.workspaceDir);
+      const fpBeforePhase4 = await buildWorkspaceFingerprint(room.workspaceDir);
       phaseTelemetry.startPhase('test');
       let hostVerify;
       try {
         hostVerify = await runHostRepoTestAsync(room.workspaceDir, requiredTests, {
           timeoutMs: 45000,
-          changedFiles: collectChangedFilesForHostTest(),
+          changedFiles: await collectChangedFilesForHostTest(),
           promptText: prompt,
           signal,
           resolveNodeArgs: resolveHostNodeTestArgs,
@@ -18233,7 +18239,7 @@ export function createCollabRoutes({
       } finally {
         phaseTelemetry.endPhase('test');
       }
-      const fpAfterPhase4 = buildWorkspaceFingerprint(room.workspaceDir);
+      const fpAfterPhase4 = await buildWorkspaceFingerprint(room.workspaceDir);
       const stableFpPhase4 = (fpBeforePhase4 && fpAfterPhase4 && fpBeforePhase4 === fpAfterPhase4) ? fpAfterPhase4 : '';
       if (hostVerify?.executed && !(hostVerify.syntaxOnly && hostVerify.exitCode === 0)) {
         const allPriorAts = [...(room.tasks || []), ...hostGateTasks]
@@ -18257,7 +18263,7 @@ export function createCollabRoutes({
             activeReviewTask.testResults = {};
           }
           activeReviewTask.testResults[hostVerify.command] = verifyEntry;
-          fastPassTestGate = evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
+          fastPassTestGate = await evalRunTestGate([...(room.tasks || []), ...hostGateTasks]);
         } else {
           const evalTasks = [
             ...(room.tasks || []),
@@ -18273,12 +18279,12 @@ export function createCollabRoutes({
               changedFiles: [],
             },
           ];
-          fastPassTestGate = evalRunTestGate(evalTasks);
+          fastPassTestGate = await evalRunTestGate(evalTasks);
         }
       }
     }
     const revEditCheck = reviewerSelfEdits.size > 0
-      ? evalRunTestGate([{ changedFiles: [...reviewerSelfEdits.keys()], testResults: activeReviewTask?.testResults || {} }])
+      ? await evalRunTestGate([{ changedFiles: [...reviewerSelfEdits.keys()], testResults: activeReviewTask?.testResults || {} }])
       : { status: 'not-required' };
     const reviewerSelfEditsSafeForDirect = reviewerSelfEdits.size === 0
       || (room.permissionMode !== 'readonly'
@@ -18337,7 +18343,7 @@ export function createCollabRoutes({
     const summarizeItems = fp => feedbackReviewRows(numberedOutputs, reviewText, room.tasks, fp, room.workspaceDir)
       .map(({id,status,attempts,verified,locked}) => ({id,status,attempts,verified,locked}));
     const itemSummary = rows => rows.map(r => r.id + ' ' + r.status).join('，');
-    const fastItems = canDirectDeliverAfterPass && numberedOutputs.length ? summarizeItems(buildWorkspaceFingerprint(room.workspaceDir)) : [];
+    const fastItems = canDirectDeliverAfterPass && numberedOutputs.length ? summarizeItems(await buildWorkspaceFingerprint(room.workspaceDir)) : [];
     if (canDirectDeliverAfterPass && fastItems.every(r => r.locked)) {
       const workerBlocks = taskOutputs.map((r, i) => {
         const outClean = String(r?.output || '').trim();
@@ -18506,7 +18512,7 @@ export function createCollabRoutes({
         status: 'streaming',
       });
       const synthDelta = createStreamingDeltaEmitter(room.id, synthMsg);
-      const synthDiskEvidence = room.workspaceDir ? buildWorkspaceDiskEvidence(room.workspaceDir, run.startedAt).text : '';
+      const synthDiskEvidence = room.workspaceDir ? (await buildWorkspaceDiskEvidence(room.workspaceDir, run.startedAt)).text : '';
       const synthNotesBlock = run.notes?.length
         ? `【总指挥运行中补充意见（须在终稿中体现）】\n${run.notes.map((n, i) => `${i + 1}. ${n}`).join('\n')}`
         : '';
@@ -18545,10 +18551,10 @@ export function createCollabRoutes({
         ? await checkpointManager.captureWorkspaceBaselineAsync(room, runId, synthCwd)
         : null;
       let committedSynthBaseline = false;
-      const commitSynthBaseline = () => {
+      const commitSynthBaseline = async () => {
         if (!synthBaseline || committedSynthBaseline) return null;
         committedSynthBaseline = true;
-        const diffRes = checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, synthCwd, synthBaseline, {
+        const diffRes = await checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, synthCwd, synthBaseline, {
           revertUnauthorized: synthReadOnly,
         });
         if (!synthReadOnly) {
@@ -18756,7 +18762,7 @@ export function createCollabRoutes({
             emitEvent(room.id, 'error', { message: '补充意见未能合入终稿：' + error.message });
           }
         }
-        const synthDiff = commitSynthBaseline();
+        const synthDiff = await commitSynthBaseline();
         if (synthDiff?.reverted?.length) {
           finalDeliverable += `\n\n> 🛡️ **只读保护已拦截并撤销定稿阶段越权磁盘改动**：${synthDiff.reverted.join('；')}`;
         }
@@ -18765,7 +18771,7 @@ export function createCollabRoutes({
         }
       } finally {
         phaseTelemetry.endPhase('synthesize');
-        try { commitSynthBaseline(); } catch {}
+        try { await commitSynthBaseline(); } catch {}
       }
 
       const leadSecondReworkMaxElapsedMs = Math.max(60000, Number(process.env.AGENTCHAT_LEAD_SECOND_REWORK_MAX_ELAPSED_MS) || (22 * 60 * 1000));
@@ -18886,7 +18892,7 @@ export function createCollabRoutes({
     finalDeliverable = finalDeliverable || '（未生成最终内容）';
     const allTasksErrored = taskOutputs.length > 0 && taskOutputs.every((result) => result.task?.status === 'error');
     synthEvidence.workspaceFingerprint = (room.workspaceDir && fs.existsSync(room.workspaceDir))
-      ? buildWorkspaceFingerprint(room.workspaceDir)
+      ? await buildWorkspaceFingerprint(room.workspaceDir)
       : '';
     const testGate = evaluateCollabTests([...(room.tasks || []), ...hostGateTasks, synthEvidence], requiredTests);
     const itemResults = summarizeItems(synthEvidence.workspaceFingerprint);
@@ -19824,8 +19830,12 @@ export function createCollabRoutes({
     if (!ids.length) return;
     for (const id of ids) comfyStudio.setJobReviewStatus(uidStr, id, { status: 'waiting_output', startedAt: Date.now() });
     Promise.all(ids.map((id) => comfyStudio.waitForJob(uidStr, id, { timeoutMs: 30 * 60 * 1000 }).catch(() => null)))
-      .then(() => {
-        const atts = ids.map((id) => ({ id, att: comfyStudio.getJobOutputAttachment(uidStr, id) })).filter((x) => x.att);
+      .then(async () => {
+        const atts = [];
+        for (const id of ids) {
+          const att = await comfyStudio.getJobOutputAttachment(uidStr, id);
+          if (att) atts.push({id,att});
+        }
         const reviewedFilenames = atts.map((x) => String(x.att?.name || '').replace(/^recent-output_/, '').trim()).filter(Boolean);
         if (reviewedFilenames.length) {
           room.lastReviewedComfyOutputs = { filenames: reviewedFilenames, workflowId: String(sourceRecord?.workflowId || ''), at: Date.now() };
@@ -19875,8 +19885,8 @@ export function createCollabRoutes({
       return;
     }
     comfyStudio.setJobReviewStatus(uidStr, jobId, { status: 'waiting_output', startedAt: Date.now() });
-    comfyStudio.waitForJob(uidStr, jobId, { timeoutMs: 20 * 60 * 1000 }).then(() => {
-      const att = comfyStudio.getJobOutputAttachment(uidStr, jobId);
+    comfyStudio.waitForJob(uidStr, jobId, { timeoutMs: 20 * 60 * 1000 }).then(async () => {
+      const att = await comfyStudio.getJobOutputAttachment(uidStr, jobId);
       if (!att) {
         comfyStudio.setJobReviewStatus(uidStr, jobId, { status: 'unavailable', summary: '成品不存在，改为本地看图', finishedAt: Date.now() });
         return comfyStudio.reviewJobOutput(uidStr, jobId, reviewRequest).then((r) => handleAssistantJobReview(room, uidStr, sourceRecord, r));
@@ -20251,7 +20261,7 @@ export function createCollabRoutes({
         if (lead && supportsCollabImages(lead, null)) {
           const recent = jobsForOwnerRecent(uidStr, 1, 10 * 60 * 1000);
           if (recent.length) {
-            const att = comfyStudio.getJobOutputAttachment(uidStr, recent[0].id);
+            const att = await comfyStudio.getJobOutputAttachment(uidStr, recent[0].id);
             if (att) {
               const small = await shrinkAttachmentImage(att, 768, 0.82);
               const prepared = prepareAttachments([{ name: `recent-output_${att.name}`, data: small.data }]);
@@ -20351,7 +20361,7 @@ export function createCollabRoutes({
     });
 
     const bridgeDigests = consumePendingDigestBridge(thread);
-    const wsRev = readWorkspaceRevisionSnapshot(room.workspaceDir);
+    const wsRev = await readWorkspaceRevisionSnapshot(room.workspaceDir);
     const wfStatus = buildAssistantWorkflowStatusSnapshot(room);
     let coldComfyCtx = null;
     let resumeComfyCtx = null;
@@ -20492,6 +20502,7 @@ export function createCollabRoutes({
             })(),
           },
         );
+        const latestRev = controller.signal.aborted ? wsRev : (await readWorkspaceRevisionSnapshot(room.workspaceDir)) || wsRev;
         if (controller.signal.aborted) {
           if (bridgeDigests.length) restorePendingDigestBridge(thread, bridgeDigests);
           assistantMsg.status = 'stopped';
@@ -20510,7 +20521,6 @@ export function createCollabRoutes({
           return;
         }
         const rawReply = String(res?.text || assistantMsg.text || '').trim();
-        const latestRev = readWorkspaceRevisionSnapshot(room.workspaceDir) || wsRev;
         const comfyExtract = isCreativeRoom
           ? extractComfyActionBlock(rawReply)
           : { displayText: rawReply, payload: null, parseError: false };
@@ -20960,7 +20970,7 @@ export function createCollabRoutes({
     browseRemoteWorkspace: async (group, wf, { dir = '', userId = '', displayName = '' } = {}) => {
       const room = rooms.find((r) => r.id === wf.roomId);
       if (room) {
-        const res = executeHostWorkspaceList(
+        const res = await executeHostWorkspaceList(
           room,
           { userId, displayName, role: isRoomHost(room, userId) ? 'owner' : 'co-commander', viaGroupId: group.id },
           { dir },
@@ -20976,7 +20986,7 @@ export function createCollabRoutes({
     readRemoteWorkspacePreview: async (group, wf, { relPath = '', userId = '', displayName = '' } = {}) => {
       const room = rooms.find((r) => r.id === wf.roomId);
       if (room) {
-        const res = executeHostWorkspaceRead(
+        const res = await executeHostWorkspaceRead(
           room,
           { userId, displayName, role: isRoomHost(room, userId) ? 'owner' : 'co-commander', viaGroupId: group.id },
           { relPath, mode: 'preview' },
@@ -21135,7 +21145,8 @@ export function createCollabRoutes({
       stage: room.supervisorState?.stage || '执行阶段',
       percent: room.supervisorState?.percent || 0,
       pausedAt: Date.now(),
-      workspaceFingerprint: buildWorkspaceFingerprint(room.workspaceDir, { bypassCache: true }),
+      workspaceFingerprint: '',
+      fingerprintPending: true,
     };
     delete room.runRecovery;
     running.paused = true;
@@ -21143,6 +21154,14 @@ export function createCollabRoutes({
     // Keep workspaceWriteLocks held until launchCollaborationRun's finally block confirms in-flight writes stopped.
     markRunStopped(room.id, running);
     running.controller.abort();
+    // Pause immediately. A resume during a pending scan must revalidate stale tests.
+    const checkpoint = room.pausedRun;
+    buildWorkspaceFingerprint(room.workspaceDir,{bypassCache:true}).then(fp=>{
+      if (room.pausedRun !== checkpoint) return;
+      checkpoint.workspaceFingerprint=fp;
+      delete checkpoint.fingerprintPending;
+      saveRooms({immediate:true});
+    }).catch(()=>{});
     settleStuckStreamingMessages(room, '已暂停并保存断点');
     if (room.supervisorState?.active) {
       const nextSup = {
@@ -21299,6 +21318,10 @@ export function createCollabRoutes({
       outputImages: new Set(),
       outputBytes: 0,
     };
+    const currentPauseFp = await buildWorkspaceFingerprint(room.workspaceDir, { bypassCache: true });
+    if (room.pausedRun!==resumeSnap || activeRuns.has(room.id) || (resumeSnap.workspaceDir && room.workspaceDir!==resumeSnap.workspaceDir)) {
+      return {status:409,body:{ok:false,error:'协作室状态已变化，请刷新后再试。'}};
+    }
     const resumeWsLock = acquireWorkspaceWriteLock(room, runInfo);
     if (!resumeWsLock.ok) {
       return { status: 409, body: { ok: false, code: resumeWsLock.code, error: resumeWsLock.error } };
@@ -21306,8 +21329,7 @@ export function createCollabRoutes({
     room.pausedRun = null;
     startRecovery(room, runInfo, effectivePrompt);
     const savedPauseFp = String(resumeSnap.workspaceFingerprint || '').trim();
-    const currentPauseFp = buildWorkspaceFingerprint(room.workspaceDir, { bypassCache: true });
-    if ((resumeSnap.recovered && !savedPauseFp) || (savedPauseFp && savedPauseFp !== currentPauseFp)) {
+    if (resumeSnap.fingerprintPending || (resumeSnap.recovered && !savedPauseFp) || (savedPauseFp && savedPauseFp !== currentPauseFp)) {
       for (const task of resumeSnap.tasks || []) {
         for (const test of Object.values(task?.testResults || {})) if (test && typeof test === 'object') test.stale = true;
         if (task) delete task.feedbackTestFingerprint;
@@ -21401,7 +21423,7 @@ export function createCollabRoutes({
   /**
    * 列出工作区指定子目录的非敏感目录/文件列表（跳过符号链接与 .git/.env/secrets.json 等敏感项）。
    */
-  function executeHostWorkspaceList(room, actor, { dir = '' } = {}) {
+  async function executeHostWorkspaceList(room, actor, { dir = '' } = {}) {
     if (!room) {
       return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: '协作室不存在' };
     }
@@ -21428,7 +21450,7 @@ export function createCollabRoutes({
 
     let dirents;
     try {
-      dirents = fs.readdirSync(resolved.targetAbs, { withFileTypes: true });
+      dirents = await fs.promises.readdir(resolved.targetAbs, { withFileTypes: true });
     } catch (err) {
       return { ok: false, status: 500, code: 'FS_ERROR', error: `读取工作区目录失败：${err?.message || '未知错误'}` };
     }
@@ -21445,7 +21467,7 @@ export function createCollabRoutes({
       const fullPath = path.join(resolved.targetAbs, name);
       let st;
       try {
-        st = fs.lstatSync(fullPath);
+        st = await fs.promises.lstat(fullPath);
       } catch {
         continue;
       }
@@ -21453,7 +21475,7 @@ export function createCollabRoutes({
       const isDir = st.isDirectory();
       if (!isDir && !st.isFile()) continue;
       try {
-        const entryReal = fs.realpathSync(fullPath);
+        const entryReal = await fs.promises.realpath(fullPath);
         const relReal = path.relative(resolved.workspaceReal, entryReal);
         if (relReal.startsWith('..') || path.isAbsolute(relReal)) continue;
       } catch {
@@ -21491,7 +21513,7 @@ export function createCollabRoutes({
   /**
    * 机主端权威工作区文件读取/下载执行器（支持文本脱敏预览与二进制文件直通下载）。
    */
-  function executeHostWorkspaceRead(room, actor, { relPath = '', mode = 'preview', maxDownloadBytes = workspaceReadDownloadMaxBytes } = {}) {
+  async function executeHostWorkspaceRead(room, actor, { relPath = '', mode = 'preview', maxDownloadBytes = workspaceReadDownloadMaxBytes } = {}) {
     if (!room) {
       return { ok: false, status: 404, code: 'ROOM_NOT_FOUND', error: '协作室不存在' };
     }
@@ -21540,15 +21562,15 @@ export function createCollabRoutes({
       const buf = Buffer.allocUnsafe(toRead);
       let bytesRead = 0;
       if (toRead > 0) {
-        const fd = fs.openSync(target.targetAbs, 'r');
+        const fd = await fs.promises.open(target.targetAbs, 'r');
         try {
           while (bytesRead < toRead) {
-            const n = fs.readSync(fd, buf, bytesRead, toRead - bytesRead, bytesRead);
+            const {bytesRead:n} = await fd.read(buf, bytesRead, toRead - bytesRead, bytesRead);
             if (n <= 0) break;
             bytesRead += n;
           }
         } finally {
-          try { fs.closeSync(fd); } catch {}
+          try { await fd.close(); } catch {}
         }
       }
       const slice = buf.subarray(0, bytesRead);
@@ -22205,7 +22227,7 @@ export function createCollabRoutes({
       if (!room) {
         throw Object.assign(new Error('本机未找到对应协作室'), { status: 404, code: 'ROOM_NOT_FOUND' });
       }
-      const res = executeHostWorkspaceList(
+      const res = await executeHostWorkspaceList(
         room,
         {
           userId: payload?.userId,
@@ -22225,7 +22247,7 @@ export function createCollabRoutes({
       if (!room) {
         throw Object.assign(new Error('本机未找到对应协作室'), { status: 404, code: 'ROOM_NOT_FOUND' });
       }
-      const res = executeHostWorkspaceRead(
+      const res = await executeHostWorkspaceRead(
         room,
         {
           userId: payload?.userId,
@@ -24516,7 +24538,7 @@ export function createCollabRoutes({
         return true;
       }
       saveRooms();
-      const wsRev = readWorkspaceRevisionSnapshot(room.workspaceDir) || claim.proposal.workspaceRevision;
+      const wsRev = await readWorkspaceRevisionSnapshot(room.workspaceDir) || claim.proposal.workspaceRevision;
       const { brief, workflowPrompt } = buildAssistantDispatchBrief(claim.proposal, {
         userId: ownerId,
         workspaceRevision: wsRev,
@@ -26124,7 +26146,7 @@ export function createCollabRoutes({
 
     if (action === 'workspace-files' && req.method === 'GET') {
       const dir = String(url.searchParams.get('dir') || '');
-      const result = executeHostWorkspaceList(
+      const result = await executeHostWorkspaceList(
         room,
         {
           userId: ownerId,
@@ -26145,7 +26167,7 @@ export function createCollabRoutes({
       const relPath = String(url.searchParams.get('path') || '');
       const mode = url.searchParams.get('mode') === 'preview' ? 'preview' : 'download';
       const inline = url.searchParams.get('inline') === '1';
-      const result = executeHostWorkspaceRead(
+      const result = await executeHostWorkspaceRead(
         room,
         {
           userId: ownerId,
@@ -26282,7 +26304,9 @@ export function createCollabRoutes({
         json(res, 413, { ok: false, error: '产物超过 100MB 轻量中继上限，请改用网盘或外部下载链接分享' });
         return true;
       }
-      const sha256 = crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+      const digest = crypto.createHash('sha256');
+      for await (const chunk of fs.createReadStream(filePath)) digest.update(chunk);
+      const sha256 = digest.digest('hex');
       const artMeta = {
         id: uid('art'),
         fromRoomId: room.id,
@@ -26365,7 +26389,7 @@ export function createCollabRoutes({
           json(res, 413, { ok: false, error: '文件超出 100MB 拉取上限' });
           return true;
         }
-        fileBuf = fs.readFileSync(artMeta.localPath);
+        fileBuf = await fs.promises.readFile(artMeta.localPath);
       } else {
         const base = String(relayConfig.relayBaseUrl || '').replace(/\/+$/, '');
         const tokStr = String(relayConfig.authToken || '').trim();
@@ -26756,7 +26780,7 @@ export function createCollabRoutes({
   return handleCollabRoute;
 }
 
-function detectLightFastReviewContext({
+async function detectLightFastReviewContext({
   workspaceDir = '',
   taskOutputs = [],
   hasContract = false,
@@ -26775,7 +26799,7 @@ function detectLightFastReviewContext({
   });
   if (revRound > 0) return empty('re-review');
   if (hasContract) return empty('contract-redline');
-  if (!workspaceDir || !fs.existsSync(workspaceDir)) return empty('no-workspace');
+  if (!workspaceDir || !await fs.promises.access(workspaceDir).then(()=>true,()=>false)) return empty('no-workspace');
   if (!Array.isArray(taskOutputs) || taskOutputs.length === 0 || taskOutputs.length > 2) return empty('multi-task');
 
   const testRecords = taskOutputs.flatMap((item) => Object.values(item.task?.testResults || {}));
@@ -26783,16 +26807,16 @@ function detectLightFastReviewContext({
     return empty('no-green-test-evidence');
   }
 
-  const runGit = (args) => execFileSync('git', args, {
+  const runGit = async (args) => (await execFileAsync('git', args, {
     cwd: workspaceDir,
     encoding: 'utf8',
     timeout: 4000,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  })).stdout;
 
   try {
-    const statusRaw = runGit(['status', '--porcelain']).trim();
+    const statusRaw = (await runGit(['status', '--porcelain'])).trim();
     if (!statusRaw) return empty('no-changes');
     const lines = statusRaw.split(/\r?\n/).filter(Boolean);
     const changedFiles = lines.map((line) => line.slice(3).trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
@@ -26803,10 +26827,10 @@ function detectLightFastReviewContext({
     let numstatRaw = '';
     let hasHead = true;
     try {
-      numstatRaw = runGit(['diff', '--numstat', 'HEAD']);
+      numstatRaw = await runGit(['diff', '--numstat', 'HEAD']);
     } catch {
       hasHead = false;
-      numstatRaw = runGit(['diff', '--numstat']);
+      numstatRaw = await runGit(['diff', '--numstat']);
     }
     for (const row of numstatRaw.split(/\r?\n/)) {
       const parts = row.split('\t');
@@ -26821,16 +26845,16 @@ function detectLightFastReviewContext({
       if (line.startsWith('?? ')) {
         const rel = line.slice(3).trim().replace(/^"(.*)"$/, '$1');
         const full = path.join(workspaceDir, rel);
-        if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-          const content = fs.readFileSync(full, 'utf8');
+        if ((await fs.promises.lstat(full)).isFile()) {
+          const content = (await fs.promises.readFile(full, 'utf8'));
           totalChangedLines += content.split(/\r?\n/).length;
         }
       }
     }
     if (totalChangedLines > maxChangedLines) return empty('too-many-lines');
 
-    const diffStat = runGit(hasHead ? ['diff', '--stat', 'HEAD'] : ['diff', '--stat']).trim();
-    let diffSnippet = runGit(hasHead ? ['diff', '--unified=2', 'HEAD'] : ['diff', '--unified=2']).trim();
+    const diffStat = (await runGit(hasHead ? ['diff', '--stat', 'HEAD'] : ['diff', '--stat'])).trim();
+    let diffSnippet = (await runGit(hasHead ? ['diff', '--unified=2', 'HEAD'] : ['diff', '--unified=2'])).trim();
     if (diffSnippet.length > maxDiffChars) {
       diffSnippet = `${diffSnippet.slice(0, maxDiffChars)}\n... (diff 已截断，共 ${diffSnippet.length} 字符)`;
     }
@@ -26886,8 +26910,8 @@ function extractExportSignatureKey(line = '') {
   return `raw:${src.replace(/\s+/g, ' ')}`;
 }
 
-function collectAffectedCallsitesSummary(workspaceDir = '', changedRelPaths = [], maxChars = 2500) {
-  if (!workspaceDir || !fs.existsSync(workspaceDir)) return '';
+async function collectAffectedCallsitesSummary(workspaceDir = '', changedRelPaths = [], maxChars = 2500) {
+  if (!workspaceDir || !await fs.promises.access(workspaceDir).then(()=>true,()=>false)) return '';
   const targets = (Array.isArray(changedRelPaths) ? changedRelPaths : [])
     .map((f) => String(f || '').trim().replace(/\\/g, '/').replace(/^\.\//, ''))
     .filter((f) => f && !isCollabInternalPath(f) && !isTestFilePath(f) && /\.(?:[cm]?[jt]sx?|py|go|rs)$/i.test(f))
@@ -26900,8 +26924,9 @@ function collectAffectedCallsitesSummary(workspaceDir = '', changedRelPaths = []
   for (const rel of targets) {
     try {
       const full = path.join(workspaceDir, rel);
-      if (!fs.existsSync(full) || !fs.statSync(full).isFile() || fs.statSync(full).size > 32768) continue;
-      const content = fs.readFileSync(full, 'utf8');
+      const stat = await fs.promises.lstat(full);
+      if (!stat.isFile() || stat.size>32768) continue;
+      const content = (await fs.promises.readFile(full, 'utf8'));
       for (const m of content.matchAll(exportRe)) {
         const name = String(m[1] || m[2] || m[3] || '').trim();
         if (name && !skipSymbols.has(name)) {
@@ -26920,22 +26945,22 @@ function collectAffectedCallsitesSummary(workspaceDir = '', changedRelPaths = []
     re: new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`),
   }));
   const allCodeFiles = [];
-  const walk = (dir, prefix = '') => {
+  const walk = async (dir, prefix = '') => {
     if (allCodeFiles.length >= 40) return;
     let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
       if (allCodeFiles.length >= 40) return;
       const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
       if (ent.isDirectory()) {
         if (WORKLOAD_SKIP_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
-        walk(path.join(dir, ent.name), rel);
+        await walk(path.join(dir, ent.name), rel);
       } else if (ent.isFile() && /\.(?:[cm]?[jt]sx?|py|go|rs)$/i.test(ent.name) && !targetSet.has(rel)) {
         allCodeFiles.push(rel);
       }
     }
   };
-  walk(workspaceDir);
+  await walk(workspaceDir);
   allCodeFiles.sort((a, b) => Number(isTestFilePath(a)) - Number(isTestFilePath(b)) || a.localeCompare(b));
 
   const hits = [];
@@ -26945,10 +26970,10 @@ function collectAffectedCallsitesSummary(workspaceDir = '', changedRelPaths = []
     if (hits.length >= 15 || bytesRead >= 512 * 1024) break;
     try {
       const full = path.join(workspaceDir, rel);
-      const st = fs.statSync(full);
+      const st = await fs.promises.lstat(full);
       if (!st.isFile() || st.size > 65536) continue;
       bytesRead += st.size;
-      const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/);
+      const lines = (await fs.promises.readFile(full, 'utf8')).split(/\r?\n/);
       for (let i = 0; i < lines.length && hits.length < 15; i += 1) {
         const rawLine = String(lines[i] || '').trim();
         if (!rawLine || rawLine.length > 220) continue;
@@ -26965,7 +26990,7 @@ function collectAffectedCallsitesSummary(workspaceDir = '', changedRelPaths = []
 }
 
 /** Collect tracked git diff + newly created untracked source files (prioritizing source over tests) for zero-tool diff audit. */
-export function buildZeroToolDiffSnapshot(workspaceDir, { maxDiffChars = 64000, maxUntrackedChars = 30000 } = {}) {
+export async function buildZeroToolDiffSnapshot(workspaceDir, { maxDiffChars = 64000, maxUntrackedChars = 30000 } = {}) {
   const empty = {
     ok: false,
     changedFiles: [],
@@ -26979,29 +27004,29 @@ export function buildZeroToolDiffSnapshot(workspaceDir, { maxDiffChars = 64000, 
     publicInterfaceChanged: false,
     crossModuleDepChanged: false,
   };
-  if (!workspaceDir || !fs.existsSync(workspaceDir)) return empty;
-  const runGit = (args) => execFileSync('git', args, {
+  if (!workspaceDir || !await fs.promises.access(workspaceDir).then(()=>true,()=>false)) return empty;
+  const runGit = async (args) => (await execFileAsync('git', args, {
     cwd: workspaceDir,
     encoding: 'utf8',
     timeout: 5000,
     windowsHide: true,
     maxBuffer: 8 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  })).stdout;
   try {
-    runGit(['rev-parse', '--is-inside-work-tree']);
+    await runGit(['rev-parse', '--is-inside-work-tree']);
   } catch {
     return empty;
   }
   let hasHead = true;
   try {
-    runGit(['rev-parse', '--verify', 'HEAD']);
+    await runGit(['rev-parse', '--verify', 'HEAD']);
   } catch {
     hasHead = false;
   }
   try {
     const normalizeRel = (p) => String(p || '').trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/').replace(/^\.\//, '');
-    const statusRaw = runGit(['status', '--porcelain']).trimEnd();
+    const statusRaw = (await runGit(['status', '--porcelain'])).trimEnd();
     const trackedDirty = [];
     const untracked = [];
     const changedSet = new Set();
@@ -27022,7 +27047,7 @@ export function buildZeroToolDiffSnapshot(workspaceDir, { maxDiffChars = 64000, 
       ? (hasHead ? ['diff', '--numstat', 'HEAD', '--', ...trackedDirty] : ['diff', '--numstat', '--', ...trackedDirty])
       : [];
     if (numstatArgs.length) {
-      const numstatRaw = runGit(numstatArgs);
+      const numstatRaw = await runGit(numstatArgs);
       for (const row of numstatRaw.split(/\r?\n/)) {
         const parts = row.split('\t');
         if (parts.length >= 2) {
@@ -27035,15 +27060,15 @@ export function buildZeroToolDiffSnapshot(workspaceDir, { maxDiffChars = 64000, 
     }
 
     const diffStat = trackedDirty.length
-      ? runGit(hasHead ? ['diff', '--stat', 'HEAD', '--', ...trackedDirty] : ['diff', '--stat', '--', ...trackedDirty]).trim()
+      ? (await runGit(hasHead ? ['diff', '--stat', 'HEAD', '--', ...trackedDirty] : ['diff', '--stat', '--', ...trackedDirty])).trim()
       : '';
     const trackedSource = trackedDirty.filter((rel) => !isTestFilePath(rel));
     const trackedTests = trackedDirty.filter((rel) => isTestFilePath(rel));
     const sourceDiffRaw = trackedSource.length
-      ? runGit(hasHead ? ['diff', '--unified=2', 'HEAD', '--', ...trackedSource] : ['diff', '--unified=2', '--', ...trackedSource]).trim()
+      ? (await runGit(hasHead ? ['diff', '--unified=2', 'HEAD', '--', ...trackedSource] : ['diff', '--unified=2', '--', ...trackedSource])).trim()
       : '';
     const testDiffRaw = trackedTests.length
-      ? runGit(hasHead ? ['diff', '--unified=2', 'HEAD', '--', ...trackedTests] : ['diff', '--unified=2', '--', ...trackedTests]).trim()
+      ? (await runGit(hasHead ? ['diff', '--unified=2', 'HEAD', '--', ...trackedTests] : ['diff', '--unified=2', '--', ...trackedTests])).trim()
       : '';
 
     let sourceDiffTruncated = false;
@@ -27079,12 +27104,12 @@ export function buildZeroToolDiffSnapshot(workspaceDir, { maxDiffChars = 64000, 
     for (const rel of untrackedSorted) {
       const full = path.join(workspaceDir, rel);
       try {
-        if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+        if (!(await fs.promises.lstat(full)).isFile()) continue;
         if (!ZERO_TOOL_TEXT_EXT_RE.test(rel)) {
           untrackedSections.push(`=== NEW FILE ${rel} (binary/non-text) ===`);
           continue;
         }
-        const raw = fs.readFileSync(full, 'utf8');
+        const raw = (await fs.promises.readFile(full, 'utf8'));
         const lines = raw.split(/\r?\n/);
         totalChangedLines += lines.length;
         if (!isTestFilePath(rel) && isSharedCouplingFilePath(rel)) {
@@ -27314,8 +27339,8 @@ export function resolveEffectiveReviewReworkRounds({
   return configured;
 }
 
-function buildReworkDiffContext(workspaceDir = '', changedRelPaths = [], maxDiffChars = 6000) {
-  if (!workspaceDir || !fs.existsSync(workspaceDir)) return '';
+async function buildReworkDiffContext(workspaceDir = '', changedRelPaths = [], maxDiffChars = 6000) {
+  if (!workspaceDir || !await fs.promises.access(workspaceDir).then(()=>true,()=>false)) return '';
   const limit = Math.max(800, Number(maxDiffChars) || 6000);
   const normalizeRel = (p) => String(p || '').trim().replace(/^"(.*)"$/, '$1').replace(/\\/g, '/').replace(/^\.\//, '');
   const targetSet = new Set(
@@ -27323,29 +27348,29 @@ function buildReworkDiffContext(workspaceDir = '', changedRelPaths = [], maxDiff
       .map(normalizeRel)
       .filter((p) => p && !isCollabInternalPath(p) && !p.startsWith('.git/')),
   );
-  const runGit = (args) => execFileSync('git', args, {
+  const runGit = async (args) => (await execFileAsync('git', args, {
     cwd: workspaceDir,
     encoding: 'utf8',
     timeout: 4000,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  })).stdout;
 
   try {
-    runGit(['rev-parse', '--is-inside-work-tree']);
+    await runGit(['rev-parse', '--is-inside-work-tree']);
   } catch {
     return '';
   }
 
   let hasHead = true;
   try {
-    runGit(['rev-parse', '--verify', 'HEAD']);
+    await runGit(['rev-parse', '--verify', 'HEAD']);
   } catch {
     hasHead = false;
   }
 
   try {
-    const statusRaw = runGit(['status', '--porcelain']).trimEnd();
+    const statusRaw = (await runGit(['status', '--porcelain'])).trimEnd();
     const untracked = [];
     const dirtyTracked = [];
     for (const line of statusRaw.split(/\r?\n/)) {
@@ -27368,13 +27393,13 @@ function buildReworkDiffContext(workspaceDir = '', changedRelPaths = [], maxDiff
       const args = hasHead
         ? ['diff', '--unified=2', 'HEAD', '--', ...diffFiles]
         : ['diff', '--unified=2', '--', ...diffFiles];
-      const patch = runGit(args).trim();
+      const patch = (await runGit(args)).trim();
       if (patch) sections.push(patch);
     }
     for (const rel of untracked.slice(0, 4)) {
       const full = path.join(workspaceDir, rel);
-      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
-      const lines = fs.readFileSync(full, 'utf8').split(/\r?\n/).slice(0, 120);
+      if (!(await fs.promises.lstat(full)).isFile()) continue;
+      const lines = (await fs.promises.readFile(full, 'utf8')).split(/\r?\n/).slice(0, 120);
       sections.push(`--- /dev/null\n+++ b/${rel}\n${lines.map((l) => `+${l}`).join('\n')}`);
     }
     const combined = sections.join('\n\n').trim();
@@ -27515,32 +27540,32 @@ function classifyOutOfPlanFiles(changedFiles = [], approvedFiles = [], { workspa
   return { inPlan, outOfPlan };
 }
 
-function detectCliBaselineChangedEntries(baseline) {
-  if (!baseline?.rootReal || !baseline?.files || !fs.existsSync(baseline.rootReal)) return [];
+async function detectCliBaselineChangedEntries(baseline) {
+  if (!baseline?.rootReal || !baseline?.files || !await fs.promises.access(baseline.rootReal).then(()=>true,()=>false)) return [];
   const maxFiles = baseline.maxFiles || 2000;
   const after = new Map();
   let truncated = false;
-  const walk = (dir, prefix = '') => {
+  const walk = async (dir, prefix = '') => {
     if (truncated) return;
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
       if (truncated) return;
       if (ent.name && (PLAN_SCRATCH_SKIP_DIRS.has(ent.name) || ent.name.startsWith('_backup_'))) continue;
       const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
       const abs = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        walk(abs, rel);
+        await walk(abs, rel);
       } else if (ent.isFile()) {
         if (after.size >= maxFiles) { truncated = true; return; }
         try {
-          const st = fs.statSync(abs);
+          const st = await fs.promises.stat(abs);
           after.set(rel, { size: st.size, mtimeMs: st.mtimeMs, birthtimeMs: st.birthtimeMs });
         } catch { /* ignore stat err */ }
       }
     }
   };
-  walk(baseline.rootReal);
+  await walk(baseline.rootReal);
   const changes = [];
   const isTruncated = Boolean(baseline.truncated || truncated);
   for (const [relNorm, cur] of after) {
@@ -27560,13 +27585,13 @@ function detectCliBaselineChangedEntries(baseline) {
   }
   for (const [relNorm] of baseline.files) {
     if (isCollabInternalPath(relNorm) || after.has(relNorm)) continue;
-    if (truncated && fs.existsSync(path.join(baseline.rootReal, relNorm))) continue;
+    if (truncated && await fs.promises.access(path.join(baseline.rootReal, relNorm)).then(()=>true,err=>err.code!=='ENOENT')) continue;
     changes.push({ relPath: relNorm, action: 'deleted' });
   }
   return changes;
 }
 
-function revertCliBaselineFiles(baseline, entriesToRevert = []) {
+async function revertCliBaselineFiles(baseline, entriesToRevert = []) {
   if (!baseline?.rootReal || !entriesToRevert.length) return [];
   const reverted = [];
   for (const item of entriesToRevert) {
@@ -27576,17 +27601,15 @@ function revertCliBaselineFiles(baseline, entriesToRevert = []) {
     const absTarget = path.join(baseline.rootReal, relNorm);
     try {
       if (!prev) {
-        if (fs.existsSync(absTarget)) {
-          fs.unlinkSync(absTarget);
-          reverted.push(`已撤销计划外新建 ${relNorm}`);
-        }
+        await fs.promises.unlink(absTarget);
+        reverted.push(`已撤销计划外新建 ${relNorm}`);
       } else {
         const preName = baseline.backups?.get(relNorm);
         const prePath = preName && baseline.baselineDir ? path.join(baseline.baselineDir, preName) : '';
-        if (prePath && fs.existsSync(prePath)) {
-          fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-          fs.copyFileSync(prePath, absTarget);
-          try { fs.utimesSync(absTarget, prev.mtimeMs / 1000, prev.mtimeMs / 1000); } catch {}
+        if (prePath && await fs.promises.access(prePath).then(()=>true,()=>false)) {
+          await fs.promises.mkdir(path.dirname(absTarget), { recursive: true });
+          await fs.promises.copyFile(prePath, absTarget);
+          try { await fs.promises.utimes(absTarget, prev.mtimeMs / 1000, prev.mtimeMs / 1000); } catch {}
           reverted.push(`已回滚计划外改动 ${relNorm}`);
         }
       }

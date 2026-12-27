@@ -4,9 +4,8 @@
 //
 // 设计参考了星邮（cortico-world-starpost）的 RelayMetrics，但按我们的场景重写：
 //   · 它挂在 SQLite 上统计 events 表；我们没有 events 表，队列由 platform-outbox 提供。
-//   · 它用 statfsSync 算磁盘；Node 20 的 fs 没有 statfsSync，这里手写跨版本探测。
 //   · 默认只允许本机读（127.0.0.1 / ::1），避免公网暴露运行数据。
-import fs from 'node:fs';
+import {volumeStats} from './platform-async-io.js';
 import path from 'node:path';
 
 const MAX_RECENT = 10000;
@@ -50,20 +49,21 @@ export class RelayMetrics {
   }
 
   /** 磁盘占用百分比。取不到就返回 null，绝不因为指标把服务弄崩。 */
-  static diskUsedPercent(target) {
-    try {
-      const statfs = fs.statfsSync || fs.promises?.statfsSync;
-      if (typeof statfs === 'function') {
-        const info = statfs(target);
-        const total = Number(info.blocks) * Number(info.bsize);
-        const free = Number(info.bavail) * Number(info.bsize);
-        if (total > 0) return { usedPercent: Math.round(100 * (1 - free / total)), freeBytes: free };
-      }
-    } catch { /* 老 Node 没有 statfs，走下面的兜底 */ }
-    return null;
+  static async diskUsedPercent(target) {
+    const info = await volumeStats(target);
+    if (!info) return null;
+    const total = Number(info.blocks) * Number(info.bsize);
+    const free = Number(info.bavail) * Number(info.bsize);
+    return total > 0 ? { usedPercent: Math.round(100 * (1 - free / total)), freeBytes: free } : null;
   }
 
   snapshot(extra = {}) {
+    if (!this.diskPending && (!this.diskAt || Date.now() - this.diskAt >= 30000)) {
+      this.diskPending = RelayMetrics.diskUsedPercent(process.cwd()).then(disk => {
+        this.lastDisk = disk;
+        this.diskAt = Date.now();
+      }).finally(() => { this.diskPending = null; });
+    }
     const cutoff = Date.now() - 60000;
     const recent = this.recent.filter((item) => item.at >= cutoff);
     const latencies = recent.map((item) => item.durationMs).sort((a, b) => a - b);
@@ -74,7 +74,7 @@ export class RelayMetrics {
     const replyPercentile = (fraction) => (recentReplies.length
       ? Math.round(recentReplies[Math.min(recentReplies.length - 1, Math.floor((recentReplies.length - 1) * fraction))])
       : null);
-    const disk = RelayMetrics.diskUsedPercent(process.cwd());
+    const disk = this.lastDisk;
     return {
       startedAt: new Date(this.startedAt).toISOString(),
       uptimeSec: Math.floor((Date.now() - this.startedAt) / 1000),

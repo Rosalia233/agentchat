@@ -57,7 +57,7 @@ function mockFetch(targets, corruptOnVersion = '') {
 test('auto UI updater defaults off and requires review, completed tasks, and clean UI-only change set', async t => {
   const f = makeFixture(t);
   const manager = createCollabUpdateManager({ appRoot: f.app, runtimeRoot: f.data, mirrorRoot: f.mirror, uiTargets: f.targets, runTests: async () => ({ ok: true }), fetchImpl: mockFetch(f.targets), allowAnyMirrorRoot: true });
-  const snapshot = manager.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f.mirror });
+  const snapshot = await manager.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f.mirror });
   put(path.join(f.mirror, 'platform-ui/collab-studio.js'), 'ui-next');
   assert.equal((await manager.applyLocalUi({ room: { id: 'r', autoApplyLocalUi: false }, beforeSnapshot: snapshot, reviewPassed: true })).reason, 'AUTO_UPDATE_DISABLED');
   assert.equal((await manager.applyLocalUi({ room: { id: 'r', autoApplyLocalUi: true, enableReview: true, tasks: [] }, beforeSnapshot: snapshot, reviewPassed: false })).reason, 'REVIEW_NOT_PASSED');
@@ -72,7 +72,7 @@ test('auto UI updater defaults off and requires review, completed tasks, and cle
 test('non-UI modifications and baseline drift block automatic updates', async t => {
   const f = makeFixture(t);
   const manager = createCollabUpdateManager({ appRoot: f.app, runtimeRoot: f.data, mirrorRoot: f.mirror, uiTargets: f.targets, runTests: async () => ({ ok: true }), fetchImpl: mockFetch(f.targets), allowAnyMirrorRoot: true });
-  const before = manager.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f.mirror });
+  const before = await manager.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f.mirror });
   put(path.join(f.mirror, 'platform-ui/collab-studio.js'), 'ui-next');
   put(path.join(f.mirror, 'src/platform-collab.js'), 'backend changed');
   const room = { id: 'r', workspaceDir: f.mirror, autoApplyLocalUi: true, enableReview: true, tasks: [{ status: 'done' }] };
@@ -85,7 +85,7 @@ test('non-UI modifications and baseline drift block automatic updates', async t 
 
   const f2 = makeFixture(t);
   const manager2 = createCollabUpdateManager({ appRoot: f2.app, runtimeRoot: f2.data, mirrorRoot: f2.mirror, uiTargets: f2.targets, runTests: async () => ({ ok: true }), fetchImpl: mockFetch(f2.targets), allowAnyMirrorRoot: true });
-  const before2 = manager2.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f2.mirror });
+  const before2 = await manager2.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f2.mirror });
   put(path.join(f2.mirror, 'platform-ui/collab-studio.js'), 'ui-next');
   const room2 = { id: 'r', workspaceDir: f2.mirror, autoApplyLocalUi: true, enableReview: true, tasks: [{ status: 'done' }], autoApplyLocalUiBaseline: manager2.captureUiBaseline() };
   fs.writeFileSync(path.join(f2.targets[0], 'collab-studio.js'), 'user changed');
@@ -99,7 +99,7 @@ test('non-UI modifications and baseline drift block automatic updates', async t 
 test('failed served hash validation rolls back app, overrides, and index tags', async t => {
   const f = makeFixture(t);
   const manager = createCollabUpdateManager({ appRoot: f.app, runtimeRoot: f.data, mirrorRoot: f.mirror, uiTargets: f.targets, runTests: async () => ({ ok: true }), fetchImpl: mockFetch(f.targets, 'h' + digest(Buffer.from('ui-next')).slice(0, 8)) });
-  const before = manager.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f.mirror });
+  const before = await manager.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f.mirror });
   put(path.join(f.mirror, 'platform-ui/collab-studio.js'), 'ui-next');
   const room = { id: 'r', workspaceDir: f.mirror, autoApplyLocalUi: true, enableReview: true, tasks: [{ status: 'done' }], autoApplyLocalUiBaseline: manager.captureUiBaseline() };
   const result = await manager.applyLocalUi({ room, beforeSnapshot: before, reviewPassed: true });
@@ -137,11 +137,11 @@ test('pre-write failures report accurate reason without false rollback and mirro
   assert.equal(missingSnapResult.rolledBack, false);
   assert.equal(missingSnapResult.reason, 'UNTRUSTED_MIRROR');
 
-  const snap1 = manager.captureWorkspaceSnapshot({ id: 'r1', workspaceDir: f1.mirror });
-  const snap2 = manager.captureWorkspaceSnapshot({ id: 'r2', workspaceDir: f2.mirror });
+  const snap1 = await manager.captureWorkspaceSnapshot({ id: 'r1', workspaceDir: f1.mirror });
+  const snap2 = await manager.captureWorkspaceSnapshot({ id: 'r2', workspaceDir: f2.mirror });
   assert.equal(snap1.root, path.resolve(f1.mirror));
   assert.equal(snap2.root, path.resolve(f2.mirror));
-  assert.throws(() => manager.captureWorkspaceSnapshot({ id: 'r3', workspaceDir: f3.mirror }), /UNTRUSTED_MIRROR/);
+  await assert.rejects(() => manager.captureWorkspaceSnapshot({ id: 'r3', workspaceDir: f3.mirror }), /UNTRUSTED_MIRROR/);
 });
 
 test('dual same-basename ui-override targets back up inside runtimeRoot without collision', async t => {
@@ -152,7 +152,7 @@ test('dual same-basename ui-override targets back up inside runtimeRoot without 
     put(path.join(dir, 'index.html'), UI.map(file => `<script src="/${file}?v=base"></script>`).join('\n'));
   }
   const manager = createCollabUpdateManager({ appRoot: f.app, runtimeRoot: f.data, mirrorRoot: f.mirror, uiTargets: targets, runTests: async () => ({ ok: true }), fetchImpl: mockFetch(targets), allowAnyMirrorRoot: true });
-  const before = manager.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f.mirror });
+  const before = await manager.captureWorkspaceSnapshot({ id: 'r', workspaceDir: f.mirror });
   put(path.join(f.mirror, 'platform-ui/collab-studio.js'), 'ui-dual-next');
   const room = { id: 'r', workspaceDir: f.mirror, autoApplyLocalUi: true, enableReview: true, tasks: [{ status: 'done' }], autoApplyLocalUiBaseline: manager.captureUiBaseline() };
   const result = await manager.applyLocalUi({ room, beforeSnapshot: before, reviewPassed: true });

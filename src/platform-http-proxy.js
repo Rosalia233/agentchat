@@ -1,4 +1,5 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import net from 'node:net';
 import { Agent, ProxyAgent, fetch as undiciFetch } from 'undici';
 
@@ -24,12 +25,15 @@ const TRANSIENT_SOCKET_CODES = new Set([
   'UND_ERR_HEADERS_TIMEOUT',
 ]);
 
+const execFileAsync = promisify(execFile);
 let systemProxyCache = null;
+let proxyPending = null;
 let directDispatcher = null;
 const proxyDispatchers = new Map();
 
 export function clearSystemProxyCache() {
   systemProxyCache = null;
+  proxyPending = null;
 }
 
 export function sanitizeUpstreamErrorText(rawMessage, apiKey = '') {
@@ -177,12 +181,13 @@ export function matchesBypassRules(hostname, bypassRaw) {
   return false;
 }
 
-function defaultWindowsRegQuery(valueName) {
-  return execFileSync(
+async function defaultWindowsRegQuery(valueName) {
+  const { stdout } = await execFileAsync(
     'reg',
     ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', valueName],
     { encoding: 'utf8', timeout: 2000, windowsHide: true },
   );
+  return stdout;
 }
 
 function extractRegValue(rawOutput, valueName) {
@@ -193,42 +198,50 @@ function extractRegValue(rawOutput, valueName) {
   return m ? m[1].trim() : text;
 }
 
-export function readSystemProxySettings(options = {}) {
-  const hasCustomInputs = options.env !== undefined || options.platform !== undefined || options.regQuery !== undefined;
+export async function readSystemProxySettings(options = {}) {
+  if (options.env !== undefined || options.platform !== undefined || options.regQuery !== undefined) {
+    return querySystemProxy(options);
+  }
+  if (systemProxyCache && (Date.now() - systemProxyCache.at) < SYSTEM_PROXY_CACHE_TTL_MS) return systemProxyCache.value;
+  if (proxyPending) return proxyPending;
+  const request = proxyPending = querySystemProxy(options);
+  try {
+    const value = await request;
+    if (proxyPending === request) systemProxyCache = { at: Date.now(), value };
+    return value;
+  } finally {
+    if (proxyPending === request) proxyPending = null;
+  }
+}
+
+async function querySystemProxy(options) {
   const env = options.env || process.env;
   const platform = options.platform || process.platform;
   const regQuery = options.regQuery || defaultWindowsRegQuery;
-
-  if (!hasCustomInputs && systemProxyCache && (Date.now() - systemProxyCache.at) < SYSTEM_PROXY_CACHE_TTL_MS) {
-    return systemProxyCache.value;
-  }
-
   const envBypass = String(env.NO_PROXY || env.no_proxy || '').trim();
   const envRaw = String(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy || '').trim();
   const envProxyUrl = normalizeProxyUrl(envRaw);
   if (envProxyUrl) {
     const res = { proxyUrl: envProxyUrl, bypass: envBypass, source: 'env' };
-    if (!hasCustomInputs) systemProxyCache = { at: Date.now(), value: res };
     return res;
   }
 
   if (platform === 'win32' && String(env.QQA_DISABLE_SYSTEM_PROXY || '').trim() !== '1') {
     try {
-      const enableRaw = extractRegValue(regQuery('ProxyEnable'), 'ProxyEnable');
+      const enableRaw = extractRegValue(await regQuery('ProxyEnable'), 'ProxyEnable');
       const enabled = /^0x/i.test(enableRaw)
         ? Number.parseInt(enableRaw, 16) > 0
         : Number(enableRaw) > 0;
       if (enabled) {
-        const serverRaw = extractRegValue(regQuery('ProxyServer'), 'ProxyServer');
+        const serverRaw = extractRegValue(await regQuery('ProxyServer'), 'ProxyServer');
         const proxyUrl = normalizeProxyUrl(serverRaw);
         let overrideRaw = '';
         try {
-          overrideRaw = extractRegValue(regQuery('ProxyOverride'), 'ProxyOverride');
+          overrideRaw = extractRegValue(await regQuery('ProxyOverride'), 'ProxyOverride');
         } catch { /* ProxyOverride is optional in Registry */ }
         const bypass = [envBypass, overrideRaw].filter(Boolean).join(';');
         if (proxyUrl) {
           const res = { proxyUrl, bypass, source: 'winreg' };
-          if (!hasCustomInputs) systemProxyCache = { at: Date.now(), value: res };
           return res;
         }
       }
@@ -236,7 +249,6 @@ export function readSystemProxySettings(options = {}) {
   }
 
   const empty = { proxyUrl: '', bypass: envBypass, source: 'none' };
-  if (!hasCustomInputs) systemProxyCache = { at: Date.now(), value: empty };
   return empty;
 }
 
@@ -266,7 +278,7 @@ function normalizeOriginOverride(rawVal) {
   }
 }
 
-export function resolveApiTargetAndProxy(rawUrl, options = {}) {
+export async function resolveApiTargetAndProxy(rawUrl, options = {}) {
   const env = options.env || process.env;
   const urlObj = new URL(String(rawUrl));
   const origHost = urlObj.hostname.toLowerCase();
@@ -310,7 +322,7 @@ export function resolveApiTargetAndProxy(rawUrl, options = {}) {
     return { url: effectiveUrl, proxyUrl: domainProxy, proxySource: 'domain-proxy', overriddenFromHost };
   }
 
-  const sys = readSystemProxySettings(options);
+  const sys = await readSystemProxySettings(options);
   if (sys.proxyUrl && !matchesBypassRules(effectiveHost, sys.bypass)) {
     return { url: effectiveUrl, proxyUrl: sys.proxyUrl, proxySource: 'system-proxy', overriddenFromHost };
   }
@@ -395,7 +407,7 @@ function canReplayBody(body) {
 }
 
 export async function fetchWithApiProxy(rawUrl, init = {}, options = {}) {
-  const resolved = resolveApiTargetAndProxy(rawUrl, options);
+  const resolved = await resolveApiTargetAndProxy(rawUrl, options);
   if (typeof options.fetchImpl === 'function') {
     return options.fetchImpl(resolved.url, init);
   }

@@ -423,7 +423,9 @@ html[data-theme="light"] .cs-link-btn { color: var(--accent, #3373df); }
 
 /* ─── 推荐基底视图 ─── */
 .cs-catalog-wrap {
-  max-width: 1220px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1480px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -5014,6 +5016,8 @@ html[data-theme="light"] .cs-comic-dlg-in {
 .cs-shell .cs-fold-body .cs-meta-actions {padding:0;flex-flow:row wrap;align-items:center}
 .cs-shell .cs-fold .cs-asset-list{margin:7px 12px 12px}
 .cs-shell .cs-catalog-wrap,.cs-shell .cs-lora-lib-page{gap:12px}
+.cs-shell .cs-body:not(.is-workbench):not(.is-comic){scrollbar-gutter:stable}
+.cs-shell .cs-body .cs-lora-lib-page{padding:0}
 .cs-shell .cs-hw-banner,.cs-shell .cs-lora-lib-hero{padding:12px 15px;align-items:center;gap:10px}
 .cs-shell .cs-hw-banner h3 {font-size:15px;margin:0;overflow-wrap:anywhere}
 .cs-shell .cs-hw-banner small {color:var(--airy-ink-muted,#a2a3ac);font-size:12px;font-weight:400;margin-left:6px}

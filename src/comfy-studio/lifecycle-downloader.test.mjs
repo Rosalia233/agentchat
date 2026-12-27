@@ -438,7 +438,7 @@ test('comfy-process-manager handles reload adoption, fail-closed ownership, grac
 
     // Reload handover: new manager instance adopts managed-comfy.json
     const pm2 = makePm();
-    const stReloaded = pm2.getStatus({ health: { online: true } });
+    const stReloaded = await pm2.getStatus({ health: { online: true } });
     assert.equal(stReloaded.managedByUs, true);
     assert.equal(stReloaded.pid, 42424);
 
@@ -468,7 +468,7 @@ test('comfy-process-manager handles reload adoption, fail-closed ownership, grac
 
     // Fail-closed createTime mismatch (including empty createTime when record has createTime)
     createTime = '';
-    assert.equal(pm2.getStatus({ health: { online: true } }).managedByUs, false);
+    assert.equal((await pm2.getStatus({ health: { online: true } })).managedByUs, false);
     // Re-seed managed-comfy.json via fresh start after restoring createTime
     createTime = '134418000000000002';
     alive = false;
@@ -533,13 +533,15 @@ test('comfy-process-manager handles reload adoption, fail-closed ownership, grac
   }
 });
 
-test('base-catalog has complete pinned commit revisions, sha256, verified workflow compilation, and Q5_K_S flux filename across all 41 presets (including 12 video & 6 ultra-light 4GB/6GB models)', () => {
-  assert.equal(BASE_MODEL_CATALOG.length, 41);
+test('base-catalog has complete pinned commit revisions, sha256, verified workflow compilation, and Q5_K_S flux filename across all 48 presets (including 19 video & 6 ultra-light 4GB/6GB models)', () => {
+  assert.equal(BASE_MODEL_CATALOG.length, 48);
   const videoPresets = BASE_MODEL_CATALOG.filter((p) => p.kind === 'video');
-  assert.equal(videoPresets.length, 12);
+  assert.equal(videoPresets.length, 19);
   const ultraLightPresets = BASE_MODEL_CATALOG.filter((p) => p.ultraLight === true);
   assert.equal(ultraLightPresets.length, 6);
-  for (const vidId of ['wan21-t2v-1.3b', 'ltxv-2b-098-distilled', 'wan21-t2v-14b-gguf', 'wan21-i2v-720p-gguf', 'ltxv-13b-098-distilled', 'wan21-flf2v-14b-gguf', 'wan22-i2v-a14b-gguf', 'wan22-t2v-a14b-gguf']) {
+  for (const vidId of ['wan21-t2v-1.3b', 'ltxv-2b-098-distilled', 'wan21-t2v-14b-gguf', 'wan21-i2v-720p-gguf', 'ltxv-13b-098-distilled', 'wan21-flf2v-14b-gguf', 'wan22-i2v-a14b-gguf', 'wan22-t2v-a14b-gguf',
+    'minimax-h3-fl2va-gguf','minimax-h3-ref2va-gguf','wan22-i2v-a14b-4step-gguf',
+    'hunyuan-video-15-i2v','hunyuan-video-15-t2v','ltx25-22b-distilled','skyreels-v2-i2v-14b-gguf']) {
     assert.ok(videoPresets.some((p) => p.id === vidId), `Expected video preset ${vidId}`);
   }
   const hw11 = { vramTier: 'mid_vram', vramTotalMB: 11264, vramFreeMB: 9000, systemRamGB: 32, canCpuOffload: true };
@@ -562,6 +564,10 @@ test('base-catalog has complete pinned commit revisions, sha256, verified workfl
     }
   }
 
+  const imageVideo = buildPresetWorkflow('hunyuan-video-15-i2v', { hardware:hw11, overrides:{ inputImage:'first.png' } });
+  assert.ok(Object.values(imageVideo.graph).some(n=>n.class_type==='HunyuanVideo15ImageToVideo'));
+  assert.ok(Object.values(imageVideo.graph).every(n=>TRUSTED_COMFY_NODE_CLASSES.has(n.class_type)));
+  assert.ok(!TRUSTED_COMFY_NODE_CLASSES.has('HunyuanVideo15Unknown'));
   const fluxMid = resolveCatalogDownloadSpecs('flux-gguf', 'mid_vram');
   const fluxUnet = fluxMid.find((x) => x.slot === 'unet');
   assert.equal(fluxUnet.filename, 'flux1-dev-Q5_K_S.gguf');

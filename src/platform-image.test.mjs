@@ -1,3 +1,4 @@
+import { containerMedia } from './platform-voice-attachments.js';
 // 头像缩略图 / 图片格式识别（platform-image.js）+ 服务器端生成函数（platform-server.js 的 makeAvatarThumb / writeAvatarThumbFile）。
 // 背景：2026-12-18 头像加载慢——128px 缩略图固定编码成 PNG（20~50KB）。现在 squareThumb 可以把裁剪缩放好的
 // 像素交给调用方（raw），由 sharp 编成 WebP（约 2~6KB）；缩略图文件名仍是 -t128.png，所以要按文件内容识别格式。
@@ -245,7 +246,8 @@ for (const mode of ['chat', 'avatar', 'agent']) {
       json: (_, status, body) => ({ status, body }), user: () => ({ id: 'user' }),
       accounts: { agent: () => ({ userId: 'agent-owner' }) }, rawBody: async () => original,
       sniffMediaExt: () => '.png', RelayMetrics: { diskUsedPercent: () => null },
-      DATA_DIR: '', MEDIA_DIR: '', storeMedia: save, storeMediaAsync: save, imageBufferType,
+      DATA_DIR: '', MEDIA_DIR: '', storeMediaAsync: save, imageBufferType, containerMedia,
+      mediaType: new Function(extractFn(serverSrc, 'function mediaType')+'\nreturn mediaType;')(),
       mediaKindOf: () => 'image', rememberMediaOwner: (_, id) => { owner = id; },
       loadSharpModule: async () => () => ({
         rotate() { return this; }, resize() { return this; }, png() { return this; }, toBuffer: async () => small,
@@ -313,8 +315,8 @@ test('real /media route repairs corrupt thumbnails, reuses valid files and never
   assert.equal(head.headers['content-type'], 'image/webp');
   assert.equal((await request('GET', 'bytes=0-5')).headers['content-type'], 'image/webp');
   assert.equal(fs.statSync(file).mtimeMs, stamp);
-  const dataUrl = new Function('path', 'fs', 'MEDIA_DIR', 'imageBufferType', extractFn(serverSrc, 'function mediaUrlToDataUrl') + '\nreturn mediaUrlToDataUrl;')(path, fs, dir, imageBufferType);
-  assert.match(dataUrl('/media/' + name), /^data:image\/webp;base64,/);
+  const dataUrl = new Function('path', 'fs', 'MEDIA_DIR', 'imageBufferType', extractFn(serverSrc, 'async function mediaUrlToDataUrl') + '\nreturn mediaUrlToDataUrl;')(path, fs, dir, imageBufferType);
+  assert.match(await dataUrl('/media/' + name), /^data:image\/webp;base64,/);
   fs.writeFileSync(orig, Buffer.alloc(0));
   fs.writeFileSync(file, spoof);
   const failed = await request();

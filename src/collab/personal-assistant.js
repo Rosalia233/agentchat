@@ -18,7 +18,9 @@ import crypto from 'node:crypto';
 import { describeConfigForAssistant, ASSISTANT_CONFIG_PROTOCOL, sanitizeConfigChangeForViewer, normalizeAssistantConfigMode } from './assistant-config.js';
 import { sanitizeComfyActionForViewer } from '../comfy-studio/creative-collab.js';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const execGit = promisify(execFile);
 
 export const ASSISTANT_MAX_MESSAGES = 120;
 export const ASSISTANT_MAX_PROPOSALS = 40;
@@ -91,26 +93,24 @@ export function buildAssistantSessionKey({ roomId = '', userId = '', memberId = 
  * Read a concise workspace revision snapshot (`git rev-parse --short HEAD` + dirty file count)
  * so dispatched briefs record the exact repo state seen during assistant analysis.
  */
-export function readWorkspaceRevisionSnapshot(workspaceDir = '') {
+export async function readWorkspaceRevisionSnapshot(workspaceDir = '') {
   const dir = trimStr(workspaceDir, 500);
   if (!dir) return '';
   try {
-    const head = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+    const head = (await execGit('git', ['rev-parse', '--short', 'HEAD'], {
       cwd: dir,
       encoding: 'utf8',
       timeout: 2000,
       windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
+    })).stdout.trim();
     let dirtyCount = 0;
     try {
-      const st = execFileSync('git', ['status', '--porcelain=v1'], {
+      const st = (await execGit('git', ['status', '--porcelain=v1'], {
         cwd: dir,
         encoding: 'utf8',
         timeout: 2000,
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      })).stdout;
       dirtyCount = st
         .split(/\r?\n/)
         .map((l) => l.trim())

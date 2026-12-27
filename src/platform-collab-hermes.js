@@ -8,7 +8,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+async function pathPresent(file) {
+  try { await fs.promises.access(file); return true; }
+  catch (err) { return err.code !== 'ENOENT' && err.code !== 'ENOTDIR'; }
+}
 
 const SENSITIVE_PATH_RE = /(?:^|[\\/])(?:\.env(?:\..*)?|secrets\.json|\.web-bot-token|\.collab-local-token|accounts\.json|platform-session\.json|\.ssh|node_modules|\.git)(?:$|[\\/])/i;
 const SENSITIVE_EXT_RE = /\.(?:key|pem|p12|pfx|keystore)$/i;
@@ -319,10 +326,6 @@ export function createCheckpointManager(collabDir) {
     }
   }
 
-  function hashFileSync(absPath) {
-    return crypto.createHash('sha256').update(fs.readFileSync(absPath)).digest('hex');
-  }
-
   async function hashFileAsync(absPath) {
     const buf = await fs.promises.readFile(absPath);
     return crypto.createHash('sha256').update(buf).digest('hex');
@@ -376,14 +379,13 @@ export function createCheckpointManager(collabDir) {
     };
   }
 
-  function isGitRepoSync(rootReal) {
+  async function isGitRepo(rootReal) {
     try {
-      const out = execFileSync('git', ['rev-parse', '--is-inside-work-tree'], {
+      const { stdout: out } = await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
         cwd: rootReal,
         timeout: 1500,
         windowsHide: true,
         encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
       });
       return String(out || '').trim() === 'true';
     } catch {
@@ -391,15 +393,14 @@ export function createCheckpointManager(collabDir) {
     }
   }
 
-  function getGitDirtyFilesSync(rootReal) {
+  async function getGitDirtyFiles(rootReal) {
     const dirty = new Set();
     try {
-      const out = execFileSync('git', ['status', '--porcelain', '-z'], {
+      const { stdout: out } = await execFileAsync('git', ['status', '--porcelain', '-z'], {
         cwd: rootReal,
         timeout: 2000,
         windowsHide: true,
         encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
       });
       for (const entry of String(out || '').split('\0')) {
         if (entry.length > 3) {
@@ -411,55 +412,17 @@ export function createCheckpointManager(collabDir) {
     return dirty;
   }
 
-  function isGitTrackedSync(rootReal, relNorm) {
+  async function isGitTracked(rootReal, relNorm) {
     try {
-      execFileSync('git', ['ls-files', '--error-unmatch', '--', relNorm], {
+      await execFileAsync('git', ['ls-files', '--error-unmatch', '--', relNorm], {
         cwd: rootReal,
         timeout: 1000,
         windowsHide: true,
-        stdio: ['ignore', 'ignore', 'ignore'],
       });
       return true;
     } catch {
       return false;
     }
-  }
-
-  function scanWorkspaceFiles(rootReal, maxFiles = WORKSPACE_SCAN_MAX_FILES) {
-    const map = new Map();
-    let truncated = false;
-    const walk = (rel) => {
-      if (map.size >= maxFiles) {
-        truncated = true;
-        return;
-      }
-      const abs = rel ? path.join(rootReal, rel) : rootReal;
-      let entries = [];
-      try { entries = fs.readdirSync(abs, { withFileTypes: true }); } catch { return; }
-      entries.sort((a, b) => a.name.localeCompare(b.name));
-      for (const ent of entries) {
-        if (map.size >= maxFiles) {
-          truncated = true;
-          break;
-        }
-        if (ent.name === '.' || ent.name === '..') continue;
-        if (ent.isDirectory()) {
-          if (shouldSkipBaselineDir(ent.name)) continue;
-          walk(rel ? `${rel}/${ent.name}` : ent.name);
-        } else if (ent.isFile()) {
-          const relNorm = (rel ? `${rel}/${ent.name}` : ent.name).replace(/\\/g, '/');
-          if (isSensitivePath(relNorm)) continue;
-          try {
-            const st = fs.statSync(path.join(rootReal, relNorm));
-            if (st.size <= MAX_SINGLE_FILE_BYTES && !shouldSkipBaselineFile(relNorm, st.size)) {
-              map.set(relNorm, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs || 0, birthtimeMs: st.birthtimeMs || 0 });
-            }
-          } catch { /* ignore */ }
-        }
-      }
-    };
-    walk('');
-    return { files: map, truncated };
   }
 
   async function scanWorkspaceFilesAsync(rootReal, maxFiles = WORKSPACE_SCAN_MAX_FILES) {
@@ -503,91 +466,8 @@ export function createCheckpointManager(collabDir) {
     return { files: map, truncated };
   }
 
-  function captureWorkspaceBaseline(room, runId, workspaceDir, options = {}) {
-    if (!room || !runId || !workspaceDir || !fs.existsSync(workspaceDir)) return null;
-    try {
-      const rootReal = fs.realpathSync(workspaceDir);
-      const maxFiles = Number.isFinite(Number(options?.maxFiles)) && Number(options.maxFiles) > 0
-        ? Math.round(Number(options.maxFiles))
-        : WORKSPACE_SCAN_MAX_FILES;
-      const capturedAt = Date.now();
-      const scan = scanWorkspaceFiles(rootReal, maxFiles);
-      const files = scan.files;
-      const baselineDir = path.join(cpRoot, `_baseline_${String(runId).replace(/[^a-zA-Z0-9_-]/g, '_')}_${capturedAt}`);
-      const isGit = isGitRepoSync(rootReal);
-      const gitDirty = isGit ? getGitDirtyFilesSync(rootReal) : new Set();
-      const orderedEntries = orderEntriesDirtyFirst(files, gitDirty);
-      const repoCache = getRepoBaselineCache(rootReal);
-
-      const backups = new Map();
-      let backedBytes = 0;
-      let skippedLimitCount = 0;
-      let skippedErrorCount = 0;
-      if (files.size > 0) {
-        fs.mkdirSync(baselineDir, { recursive: true, mode: 0o700 });
-        fs.mkdirSync(repoCache.cacheDir, { recursive: true, mode: 0o700 });
-        for (const [relNorm, meta] of orderedEntries) {
-          if (backups.size >= MAX_BACKUP_FILES || (backedBytes + meta.size > MAX_BACKUP_TOTAL_BYTES && backups.size > 0)) {
-            skippedLimitCount += 1;
-            continue;
-          }
-          try {
-            const bName = `${crypto.createHash('sha256').update(relNorm).digest('hex').slice(0, 16)}.pre`;
-            const destPath = path.join(baselineDir, bName);
-            const cachePath = path.join(repoCache.cacheDir, bName);
-            const srcPath = path.join(rootReal, relNorm);
-            const fileHash = hashFileSync(srcPath);
-            const cached = repoCache.entries.get(relNorm);
-            if (
-              cached
-              && cached.size === meta.size
-              && cached.mtimeMs === meta.mtimeMs
-              && cached.ctimeMs === meta.ctimeMs
-              && cached.sha256 === fileHash
-              && fs.existsSync(cachePath)
-            ) {
-              try {
-                fs.linkSync(cachePath, destPath);
-              } catch {
-                fs.copyFileSync(cachePath, destPath);
-              }
-            } else {
-              const tmpCachePath = `${cachePath}.${process.pid}.${Date.now()}.${crypto.randomBytes(3).toString('hex')}.tmp`;
-              try {
-                fs.copyFileSync(srcPath, tmpCachePath);
-                fs.renameSync(tmpCachePath, cachePath);
-              } finally {
-                try { if (fs.existsSync(tmpCachePath)) fs.unlinkSync(tmpCachePath); } catch {}
-              }
-              try {
-                fs.linkSync(cachePath, destPath);
-              } catch {
-                fs.copyFileSync(cachePath, destPath);
-              }
-              repoCache.entries.set(relNorm, {
-                size: meta.size,
-                mtimeMs: meta.mtimeMs,
-                ctimeMs: meta.ctimeMs,
-                sha256: fileHash,
-                bName,
-              });
-            }
-            backups.set(relNorm, bName);
-            backedBytes += meta.size;
-          } catch {
-            skippedErrorCount += 1;
-          }
-        }
-      }
-
-      return buildBaselineResult({ rootReal, scan, maxFiles, capturedAt, isGit, baselineDir, backups, backedBytes, skippedLimitCount, skippedErrorCount });
-    } catch {
-      return null;
-    }
-  }
-
   async function captureWorkspaceBaselineAsync(room, runId, workspaceDir, options = {}) {
-    if (!room || !runId || !workspaceDir || !fs.existsSync(workspaceDir)) return null;
+    if (!room || !runId || !workspaceDir) return null;
     let rootReal = '';
     try {
       rootReal = await fs.promises.realpath(workspaceDir);
@@ -602,9 +482,9 @@ export function createCheckpointManager(collabDir) {
         const capturedAt = Date.now();
         const scan = await scanWorkspaceFilesAsync(rootReal, maxFiles);
         const files = scan.files;
-        const baselineDir = path.join(cpRoot, `_baseline_${String(runId).replace(/[^a-zA-Z0-9_-]/g, '_')}_${capturedAt}`);
-        const isGit = isGitRepoSync(rootReal);
-        const gitDirty = isGit ? getGitDirtyFilesSync(rootReal) : new Set();
+        const baselineDir = path.join(cpRoot, `_baseline_${String(runId).replace(/[^a-zA-Z0-9_-]/g, '_')}_${capturedAt}_${crypto.randomBytes(6).toString('hex')}`);
+        const isGit = await isGitRepo(rootReal);
+        const gitDirty = isGit ? await getGitDirtyFiles(rootReal) : new Set();
         const orderedEntries = orderEntriesDirtyFirst(files, gitDirty);
         const repoCache = getRepoBaselineCache(rootReal);
 
@@ -634,7 +514,7 @@ export function createCheckpointManager(collabDir) {
                 && cached.mtimeMs === meta.mtimeMs
                 && cached.ctimeMs === meta.ctimeMs
                 && cached.sha256
-                && fs.existsSync(cachePath)
+                && await pathPresent(cachePath)
               ) {
                 fileHash = cached.sha256;
                 try {
@@ -682,18 +562,23 @@ export function createCheckpointManager(collabDir) {
     });
   }
 
-  function commitWorkspaceDiffToCheckpoint(room, runId, workspaceDir, baseline, { revertUnauthorized = false } = {}) {
-    if (!baseline || !room || !runId) return { recorded: 0, reverted: [], changedFiles: [] };
+  async function commitWorkspaceDiffToCheckpoint(room, runId, workspaceDir, baseline, options = {}) {
+    if (!room || !runId || !baseline) return { recorded: 0, reverted: [], changedFiles: [] };
+    // Members can finish on different worktrees but share the same checkpoint.
+    return withRepoBaselineLock(`checkpoint:${room.id}`, () => writeCheckpointDiff(room, runId, baseline, options));
+  }
+
+  async function writeCheckpointDiff(room, runId, baseline, { revertUnauthorized = false }) {
     const reverted = [];
     const changedFiles = [];
     let recorded = 0;
     try {
       const scanLimit = baseline.maxFiles || WORKSPACE_SCAN_MAX_FILES;
-      const afterScan = scanWorkspaceFiles(baseline.rootReal, scanLimit);
+      const afterScan = await scanWorkspaceFilesAsync(baseline.rootReal, scanLimit);
       const after = afterScan.files;
       const isTruncated = Boolean(baseline.truncated || afterScan.truncated);
       const cpDir = roomCpDir(room.id, runId);
-      const ensureCp = () => {
+      const ensureCp = async () => {
         if (!Array.isArray(room.checkpoints)) room.checkpoints = [];
         let cp = room.checkpoints.find((x) => x && x.id === runId);
         if (!cp) {
@@ -702,20 +587,20 @@ export function createCheckpointManager(collabDir) {
           while (room.checkpoints.length > 10) {
             const evicted = room.checkpoints.shift();
             if (evicted?.id) {
-              try { fs.rmSync(roomCpDir(room.id, evicted.id), { recursive: true, force: true }); } catch {}
+              try { await fs.promises.rm(roomCpDir(room.id, evicted.id), { recursive: true, force: true }); } catch {}
             }
           }
         }
         return cp;
       };
 
-      const backupRevertedTarget = (relNorm, targetPath) => {
+      const backupRevertedTarget = async (relNorm, targetPath) => {
         try {
-          if (!fs.existsSync(targetPath)) return;
+          if (!await pathPresent(targetPath)) return;
           const revDir = path.join(cpDir, '_reverted');
-          fs.mkdirSync(revDir, { recursive: true, mode: 0o700 });
+          await fs.promises.mkdir(revDir, { recursive: true, mode: 0o700 });
           const safeName = `${Date.now()}_${crypto.createHash('sha256').update(relNorm).digest('hex').slice(0, 8)}_${path.basename(relNorm)}`;
-          fs.copyFileSync(targetPath, path.join(revDir, safeName));
+          await fs.promises.copyFile(targetPath, path.join(revDir, safeName));
         } catch { /* ignore backup error */ }
       };
 
@@ -728,20 +613,20 @@ export function createCheckpointManager(collabDir) {
             const birthOk = cur.birthtimeMs > 0
               ? cur.birthtimeMs >= (baseline.capturedAt || 0) - 1000
               : cur.mtimeMs >= (baseline.capturedAt || 0) - 1000;
-            if (!birthOk || (baseline.isGit && isGitTrackedSync(baseline.rootReal, relNorm))) {
+            if (!birthOk || (baseline.isGit && await isGitTracked(baseline.rootReal, relNorm))) {
               continue;
             }
           }
           // Newly created file
           if (revertUnauthorized) {
             try {
-              backupRevertedTarget(relNorm, absTarget);
-              fs.unlinkSync(absTarget);
+              await backupRevertedTarget(relNorm, absTarget);
+              await fs.promises.unlink(absTarget);
               reverted.push(`删除越权新建文件 ${relNorm}（已备份）`);
             } catch { /* ignore */ }
             continue;
           }
-          const cp = ensureCp();
+          const cp = await ensureCp();
           changedFiles.push({ relPath: relNorm, action: 'created' });
           if (!cp.files.some((f) => f.relPath === relNorm)) {
             cp.files.push({ relPath: relNorm, existed: false, size: 0, backupFile: '' });
@@ -752,22 +637,22 @@ export function createCheckpointManager(collabDir) {
           const preName = baseline.backups.get(relNorm);
           const prePath = preName ? path.join(baseline.baselineDir, preName) : '';
           if (revertUnauthorized) {
-            if (prePath && fs.existsSync(prePath)) {
+            if (prePath && await pathPresent(prePath)) {
               try {
-                backupRevertedTarget(relNorm, absTarget);
-                fs.copyFileSync(prePath, absTarget);
+                await backupRevertedTarget(relNorm, absTarget);
+                await fs.promises.copyFile(prePath, absTarget);
                 reverted.push(`还原越权修改文件 ${relNorm}（已备份）`);
               } catch { /* ignore */ }
             }
             continue;
           }
           changedFiles.push({ relPath: relNorm, action: 'modified' });
-          if (prePath && fs.existsSync(prePath)) {
-            const cp = ensureCp();
+          if (prePath && await pathPresent(prePath)) {
+            const cp = await ensureCp();
             if (!cp.files.some((f) => f.relPath === relNorm)) {
-              fs.mkdirSync(cpDir, { recursive: true, mode: 0o700 });
+              await fs.promises.mkdir(cpDir, { recursive: true, mode: 0o700 });
               const backupFile = `${crypto.createHash('sha256').update(relNorm).digest('hex').slice(0, 16)}.bak`;
-              fs.copyFileSync(prePath, path.join(cpDir, backupFile));
+              await fs.promises.copyFile(prePath, path.join(cpDir, backupFile));
               cp.files.push({ relPath: relNorm, existed: true, size: prev.size, backupFile });
               recorded += 1;
             }
@@ -778,25 +663,25 @@ export function createCheckpointManager(collabDir) {
       for (const [relNorm, prev] of baseline.files) {
         if (after.has(relNorm)) continue;
         // If afterScan was truncated, only treat as deleted if the file actually no longer exists on disk
-        if (afterScan.truncated && fs.existsSync(path.join(baseline.rootReal, relNorm))) continue;
+        if (afterScan.truncated && await pathPresent(path.join(baseline.rootReal, relNorm))) continue;
         const preName = baseline.backups.get(relNorm);
         const prePath = preName ? path.join(baseline.baselineDir, preName) : '';
-        if (!prePath || !fs.existsSync(prePath)) continue;
+        if (!prePath || !await pathPresent(prePath)) continue;
         const absTarget = path.join(baseline.rootReal, relNorm);
         if (revertUnauthorized) {
           try {
-            fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-            fs.copyFileSync(prePath, absTarget);
+            await fs.promises.mkdir(path.dirname(absTarget), { recursive: true });
+            await fs.promises.copyFile(prePath, absTarget);
             reverted.push(`恢复只读越权删除文件 ${relNorm}`);
           } catch { /* ignore */ }
           continue;
         }
-        const cp = ensureCp();
+        const cp = await ensureCp();
         changedFiles.push({ relPath: relNorm, action: 'deleted' });
         if (!cp.files.some((f) => f.relPath === relNorm)) {
-          fs.mkdirSync(cpDir, { recursive: true, mode: 0o700 });
+          await fs.promises.mkdir(cpDir, { recursive: true, mode: 0o700 });
           const backupFile = `${crypto.createHash('sha256').update(relNorm).digest('hex').slice(0, 16)}.bak`;
-          fs.copyFileSync(prePath, path.join(cpDir, backupFile));
+          await fs.promises.copyFile(prePath, path.join(cpDir, backupFile));
           cp.files.push({ relPath: relNorm, existed: true, size: prev.size, backupFile });
           recorded += 1;
         }
@@ -806,7 +691,7 @@ export function createCheckpointManager(collabDir) {
       return { recorded, reverted, changedFiles, ...(baseline.warning ? { warning: baseline.warning } : {}) };
     } finally {
       if (baseline.baselineDir) {
-        try { fs.rmSync(baseline.baselineDir, { recursive: true, force: true }); } catch {}
+        try { await fs.promises.rm(baseline.baselineDir, { recursive: true, force: true }); } catch {}
       }
     }
   }
@@ -840,7 +725,7 @@ export function createCheckpointManager(collabDir) {
     return cp;
   }
 
-  return { recordBeforeWrite, rollbackCheckpoint, captureWorkspaceBaseline, captureWorkspaceBaselineAsync, commitWorkspaceDiffToCheckpoint, importPreWriteSnapshot };
+  return { recordBeforeWrite, rollbackCheckpoint, captureWorkspaceBaseline: captureWorkspaceBaselineAsync, captureWorkspaceBaselineAsync, commitWorkspaceDiffToCheckpoint, importPreWriteSnapshot };
 }
 
 export function ensureStarterUserMd(collabDir) {

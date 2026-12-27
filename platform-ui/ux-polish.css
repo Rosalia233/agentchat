@@ -115,3 +115,15 @@ html[data-theme=light] #cli-bot-dialog :is(.cbm-badge.warn,.cbm-badge.miss){colo
 #cli-bot-dialog .cbm-badge.miss{color:var(--ux-sub);background:var(--ux-hover)}
 #cli-bot-dialog .cbm-badge.err{color:#ffafb3;background:#4a252b}
 html[data-theme=light] #cli-bot-dialog .cbm-badge.err{color:#9f2335;background:#fff0f1}
+
+/* Keep wheel events over the full content area, including the two gutters. */
+#workspace-memory .mh-full { --kb-gutter:14px; }
+#workspace-memory .mh-kb:not([hidden]) { flex:1 1 auto; min-height:0; min-width:0; margin-inline:calc(-1 * var(--kb-gutter)); }
+#workspace-memory .mh-kb .lkb-root { box-sizing:border-box; padding-inline:calc(var(--kb-gutter) + 12px); scrollbar-gutter:stable; }
+#workspace-memory .mh-kb .lkb-root > * { flex-shrink:0; }
+@media (max-width:760px) {
+  #workspace-memory .mh-full { --kb-gutter:10px; }
+  #workspace-apibots .apibot-list { flex-wrap:wrap; max-height:180px; overflow:auto; }
+  #workspace-apibots .apibot-list > * { min-width:0; max-width:100%; box-sizing:border-box; }
+  #workspace-apibots .apibot-list .apibot-item { flex:1 1 148px; }
+}

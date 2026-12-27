@@ -3,10 +3,24 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+async function readGit(args, options) {
+  const { stdout } = await execFileAsync('git', args, { timeout: 10000, maxBuffer: 8 * 1024 * 1024, ...options });
+  return stdout;
+}
+async function snapshotHash(file) {
+  const digest = crypto.createHash('sha256');
+  try {
+    for await (const chunk of fs.createReadStream(file)) digest.update(chunk);
+    return digest.digest('hex');
+  } catch (err) {
+    if (err.code === 'ENOENT') return 'missing';
+    throw err;
+  }
+}
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 const UI_FILES = Object.freeze(['platform-ui/collab-studio.js', 'platform-ui/collab-studio.css']);
 const MEMORY_UI_FILES = Object.freeze(['src/platform-collab-memory.js', ...UI_FILES]);
@@ -206,16 +220,17 @@ export function createCollabUpdateManager({
     }
   }
 
-  function makeLocalUiManifest({ room, beforeSnapshot, beforeSnapshotError = '' }) {
+  async function makeLocalUiManifest({ room, beforeSnapshot, beforeSnapshotError = '' }) {
     if (!beforeSnapshot || beforeSnapshot.roomId !== room.id) fail(beforeSnapshotError || 'RUN_SNAPSHOT_MISSING');
     const sourceRoot = path.resolve(room.workspaceDir || '');
     if (!allowAnyMirrorRoot && !isTrustedMirror(sourceRoot)) fail('UNTRUSTED_MIRROR');
-    const worktrees = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: sourceRoot, windowsHide: true, timeout: 10000, encoding: 'utf8' });
+    const worktrees = (await readGit(['worktree', 'list', '--porcelain'], { cwd: sourceRoot, windowsHide: true, timeout: 10000, encoding: 'utf8' }));
     const realSource = normReal(sourceRoot);
     const registered = worktrees.split(/\r?\n/).filter(line => line.startsWith('worktree '))
       .map(line => normReal(path.resolve(line.slice(9))));
     if (!allowAnyMirrorRoot && registered.some(worktree => !samePath(worktree, realSource))) fail('UNRESOLVED_WORKTREE_PRESENT');
-    const currentSnapshot = captureWorkspaceSnapshot(room);
+    const currentSnapshot = await captureWorkspaceSnapshot(room);
+    if (currentSnapshot.root !== sourceRoot || beforeSnapshot.root !== sourceRoot) fail('WORKSPACE_CHANGED');
     const changed = [];
     for (const rel of UI_FILES) {
       const current = currentSnapshot.hashes[rel];
@@ -285,7 +300,7 @@ export function createCollabUpdateManager({
     let saved = [];
     let backupRoot = '';
     try {
-      const manifest = makeLocalUiManifest({ room, beforeSnapshot, beforeSnapshotError });
+      const manifest = await makeLocalUiManifest({ room, beforeSnapshot, beforeSnapshotError });
       const uiTargetsPresent = listTargets(uiTargets);
       if (!uiTargetsPresent.length) fail('UI_TARGETS_MISSING');
       const allRoots = [app, ...uiTargetsPresent];
@@ -380,20 +395,20 @@ export function createCollabUpdateManager({
     return result;
   }
 
-  function captureWorkspaceSnapshot(room) {
+  async function captureWorkspaceSnapshot(room) {
     const root = path.resolve(String(room?.workspaceDir || ''));
     if (!allowAnyMirrorRoot && !isTrustedMirror(root)) fail('UNTRUSTED_MIRROR');
     if (!fs.existsSync(path.join(root, '.git'))) fail('MIRROR_GIT_REQUIRED');
-    const result = {};
-    const tracked = execFileSync('git', ['diff', '--name-only', '-z', 'HEAD'], { cwd: root, windowsHide: true, timeout: 10000, encoding: 'buffer' }).toString('utf8').split('\0').filter(Boolean);
-    const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd: root, windowsHide: true, timeout: 10000, encoding: 'buffer' }).toString('utf8').split('\0').filter(Boolean);
-    const deleted = execFileSync('git', ['ls-files', '--deleted', '-z'], { cwd: root, windowsHide: true, timeout: 10000, encoding: 'buffer' }).toString('utf8').split('\0').filter(Boolean);
+    const tracked = (await readGit(['diff', '--name-only', '-z', 'HEAD'], { cwd: root, windowsHide: true, timeout: 10000, encoding: 'buffer' })).toString('utf8').split('\0').filter(Boolean);
+    const untracked = (await readGit(['ls-files', '--others', '--exclude-standard', '-z'], { cwd: root, windowsHide: true, timeout: 10000, encoding: 'buffer' })).toString('utf8').split('\0').filter(Boolean);
+    const deleted = (await readGit(['ls-files', '--deleted', '-z'], { cwd: root, windowsHide: true, timeout: 10000, encoding: 'buffer' })).toString('utf8').split('\0').filter(Boolean);
     const changedPaths = [...new Set([...tracked, ...untracked, ...deleted].map(rel => rel.replace(/\\/g, '/')).filter(rel => !rel.startsWith('.collab-worktrees/')))];
     const hashes = {};
     for (const rel of [...new Set([...MEMORY_PHASE1_FILES, ...UI_FILES])]) {
       const file = inside(root, rel);
-      hashes[rel] = fs.existsSync(file) ? fileHash(file) : 'missing';
+      hashes[rel] = await snapshotHash(file);
     }
+    if (root !== path.resolve(String(room.workspaceDir || ''))) fail('WORKSPACE_CHANGED');
     return { roomId: room.id, root, hashes, changedPaths, capturedAt: now().toISOString() };
   }
 
@@ -403,8 +418,8 @@ export function createCollabUpdateManager({
     if (String(room?.ownerId) !== String(ownerId)) fail('ROOM_FORBIDDEN');
     if (room?.running) fail('ROOM_RUNNING');
     const root = await assertMirror(room.workspaceDir);
-    const baselineCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, windowsHide: true, encoding: 'utf8' }).trim();
-    const tracked = execFileSync('git', ['ls-tree', '-r', '--name-only', baselineCommit], { cwd: root, windowsHide: true, encoding: 'utf8' }).split(/\r?\n/).filter(Boolean);
+    const baselineCommit = (await readGit(['rev-parse', 'HEAD'], { cwd: root, windowsHide: true, encoding: 'utf8' })).trim();
+    const tracked = (await readGit(['ls-tree', '-r', '--name-only', baselineCommit], { cwd: root, windowsHide: true, encoding: 'utf8' })).split(/\r?\n/).filter(Boolean);
     const trackedSet = new Set(tracked);
     const changed = [];
     const conflicts = [];
@@ -416,7 +431,7 @@ export function createCollabUpdateManager({
       const sourceHash = fileHash(source);
       if (installedHash === sourceHash) continue;
       const mirrorBaselineHash = trackedSet.has(rel)
-        ? hash(execFileSync('git', ['show', `${baselineCommit}:${rel}`], { cwd: root, windowsHide: true, encoding: 'buffer' }))
+        ? hash((await readGit(['show', `${baselineCommit}:${rel}`], { cwd: root, windowsHide: true, encoding: 'buffer' })))
         : 'missing';
       let semanticConflict = false;
       if (rel === 'src/platform-collab.js' && fs.existsSync(installed)) {
@@ -434,7 +449,7 @@ export function createCollabUpdateManager({
       if (semanticConflict || (installedHash !== mirrorBaselineHash && sourceHash !== mirrorBaselineHash)) conflicts.push({ path: rel, installedHash, currentHash: installedHash, sourceHash, mirrorBaselineHash, reason: semanticConflict ? 'mirror lacks newer installed scheduler/tool safety changes' : 'installed and mirror both diverged from the captured mirror baseline' });
       changed.push({ path: rel, sourceHash, installedHash, currentHash: installedHash, mirrorBaselineHash });
     }
-    const untracked = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '-z'], { cwd: root, windowsHide: true, encoding: 'buffer' }).toString('utf8').split('\0').filter(Boolean);
+    const untracked = (await readGit(['ls-files', '--others', '--exclude-standard', '-z'], { cwd: root, windowsHide: true, encoding: 'buffer' })).toString('utf8').split('\0').filter(Boolean);
     const unexpected = untracked.map(rel => rel.replace(/\\/g, '/')).filter(rel => !rel.startsWith('.collab-worktrees/') && !MEMORY_PHASE1_FILES.includes(rel));
     if (unexpected.length) fail('UNAPPROVED_MIRROR_FILES', unexpected.slice(0, 20).join(', '));
     const baselineHashes = Object.fromEntries(changed.map(row => [row.path, row.mirrorBaselineHash]));

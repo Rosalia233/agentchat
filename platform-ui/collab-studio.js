@@ -398,10 +398,17 @@
   function baseCandidates() {
     const out = [];
     const seen = new Set();
+    if (studio.desktopBridge?.baseUrl && studio.desktopBridge?.token) {
+      const db = studio.desktopBridge.baseUrl;
+      seen.add(db);
+      out.push({ base: db, isLocalBridge: false, isDesktopCollab: true, bridgeToken: studio.desktopBridge.token });
+    }
     const b = readLocalBinding();
     if (b) {
-      out.push({ base: 'http://127.0.0.1:3323', isLocalBridge: true, isDesktopCollab: false, bridgeToken: '' });
-      seen.add('http://127.0.0.1:3323');
+      if (!seen.has('http://127.0.0.1:3323')) {
+        out.push({ base: 'http://127.0.0.1:3323', isLocalBridge: true, isDesktopCollab: false, bridgeToken: '' });
+        seen.add('http://127.0.0.1:3323');
+      }
       if (b.remoteBase) {
         const rb = String(b.remoteBase).replace(/\/+$/, '');
         if (rb && !/:3322(?:\/|$)/.test(rb) && !seen.has(rb)) {
@@ -418,13 +425,6 @@
     if (canUseSameOrigin && hasPlatformToken && (!studio.desktopBridge || studio.desktopBridge.baseUrl === window.location.origin)) {
       seen.add('');
       out.push({ base: '', isLocalBridge: false, isDesktopCollab: false, bridgeToken: '' });
-    }
-    if (studio.desktopBridge?.baseUrl && studio.desktopBridge?.token) {
-      const db = studio.desktopBridge.baseUrl;
-      if (!seen.has(db)) {
-        seen.add(db);
-        out.push({ base: db, isLocalBridge: false, isDesktopCollab: true, bridgeToken: studio.desktopBridge.token });
-      }
     }
     if (canUseSameOrigin && !seen.has('')) {
       seen.add('');
@@ -1465,7 +1465,7 @@
     studio.closeAnimTimer = setTimeout(finalizeClose, 165);
   }
 
-  async function openStudio({ fromShortcut = false } = {}) {
+  async function openStudio({ fromShortcut = false, roomId = '' } = {}) {
     if (!ensureNavAndSection()) return;
     window.AiryShell?.close?.({ silent: true });
     if (window.AgentChatComfyStudio?.isOpen?.()) window.AgentChatComfyStudio.close({ clearWorkspaceFlag: false });
@@ -1522,7 +1522,7 @@
 
     if (!sec?.querySelector('.collab-shell')) {
       renderStudioShell();
-    } else if (studio.rooms.length) {
+    } else if (studio.rooms.length && (!roomId || studio.currentRoom?.id === roomId)) {
       renderHarnesses();
       renderRoomsList();
       if (studio.currentRoom) {
@@ -1539,7 +1539,8 @@
       }
     }
     ensureRelayPolling();
-    await loadInitialData();
+    await loadInitialData(roomId);
+    if (!studio.open) return;
     if (!studio.quotas && studio.activeEngine) fetchQuotas(false);
     // The manual remains in More. Never cover the editor on room entry.
     if (fromShortcut) {
@@ -3301,7 +3302,7 @@
     }
   }
 
-  async function loadInitialData() {
+  async function loadInitialData(requestedRoomId = '') {
     const seq = ++studio.loadSeq;
     const initialSwitchSeq = studio.switchSeq;
     const canSelect = () => seq === studio.loadSeq && initialSwitchSeq === studio.switchSeq;
@@ -3345,11 +3346,16 @@
       }
       syncEngineAvailabilityUi();
       renderRoomsList();
-      if (!studio.rooms.length || studio.currentRoom?.isRemote || studio.viewMode === 'group-dashboard' || studio.viewMode === 'group-discussion') {
+      if (!requestedRoomId && (!studio.rooms.length || studio.currentRoom?.isRemote || studio.viewMode === 'group-dashboard' || studio.viewMode === 'group-discussion')) {
         await relayMetaPromise;
       }
       if (!canSelect()) return;
-      if (studio.viewMode === 'group-discussion' && studio.activeGroup?.id && studio.activeDiscussionId) {
+      // A deep link already has a destination. Do not subscribe to an unrelated default room first.
+      if (requestedRoomId) {
+        await selectRoom(requestedRoomId);
+        if (seq === studio.loadSeq && studio.currentRoom?.id === requestedRoomId)
+          ensureHostRelayAutoConfigured(requestedRoomId).catch(() => {});
+      } else if (studio.viewMode === 'group-discussion' && studio.activeGroup?.id && studio.activeDiscussionId) {
         await openGroupDiscussion(studio.activeGroup.id, studio.activeDiscussionId);
       } else if (studio.viewMode === 'group-dashboard' && studio.activeGroup?.id) {
         await openGroupDashboard(studio.activeGroup.id);
@@ -3378,6 +3384,10 @@
       studio.engineCapabilities = null;
       if (err?.message === 'NO_LOCAL_ENGINE') studio.activeEngine = null;
       syncEngineAvailabilityUi();
+      if (requestedRoomId && studio.activeEngine) {
+        await selectRoom(requestedRoomId);
+        return;
+      }
       if (studio.sharedRelayRooms.length || studio.incomingInvites.length || studio.relayGroups.length) {
         studio.bridgeError = '';
         renderUpgradeHintIfNeeded();
@@ -18309,11 +18319,7 @@
 
   window.AgentChatCollab = {
     open: openStudio,
-    openRoom: async (roomId) => {
-      await openStudio();
-      await loadInitialData();
-      if (roomId) await selectRoom(roomId);
-    },
+    openRoom: (roomId) => openStudio({ roomId }),
     close: closeStudio,
     prewarm: prewarmStudio,
     isOpen: () => Boolean(studio.open),
@@ -18518,12 +18524,12 @@
       if (!document.querySelector('link[href*="comfy-studio.css"]')) {
         const link = document.createElement('link');
         link.rel = 'stylesheet';
-        link.href = '/comfy-studio.css?v=h7cee0314';
+        link.href = '/comfy-studio.css?v=h17338945';
         document.head.appendChild(link);
       }
       if (!window.__agentChatComfyStudioLoaded && !document.querySelector('script[src*="comfy-studio.js"],script[src*="comfy-studio.min.js"]')) {
         const script = document.createElement('script');
-        script.src = '/comfy-studio.min.js?v=h068fcc10';
+        script.src = '/comfy-studio.min.js?v=hb473e07a';
         script.defer = true;
         document.head.appendChild(script);
       }

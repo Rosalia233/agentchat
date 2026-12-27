@@ -5,7 +5,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+const inflateRaw = promisify(zlib.inflateRaw);
+const inflate = promisify(zlib.inflate);
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
 const MAX_CHARS_PER_FILE = 12000;
@@ -19,16 +24,10 @@ const TEXT_EXTS = new Set([
   '.sh', '.bash', '.zsh', '.bat', '.cmd', '.ps1', '.css', '.scss', '.less', '.vue', '.svelte',
 ]);
 
-let cachedPdfToText = null;
+let pdfProbe;
 function hasPdfToText() {
-  if (cachedPdfToText !== null) return cachedPdfToText;
-  try {
-    execFileSync('pdftotext', ['-v'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
-    cachedPdfToText = true;
-  } catch {
-    cachedPdfToText = false;
-  }
-  return cachedPdfToText;
+  return pdfProbe ??= execFileAsync('pdftotext', ['-v'], { timeout: 3000, windowsHide: true })
+    .then(() => true, () => false);
 }
 
 function decodeTextBuffer(buf) {
@@ -47,7 +46,7 @@ function decodeTextBuffer(buf) {
 }
 
 /** Pure-Node ZIP central directory reader (supports stored=0 and deflate=8 entries). */
-function readZipEntries(buf, wantedFilter) {
+async function readZipEntries(buf, wantedFilter) {
   const out = new Map();
   if (!Buffer.isBuffer(buf) || buf.length < 22) return out;
   // Locate End of Central Directory (0x06054b50) scanning backwards from end (max 65KB comment)
@@ -63,6 +62,7 @@ function readZipEntries(buf, wantedFilter) {
   const cdCount = buf.readUInt16LE(eocd + 10);
   const cdOffset = buf.readUInt32LE(eocd + 16);
   let pos = cdOffset;
+  let remaining = MAX_FILE_BYTES * 2;
   for (let i = 0; i < cdCount && pos + 46 <= buf.length; i += 1) {
     if (buf.readUInt32LE(pos) !== 0x02014b50) break;
     const method = buf.readUInt16LE(pos + 10);
@@ -75,7 +75,7 @@ function readZipEntries(buf, wantedFilter) {
     const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
     pos += 46 + nameLen + extraLen + commentLen;
     if (!wantedFilter(name)) continue;
-    if (uncompSize > 10 * 1024 * 1024 || localHeaderOff + 30 > buf.length) continue;
+    if (uncompSize > Math.min(remaining, 10 * 1024 * 1024) || localHeaderOff + 30 > buf.length || !remaining) continue;
     if (buf.readUInt32LE(localHeaderOff) !== 0x04034b50) continue;
     const lNameLen = buf.readUInt16LE(localHeaderOff + 26);
     const lExtraLen = buf.readUInt16LE(localHeaderOff + 28);
@@ -84,8 +84,11 @@ function readZipEntries(buf, wantedFilter) {
     if (dataEnd > buf.length) continue;
     const slice = buf.subarray(dataStart, dataEnd);
     try {
-      if (method === 0) out.set(name, slice);
-      else if (method === 8) out.set(name, zlib.inflateRawSync(slice));
+      const bytes = method === 0 ? slice : method === 8
+        ? await inflateRaw(slice, { maxOutputLength: Math.min(remaining, 10 * 1024 * 1024) }) : null;
+      if (!bytes || bytes.length !== uncompSize) continue;
+      remaining -= bytes.length;
+      out.set(name, bytes);
     } catch { /* ignore corrupt entry */ }
   }
   return out;
@@ -108,9 +111,9 @@ function decodeXmlEntities(s) {
     });
 }
 
-function extractOfficeXmlText(buf, ext) {
+async function extractOfficeXmlText(buf, ext) {
   if (ext === '.docx') {
-    const entries = readZipEntries(buf, (n) => n === 'word/document.xml' || /^word\/header\d+\.xml$/.test(n));
+    const entries = await readZipEntries(buf, (n) => n === 'word/document.xml' || /^word\/header\d+\.xml$/.test(n));
     const doc = entries.get('word/document.xml');
     if (!doc) return '';
     const xml = doc.toString('utf8')
@@ -123,7 +126,7 @@ function extractOfficeXmlText(buf, ext) {
     return decodeXmlEntities(xml).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   }
   if (ext === '.xlsx') {
-    const entries = readZipEntries(buf, (n) => n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n));
+    const entries = await readZipEntries(buf, (n) => n === 'xl/sharedStrings.xml' || /^xl\/worksheets\/sheet\d+\.xml$/.test(n));
     const shared = [];
     const ssBuf = entries.get('xl/sharedStrings.xml');
     if (ssBuf) {
@@ -159,7 +162,7 @@ function extractOfficeXmlText(buf, ext) {
     return lines.join('\n').trim();
   }
   if (ext === '.pptx') {
-    const entries = readZipEntries(buf, (n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
+    const entries = await readZipEntries(buf, (n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));
     const slides = [...entries.keys()].sort((a, b) => {
       const na = Number(a.match(/slide(\d+)\.xml/)?.[1] || 0);
       const nb = Number(b.match(/slide(\d+)\.xml/)?.[1] || 0);
@@ -235,7 +238,7 @@ function extractPdfTextFromContentStream(streamStr) {
   return chunks.join('\n');
 }
 
-function extractPdfTextPureNode(buf) {
+async function extractPdfTextPureNode(buf) {
   const raw = buf.toString('latin1');
   const pieces = [];
   for (const m of raw.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
@@ -245,10 +248,10 @@ function extractPdfTextPureNode(buf) {
     const rawSlice = buf.subarray(start, end);
     let content = '';
     try {
-      content = zlib.inflateSync(rawSlice).toString('latin1');
+      content = (await inflate(rawSlice, { maxOutputLength: MAX_FILE_BYTES })).toString('latin1');
     } catch {
       try {
-        content = zlib.inflateRawSync(rawSlice).toString('latin1');
+        content = (await inflateRaw(rawSlice, { maxOutputLength: MAX_FILE_BYTES })).toString('latin1');
       } catch {
         content = rawSlice.toString('latin1');
       }
@@ -262,15 +265,14 @@ function extractPdfTextPureNode(buf) {
   return pieces.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function extractPdfText(filePath, buf) {
-  if (hasPdfToText()) {
+async function extractPdfText(filePath, buf) {
+  if (await hasPdfToText()) {
     try {
-      const out = execFileSync('pdftotext', ['-enc', 'UTF-8', '-nopgbrk', filePath, '-'], {
+      const { stdout: out } = await execFileAsync('pdftotext', ['-enc', 'UTF-8', '-nopgbrk', filePath, '-'], {
         encoding: 'utf8',
         timeout: 10000,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
       });
       const clean = String(out || '').replace(/\r\n/g, '\n').replace(/\u0000/g, '').trim();
       if (clean) return clean;
@@ -279,23 +281,23 @@ function extractPdfText(filePath, buf) {
   return extractPdfTextPureNode(buf);
 }
 
-export function extractFileTextFromDisk(filePath, displayName = '') {
+export async function extractFileTextFromDisk(filePath, displayName = '') {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return { ok: false, reason: '文件不存在' };
-    const stat = fs.statSync(filePath);
+    if (!filePath) return { ok: false, reason: '文件不存在' };
+    const stat = await fs.promises.stat(filePath);
     if (!stat.isFile()) return { ok: false, reason: '不是普通文件' };
     if (stat.size > MAX_FILE_BYTES) {
       return { ok: false, reason: `文件超过 ${Math.round(MAX_FILE_BYTES / 1024 / 1024)}MB，暂不自动全文提取` };
     }
     const ext = (path.extname(displayName || filePath) || path.extname(filePath)).toLowerCase();
-    const buf = fs.readFileSync(filePath);
+    const buf = await fs.promises.readFile(filePath);
     let text = '';
     if (TEXT_EXTS.has(ext)) {
       text = decodeTextBuffer(buf);
     } else if (ext === '.docx' || ext === '.xlsx' || ext === '.pptx') {
-      text = extractOfficeXmlText(buf, ext);
+      text = await extractOfficeXmlText(buf, ext);
     } else if (ext === '.pdf') {
-      text = extractPdfText(filePath, buf);
+      text = await extractPdfText(filePath, buf);
       if (!text) {
         return { ok: false, reason: '该 PDF 未能自动提取出文字（可能是扫描图片版或加密 PDF，建议转成图片发给我看）' };
       }
@@ -317,6 +319,7 @@ export function extractFileTextFromDisk(filePath, displayName = '') {
       truncated,
     };
   } catch (err) {
+    if (err?.code === 'ENOENT') return { ok: false, reason: '文件不存在' };
     return { ok: false, reason: `读取文件失败：${err?.message || '未知错误'}` };
   }
 }
@@ -339,7 +342,7 @@ export function resolveMediaFilePath(rawUrl, mediaDir) {
  * Extract readable text blocks for all `kind === 'file'` attachments so text & multimodal API Bots
  * can actually read dragged/uploaded PDF, DOCX, XLSX, TXT, MD, CSV, JSON, and source files.
  */
-export function buildAttachmentFilesPromptBlock(attachments, mediaDir) {
+export async function buildAttachmentFilesPromptBlock(attachments, mediaDir) {
   const files = (Array.isArray(attachments) ? attachments : []).filter((a) => a && a.url && a.kind === 'file');
   if (!files.length) return '';
   const sections = [];
@@ -348,16 +351,16 @@ export function buildAttachmentFilesPromptBlock(attachments, mediaDir) {
     const item = files[i];
     const label = String(item.name || path.basename(String(item.url).split('?')[0]) || `附件${i + 1}`).slice(0, 140);
     const diskPath = resolveMediaFilePath(item.url, mediaDir);
-    const res = extractFileTextFromDisk(diskPath, label);
+    if (totalChars >= MAX_TOTAL_CHARS) {
+      sections.push(`--- 文件 ${i + 1}：${label} ---\n（前面附件已占满上下文配额，本文件正文省略）`);
+      continue;
+    }
+    const res = await extractFileTextFromDisk(diskPath, label);
     if (res.ok && res.text) {
       const budgetLeft = Math.max(0, MAX_TOTAL_CHARS - totalChars);
-      if (budgetLeft <= 0) {
-        sections.push(`--- 文件 ${i + 1}：${label} ---\n（前面附件已占满上下文配额，本文件正文省略）`);
-      } else {
-        const body = res.text.length > budgetLeft ? `${res.text.slice(0, budgetLeft)}\n…（已截断）` : res.text;
-        totalChars += body.length;
-        sections.push(`--- 文件 ${i + 1}：${label} ---\n${body}`);
-      }
+      const body = res.text.length > budgetLeft ? `${res.text.slice(0, budgetLeft)}\n…（已截断）` : res.text;
+      totalChars += body.length;
+      sections.push(`--- 文件 ${i + 1}：${label} ---\n${body}`);
     } else {
       sections.push(`--- 文件 ${i + 1}：${label} ---\n（${res.reason || '无法自动读取该文件内容'}）`);
     }

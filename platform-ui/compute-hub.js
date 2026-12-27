@@ -16,7 +16,7 @@
   const state = {
     open: false,
     root: null,
-    activeTab: 'overview', // 'overview' | 'engines' | 'orchestrator'
+    activeTab: 'overview', // overview | fleet | settings | engines (model library) | ledger
     busyAction: false,
     error: '',
     overview: null,
@@ -362,6 +362,31 @@
     `;
   }
 
+  function renderSystemMetrics(hw) {
+    const history = Array.isArray(hw?.history) ? hw.history : [];
+    const cpuPct = hw?.cpu?.utilPct ?? null;
+    const ramPct = hw?.ram?.usedPct ?? null;
+    return `
+            <div class="ch-sys-card">
+              <div class="ch-sys-top">
+                <span class="ch-sys-label">处理器 · CPU</span>
+                <span class="ch-sys-val">${cpuPct !== null ? `${cpuPct}%` : '--'}</span>
+              </div>
+              <div class="ch-sys-sub" title="${esc(hw?.cpu?.model || '')}">${esc(hw?.cpu?.model || '采集中…')}${hw?.cpu?.cores ? ` · ${hw.cpu.cores} 线程` : ''}</div>
+              <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${cpuPct !== null ? Math.min(100, cpuPct) : 0}%"></div></div>
+              ${renderSparkline(history, 'cpuPct', '#46bf72', 100)}
+            </div>
+            <div class="ch-sys-card">
+              <div class="ch-sys-top">
+                <span class="ch-sys-label">系统内存 · RAM</span>
+                <span class="ch-sys-val">${ramPct !== null ? `${ramPct}%` : '--'}</span>
+              </div>
+              <div class="ch-sys-sub">${hw?.ram ? `已用 ${hw.ram.usedGB} GB / 共 ${hw.ram.totalGB} GB` : '采集中…'}</div>
+              <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${ramPct !== null ? Math.min(100, ramPct) : 0}%;background:#5b9cf6;"></div></div>
+              ${renderSparkline(history, 'ramPct', '#5b9cf6', 100)}
+    `;
+  }
+
   function renderOverviewTab(ov) {
     const hw = ov?.hardware;
     const engines = ov?.engines;
@@ -378,8 +403,6 @@
     const gpuProcs = Array.isArray(ov?.gpuProcesses) ? ov.gpuProcesses : [];
     const alerts = Array.isArray(ov?.alerts) ? ov.alerts : [];
     const history = Array.isArray(hw?.history) ? hw.history : [];
-    const cpuPct = hw?.cpu?.utilPct ?? null;
-    const ramPct = hw?.ram?.usedPct ?? null;
 
     const comfy = engines?.comfy || { online: false, vramMB: 0, queueRunning: 0, queuePending: 0, version: '' };
     const ollama = engines?.ollama || { online: false, vramMB: 0, loadedModels: [], installedCount: 0 };
@@ -423,7 +446,7 @@
           </section>
 
           ${gpuProcs.length ? `
-            <details class="ch-card ch-collapse-card">
+            <details class="ch-card ch-collapse-card" data-ux-pref="compute.gpu.processes">
               <summary class="ch-collapse-sum">
                 <span class="ch-sec-title">GPU 活跃进程透视 · ACTIVE GPU PROCESSES (${gpuProcs.length})</span>
                 <span class="ch-status-chip">展开查看</span>
@@ -456,23 +479,7 @@
 
         <div class="ch-bento-col">
           <section class="ch-sys-grid">
-            <div class="ch-sys-card">
-              <div class="ch-sys-top">
-                <span class="ch-sys-label">处理器 · CPU</span>
-                <span class="ch-sys-val">${cpuPct !== null ? `${cpuPct}%` : '--'}</span>
-              </div>
-              <div class="ch-sys-sub" title="${esc(hw?.cpu?.model || '')}">${esc(hw?.cpu?.model || '采集中…')}${hw?.cpu?.cores ? ` · ${hw.cpu.cores} 线程` : ''}</div>
-              <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${cpuPct !== null ? Math.min(100, cpuPct) : 0}%"></div></div>
-              ${renderSparkline(history, 'cpuPct', '#46bf72', 100)}
-            </div>
-            <div class="ch-sys-card">
-              <div class="ch-sys-top">
-                <span class="ch-sys-label">系统内存 · RAM</span>
-                <span class="ch-sys-val">${ramPct !== null ? `${ramPct}%` : '--'}</span>
-              </div>
-              <div class="ch-sys-sub">${hw?.ram ? `已用 ${hw.ram.usedGB} GB / 共 ${hw.ram.totalGB} GB` : '采集中…'}</div>
-              <div class="ch-bar-track"><div class="ch-bar-fill" style="width:${ramPct !== null ? Math.min(100, ramPct) : 0}%;background:#5b9cf6;"></div></div>
-              ${renderSparkline(history, 'ramPct', '#5b9cf6', 100)}
+            ${renderSystemMetrics(hw)}
             </div>
           </section>
 
@@ -520,7 +527,7 @@
                   <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">模型 <b>${esc(llama.activeModel || '未加载')}</b></div>
                 </div>
                 <div class="ch-engine-foot">
-                  <button type="button" class="ch-btn xs" data-ch-tab-jump="engines">GGUF 启动器</button>
+                  <button type="button" class="ch-btn xs" data-ch-tab-jump="settings">GGUF 启动器</button>
                   ${llama.managedRunning ? `<button type="button" class="ch-btn xs" id="ch-quick-stop-llama" ${state.busyAction ? 'disabled' : ''}>停止</button>` : ''}
                 </div>
               </article>
@@ -535,7 +542,7 @@
                   <div style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">模型 <b>${esc(strata.activeModel || '未加载')}</b></div>
                 </div>
                 <div class="ch-engine-foot">
-                  <button type="button" class="ch-btn xs" data-ch-tab-jump="engines">Strata 启动器</button>
+                  <button type="button" class="ch-btn xs" data-ch-tab-jump="settings">Strata 启动器</button>
                   ${strata.managedRunning ? `<button type="button" class="ch-btn xs" id="ch-quick-stop-strata" ${state.busyAction ? 'disabled' : ''}>停止</button>` : ''}
                 </div>
               </article>
@@ -598,27 +605,15 @@
     return { score: 42, tier: 'heavy', label: '硬件吃紧', color: '#949494', reqGB, strataReady };
   }
 
-  function renderEnginesTab(ov) {
+  function renderStore(ov) {
+    const lc = ov?.llamaConfig || {};
+    const sc = ov?.strataConfig || {};
     const ollama = ov?.engines?.ollama || { online: false, url: 'http://127.0.0.1:11434', openaiUrl: 'http://127.0.0.1:11434/v1', models: [] };
-    const llama = ov?.engines?.llama || { online: false, url: 'http://127.0.0.1:8080', openaiUrl: 'http://127.0.0.1:8080/v1', managedRunning: false, activeModel: '' };
-    const strata = ov?.engines?.strata || { online: false, url: 'http://127.0.0.1:8081', openaiUrl: 'http://127.0.0.1:8081/v1', managedRunning: false, activeModel: '' };
-    const lc = ov?.llamaConfig || { binPath: '', modelsDir: '', selectedModel: '', mmprojPath: '', port: 8080, ngl: 99, ctxSize: 8192, disableThinking: false, flashAttn: '', cacheTypeK: '', cacheTypeV: '', batchSize: 0, ubatchSize: 0, parallel: 0, threads: 0, nCpuMoe: 0, splitMode: '', tensorSplit: '', mainGpu: '', jinja: false, mlock: false, noMmap: false, extraArgs: '', envVars: '', presets: [] };
-    const sc = ov?.strataConfig || { binPath: '', modelsDir: '', selectedModel: '', port: 8081, ctxSize: 16384, extraArgs: '', envVars: '', presets: [] };
     const hfMirror = ov?.hfMirrorUrl || 'https://huggingface.co';
-    const ggufs = Array.isArray(ov?.ggufModels) ? ov.ggufModels : [];
-    const strataModels = Array.isArray(ov?.strataModels) ? ov.strataModels : [];
-    const llamaLogs = Array.isArray(ov?.llamaLogs) ? ov.llamaLogs : [];
-    const strataLogs = Array.isArray(ov?.strataLogs) ? ov.strataLogs : [];
     const curated = Array.isArray(ov?.curatedOllamaModels) ? ov.curatedOllamaModels : [];
     const pullJob = ov?.ollamaPullJob || null;
     const dlJob = ov?.ggufDownloadJob || null;
     const installedSet = new Set((ollama.models || []).map((m) => m.name));
-    const llamaBench = state.benchByKey['llama'];
-    const strataBench = state.benchByKey['strata'];
-    const sb = state.sandbox;
-    const sbDefaultModel = sb.model || (sb.engine === 'strata' ? strata.activeModel : (sb.engine === 'llama' ? llama.activeModel : ollama.models?.[0]?.name)) || '';
-    const lcPresets = Array.isArray(lc.presets) ? lc.presets : [];
-    const scPresets = Array.isArray(sc.presets) ? sc.presets : [];
     const gp = state.ggufPicker;
 
     const renderGgufPicker = () => {
@@ -886,7 +881,27 @@
         })() : ''}
       </section>
 
-      <details class="ch-card ch-collapse-card" open>
+    `;
+  }
+
+  function renderFrameworkSettings(ov) {
+    const ollama = ov?.engines?.ollama || { online: false, url: 'http://127.0.0.1:11434', openaiUrl: 'http://127.0.0.1:11434/v1', models: [] };
+    const llama = ov?.engines?.llama || { online: false, url: 'http://127.0.0.1:8080', openaiUrl: 'http://127.0.0.1:8080/v1', managedRunning: false, activeModel: '' };
+    const strata = ov?.engines?.strata || { online: false, url: 'http://127.0.0.1:8081', openaiUrl: 'http://127.0.0.1:8081/v1', managedRunning: false, activeModel: '' };
+    const lc = ov?.llamaConfig || { binPath: '', modelsDir: '', selectedModel: '', mmprojPath: '', port: 8080, ngl: 99, ctxSize: 8192, disableThinking: false, flashAttn: '', cacheTypeK: '', cacheTypeV: '', batchSize: 0, ubatchSize: 0, parallel: 0, threads: 0, nCpuMoe: 0, splitMode: '', tensorSplit: '', mainGpu: '', jinja: false, mlock: false, noMmap: false, extraArgs: '', envVars: '', presets: [] };
+    const sc = ov?.strataConfig || { binPath: '', modelsDir: '', selectedModel: '', port: 8081, ctxSize: 16384, extraArgs: '', envVars: '', presets: [] };
+    const ggufs = Array.isArray(ov?.ggufModels) ? ov.ggufModels : [];
+    const strataModels = Array.isArray(ov?.strataModels) ? ov.strataModels : [];
+    const llamaLogs = Array.isArray(ov?.llamaLogs) ? ov.llamaLogs : [];
+    const strataLogs = Array.isArray(ov?.strataLogs) ? ov.strataLogs : [];
+    const llamaBench = state.benchByKey['llama'];
+    const strataBench = state.benchByKey['strata'];
+    const sb = state.sandbox;
+    const sbDefaultModel = sb.model || (sb.engine === 'strata' ? strata.activeModel : (sb.engine === 'llama' ? llama.activeModel : ollama.models?.[0]?.name)) || '';
+    const lcPresets = Array.isArray(lc.presets) ? lc.presets : [];
+    const scPresets = Array.isArray(sc.presets) ? sc.presets : [];
+    return `
+      <details class="ch-card ch-collapse-card" data-ux-pref="compute.framework" open>
         <summary class="ch-collapse-sum">
           <span class="ch-sec-title">底层引擎路径与高级配置 · llama-server / Strata（多实例请去「模型控制台」启动）</span>
           <span class="ch-status-chip">展开 / 收起</span>
@@ -913,7 +928,7 @@
             <span>目标模型名</span>
             <input type="text" class="ch-input" id="ch-sb-model" value="${esc(sbDefaultModel)}" placeholder="例如 qwen3:8b 或留空使用当前加载模型" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>测试问题</span>
             <div style="display:flex;gap:8px;">
               <input type="text" class="ch-input" id="ch-sb-prompt" style="flex:1;" value="${esc(sb.prompt || '')}" placeholder="输入一句话测试本地推理速度与显存占用…" />
@@ -961,15 +976,15 @@
         </div>
 
         <div class="ch-form-grid">
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>llama-server 可执行文件路径</span>
             <input type="text" class="ch-input" id="ch-lc-bin" value="${esc(lc.binPath || '')}" placeholder="例如 D:\\llama.cpp\\llama-server.exe" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>GGUF 模型目录（保存后自动扫描 .gguf，也是商店直下默认目录）</span>
             <input type="text" class="ch-input" id="ch-lc-dir" value="${esc(lc.modelsDir || '')}" placeholder="例如 D:\\Models\\GGUF" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>选择 GGUF 模型（已发现 ${ggufs.length} 个）</span>
             <select class="ch-select" id="ch-lc-model">
               <option value="">-- 请选择 .gguf 模型 --</option>
@@ -1064,16 +1079,16 @@
             <span>视觉投影文件 (--mmproj，多模态识图)</span>
             <input type="text" class="ch-input" id="ch-lc-mmproj" value="${esc(lc.mmprojPath || '')}" placeholder="相对模型目录名或绝对路径" />
           </label>
-          <div class="ch-field full" style="flex-direction:row;gap:18px;flex-wrap:wrap;align-items:center;">
+          <div class="ch-field ch-field-wide" style="flex-direction:row;gap:18px;flex-wrap:wrap;align-items:center;">
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);"><input type="checkbox" id="ch-lc-jinja" ${lc.jinja ? 'checked' : ''} /><span>--jinja (模板引擎)</span></label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);"><input type="checkbox" id="ch-lc-mlock" ${lc.mlock ? 'checked' : ''} /><span>--mlock (锁内存)</span></label>
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);"><input type="checkbox" id="ch-lc-nommap" ${lc.noMmap ? 'checked' : ''} /><span>--no-mmap</span></label>
           </div>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>自由附加 CLI 参数（支持引号，如 --temp 0.7 --top-p 0.9 --cache-reuse 256）</span>
             <input type="text" class="ch-input" id="ch-lc-extra" value="${esc(lc.extraArgs || '')}" placeholder="任意 llama-server 原生启动参数，按空格/引号安全解析" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>自定义环境变量（KEY=VALUE 空格或换行分隔，如 CUDA_VISIBLE_DEVICES=0,1）</span>
             <input type="text" class="ch-input" id="ch-lc-env" value="${esc(lc.envVars || '')}" placeholder="例如 CUDA_VISIBLE_DEVICES=0 GGML_CUDA_ENABLE_UNIFIED_MEMORY=1" />
           </label>
@@ -1124,15 +1139,15 @@
         </div>
 
         <div class="ch-form-grid">
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>Strata 可执行文件路径</span>
             <input type="text" class="ch-input" id="ch-sc-bin" value="${esc(sc.binPath || '')}" placeholder="例如 D:\\Strata\\strata.exe" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>Strata 模型目录（留空则自动共享 llama-server 的 GGUF 目录）</span>
             <input type="text" class="ch-input" id="ch-sc-dir" value="${esc(sc.modelsDir || '')}" placeholder="留空共享上方 GGUF 目录，或填写独立模型目录" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>选择模型（已发现 ${strataModels.length} 个 .gguf / .strata）</span>
             <select class="ch-select" id="ch-sc-model">
               <option value="">-- 请选择模型（或通过下方自由参数指定） --</option>
@@ -1147,11 +1162,11 @@
             <span>上下文长度 (--ctx-size，0=默认)</span>
             <input type="number" class="ch-input" id="ch-sc-ctx" value="${esc(sc.ctxSize ?? 16384)}" min="0" max="262144" step="512" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>自由附加 CLI 参数（完整释放 Strata 原生启动参数与特调内核选项）</span>
             <input type="text" class="ch-input" id="ch-sc-extra" value="${esc(sc.extraArgs || '')}" placeholder="例如 --gpu-layers 99 --flash-attn 或任意 Strata CLI 选项" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>自定义环境变量（KEY=VALUE，如 CUDA_VISIBLE_DEVICES=0）</span>
             <input type="text" class="ch-input" id="ch-sc-env" value="${esc(sc.envVars || '')}" placeholder="例如 CUDA_VISIBLE_DEVICES=0,1" />
           </label>
@@ -1197,20 +1212,15 @@
     `;
   }
 
-  function renderOrchestratorTab(ov) {
-    const vp = ov?.vramPolicy || { autoYieldOnComfyRun: true, autoFreeComfyOnIdle: false, autoRestoreLlamaAfterComfy: true, minFreeVramMB: 3072 };
-    const hg = ov?.hardwareGuard || { enabled: true, maxTempC: 85, maxVramPct: 95, autoFreeOnVramSpike: true };
+  function renderStorage(ov) {
     const st = ov?.storage || { totalAiGB: 0, categories: [], drives: [] };
-    const orch = ov?.orchestrator || { ollamaModels: [], llamaWasRunning: false, yieldedAt: 0 };
-    const logs = Array.isArray(ov?.logs) ? ov.logs : [];
-
     return `
-      <section class="ch-card">
+      <section class="ch-card" id="ch-storage">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
             <span class="ch-gpu-idx">STORAGE</span>
             <span class="ch-gpu-name">AI 模型硬盘存储大管家</span>
-            <span class="ch-status-chip online">AI 模型总占用 ${st.totalAiGB || 0} GB</span>
+            <span class="ch-status-chip online">${st.scanning && !st.scannedAt ? '扫描中…' : `AI 模型总占用 ${st.totalAiGB || 0} GB`}</span>
           </div>
           <button type="button" class="ch-btn sm" id="ch-storage-rescan" ${state.busyAction ? 'disabled' : ''}>重新扫描磁盘</button>
         </div>
@@ -1254,6 +1264,20 @@
         </div>
       </section>
 
+    `;
+  }
+
+  function renderProtection(ov) {
+    const vp = ov?.vramPolicy || { autoYieldOnComfyRun: true, autoFreeComfyOnIdle: false, autoRestoreLlamaAfterComfy: true, minFreeVramMB: 3072 };
+    const hg = ov?.hardwareGuard || { enabled: true, maxTempC: 85, maxVramPct: 95, autoFreeOnVramSpike: true };
+    const orch = ov?.orchestrator || { ollamaModels: [], llamaWasRunning: false, yieldedAt: 0 };
+    const logs = Array.isArray(ov?.logs) ? ov.logs : [];
+    return `
+      <details class="ch-card ch-collapse-card" data-ux-pref="compute.guards">
+        <summary class="ch-collapse-sum">
+          <span class="ch-sec-title">高温保护与显存调度</span>
+          <span class="ch-status-chip">${hg.enabled ? '保护已开启' : '保护已关闭'}</span>
+        </summary>
       <section class="ch-card">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
@@ -1350,6 +1374,7 @@
             : '<div class="ch-log-item"><span class="ch-log-ts">--:--:--</span><span>暂无显存协调记录。</span></div>'}
         </div>
       </section>
+      </details>
     `;
   }
 
@@ -1541,6 +1566,39 @@
     return `${s}s`;
   }
 
+  function renderModelLibrary(ov) {
+    const ggufs = Array.isArray(ov?.ggufModels) ? ov.ggufModels : [];
+    const ollamaModels = Array.isArray(ov?.engines?.ollama?.models) ? ov.engines.ollama.models : [];
+    // Combine all local models on disk for quick 1-click spawn (excluding mmproj vision projectors)
+    const localPool = [
+      ...ggufs.filter((g) => !/(?:^|[\\/])mmproj/i.test(String(g.relPath || ''))).map((g) => ({ engine: 'llama', name: g.relPath, sizeLabel: fmtGB(g.sizeMB) })),
+      ...ollamaModels.map((m) => ({ engine: 'ollama', name: m.name, sizeLabel: fmtGB(m.sizeMB) })),
+    ];
+    return `
+        <div class="ch-card" style="padding:12px 14px;gap:10px;">
+          <div class="ch-sec-head" style="margin-bottom:0;">
+            <span class="ch-sec-title">本机已就绪模型池 · LOCAL MODELS (${localPool.length})</span>
+            <button type="button" class="ch-btn xs" data-ch-tab-jump="settings">设置框架路径</button>
+          </div>
+          ${ov?.modelsScanning && !localPool.length ? '<div class="ch-empty">正在查找本机模型…</div>' : localPool.length ? `
+            <div class="ch-fleet-pool">
+              ${localPool.slice(0, 24).map((m) => `
+                <div class="ch-fleet-pool-row">
+                  <div style="min-width:0;overflow:hidden;">
+                    <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(m.name)}">${esc(m.name)}</div>
+                    <div style="font-size:10.5px;color:var(--muted-text,#949494);">${esc(m.engine.toUpperCase())} · ${esc(m.sizeLabel)}</div>
+                  </div>
+                  <button type="button" class="ch-btn xs primary" data-ch-fl-quick-add="${esc(m.engine)}|${esc(m.name)}" ${state.busyAction ? 'disabled' : ''}>+ 建实例</button>
+                </div>
+              `).join('')}
+            </div>
+          ` : '<div class="ch-empty" style="padding:14px;">在下方商店下载模型，或在磁盘管理中添加已有目录。</div>'}
+        </div>
+      ${renderStore(ov)}
+      ${renderStorage(ov)}
+    `;
+  }
+
   function renderFleetTab(ov) {
     const fleet = Array.isArray(ov?.modelFleet) ? ov.modelFleet : [];
     const discovered = Array.isArray(ov?.fleetDiscovered) ? ov.fleetDiscovered : [];
@@ -1597,7 +1655,7 @@
             <span>监听端口 (--port)</span>
             <input type="number" class="ch-input" id="ch-fl-ed-port" value="${esc(ed.port || 8080)}" min="1024" max="65535" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>模型文件 / 名称</span>
             <input type="text" class="ch-input" id="ch-fl-ed-model" list="ch-fl-model-datalist" value="${esc(ed.selectedModel || '')}" placeholder="下拉选择或手填 .gguf / .strata / Ollama 模型名" />
             <datalist id="ch-fl-model-datalist">
@@ -1628,18 +1686,18 @@
             <span>独立程序路径（留空复用默认）</span>
             <input type="text" class="ch-input" id="ch-fl-ed-bin" value="${esc(ed.binPath || '')}" placeholder="留空共享引擎配置" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>独立模型目录（留空复用默认）</span>
             <input type="text" class="ch-input" id="ch-fl-ed-dir" value="${esc(ed.modelsDir || '')}" placeholder="留空共享 GGUF 目录" />
           </label>
-          <label class="ch-field full">
+          <label class="ch-field ch-field-wide">
             <span>自由 CLI 参数 & 环境变量</span>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <input type="text" class="ch-input" id="ch-fl-ed-extra" style="flex:1;min-width:180px;" value="${esc(ed.extraArgs || '')}" placeholder="任意 CLI 参数，如 -fa on -ctk q8_0 --embeddings" />
               <input type="text" class="ch-input" id="ch-fl-ed-env" style="flex:1;min-width:160px;" value="${esc(ed.envVars || '')}" placeholder="环境变量，如 CUDA_VISIBLE_DEVICES=0" />
             </div>
           </label>
-          <div class="ch-field full" style="flex-direction:row;align-items:center;gap:14px;">
+          <div class="ch-field ch-field-wide" style="flex-direction:row;align-items:center;gap:14px;">
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);">
               <input type="checkbox" id="ch-fl-ed-nothink" ${ed.disableThinking ? 'checked' : ''} />
               <span>关闭思考输出 (--reasoning-budget 0)</span>
@@ -1653,11 +1711,6 @@
       </section>
     ` : '';
 
-    // Combine all local models on disk for quick 1-click spawn (excluding mmproj vision projectors)
-    const localPool = [
-      ...ggufs.filter((g) => !/(?:^|[\\/])mmproj/i.test(String(g.relPath || ''))).map((g) => ({ engine: 'llama', name: g.relPath, sizeLabel: fmtGB(g.sizeMB) })),
-      ...ollamaModels.map((m) => ({ engine: 'ollama', name: m.name, sizeLabel: fmtGB(m.sizeMB) })),
-    ];
     const recentFleetLogs = fleet
       .flatMap((s) => (s.logs || []).slice(-6).map((line) => `[${s.name}] ${line}`))
       .slice(-18);
@@ -1899,7 +1952,7 @@
         </section>
       ` : `
         <div class="ch-empty" style="padding:18px 16px;">
-          暂无模型实例。点右上角 <b>「+ 新增实例」</b> 或在下方本机模型库直接点 <b>「+ 建实例」</b>，长按卡片拖拽到另一个模型上即可融合为一组。
+          暂无模型实例。点右上角 <b>「+ 新增实例」</b> 或去<button type="button" class="ch-btn xs" data-ch-tab-jump="engines">模型库</button>点 <b>「+ 建实例」</b>，长按卡片拖拽到另一个模型上即可融合为一组。
         </div>
       `}
 
@@ -2046,27 +2099,6 @@
         ` : ''}
       </section>
 
-      <section class="ch-fleet-bottom">
-        <div class="ch-card" style="padding:12px 14px;gap:10px;">
-          <div class="ch-sec-head" style="margin-bottom:0;">
-            <span class="ch-sec-title">本机已就绪模型池 · LOCAL MODELS (${localPool.length})</span>
-            <button type="button" class="ch-btn xs" data-ch-tab-jump="engines">去模型商店 / 配置目录</button>
-          </div>
-          ${localPool.length ? `
-            <div class="ch-fleet-pool">
-              ${localPool.slice(0, 24).map((m) => `
-                <div class="ch-fleet-pool-row">
-                  <div style="min-width:0;overflow:hidden;">
-                    <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(m.name)}">${esc(m.name)}</div>
-                    <div style="font-size:10.5px;color:var(--muted-text,#949494);">${esc(m.engine.toUpperCase())} · ${esc(m.sizeLabel)}</div>
-                  </div>
-                  <button type="button" class="ch-btn xs primary" data-ch-fl-quick-add="${esc(m.engine)}|${esc(m.name)}" ${state.busyAction ? 'disabled' : ''}>+ 建实例</button>
-                </div>
-              `).join('')}
-            </div>
-          ` : '<div class="ch-empty" style="padding:14px;">暂未扫描到本机 GGUF 或 Ollama 模型，可先去「模型库」设置 GGUF 目录或直下模型。</div>'}
-        </div>
-
         <div class="ch-card" style="padding:12px 14px;gap:10px;">
           <div class="ch-sec-head" style="margin-bottom:0;">
             <span class="ch-sec-title">控制台实时日志 · CONSOLE OUTPUT</span>
@@ -2074,7 +2106,7 @@
           </div>
           <div class="ch-console" style="min-height:130px;max-height:220px;">${recentFleetLogs.length ? esc(recentFleetLogs.join('\n')) : '等待启动本地模型实例… 启动后各实例日志、端口与状态变化会实时汇总于此。'}</div>
         </div>
-      </section>
+      ${renderProtection(ov)}
     `;
   }
 
@@ -2093,14 +2125,18 @@
         : `<button type="button" class="${bot?'ux-secondary':'ux-action'}" data-ch-tab-jump="${fleet.length?'fleet':'engines'}">${fleet.length?'管理模型':'查找模型'}</button>`}
       ${bot ? `<button type="button" class="ux-action" data-ch-inject-bot="${esc(bot.openaiUrl)}" data-ch-inject-model="${esc(model)}" ${disabled}>建聊天 Bot</button>`
         : ready.length ? '<button type="button" class="ux-secondary" data-ch-tab-jump="fleet">选模型建 Bot</button>' : ''}
-      <button type="button" class="ux-secondary" data-ch-tab-jump="orchestrator">本机磁盘</button>
+      <button type="button" class="ux-secondary" data-ch-tab-jump="engines" data-ch-section="storage">本机磁盘</button>
     </section>`;
   }
 
   function render() {
     if (!state.root) return;
-    const prevShell = state.root.querySelector('.ch-shell');
-    const prevScrollTop = prevShell ? prevShell.scrollTop : 0;
+    const prevScrollTop = state.root.scrollTop;
+    const pool = state.root.querySelector('.ch-fleet-pool');
+    const poolTop = pool?.scrollTop || 0;
+    // A toggle event is queued by the browser and may arrive after a refresh.
+    const expanded = new Map([...state.root.querySelectorAll('details[data-ux-pref]')]
+      .map(el => [el.dataset.uxPref, el.open]));
     const ov = state.overview;
     const hw = ov?.hardware;
     const health = hw?.health || { level: 'offline', label: state.error ? '未连接本机引擎' : '采集中' };
@@ -2118,8 +2154,8 @@
 
     let bodyHtml = '';
     if (state.activeTab === 'fleet') bodyHtml = renderFleetTab(ov);
-    else if (state.activeTab === 'engines') bodyHtml = renderEnginesTab(ov);
-    else if (state.activeTab === 'orchestrator') bodyHtml = renderOrchestratorTab(ov);
+    else if (state.activeTab === 'settings') bodyHtml = renderFrameworkSettings(ov);
+    else if (state.activeTab === 'engines') bodyHtml = renderModelLibrary(ov);
     else if (state.activeTab === 'ledger') bodyHtml = renderLedgerTab(ov);
     else bodyHtml = renderOverviewTab(ov);
 
@@ -2135,15 +2171,15 @@
             <p class="ch-sub">
               ${state.error
                 ? esc(window.AgentChatUX?.explain(state.error,'compute') || state.error)
-                : (ov ? `上次刷新 ${esc(fmtTime(ov.sampledAt))}${gpus.length ? ` · 检测到 ${gpus.length} 张独立 GPU` : ' · CPU/内存模式'}` : '正在读取这台电脑的运行状态…')}
+                : (ov ? `<span id="ch-stamp">上次刷新 ${esc(fmtTime(ov.sampledAt))}</span>${ov.scanning ? ' · 扫描中…' : ''}${gpus.length ? ` · 检测到 ${gpus.length} 张独立 GPU` : ' · CPU/内存模式'}` : '正在读取这台电脑的运行状态…')}
             </p>
           </div>
           <div class="ch-hero-actions">
             <div class="ch-tabs" role="tablist">
               <button type="button" class="ch-tab-btn ${state.activeTab === 'overview' ? 'active' : ''}" data-ch-tab="overview" title="总览仪表">总览</button>
               <button type="button" class="ch-tab-btn ${state.activeTab === 'fleet' ? 'active' : ''}" data-ch-tab="fleet" title="模型控制台">控制台</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'settings' ? 'active' : ''}" data-ch-tab="settings">框架设置</button>
               <button type="button" class="ch-tab-btn ${state.activeTab === 'engines' ? 'active' : ''}" data-ch-tab="engines">模型库</button>
-              <button type="button" class="ch-tab-btn ${state.activeTab === 'orchestrator' ? 'active' : ''}" data-ch-tab="orchestrator" title="存储与调度">磁盘</button>
               <button type="button" class="ch-tab-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-ch-tab="ledger" title="算力账本">账本</button>
             </div>
             <button type="button" class="ch-btn" id="ch-refresh-btn" ${state.busyAction ? 'disabled' : ''}>刷新</button>
@@ -2179,7 +2215,7 @@
                 <span class="ch-kpi-label">AI 模型磁盘占用</span>
                 <span class="ch-kpi-sub">${ov?.storage?.categories?.length || 0} 类模型库</span>
               </div>
-              <span class="ch-kpi-val">${ov?.storage ? `${ov.storage.totalAiGB} GB` : '--'}</span>
+              <span class="ch-kpi-val">${ov?.storage?.scanning && !ov.storage.scannedAt ? '扫描中…' : ov?.storage ? `${ov.storage.totalAiGB} GB` : '--'}</span>
             </div>
             <div class="ch-kpi-bar"><i style="width:${ov?.storage?.totalAiGB ? Math.min(100, Math.max(12, Math.round((ov.storage.totalAiGB / 256) * 100))) : 0}%;background:#c084fc;"></i></div>
           </div>
@@ -2190,10 +2226,13 @@
     `;
 
     window.AgentChatUX?.restore(state.root);
-    const nextShell = state.root.querySelector('.ch-shell');
-    if (nextShell && prevScrollTop > 0) {
-      nextShell.scrollTop = prevScrollTop;
+    for (const el of state.root.querySelectorAll('details[data-ux-pref]')) {
+      if (expanded.has(el.dataset.uxPref)) el.open = expanded.get(el.dataset.uxPref);
     }
+    const nextPool = state.root.querySelector('.ch-fleet-pool');
+    if (nextPool && poolTop) nextPool.scrollTop = poolTop;
+    state.root.scrollTop = prevScrollTop;
+    renderedOverview = overviewSignature(ov);
     bindEvents();
   }
 
@@ -2279,15 +2318,16 @@
         const next = btn.getAttribute('data-ch-tab') || btn.getAttribute('data-ch-tab-jump');
         if (next && next !== state.activeTab) {
           if (!btn.hasAttribute('data-guide-jump')) window.AgentChatUX?.write('compute.tab', next);
-          state.root.querySelector('.ch-shell')?.scrollTo(0,0);
+          state.root.scrollTop = 0;
           state.activeTab = next;
           if (next === 'ledger' && !state.ledger.data) loadLedger();
           else render();
+        if (btn.dataset.chSection === 'storage') state.root.querySelector('#ch-storage')?.scrollIntoView({block:'start'});
         }
       });
     });
     state.root.querySelector('#ch-storage-rescan')?.addEventListener('click', () => {
-      runAction(() => computeApi('/api/collab/comfy/compute/storage/scan', { method: 'POST', body: '{}' }), '磁盘模型库扫描完成');
+      runAction(() => computeApi('/api/collab/comfy/compute/storage/scan', { method: 'POST', body: '{}' }), '已启动扫描，结果会自动更新');
     });
     state.root.querySelector('#ch-ee-save')?.addEventListener('click', () => {
       const ttsUrl = state.root.querySelector('#ch-ee-tts')?.value?.trim() || 'http://127.0.0.1:9880';
@@ -2616,16 +2656,18 @@
         const sep = raw.indexOf('|');
         const engine = sep > 0 ? raw.slice(0, sep) : 'llama';
         const modelName = sep > 0 ? raw.slice(sep + 1) : raw;
+        const custom = engine === 'llama' && state.overview?.ggufModels?.find(m=>m.fullPath===modelName);
         const usedPorts = new Set((state.overview?.modelFleet || []).map((s) => Number(s.port)));
         let nextPort = engine === 'ollama' ? 11434 : 8080;
         if (engine !== 'ollama') {
           while (usedPorts.has(nextPort) && nextPort < 8200) nextPort += 1;
         }
-        const shortName = modelName.replace(/\.gguf$/i, '').split('/').pop().slice(0, 32);
+        const shortName = modelName.replace(/\.gguf$/i, '').split(/[\\/]/).pop().slice(0, 32);
         runAction(() => computeApi('/api/collab/comfy/compute/fleet/upsert', {
           method: 'POST',
-          body: JSON.stringify({ name: shortName, role: '', engine, port: nextPort, selectedModel: modelName, ctxSize: 8192, ngl: 99 }),
-        }), `已添加实例「${shortName}」(:${nextPort})`);
+          body: JSON.stringify({ name: shortName, role: '', engine, port: nextPort, selectedModel: custom?.modelPath || modelName,
+            ...(custom?.modelsDir ? {modelsDir:custom.modelsDir} : {}), ctxSize: 8192, ngl: 99 }),
+        }), `已添加实例「${shortName}」(:${nextPort})，去「控制台」启动`);
       });
     });
     state.root.querySelectorAll('#ch-fl-ed-cancel, #ch-fl-ed-cancel-2').forEach((btn) => {
@@ -3700,8 +3742,33 @@
     });
   }
 
-  async function loadOverview(force = false, forceRender = false) {
-    if (!state.open || state.busyAction || (overviewLoading && !force)) return;
+  function overviewSignature(ov) {
+    const hw = ov?.hardware;
+    // Keep sampling timestamps and live charts out of the structural DOM key.
+    return JSON.stringify([state.error, state.activeTab, ov && {
+      ...ov, sampledAt:undefined,
+      hardware:hw && {...hw, sampledAt:undefined, cpu:undefined, history:undefined, ram:{totalGB:hw.ram?.totalGB}},
+    }]);
+  }
+
+  function updateLiveMetrics(ov, previous) {
+    const stamp = state.root.querySelector('#ch-stamp');
+    if (stamp && ov) stamp.textContent = '上次刷新 ' + fmtTime(ov.sampledAt);
+    if (state.activeTab !== 'overview') return;
+    const hw = ov?.hardware;
+    const metrics = h => JSON.stringify([h?.cpu,h?.ram,h?.history]);
+    if (metrics(hw) === metrics(previous?.hardware)) return;
+    const grid = state.root.querySelector('.ch-sys-grid');
+    if (grid) grid.innerHTML = renderSystemMetrics(hw);
+    const history = Array.isArray(hw?.history) ? hw.history : [];
+    for (const row of state.root.querySelectorAll('.ch-spark-row')) {
+      row.innerHTML = renderSparkline(history, 'maxGpuUtilPct', '#46bf72', 100);
+    }
+  }
+
+  async function loadOverview(force = false, initial = false) {
+    const previous = state.overview;
+    if (!state.open || state.busyAction || (overviewLoading && !force) || (!initial && document.hidden)) return;
     const epoch = ++overviewEpoch;
     overviewLoading = true;
     try {
@@ -3715,12 +3782,12 @@
     } finally {
       if (epoch === overviewEpoch) overviewLoading = false;
     }
-    if (editingForm() || state.isDraggingUi) return;
-    const signature = JSON.stringify([state.error, state.activeTab, state.overview]);
-    if (renderedOverview !== signature || !state.root?.querySelector('.ch-shell')) {
-      render();
-      renderedOverview = signature;
+    if (editingForm() || state.isDraggingUi) {
+      updateLiveMetrics(state.overview, previous);
+      return;
     }
+    if (!state.root?.querySelector('.ch-shell') || renderedOverview !== overviewSignature(state.overview)) render();
+    else updateLiveMetrics(state.overview, previous);
   }
 
   function startPolling() {
@@ -3745,18 +3812,19 @@
       label: '算力中枢',
       mount(sec) {
         const tab = window.AgentChatUX?.read('compute.tab');
-        if (['overview','fleet','engines','orchestrator','ledger'].includes(tab)) state.activeTab=tab;
+        if (tab === 'orchestrator') state.activeTab='engines';
+        else if (['overview','fleet','engines','settings','ledger'].includes(tab)) state.activeTab=tab;
         state.root = sec;
         state.open = true;
         if (state.activeTab==='ledger' && !state.ledger.data) loadLedger();
         else render();
-        loadOverview(true, true);
+        loadOverview(false, true);
         startPolling();
       },
       show(sec) {
         state.root = sec;
         state.open = true;
-        if (!overviewLoading) loadOverview(true, true);
+        if (!overviewLoading) loadOverview(false, true);
         startPolling();
       },
       hide() {
@@ -3773,7 +3841,7 @@
   window.AgentChatComputeHub = {
     open: () => window.AiryShell?.open?.('compute'),
     close: () => window.AiryShell?.close?.(),
-    refresh: () => loadOverview(true, true),
+    refresh: () => loadOverview(false, true),
   };
 
   if (!registerWithShell()) {

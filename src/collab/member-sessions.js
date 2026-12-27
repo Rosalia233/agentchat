@@ -13,7 +13,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+const execGitFile = promisify(execFile);
 
 export const DEFAULT_HTTP_SESSION_LIMITS = Object.freeze({
   maxTokens: 16000,
@@ -915,54 +917,40 @@ export function buildIsolatedReworkSessionPolicy({
  * Includes git HEAD, porcelain status, actual diff contents (catching repeated edits to dirty files),
  * and untracked file size+content digests.
  */
-const WORKSPACE_FP_CACHE = new Map();
-const WORKSPACE_FP_TTL_MS = 2500;
-
-export function buildWorkspaceFingerprint(workspaceDir, { bypassCache = false } = {}) {
+// Never reuse a completed fingerprint across a write or test boundary.
+// Only simultaneous readers can share the same in-flight Git operation.
+const fingerprintReads = new Map();
+export async function buildWorkspaceFingerprint(workspaceDir, { bypassCache = false } = {}) {
   const dir = String(workspaceDir || '').trim();
-  if (!dir || !fs.existsSync(dir)) return '';
+  if (!dir) return '';
   const normDir = normalizeWorkspaceKey(dir);
-  const now = Date.now();
-  if (!bypassCache) {
-    const hit = WORKSPACE_FP_CACHE.get(normDir);
-    if (hit && (now - hit.at) < WORKSPACE_FP_TTL_MS) return hit.fp;
-  }
-  const cacheFp = (fp) => {
-    if (WORKSPACE_FP_CACHE.size > 64) {
-      const oldest = WORKSPACE_FP_CACHE.keys().next().value;
-      if (oldest !== undefined) WORKSPACE_FP_CACHE.delete(oldest);
-    }
-    WORKSPACE_FP_CACHE.set(normDir, { fp, at: Date.now() });
-    return fp;
-  };
-  const hashFileSafe = (absPath) => {
+  if (!bypassCache && fingerprintReads.has(normDir)) return fingerprintReads.get(normDir);
+  const pending = readFingerprint(dir,normDir);
+  fingerprintReads.set(normDir,pending);
+  try { return await pending; }
+  finally { if (fingerprintReads.get(normDir)===pending) fingerprintReads.delete(normDir); }
+}
+
+async function readFingerprint(dir,normDir) {
+  const hashFileSafe = async (absPath) => {
     try {
-      const st = fs.statSync(absPath);
+      const st = await fs.promises.lstat(absPath);
       if (st.isDirectory()) return `dir:${Math.floor(st.mtimeMs)}`;
-      const buf = st.size <= 512 * 1024 ? fs.readFileSync(absPath) : Buffer.from(`${st.size}:${Math.floor(st.mtimeMs)}`);
+      const buf = st.isFile() && st.size <= 512 * 1024 ? await fs.promises.readFile(absPath) : Buffer.from(`${st.size}:${Math.floor(st.mtimeMs)}`);
       return `${st.size}:${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}`;
-    } catch {
-      return 'missing';
-    }
+    } catch { return 'missing'; }
   };
   try {
-    const head = execFileSync('git', ['rev-parse', 'HEAD'], {
-      cwd: dir,
-      encoding: 'utf8',
-      timeout: 3000,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-    const porcelain = execFileSync('git', ['status', '--porcelain=v1'], {
-      cwd: dir,
-      encoding: 'utf8',
-      timeout: 3000,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const opts={cwd:dir,encoding:'utf8',timeout:3000,windowsHide:true};
+    const [rev,status] = await Promise.all([
+      execGitFile('git',['rev-parse','HEAD'],opts),
+      execGitFile('git',['-c','core.quotepath=false','status','--porcelain=v1'],opts),
+    ]);
+    const head=rev.stdout.trim();
+    const porcelain=status.stdout;
     const dirtyContentParts = [];
     try {
-      const trackedDiff = execFileSync('git', ['diff', 'HEAD'], {
+      const {stdout:trackedDiff} = await execGitFile('git', ['diff', 'HEAD'], {
         cwd: dir,
         encoding: 'utf8',
         timeout: 3000,
@@ -980,22 +968,23 @@ export function buildWorkspaceFingerprint(workspaceDir, { bypassCache = false } 
       if (!rel || /^\.collab-(?:scratch|attachments|checkpoints)(?:[\\/]|$)/.test(rel)) continue;
       filteredPorcelainLines.push(line);
       if (code === '??' || code.includes('M') || code.includes('A') || code.includes('R')) {
-        dirtyContentParts.push(`${code}:${rel}:${hashFileSafe(path.join(dir, rel))}`);
+        dirtyContentParts.push(`${code}:${rel}:${await hashFileSafe(path.join(dir, rel))}`);
       }
     }
     const contentHash = crypto.createHash('sha1').update(`${filteredPorcelainLines.join('\n')}\n${dirtyContentParts.join('\n')}`).digest('hex').slice(0, 16);
-    return cacheFp(`git:${normDir}:${head}:${contentHash}`);
+    return `git:${normDir}:${head}:${contentHash}`;
   } catch {
     try {
-      const entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 80);
-      const summary = entries.map((e) => {
-        if (e.name.startsWith('.collab-')) return '';
-        return `${e.name}:${hashFileSafe(path.join(dir, e.name))}`;
-      }).filter(Boolean).join('|');
+      const entries = (await fs.promises.readdir(dir,{withFileTypes:true})).slice(0,80);
+      const parts = [];
+      for (const e of entries) {
+        if (!e.name.startsWith('.collab-')) parts.push(`${e.name}:${await hashFileSafe(path.join(dir,e.name))}`);
+      }
+      const summary=parts.join('|');
       const sig = crypto.createHash('sha1').update(summary).digest('hex').slice(0, 16);
-      return cacheFp(`fs:${normDir}:${sig}`);
+      return `fs:${normDir}:${sig}`;
     } catch {
-      return cacheFp(`dir:${normDir}`);
+      return '';
     }
   }
 }
@@ -1003,28 +992,28 @@ export function buildWorkspaceFingerprint(workspaceDir, { bypassCache = false } 
 /**
  * Summarize concise workspace changes (`git status --short` + `--stat`) for resumed Lead incremental prompts.
  */
-export function summarizeWorkspaceChanges(workspaceDir, maxChars = 1200) {
+export async function summarizeWorkspaceChanges(workspaceDir, maxChars = 1200) {
   const dir = String(workspaceDir || '').trim();
-  if (!dir || !fs.existsSync(dir)) return '';
-  const runGit = (gitArgs) => execFileSync('git', gitArgs, {
+  if (!dir) return '';
+  const runGit = async (gitArgs) => (await execGitFile('git', gitArgs, {
     cwd: dir,
     encoding: 'utf8',
     timeout: 3000,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  })).stdout;
   try {
-    runGit(['rev-parse', '--is-inside-work-tree']);
-    const statusLines = runGit(['status', '--short'])
+    await runGit(['rev-parse', '--is-inside-work-tree']);
+    const statusLines = (await runGit(['status', '--short']))
       .split(/\r?\n/)
       .map((l) => l.trimEnd())
       .filter((l) => l && !/\.collab-(?:scratch|attachments|checkpoints)/.test(l))
       .slice(0, 25);
     let diffStat = '';
     try {
-      diffStat = runGit(['diff', '--stat', 'HEAD']).trim();
+      diffStat = (await runGit(['diff', '--stat', 'HEAD'])).trim();
     } catch {
-      try { diffStat = runGit(['diff', '--stat']).trim(); } catch {}
+      try { diffStat = (await runGit(['diff', '--stat'])).trim(); } catch {}
     }
     const parts = [];
     if (statusLines.length) parts.push(`工作区变更文件（git status --short）：\n${statusLines.join('\n')}`);

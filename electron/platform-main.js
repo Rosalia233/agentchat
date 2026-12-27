@@ -29,7 +29,10 @@ import { resolveWindowBounds, readSavedBounds, writeSavedBounds } from './platfo
 import { bootSplashHtml, windowBackground, readUiTheme, readUiThemeProfile, writeUiTheme } from './platform-boot-splash.mjs';
 import https from 'node:https';
 import http from 'node:http';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { windowsDrives, volumeStats, within } from '../src/platform-async-io.js';
+const execFileAsync = promisify(execFile);
 import { fileURLToPath } from 'node:url';
 
 // ── 2026-11-11：系统代理兜底 ─────────────────────────────────────
@@ -45,10 +48,10 @@ import { fileURLToPath } from 'node:url';
 const PROXY_PROBE_TIMEOUT = 3500;
 
 /** 读 Windows 系统代理（只读，不改用户设置）。 */
-function systemProxy() {
+async function systemProxy() {
   if (process.platform !== 'win32') return '';
   try {
-    const out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
+    const {stdout:out} = await execFileAsync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'], { encoding: 'utf8', timeout: 3000, windowsHide: true });
     const m = /ProxyServer\s+REG_SZ\s+(.+)/i.exec(out);
     return m ? m[1].trim() : '';
   } catch { return ''; }
@@ -131,7 +134,7 @@ async function probeDirect(url) {
  * 会就地修改 session.defaultSession 的代理设置。
  */
 async function resolveProxyForSession(base) {
-  const proxy = systemProxy();
+  const proxy = await systemProxy();
   if (!proxy) return 'no-system-proxy';
 
   // 尊重用户显式强制代理配置（不静默绕过）
@@ -509,11 +512,23 @@ function localAccountCount() {
     return Array.isArray(data.accounts) ? data.accounts.length : 0;
   } catch { return 0; }
 }
-function localTunnelRunning() {
-  try {
-    const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq cloudflared.exe', '/NH'], { encoding: 'utf8', windowsHide: true });
-    return /cloudflared\.exe/i.test(out);
-  } catch { return false; }
+// pageMayConfigure must stay synchronous. Never run tasklist from IPC checks.
+let localTunnelHost = '', tunnelCheckedAt = 0, tunnelProbe;
+function refreshTunnelHost() {
+  if (tunnelProbe) return tunnelProbe;
+  tunnelProbe = (async () => {
+    try {
+      const raw = await fs.promises.readFile(path.join(dataDir,'tunnel.json'),'utf8');
+      const host = String(JSON.parse(raw.replace(/^\uFEFF/, '')).hostname || '').toLowerCase();
+      if (host && process.platform === 'win32') {
+        const {stdout} = await execFileAsync('tasklist', ['/FI','IMAGENAME eq cloudflared.exe','/NH'],
+          { encoding:'utf8', windowsHide:true, timeout:1500 });
+        if (/cloudflared\.exe/i.test(stdout)) return host;
+      }
+    } catch { /* No configured local tunnel. */ }
+    return '';
+  })().then(host => {localTunnelHost=host; tunnelCheckedAt=Date.now();}).finally(()=>{tunnelProbe=null;});
+  return tunnelProbe;
 }
 function isSelfOrigin(value) {
   // 自己这台机器就是 agent-chat.top 的源站：如果把它当「远程服务器」填进去，
@@ -527,11 +542,8 @@ function isSelfOrigin(value) {
     // 2026-11-02：服务器迁到香港后，这台电脑还留着旧的 tunnel.json，结果
     // agent-chat.top 被当成「自己」，客户端一直连 51 个账号的旧本机库，
     // 看不到香港服务器上的新用户新消息。没跑 cloudflared 就不算自己。
-    const tunnelFile = path.join(dataDir, "tunnel.json");
-    if (fs.existsSync(tunnelFile) && localTunnelRunning()) {
-      const conf = JSON.parse(fs.readFileSync(tunnelFile, "utf8").replace(/^\uFEFF/, ""));
-      if (conf && conf.hostname && target.hostname === String(conf.hostname).toLowerCase()) return true;
-    }
+    if (Date.now()-tunnelCheckedAt > 15000) void refreshTunnelHost();
+    if (localTunnelHost && target.hostname === localTunnelHost) return true;
   } catch { /* 解析不了就不算 */ }
   return false;
 }
@@ -976,28 +988,13 @@ function compareSemver(a, b) {
 /**
  * 枚举可用本地固定磁盘，优先非系统盘（避开 C 盘），按可用空间降序排列。
  */
-function listStorageDrives() {
-  const candidates = [];
-  if (process.platform === 'win32') {
-    for (let c = 65; c <= 90; c += 1) {
-      const drive = String.fromCharCode(c) + ':' + '\\';
-      try {
-        if (!fs.existsSync(drive)) continue;
-        const stat = fs.statfsSync(drive);
-        const free = Number(stat.bavail) * Number(stat.bsize);
-        const total = Number(stat.blocks) * Number(stat.bsize);
-        if (!Number.isFinite(free) || free <= 0 || !Number.isFinite(total) || total < 512 * 1024 * 1024) continue;
-        const isSystemDrive = /^c:/i.test(drive);
-        candidates.push({
-          drive,
-          path: path.join(drive, 'AgentChatDownloads'),
-          free,
-          total,
-          isSystemDrive,
-        });
-      } catch { /* 该盘不可读，跳过 */ }
-    }
-  }
+let driveSnapshot = [], driveRefresh, drivesAt = 0;
+async function listStorageDrives() {
+  const volumes = process.platform === 'win32' ? await windowsDrives('A') : [];
+  const candidates = volumes.filter(v => v.free > 0 && v.total >= 512 * 1024 * 1024)
+    .map(({root:drive,free,total,isSystemDrive})=>({
+      drive,free,total,isSystemDrive,path:path.join(drive,'AgentChatDownloads')
+    }));
   // 非 C 盘且剩余 >= 512MB 的盘始终排在最前面；实在没有其它盘时才兜底用 C 盘。
   candidates.sort((a, b) => {
     const aPreferred = !a.isSystemDrive && a.free >= 512 * 1024 * 1024;
@@ -1009,8 +1006,18 @@ function listStorageDrives() {
   return candidates;
 }
 
+function refreshDownloadDrives() {
+  if (Date.now()-drivesAt < 60000) return Promise.resolve(driveSnapshot);
+  driveRefresh ??= listStorageDrives().then(drives=>{
+    drivesAt=Date.now();
+    driveSnapshot=drives;
+    return drives;
+  }).finally(()=>{driveRefresh=null;});
+  return driveRefresh;
+}
+
 function defaultDownloadDir() {
-  const drives = listStorageDrives();
+  const drives = driveSnapshot;
   if (drives.length) return drives[0].path;
   try {
     return path.join(app.getPath('downloads'), 'AgentChat');
@@ -1019,21 +1026,23 @@ function defaultDownloadDir() {
   }
 }
 
-function resolveDownloadDir() {
+let downloadTarget = '', lastDialogDir = '';
+async function resolveDownloadDir() {
+  await refreshDownloadDrives();
   const saved = String(readSettings().downloadDir || '').trim();
   if (saved) {
     try {
       const resolved = path.resolve(saved);
-      fs.mkdirSync(resolved, { recursive: true });
-      return resolved;
+      if (!await within(fs.promises.mkdir(resolved, {recursive:true}).then(()=>true), 1200, false)) throw new Error('目录暂不可用');
+      return downloadTarget=resolved;
     } catch { /* 自定义目录不可写时回退默认非 C 盘 */ }
   }
   const fallback = defaultDownloadDir();
   try {
-    fs.mkdirSync(fallback, { recursive: true });
-    return fallback;
+    if (!await within(fs.promises.mkdir(fallback,{recursive:true}).then(()=>true),1200,false)) throw new Error('目录暂不可用');
+    return downloadTarget=fallback;
   } catch {
-    return os.tmpdir();
+    return downloadTarget=os.tmpdir();
   }
 }
 
@@ -1058,27 +1067,27 @@ function isAskBeforeDownloadEnabled() {
   return readSettings().askBeforeDownload !== false;
 }
 
-function resolveSaveDialogDir() {
+async function resolveSaveDialogDir(fallback) {
   const saved = String(readSettings().lastSaveDir || '').trim();
   if (saved) {
     try {
       const resolved = path.resolve(saved);
-      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) return resolved;
+      if ((await within(fs.promises.stat(resolved),600,null))?.isDirectory()) return lastDialogDir=resolved;
     } catch { /* 目录失效时回退默认非 C 盘目录 */ }
   }
-  return resolveDownloadDir();
+  return lastDialogDir=fallback;
 }
 
 function sanitizeDownloadFilename(filename) {
   return path.basename(String(filename || 'download').replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')) || 'download';
 }
 
-function getDownloadDirInfo() {
-  const dir = resolveDownloadDir();
+async function getDownloadDirInfo() {
+  const dir = await resolveDownloadDir();
   const saved = String(readSettings().downloadDir || '').trim();
   let freeBytes = 0;
   try {
-    const stat = fs.statfsSync(dir);
+    const stat = await volumeStats(dir);
     freeBytes = Number(stat.bavail) * Number(stat.bsize);
   } catch { /* 忽略 */ }
   return {
@@ -1086,9 +1095,9 @@ function getDownloadDirInfo() {
     dir,
     custom: Boolean(saved && path.resolve(saved).toLowerCase() === path.resolve(dir).toLowerCase()),
     freeBytes: Number.isFinite(freeBytes) ? freeBytes : 0,
-    drives: listStorageDrives(),
+    drives: driveSnapshot,
     askBeforeDownload: isAskBeforeDownloadEnabled(),
-    lastSaveDir: resolveSaveDialogDir(),
+    lastSaveDir: await resolveSaveDialogDir(dir),
     nativeSaveDialog: true,
   };
 }
@@ -1114,12 +1123,14 @@ function configureDownloadItem(item, deps = {}) {
   const canPrompt = typeof deps.userRequestedShow === 'boolean'
     ? deps.userRequestedShow
     : userRequestedShow;
-  const saveDialogDir = deps.saveDialogDir || resolveSaveDialogDir();
-  const fallbackDir = deps.fallbackDir || resolveDownloadDir();
+  // Electron requires synchronous item configuration inside will-download.
+  const fallbackDir = deps.fallbackDir || downloadTarget || defaultDownloadDir();
+  const saveDialogDir = deps.saveDialogDir || lastDialogDir || fallbackDir;
   const uniqueTarget = deps.uniqueTarget || uniqueDownloadTarget;
   const onCompleted = deps.onCompleted || ((finalPath) => {
     rememberDownloadPath(finalPath);
-    writeSettings({ lastSaveDir: path.dirname(finalPath) });
+    lastDialogDir = path.dirname(finalPath);
+    writeSettings({ lastSaveDir: lastDialogDir });
   });
   const onNotify = deps.onNotify || ((payload) => {
     try { window?.webContents?.send('agentchat:download-done', payload); } catch { /* 窗口可能已关 */ }
@@ -1162,10 +1173,10 @@ function configureDownloadItem(item, deps = {}) {
   } catch { /* ignore */ }
 }
 
-function pickDownloadRoot() {
-  const base = path.join(resolveDownloadDir(), 'updates');
+async function pickDownloadRoot() {
+  const base = path.join(await resolveDownloadDir(), 'updates');
   try {
-    fs.mkdirSync(base, { recursive: true });
+    await fs.promises.mkdir(base, { recursive: true });
     return base;
   } catch {
     return os.tmpdir();
@@ -1374,13 +1385,13 @@ async function preparePatch(info, onProgress) {
   const layout = resolveInstallLayout(dir);
   if (!withNoAsar(() => fs.existsSync(asarPath))) throw new Error('当前客户端安装布局无效');
   const stamp = String(Date.now());
-  const dlRoot = pickDownloadRoot();
+  const dlRoot = await pickDownloadRoot();
   const work = fs.mkdtempSync(path.join(dlRoot, 'agent-chat-patch-'));
   const packed = path.join(work, 'update.br');
   const deltaFile = path.join(work, 'update.delta');
   let dirFreeBytes = Number.POSITIVE_INFINITY;
   try {
-    const st = fs.statfsSync(dir);
+    const st = await volumeStats(dir);
     dirFreeBytes = Number(st.bavail) * Number(st.bsize);
   } catch { /* 忽略 */ }
   const crossVolume = layout.layout === 'asar' && Number.isFinite(dirFreeBytes) && dirFreeBytes < 450 * 1024 * 1024;
@@ -1611,7 +1622,7 @@ async function installAvailableUpdate(preferredInfo = null) {
     return { ok: true, patch: true, size: prepared.size };
   }
   const name = info.file || `Agent-Chat-${info.latest}-Setup.exe`;
-  const target = path.join(pickDownloadRoot(), `agent-chat-update-${Date.now()}`, name);
+  const target = path.join(await pickDownloadRoot(), `agent-chat-update-${Date.now()}`, name);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   sendProgress({ phase: 'downloading', percent: 0 });
   await downloadFile(new URL(info.url, updateOriginOf(info)).href, target, (percent, stats) => sendProgress({ phase: 'downloading', percent, ...stats }));
@@ -2076,21 +2087,21 @@ ipcMain.handle('agentchat:open-download', (_event, url) => {
 });
 // Electron 的 getLoginItemSettings 在 Windows 上经常和真实注册表对不上（尤其是带 --hidden 参数时），
 // 直接问注册表最靠谱：有这一项、而且指向当前 exe，就算自启成功。
-function readAutostartEntry() {
+async function readAutostartEntry() {
   if (process.platform !== 'win32') return null;
   try {
-    const out = execFileSync('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'electron.app.Agent Chat'], { encoding: 'utf8', windowsHide: true });
+    const {stdout:out} = await execFileAsync('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', '/v', 'electron.app.Agent Chat'], { encoding: 'utf8', timeout:2000, windowsHide: true });
     const line = out.split(/\r?\n/).find((item) => item.includes('electron.app.Agent Chat')) || '';
     const match = /REG_SZ\s+(.+)$/.exec(line.trim());
     return match ? match[1].trim() : '';
   } catch { return null; }
 }
 
-ipcMain.handle('agentchat:get-autostart', () => {
+ipcMain.handle('agentchat:get-autostart', async () => {
   const settings = readSettings();
   const wanted = settings.autostart !== false;
   if (!app.isPackaged || isPortable()) return { enabled: false, supported: false, portable: isPortable() };
-  const entry = readAutostartEntry();
+  const entry = await readAutostartEntry();
   const enabled = Boolean(entry && entry.toLowerCase().includes(process.execPath.toLowerCase()));
   return { enabled, wanted, supported: true, entry: entry || '' };
 });
@@ -2140,7 +2151,7 @@ ipcMain.handle('agentchat:get-download-dir', (event) => {
   if (!pageMayConfigure(event)) return { ok: false, error: '只能在本机页面查看下载目录' };
   return getDownloadDirInfo();
 });
-ipcMain.handle('agentchat:set-download-dir', (event, value) => {
+ipcMain.handle('agentchat:set-download-dir', async (event, value) => {
   if (!pageMayConfigure(event)) return { ok: false, error: '只能在本机页面修改下载目录' };
   const raw = String(value || '').trim();
   if (!raw) {
@@ -2149,7 +2160,7 @@ ipcMain.handle('agentchat:set-download-dir', (event, value) => {
   }
   try {
     const resolved = path.resolve(raw);
-    fs.mkdirSync(resolved, { recursive: true });
+    await fs.promises.mkdir(resolved, { recursive: true });
     writeSettings({ downloadDir: resolved });
     return getDownloadDirInfo();
   } catch (error) {
@@ -2168,17 +2179,17 @@ ipcMain.handle('agentchat:choose-download-dir', async (event) => {
   if (!pageMayConfigure(event)) return { ok: false, error: '只能在本机页面修改下载目录' };
   const selection = await showDesktopDialog('showOpenDialog', window || undefined, {
     title: '选择下载与更新存储目录',
-    defaultPath: resolveDownloadDir(),
+    defaultPath: await resolveDownloadDir(),
     properties: ['openDirectory', 'createDirectory'],
   });
   if (!selection || selection.canceled || !selection.filePaths?.length) {
-    return { ...getDownloadDirInfo(), canceled: true };
+    return { ...(await getDownloadDirInfo()), canceled: true };
   }
   try {
     const resolved = path.resolve(selection.filePaths[0]);
-    fs.mkdirSync(resolved, { recursive: true });
+    await fs.promises.mkdir(resolved, { recursive: true });
     writeSettings({ downloadDir: resolved });
-    return { ...getDownloadDirInfo(), canceled: false };
+    return { ...(await getDownloadDirInfo()), canceled: false };
   } catch (error) {
     return { ok: false, error: '所选目录不可写：' + error.message };
   }
@@ -2190,13 +2201,13 @@ ipcMain.handle('agentchat:set-ask-before-download', (event, enabled) => {
 });
 ipcMain.handle('agentchat:open-download-dir', async (event) => {
   if (!pageMayConfigure(event)) return { ok: false, error: '只能在本机页面打开下载目录' };
-  const dir = resolveDownloadDir();
+  const dir = await resolveDownloadDir();
   await shell.openPath(dir);
   return { ok: true, dir };
 });
 ipcMain.handle('agentchat:show-item-in-folder', async (event, filePath) => {
   if (!pageMayConfigure(event)) return { ok: false, error: '只能在本机页面操作下载目录' };
-  const dir = path.resolve(resolveDownloadDir());
+  const dir = path.resolve(await resolveDownloadDir());
   try {
     const raw = String(filePath || '').trim();
     if (raw) {
@@ -2534,6 +2545,8 @@ else {
     if (!argv.includes('--hidden')) openFromUser();
   });
   app.whenReady().then(async () => {
+    await refreshTunnelHost();
+    const downloadWarmup = resolveDownloadDir().then(resolveSaveDialogDir).catch(()=>{});
     // 2026-11-11：启动前处理系统代理（死代理会让整个客户端连不上服务器）
     try {
       const proxyProbeTarget = isLoopbackUrl(apiBase()) ? OFFICIAL_SERVER : apiBase();
@@ -2550,6 +2563,7 @@ else {
     await Promise.race([clearCacheOnVersionChange(), delay(3000)]);
 
     // 默认每次下载前先由用户选择保存位置（关闭开关或静默模式时自动存到非 C 盘默认目录）
+    await downloadWarmup;
     session.defaultSession.on('will-download', (_event, item) => {
       configureDownloadItem(item);
     });

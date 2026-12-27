@@ -12,7 +12,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 const GIT_SLUG_RE = /^\/git\/([a-z0-9][a-z0-9._-]{0,47})\.git(\/.*)?$/;
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9._-]{0,47}$/;
@@ -38,12 +41,12 @@ function sha256Buf(text) {
   return crypto.createHash('sha256').update(String(text || ''), 'utf8').digest();
 }
 
-function resolveGitHttpBackend(explicitPath = '') {
+async function resolveGitHttpBackend(explicitPath = '') {
   const candidates = [];
   const custom = String(explicitPath || process.env.AGENTCHAT_GIT_HTTP_BACKEND || '').trim();
   if (custom) candidates.push(custom);
   try {
-    const execPath = execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true, timeout: 4000 }).trim();
+    const execPath = (await execFileAsync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true, timeout: 4000 })).stdout.trim();
     if (execPath) {
       candidates.push(path.join(execPath, process.platform === 'win32' ? 'git-http-backend.exe' : 'git-http-backend'));
     }
@@ -55,7 +58,7 @@ function resolveGitHttpBackend(explicitPath = '') {
   );
   for (const p of candidates) {
     try {
-      if (p && fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+      if (p && (await fs.promises.stat(p)).isFile()) return p;
     } catch { /* ignore */ }
   }
   return '';
@@ -150,6 +153,8 @@ export function createGitHttpRoutes({
   let lastMtimeMs = -1;
   let lastTokenFlushAt = 0;
   let cachedBackend = '';
+  let backendPending;
+  let creationQueue = Promise.resolve();
 
   function syncStoreFromDisk() {
     try {
@@ -245,15 +250,15 @@ export function createGitHttpRoutes({
     }
   }
 
-  function createBareRepoAt(bareDir) {
+  async function createBareRepoAt(bareDir) {
     try {
-      execFileSync('git', ['init', '--bare', '--initial-branch=main', bareDir], { windowsHide: true, timeout: 10000 });
+      await execFileAsync('git', ['init', '--bare', '--initial-branch=main', bareDir], { windowsHide: true, timeout: 10000 });
     } catch {
       if (fs.existsSync(bareDir)) fs.rmSync(bareDir, { recursive: true, force: true });
-      execFileSync('git', ['init', '--bare', bareDir], { windowsHide: true, timeout: 10000 });
-      execFileSync('git', ['--git-dir', bareDir, 'symbolic-ref', 'HEAD', 'refs/heads/main'], { windowsHide: true, timeout: 8000 });
+      await execFileAsync('git', ['init', '--bare', bareDir], { windowsHide: true, timeout: 10000 });
+      await execFileAsync('git', ['--git-dir', bareDir, 'symbolic-ref', 'HEAD', 'refs/heads/main'], { windowsHide: true, timeout: 8000 });
     }
-    execFileSync('git', ['--git-dir', bareDir, 'config', 'http.receivepack', 'true'], { windowsHide: true, timeout: 8000 });
+    await execFileAsync('git', ['--git-dir', bareDir, 'config', 'http.receivepack', 'true'], { windowsHide: true, timeout: 8000 });
     if (process.platform !== 'win32') {
       const hookDir = path.join(bareDir, 'hooks');
       fs.mkdirSync(hookDir, { recursive: true });
@@ -303,98 +308,104 @@ export function createGitHttpRoutes({
         json(res, err?.status || 400, { ok: false, error: err?.message || '请求体格式错误' });
         return true;
       }
-      const groupId = String(input?.groupId || '').trim();
-      const rawName = String(input?.name || '').trim();
-      if (groupId && collabRelay) {
-        const isGroupOwner = typeof collabRelay.isUserGroupOwner === 'function'
-          ? collabRelay.isUserGroupOwner(groupId, uidStr)
-          : Boolean(collabRelay.isUserInGroup?.(groupId, uidStr));
-        if (!isGroupOwner) {
-          json(res, 403, { ok: false, error: '只有协作组创建人可以一键创建云端共享仓库' });
-          return true;
-        }
-      }
-      if (groupId) {
-        for (const existing of Object.values(store.repos || {})) {
-          if (!existing || String(existing.groupId || '') !== groupId) continue;
-          const existingBare = path.resolve(rootReposDir, `${existing.slug}.git`);
-          if (existingBare.startsWith(rootReposDir + path.sep) && fs.existsSync(path.join(existingBare, 'HEAD'))) {
-            json(res, 200, {
-              ok: true,
-              existed: true,
-              slug: existing.slug,
-              remoteUrl: `${resolveGitOrigin(req)}/git/${existing.slug}.git`,
-              remoteName: 'origin',
-              baseBranch: existing.defaultBranch || 'main',
-              branchPrefix: 'collab/',
-              repo: existing,
-            });
+      // Serialize allocation through metadata commit. Read bodies before queuing.
+      const creation = creationQueue.then(async () => {
+        syncStoreFromDisk();
+        const groupId = String(input?.groupId || '').trim();
+        const rawName = String(input?.name || '').trim();
+        if (groupId && collabRelay) {
+          const isGroupOwner = typeof collabRelay.isUserGroupOwner === 'function'
+            ? collabRelay.isUserGroupOwner(groupId, uidStr)
+            : Boolean(collabRelay.isUserInGroup?.(groupId, uidStr));
+          if (!isGroupOwner) {
+            json(res, 403, { ok: false, error: '只有协作组创建人可以一键创建云端共享仓库' });
             return true;
           }
         }
-      }
-      const ownedCount = Object.values(store.repos || {}).filter((r) => r && String(r.ownerId || '') === uidStr).length;
-      if (ownedCount >= MAX_REPOS_PER_OWNER) {
-        json(res, 400, { ok: false, error: `每个账号最多保留 ${MAX_REPOS_PER_OWNER} 个云端私有仓库` });
-        return true;
-      }
-      const cleanSeed = (groupId || rawName || '').toLowerCase()
-        .replace(/[^a-z0-9_-]+/g, '-')
-        .replace(/^[^a-z0-9]+|[-_.]+$/g, '');
-      let baseSlug = cleanSeed
-        ? (cleanSeed.startsWith('grp-') ? cleanSeed : `repo-${cleanSeed}`)
-        : `repo-${crypto.randomBytes(4).toString('hex')}`;
-      baseSlug = baseSlug.slice(0, 42).replace(/[-_.]+$/g, '') || `repo-${crypto.randomBytes(4).toString('hex')}`;
-      let slug = baseSlug;
-      let tries = 0;
-      while (store.repos?.[slug] || fs.existsSync(path.resolve(rootReposDir, `${slug}.git`))) {
-        const suffix = crypto.randomBytes(2).toString('hex');
-        slug = `${baseSlug.slice(0, 42).replace(/[-_.]+$/g, '') || 'repo'}-${suffix}`;
-        tries += 1;
-        if (tries > 12) {
-          json(res, 500, { ok: false, error: '无法分配唯一仓库标识' });
+        if (groupId) {
+          for (const existing of Object.values(store.repos || {})) {
+            if (!existing || String(existing.groupId || '') !== groupId) continue;
+            const existingBare = path.resolve(rootReposDir, `${existing.slug}.git`);
+            if (existingBare.startsWith(rootReposDir + path.sep) && fs.existsSync(path.join(existingBare, 'HEAD'))) {
+              json(res, 200, {
+                ok: true,
+                existed: true,
+                slug: existing.slug,
+                remoteUrl: `${resolveGitOrigin(req)}/git/${existing.slug}.git`,
+                remoteName: 'origin',
+                baseBranch: existing.defaultBranch || 'main',
+                branchPrefix: 'collab/',
+                repo: existing,
+              });
+              return true;
+            }
+          }
+        }
+        const ownedCount = Object.values(store.repos || {}).filter((r) => r && String(r.ownerId || '') === uidStr).length;
+        if (ownedCount >= MAX_REPOS_PER_OWNER) {
+          json(res, 400, { ok: false, error: `每个账号最多保留 ${MAX_REPOS_PER_OWNER} 个云端私有仓库` });
           return true;
         }
-      }
-      if (!VALID_SLUG_RE.test(slug)) {
-        slug = `repo-${crypto.randomBytes(5).toString('hex')}`;
-      }
-      fs.mkdirSync(rootReposDir, { recursive: true });
-      const bareDir = path.resolve(rootReposDir, `${slug}.git`);
-      if (!bareDir.startsWith(rootReposDir + path.sep)) {
-        json(res, 400, { ok: false, error: '仓库路径不合法' });
+        const cleanSeed = (groupId || rawName || '').toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .replace(/^[^a-z0-9]+|[-_.]+$/g, '');
+        let baseSlug = cleanSeed
+          ? (cleanSeed.startsWith('grp-') ? cleanSeed : `repo-${cleanSeed}`)
+          : `repo-${crypto.randomBytes(4).toString('hex')}`;
+        baseSlug = baseSlug.slice(0, 42).replace(/[-_.]+$/g, '') || `repo-${crypto.randomBytes(4).toString('hex')}`;
+        let slug = baseSlug;
+        let tries = 0;
+        while (store.repos?.[slug] || fs.existsSync(path.resolve(rootReposDir, `${slug}.git`))) {
+          const suffix = crypto.randomBytes(2).toString('hex');
+          slug = `${baseSlug.slice(0, 42).replace(/[-_.]+$/g, '') || 'repo'}-${suffix}`;
+          tries += 1;
+          if (tries > 12) {
+            json(res, 500, { ok: false, error: '无法分配唯一仓库标识' });
+            return true;
+          }
+        }
+        if (!VALID_SLUG_RE.test(slug)) {
+          slug = `repo-${crypto.randomBytes(5).toString('hex')}`;
+        }
+        fs.mkdirSync(rootReposDir, { recursive: true });
+        const bareDir = path.resolve(rootReposDir, `${slug}.git`);
+        if (!bareDir.startsWith(rootReposDir + path.sep)) {
+          json(res, 400, { ok: false, error: '仓库路径不合法' });
+          return true;
+        }
+        try {
+          await createBareRepoAt(bareDir);
+        } catch (err) {
+          try { await fs.promises.rm(bareDir, { recursive: true, force: true }); } catch { /* ignore */ }
+          json(res, 500, { ok: false, error: `初始化云端仓库失败：${err?.message || '未知错误'}` });
+          return true;
+        }
+        const now = Date.now();
+        const repoRec = {
+          slug,
+          groupId: groupId || '',
+          ownerId: uidStr,
+          defaultBranch: 'main',
+          protectedBranches: ['main'],
+          createdAt: now,
+          updatedAt: now,
+        };
+        store.repos[slug] = repoRec;
+        saveStore();
+        json(res, 201, {
+          ok: true,
+          existed: false,
+          slug,
+          remoteUrl: `${resolveGitOrigin(req)}/git/${slug}.git`,
+          remoteName: 'origin',
+          baseBranch: 'main',
+          branchPrefix: 'collab/',
+          repo: repoRec,
+        });
         return true;
-      }
-      try {
-        createBareRepoAt(bareDir);
-      } catch (err) {
-        try { fs.rmSync(bareDir, { recursive: true, force: true }); } catch { /* ignore */ }
-        json(res, 500, { ok: false, error: `初始化云端仓库失败：${err?.message || '未知错误'}` });
-        return true;
-      }
-      const now = Date.now();
-      const repoRec = {
-        slug,
-        groupId: groupId || '',
-        ownerId: uidStr,
-        defaultBranch: 'main',
-        protectedBranches: ['main'],
-        createdAt: now,
-        updatedAt: now,
-      };
-      store.repos[slug] = repoRec;
-      saveStore();
-      json(res, 201, {
-        ok: true,
-        existed: false,
-        slug,
-        remoteUrl: `${resolveGitOrigin(req)}/git/${slug}.git`,
-        remoteName: 'origin',
-        baseBranch: 'main',
-        branchPrefix: 'collab/',
-        repo: repoRec,
       });
-      return true;
+      creationQueue = creation.catch(() => {});
+      return creation;
     }
 
     if (route === '/api/git/tokens' && req.method === 'GET') {
@@ -454,9 +465,12 @@ export function createGitHttpRoutes({
     return false;
   }
 
-  function runCgiBackend({ req, res, url, slug, subPath, authUserId, role, clientIp }) {
+  async function runCgiBackend({ req, res, url, slug, subPath, authUserId, role, clientIp }) {
     if (!cachedBackend || !fs.existsSync(cachedBackend)) {
-      cachedBackend = resolveGitHttpBackend(gitHttpBackendPath);
+      backendPending ??= resolveGitHttpBackend(gitHttpBackendPath)
+        .finally(() => { backendPending = null; });
+      cachedBackend = await backendPending;
+      if (res.destroyed || req.aborted) return true;
     }
     if (!cachedBackend) {
       res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });

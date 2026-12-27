@@ -227,13 +227,17 @@ let restarting = false;
 let deferredLogged = false;
 let idleConfirmTimer = null;
 
-function hasUpdateSignal() {
-  if (fs.existsSync(RESTART_MARKER)) return true;
-  if (readPkgVersion() !== BOOT_VERSION) return true;
-  for (const rel of WATCH_FILES) {
-    if (readMtimeMs(rel) !== INITIAL_MTIMES.get(rel)) return true;
-  }
-  return false;
+async function hasUpdateSignal() {
+  if (await fs.promises.access(RESTART_MARKER).then(()=>true,()=>false)) return true;
+  const results = await Promise.all(WATCH_FILES.map(async rel => {
+    const stat = await fs.promises.stat(path.join(APP_ROOT,rel)).catch(()=>null);
+    return (stat?.mtimeMs || 0) !== INITIAL_MTIMES.get(rel);
+  }));
+  if (results.some(Boolean)) return true;
+  try {
+    const raw = await fs.promises.readFile(path.join(APP_ROOT,'package.json'),'utf8');
+    return (String(JSON.parse(raw)?.version || '').trim() || 'unknown') !== BOOT_VERSION;
+  } catch { return false; }
 }
 
 function clearPendingRestartMarker() {
@@ -279,10 +283,13 @@ function triggerAutoRestart() {
   setTimeout(spawnNewAndExit, 600).unref();
 }
 
-const watchTimer = setInterval(() => {
-  if (restarting) return;
-  if (!pendingRestart && hasUpdateSignal()) {
-    pendingRestart = true;
+let checkingUpdate = false;
+const watchTimer = setInterval(async () => {
+  if (restarting || checkingUpdate) return;
+  if (!pendingRestart) {
+    checkingUpdate = true;
+    try { pendingRestart = await hasUpdateSignal(); }
+    finally { checkingUpdate = false; }
   }
   if (!pendingRestart) return;
   const running = getRunningRooms();

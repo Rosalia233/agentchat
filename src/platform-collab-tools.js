@@ -929,20 +929,22 @@ async function executeWorkspaceCommand(rawCmd, { workspaceDir, timeoutSec, signa
   });
 }
 
-function runListDir(workspaceDir, { path: relPath = '.', maxDepth = 2 }, { allowOutside = false, strictSandbox = false } = {}) {
+async function runListDir(workspaceDir, { path: relPath = '.', maxDepth = 2 }, { allowOutside = false, strictSandbox = false, signal } = {}) {
   const startDir = resolveInsideWorkspace(workspaceDir, relPath, { allowOutside, strictSandbox });
-  if (!fs.existsSync(startDir) || !fs.statSync(startDir).isDirectory()) {
+  if (!(await fs.promises.stat(startDir).catch(()=>null))?.isDirectory()) {
     return `错误：目录不存在：${relPath}`;
   }
   const limitDepth = Math.max(1, Math.min(4, Number(maxDepth) || 2));
   const items = [];
-  const walk = (dir, depth) => {
+  const walk = async (dir, depth) => {
     if (items.length >= 200) return;
     let entries;
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      entries = (await fs.promises.readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
     } catch { return; }
     for (const ent of entries) {
+      signal?.throwIfAborted();
+      if (ent.isSymbolicLink()) continue;
       if (items.length >= 200) break;
       if (SKIP_DIRS.has(ent.name)) continue;
       const full = path.join(dir, ent.name);
@@ -950,18 +952,18 @@ function runListDir(workspaceDir, { path: relPath = '.', maxDepth = 2 }, { allow
       if (strictSandbox && (isSensitivePath(ent.name) || isSensitivePath(rel))) continue;
       if (ent.isDirectory()) {
         items.push(`${rel}/`);
-        if (depth < limitDepth) walk(full, depth + 1);
+        if (depth < limitDepth) await walk(full, depth + 1);
       } else {
         items.push(rel);
       }
     }
   };
-  walk(startDir, 1);
+  await walk(startDir, 1);
   if (!items.length) return '(空目录)';
   return items.join('\n') + (items.length >= 200 ? '\n…(已达 200 项上限)' : '');
 }
 
-function runSearchText(workspaceDir, { query, path: relPath = '.', maxResults = 40 }, { allowOutside = false, strictSandbox = false } = {}) {
+async function runSearchText(workspaceDir, { query, path: relPath = '.', maxResults = 40 }, { allowOutside = false, strictSandbox = false, signal } = {}) {
   const q = String(query || '').trim();
   if (!q) return '错误：query 不能为空';
   const target = resolveInsideWorkspace(workspaceDir, relPath, { allowOutside, strictSandbox });
@@ -973,14 +975,14 @@ function runSearchText(workspaceDir, { query, path: relPath = '.', maxResults = 
   }
 
   const hits = [];
-  const scanFile = (filePath) => {
+  const scanFile = async (filePath) => {
     if (hits.length >= limit) return;
     if (strictSandbox && isSensitivePath(filePath)) return;
     let st;
-    try { st = fs.statSync(filePath); } catch { return; }
+    try { st = await fs.promises.lstat(filePath); } catch { return; }
     if (!st.isFile() || st.size > 512 * 1024) return;
     let buf;
-    try { buf = fs.readFileSync(filePath); } catch { return; }
+    try { buf = await fs.promises.readFile(filePath,{signal}); } catch { return; }
     // Skip binary files containing NUL bytes
     if (buf.subarray(0, 1024).includes(0)) return;
     const rel = path.relative(workspaceDir, filePath);
@@ -997,24 +999,26 @@ function runSearchText(workspaceDir, { query, path: relPath = '.', maxResults = 
     }
   };
 
-  const walk = (p, depth = 0) => {
+  const walk = async (p, depth = 0) => {
     if (hits.length >= limit || depth > 8) return;
     if (strictSandbox && isSensitivePath(p)) return;
     let st;
-    try { st = fs.statSync(p); } catch { return; }
+    try { st = await fs.promises.lstat(p); } catch { return; }
     if (st.isFile()) return scanFile(p);
     if (!st.isDirectory()) return;
     let entries;
-    try { entries = fs.readdirSync(p, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.promises.readdir(p, { withFileTypes: true }); } catch { return; }
     for (const ent of entries) {
+      signal?.throwIfAborted();
+      if (ent.isSymbolicLink()) continue;
       if (hits.length >= limit) break;
       if (SKIP_DIRS.has(ent.name)) continue;
       if (strictSandbox && isSensitivePath(ent.name)) continue;
-      walk(path.join(p, ent.name), depth + 1);
+      await walk(path.join(p, ent.name), depth + 1);
     }
   };
 
-  walk(target, 0);
+  await walk(target, 0);
   return hits.length ? hits.join('\n') : `未找到匹配 "${q}" 的内容`;
 }
 
@@ -1361,8 +1365,8 @@ export async function executeCollabTool(rawName, rawArgs, { workspaceDir, signal
         if ((permissionMode === 'readonly' || scratchWriteOnly) && ['propose', 'update'].includes(action)) throw new Error('READONLY_MEMORY');
         return finalizeOut(JSON.stringify(collabMemory[action](args)));
       }
-      case 'list_dir': return finalizeOut(runListDir(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict }));
-      case 'search_text': return finalizeOut(runSearchText(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict }));
+      case 'list_dir': return finalizeOut(await runListDir(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict, signal }));
+      case 'search_text': return finalizeOut(await runSearchText(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict, signal }));
       case 'read_file': {
         const out = await runReadFile(workspaceDir, args, { allowOutside, strictSandbox: effectiveStrict, signal });
         if (writeGuard && actorName && args.path && !out.startsWith('错误：')) {

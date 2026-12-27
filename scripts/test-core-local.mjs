@@ -23,11 +23,13 @@ const tests = [
   "electron/compute-ui.test.mjs",
   "electron/platform-desktop-regressions.test.mjs"
 ];
-if (extended) tests.push('src/platform-collab-tools.test.mjs', 'src/collab/long-run.test.mjs', 'electron/site-ui.test.mjs',
+if (extended) tests.push('src/comfy-studio/fleet-console.test.mjs','src/platform-async-io.test.mjs',
+  'src/collab/personal-assistant.test.mjs','src/collab/member-sessions.test.mjs','src/platform-image.test.mjs','src/platform-file-extract.test.mjs','src/comfy-studio/lifecycle-downloader.test.mjs',
+  'electron/workspace-scroll.test.mjs','electron/ui-throughput.test.mjs','src/platform-collab-tools.test.mjs', 'src/collab/long-run.test.mjs', 'electron/site-ui.test.mjs',
   'src/local-knowledge/knowledge-hub.test.mjs','src/local-knowledge/knowledge-v2.test.mjs',
   'src/local-mcp/model-tools.test.mjs','src/local-automation/mcp-automation.test.mjs',
   'src/local-automation/automation-v2.test.mjs','src/local-characters/character-card.test.mjs');
-const out = path.join(root, 'evidence', extended ? 'ux-polish-v3058' : 'core-local');
+const out = path.join(root, 'evidence', extended ? 'perf-v3059' : 'core-local');
 fs.mkdirSync(out, { recursive: true });
 const temp = fs.mkdtempSync(path.join(out, 'run-'));
 const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp,

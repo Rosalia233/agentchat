@@ -345,7 +345,7 @@ test('本地引擎限回环，中文空格路径可扫描，越界路径不启�
     await assert.rejects(hub.updateConfig({ extraEngines: { ttsUrl: value } }));
   }
   assert.equal(validateComfyUrl('http://[::1]:8188/'), 'http://[::1]:8188');
-  assert.equal(scanGgufModels(config.modelsDir)[0].name, config.selectedModel);
+  assert.equal((await scanGgufModels(config.modelsDir))[0].name, config.selectedModel);
   fs.writeFileSync(path.join(dir, 'outside.gguf'), 'fixture');
   await assert.rejects(hub.startLlamaServer({ ...config, selectedModel: '../outside.gguf' }));
   assert.equal(children.length, 0);

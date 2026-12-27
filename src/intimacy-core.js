@@ -271,20 +271,22 @@ export function stepScene(state, now = Date.now(), config = {}, input = {}) {
     gain += passiveHeat ? Math.round(zoneArousalBonus * 0.65) : zoneArousalBonus;
     const rawJudge = Math.min(130, arVal + gain);
     const rawVal = Math.min(100, arVal + gain);
-    // 旁观被动升温最高推至 78（够触发自己揉/姐妹互摸渴望），留出临门一脚给主人实操
-    arJudge = passiveHeat ? Math.max(arVal, Math.min(78, rawJudge)) : rawJudge;
-    arVal = passiveHeat ? Math.max(arVal, Math.min(78, rawVal)) : rawVal;
+    // 旁观被动升温最高推至 60，避免旁观攒满后刚一被碰就秒高潮
+    arJudge = passiveHeat ? Math.max(arVal, Math.min(60, rawJudge)) : rawJudge;
+    arVal = passiveHeat ? Math.max(arVal, Math.min(60, rawVal)) : rawVal;
   }
 
   // 双阈值高潮（先按到达峰值判定，再结算高潮词清零，避免同轮把 love 清零后反而不算双阈值达标）
-  // 真实实操连续猛顶/踩敏感点时，允许满兴奋后连续二次高潮，防止 love 还在不应期导致 arousal=100 死锁
+  // 真实实操连续猛顶/踩敏感点时，允许满兴奋后二次高潮，但强制 2 分钟冷却防止连轮秒潮
   const th = Number(c.arousal.threshold) || 90;
   const loveTh = Math.min(th, 100);
   const canClimax = input.allowClimax !== false && !passiveHeat;
+  const sinceClimaxAny = Math.max(0, now - Math.max(climaxAt || 0, arClimaxAt || 0));
   const secondarySurge = !passiveHeat
-    && arJudge >= 102
+    && arJudge >= 116
+    && sinceClimaxAny >= 120000
     && (heavyStim || hitZones.length > 0)
-    && loveVal >= Math.max(45, Math.round(loveTh * 0.5));
+    && loveVal >= Math.max(55, Math.round(loveTh * 0.6));
   const climax = canClimax && active && ((arJudge >= th && loveVal >= loveTh) || secondarySurge);
   if (canClimax && active && hasWord(texts, c.love.climaxWords)) {
     const sinceLast = now - climaxAt;

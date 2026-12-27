@@ -387,7 +387,7 @@ test('creative room assistant prompts inject comfyContext on both cold and resum
     comfyContext: { promptText: '当前绑定工作流：Anima Turbo v1.1（steps=12）' },
     comfyProtocolText: '【创作工作流直接调整协议】\n```comfy-action```',
   });
-  assert.match(cold.systemPrompt, /ComfyUI 创作室协作室/);
+  assert.match(cold.systemPrompt, /ComfyUI 创作室（「创作室 · Anima」）的资深视觉总监与提示词专家/);
   assert.match(cold.systemPrompt, /comfy-action/);
   assert.match(cold.userPrompt, /ComfyUI 创作台实时状态/);
   assert.match(cold.userPrompt, /Anima Turbo v1\.1/);

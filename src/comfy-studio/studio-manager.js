@@ -18,6 +18,7 @@ import zlib from 'node:zlib';
 
 const execFileAsync = promisify(execFile);
 import { probeLocalHardware } from './hardware-profiler.js';
+import { createComfyInstaller } from './comfy-installer.js';
 import { createComfyProcessManager, detectComfyPython, validateExplicitPythonPath } from './comfy-process-manager.js';
 import { createModelDownloader } from './model-downloader.js';
 import {
@@ -66,6 +67,7 @@ import {
 } from './comfy-profiles.js';
 import { createStudioExtensionHost } from './studio-extensions.js';
 import { createSystemMonitor } from './system-monitor.js';
+import { windowsDrives, volumeStats } from '../platform-async-io.js';
 import { createComputeHub } from './compute-hub.js';
 import { createCharacterHub, CharacterError } from '../local-characters/character-hub.js';
 import { createKnowledgeHub } from '../local-knowledge/knowledge-hub.js';
@@ -174,31 +176,13 @@ function safeOwnerSlug(ownerId = '') {
   return /^\.+$/.test(clean) ? 'owner_' + crypto.createHash('sha256').update(clean).digest('hex').slice(0, 16) : clean || 'owner';
 }
 
-export function listLocalDrives() {
+export async function listLocalDrives() {
   if (process.platform === 'win32') {
-    const drives = [];
-    for (let code = 67; code <= 90; code += 1) {
-      const letter = String.fromCharCode(code);
-      const root = `${letter}:\\`;
-      try {
-        if (!fs.existsSync(root)) continue;
-        const st = fs.statfsSync(root);
-        if (!st || !(st.blocks > 0)) continue;
-        const freeGB = Number(((Number(st.bavail) * Number(st.bsize)) / 1073741824).toFixed(1));
-        const totalGB = Number(((Number(st.blocks) * Number(st.bsize)) / 1073741824).toFixed(1));
-        drives.push({
-          letter,
-          root,
-          label: `${letter}:`,
-          freeGB,
-          totalGB,
-          isSystemDrive: letter === 'C',
-          recommended: false,
-        });
-      } catch {
-        // Ignore unmounted/optical/inaccessible drive letters
-      }
-    }
+    const drives = (await windowsDrives()).map(({root,free,total,isSystemDrive}) => ({
+      letter:root[0], root, label:root.slice(0,2), isSystemDrive, recommended:false,
+      freeGB:Number((free / 1073741824).toFixed(1)),
+      totalGB:Number((total / 1073741824).toFixed(1)),
+    }));
     const nonSystem = drives.filter((d) => !d.isSystemDrive);
     const pool = nonSystem.length ? nonSystem : drives;
     let best = null;
@@ -217,7 +201,7 @@ export function listLocalDrives() {
   let freeGB = 0;
   let totalGB = 0;
   try {
-    const st = fs.statfsSync(home);
+    const st = await volumeStats(home);
     if (st && st.blocks > 0) {
       freeGB = Number(((Number(st.bavail) * Number(st.bsize)) / 1073741824).toFixed(1));
       totalGB = Number(((Number(st.blocks) * Number(st.bsize)) / 1073741824).toFixed(1));
@@ -382,16 +366,16 @@ function safeMirrorWriteBuffer(rootDir, targetPath, buf) {
   }
 }
 
-function collectMirrorFilesRecursively(dir, out = []) {
-  if (!fs.existsSync(dir)) return out;
-  const lst = fs.lstatSync(dir);
+async function collectMirrorFilesRecursively(dir, out = []) {
+  const lst = await fs.promises.lstat(dir).catch(()=>null);
+  if (!lst) return out;
   if (lst.isSymbolicLink() || !lst.isDirectory()) return out;
-  for (const name of fs.readdirSync(dir)) {
+  for (const name of await fs.promises.readdir(dir)) {
     const full = path.join(dir, name);
     try {
-      const st = fs.lstatSync(full);
+      const st = await fs.promises.lstat(full);
       if (st.isSymbolicLink()) continue;
-      if (st.isDirectory()) collectMirrorFilesRecursively(full, out);
+      if (st.isDirectory()) await collectMirrorFilesRecursively(full, out);
       else if (st.isFile()) out.push({ path: full, size: st.size, mtimeMs: st.mtimeMs });
     } catch {}
   }
@@ -728,10 +712,10 @@ function normalizeVideoKeyframes(raw) {
   return out;
 }
 
-function findExeInDir(dirPath, prefixRe) {
+async function findExeInDir(dirPath, prefixRe) {
   try {
-    if (!dirPath || !fs.existsSync(dirPath)) return '';
-    const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+    if (!dirPath) return '';
+    const entries = await fs.promises.readdir(dirPath, { withFileTypes: true });
     for (const ent of entries) {
       if (ent && ent.isFile() && prefixRe.test(ent.name)) {
         return path.join(dirPath, ent.name);
@@ -762,7 +746,7 @@ export async function findFfmpegBinary(comfyDir = '') {
     candidateDirs.push('D:\\Program Files\\Python311\\Lib\\site-packages\\imageio_ffmpeg\\binaries');
   }
   for (const dir of candidateDirs) {
-    const hit = findExeInDir(dir, fileRe);
+    const hit = await findExeInDir(dir, fileRe);
     if (hit) return path.resolve(hit);
   }
   try {
@@ -927,7 +911,7 @@ export async function matchTailFrameToAnchor(anchorBuf, tailBuf, {
       windowsHide: true,
     });
     if (fs.existsSync(outPath) && fs.statSync(outPath).size > 128) {
-      return fs.readFileSync(outPath);
+      return await fs.promises.readFile(outPath);
     }
     return tailBuf;
   } catch {
@@ -1170,7 +1154,7 @@ export function createComfyStudioManager({
   detectComfyDirFn = detectDefaultComfyDir,
   listKnowledgeRooms = () => [],
   resolveWorkflowRoom = null,mobileRoom=null,mobileOrigin="",mobileSync=null,
-  statfsFn = (p) => fs.statfsSync(p),
+  statfsFn = (p) => fs.promises.statfs(p),
   mirrorOutputMaxBytes = MIRROR_OUTPUT_MAX_BYTES,
   stitchVideosFn = null,
   processManagerOptions = null,
@@ -1269,13 +1253,14 @@ export function createComfyStudioManager({
   }catch{return ''}})();
   const devicesFile=path.join(rootDir,'paired-devices.json');
     // 2026-12-22 云端多模态看图：把成品图作为附件交给协作室 AI 自己看；以及供工作台显示的评审状态写入。
-  function getJobOutputAttachment(ownerId, jobId) {
+  async function getJobOutputAttachment(ownerId, jobId) {
     const job = findOwnerJob(ownerId, jobId);
     if (!job?.outputs?.length) return null;
     const out = job.outputs.find((o) => o.kind !== 'video') || job.outputs[0];
     const filePath = path.join(outputsRoot, safeOwnerSlug(ownerId), path.basename(String(out.filename || '')));
-    if (!fs.existsSync(filePath)) return null;
-    return { name: path.basename(filePath), data: fs.readFileSync(filePath).toString('base64'), positive: String(out.positive || ''), negative: String(out.negative || '') };
+    const data = await fs.promises.readFile(filePath,'base64').catch(()=>null);
+    if (!data) return null;
+    return { name: path.basename(filePath), data, positive: String(out.positive || ''), negative: String(out.negative || '') };
   }
   // 2026-12-23：给协作室规划器用的 LoRA 元数据（含外观），用于「漏写触发词时自动补齐」
   function listLoraMetaForPlanner() {
@@ -1380,7 +1365,7 @@ export function createComfyStudioManager({
         return { ok: false, verdict: 'no_output', summary_zh: '成品文件不存在，无法评审', issues: [], fix: {} };
       }
       const mime = detectImageDataUrlMime(filePath);
-      const imageDataUrl = `data:${mime};base64,${fs.readFileSync(filePath).toString('base64')}`;
+      const imageDataUrl = `data:${mime};base64,${await fs.promises.readFile(filePath,'base64')}`;
       setReview({ status: 'running' });
       const env = detectLocalPolisherEnvironment({ config, comfyDir: config.comfyDir });
       const requestedDevice = ['cpu', 'gpu', 'ollama'].includes(config.polisherDevice) ? config.polisherDevice : 'cpu';
@@ -1608,6 +1593,21 @@ async function polishForStudio(ownerId,wf,input) {
     },
   });
   const systemMonitor = createSystemMonitor();
+  const comfyInstaller = createComfyInstaller({
+    getHardware: () => cachedHardware,
+    onInstalled: async ({ comfyDir }) => {
+      if (!comfyDir) return;
+      await withConfigLock(() => {
+        config.comfyDir = comfyDir;
+        config.comfyDirConfigured = true;
+        config.configRevision = (Number(config.configRevision) || 1) + 1;
+        normalizeConfigWithProfiles(config);
+        saveConfig();
+      });
+      cachedObjectInfo = null;
+      cachedDiskScan = null;
+    },
+  });
   const extensionHost = createStudioExtensionHost({
     authorizeComfyAccess,
     getDisabledIds: () => config.disabledStudioExtensions || [],
@@ -1716,6 +1716,44 @@ async function polishForStudio(ownerId,wf,input) {
     routes: [
       {
         method: 'GET',
+        path: '/api/collab/comfy/installer/status',
+        actionType: 'read_status',
+        localOnly: false,
+        allowWhenDisabled: true,
+        handler: async ({ json }) => {
+          const st = await comfyInstaller.getStatus();
+          json(200, { ok: true, ...st });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/installer/start',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: true,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024);
+          const job = await comfyInstaller.startInstall({
+            installDir: input?.installDir || '',
+            variant: input?.variant || 'nvidia',
+            mirror: input?.mirror || 'ghproxy',
+          });
+          json(202, { ok: true, job });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/installer/cancel',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: true,
+        handler: async ({ json }) => {
+          const job = comfyInstaller.cancelInstall();
+          json(200, { ok: true, job });
+        },
+      },
+      {
+        method: 'GET',
         path: '/api/collab/comfy/profiles',
         actionType: 'read_status',
         localOnly: false,
@@ -1759,7 +1797,7 @@ async function polishForStudio(ownerId,wf,input) {
         allowWhenDisabled: false,
         handler: async ({ params, isLocal, json }) => {
           const profId = params.id;
-          const rtNow = processManager.getStatus();
+          const rtNow = await processManager.getStatus();
           if (queueBusy || runtimeQueue.length > 0 || activeJobId || rtNow.starting || rtNow.stopping) {
             json(409, { ok: false, error: '当前有生成任务运行或 ComfyUI 正在启停中，请完成后再切换实例' });
             return;
@@ -1792,7 +1830,7 @@ async function polishForStudio(ownerId,wf,input) {
         localOnly: true,
         allowWhenDisabled: false,
         handler: async ({ params, isLocal, json }) => {
-          const rtNow = processManager.getStatus();
+          const rtNow = await processManager.getStatus();
           const removed = await withConfigLock(() => {
             const p = deleteProfileInConfig(config, params.id, { runningManagedProfileId: rtNow.managedByUs ? rtNow.managedProfileId : '' });
             saveConfig();
@@ -2264,7 +2302,7 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(32 * 1024).catch(() => ({}));
           const resData = await computeHub.setProfile(input?.profile);
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2291,7 +2329,7 @@ async function polishForStudio(ownerId,wf,input) {
             target: input.target,
             force: input.force === true,
           });
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, result, overview });
         },
       },
@@ -2304,7 +2342,7 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(64 * 1024).catch(() => ({}));
           await computeHub.updateConfig(input || {});
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, overview });
         },
       },
@@ -2317,7 +2355,7 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(32 * 1024).catch(() => ({}));
           const resData = await computeHub.loadOllamaModel(input?.model, { keepAlive: input?.keepAlive || '15m' });
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2330,7 +2368,7 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(32 * 1024).catch(() => ({}));
           const resData = await computeHub.unloadOllamaModel(input?.model);
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2343,7 +2381,7 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(32 * 1024).catch(() => ({}));
           const benchmark = await computeHub.benchmarkOllamaModel(input?.model);
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, benchmark, overview });
         },
       },
@@ -2359,7 +2397,7 @@ async function polishForStudio(ownerId,wf,input) {
             await computeHub.updateConfig({ llamaConfig: input });
           }
           const started = await computeHub.startLlamaServer(input || {});
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, started, overview });
         },
       },
@@ -2371,7 +2409,7 @@ async function polishForStudio(ownerId,wf,input) {
         allowWhenDisabled: false,
         handler: async ({ json }) => {
           const stopped = await computeHub.stopLlamaServer();
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, stopped, overview });
         },
       },
@@ -2383,7 +2421,7 @@ async function polishForStudio(ownerId,wf,input) {
         allowWhenDisabled: false,
         handler: async ({ json }) => {
           const benchmark = await computeHub.benchmarkLlamaServer();
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, benchmark, overview });
         },
       },
@@ -2400,7 +2438,7 @@ async function polishForStudio(ownerId,wf,input) {
             confirmed: input?.confirmed === true,
             watts: input?.watts,
           });
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, result, overview });
         },
       },
@@ -2413,7 +2451,7 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(16 * 1024).catch(() => ({}));
           const resData = await computeHub.pullOllamaModel(input?.model);
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2496,7 +2534,7 @@ async function polishForStudio(ownerId,wf,input) {
             await computeHub.updateConfig({ strataConfig: input });
           }
           const started = await computeHub.startStrataServer(input || {});
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, started, overview });
         },
       },
@@ -2508,7 +2546,7 @@ async function polishForStudio(ownerId,wf,input) {
         allowWhenDisabled: false,
         handler: async ({ json }) => {
           const stopped = await computeHub.stopStrataServer();
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, stopped, overview });
         },
       },
@@ -2520,7 +2558,7 @@ async function polishForStudio(ownerId,wf,input) {
         allowWhenDisabled: false,
         handler: async ({ json }) => {
           const benchmark = await computeHub.benchmarkStrataServer();
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, benchmark, overview });
         },
       },
@@ -2534,7 +2572,7 @@ async function polishForStudio(ownerId,wf,input) {
           let input;
           try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
           const resData = await computeHub.upsertFleetSlot(input || {});
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2548,7 +2586,7 @@ async function polishForStudio(ownerId,wf,input) {
           let input;
           try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
           const resData = await computeHub.deleteFleetSlot(input?.id);
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2562,7 +2600,7 @@ async function polishForStudio(ownerId,wf,input) {
           let input;
           try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
           const resData = await computeHub.startFleetSlot(input?.id, input?.override || {});
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2576,7 +2614,7 @@ async function polishForStudio(ownerId,wf,input) {
           let input;
           try { input = await readBody(16 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
           const resData = await computeHub.stopFleetSlot(input?.id);
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2590,7 +2628,7 @@ async function polishForStudio(ownerId,wf,input) {
           let input;
           try { input = await readBody(64 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
           const resData = await computeHub.restartFleetSlot(input?.id, input?.override || {});
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2604,7 +2642,7 @@ async function polishForStudio(ownerId,wf,input) {
           let input;
           try { input = await readBody(32 * 1024); } catch { json(400, { ok: false, error: '请求体格式错误' }); return; }
           const resData = await computeHub.manageFleetSquad(input || {});
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2709,7 +2747,7 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(16 * 1024).catch(() => ({}));
           const resData = await computeHub.deleteOllamaModel(input?.model);
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, ...resData, overview });
         },
       },
@@ -2722,7 +2760,7 @@ async function polishForStudio(ownerId,wf,input) {
         handler: async ({ readBody, json }) => {
           const input = await readBody(32 * 1024).catch(() => ({}));
           const chat = await computeHub.quickChatTest(input || {});
-          const overview = await computeHub.getOverview({ force: true });
+          const overview = await computeHub.getOverview({ force: true, rescan: false });
           json(200, { ok: true, chat, overview });
         },
       },
@@ -3015,7 +3053,7 @@ async function polishForStudio(ownerId,wf,input) {
     if (config.exportDir && String(config.exportDir).trim()) return path.resolve(String(config.exportDir).trim());
     return path.join(os.homedir(), 'Downloads', 'AgentChat-ComfyExports');
   }
-  function getVerifiedExportMap(ownerId, { isLocal = true } = {}) {
+  async function getVerifiedExportMap(ownerId, { isLocal = true } = {}) {
     if (!isLocal) return { exportDir: '', isCustomDir: false, files: {} };
     const exportDir = resolveOwnerExportDir();
     const isCustomDir = Boolean(
@@ -3036,7 +3074,9 @@ async function polishForStudio(ownerId,wf,input) {
         continue;
       }
       const p = String(rec?.savedPath || path.join(exportDir, fname));
-      if (fs.existsSync(p)) {
+      const exists = await fs.promises.access(p).then(()=>true,err=>err.code!=='ENOENT');
+      if (ownerMap[fname] !== rec) continue;
+      if (exists) {
         verified[fname] = { savedPath: p, exportedAt: Number(rec?.exportedAt || 0) || Date.now() };
       } else {
         delete ownerMap[fname];
@@ -3044,13 +3084,13 @@ async function polishForStudio(ownerId,wf,input) {
       }
     }
     // 2. Also detect any output files currently present directly inside exportDir (or root Downloads)
-    if (fs.existsSync(exportDir)) {
+    {
       try {
-        for (const ent of fs.readdirSync(exportDir)) {
+        for (const ent of await fs.promises.readdir(exportDir)) {
           if (!SAFE_OUTPUT_NAME_RE.test(ent) || verified[ent]) continue;
           const fp = path.join(exportDir, ent);
           try {
-            const st = fs.statSync(fp);
+            const st = await fs.promises.stat(fp);
             if (st.isFile()) {
               verified[ent] = { savedPath: fp, exportedAt: Math.round(st.mtimeMs || Date.now()) };
             }
@@ -3402,7 +3442,7 @@ async function polishForStudio(ownerId,wf,input) {
             const dirLst = lstatSafe(wfDir);
             if (dirLst && !dirLst.isSymbolicLink() && dirLst.isDirectory()) {
               assertSafeRealPathWithin(ctx.wsDir, wfDir, { ensureParent: false });
-              for (const fname of fs.readdirSync(wfDir)) {
+              for (const fname of await fs.promises.readdir(wfDir)) {
                 const isKeep = wfSlug && (fname === `${wfSlug}.summary.json` || fname === `${wfSlug}.api.json`);
                 const isManagedWf = MIRROR_MANAGED_WF_FILE_RE.test(fname);
                 const isPointerToDelete = !wf && fname === 'active-workflow.json';
@@ -3457,7 +3497,7 @@ async function polishForStudio(ownerId,wf,input) {
                 mirrorSkippedReason = mirrorSkippedReason || '部分大文件超过单文件 100MB 镜像上限';
                 continue;
               }
-              const buf = fs.readFileSync(srcPath);
+              const buf = await fs.promises.readFile(srcPath);
               const hashHex = String(out.sha256 || crypto.createHash('sha256').update(buf).digest('hex'));
               const sha8 = hashHex.slice(0, 8);
               const ext = path.extname(fname);
@@ -3476,14 +3516,14 @@ async function polishForStudio(ownerId,wf,input) {
               }
               if (!alreadyPresent) {
                 try {
-                  const fsStat = statfsFn(ctx.wsDir);
+                  const fsStat = await statfsFn(ctx.wsDir);
                   const freeBytes = Number(fsStat.bavail) * Number(fsStat.bsize);
                   if (Number.isFinite(freeBytes) && freeBytes < buf.length + MIRROR_MIN_FREE_BYTES) {
                     mirrorSkippedReason = '工作区所在磁盘可用空间不足（需保留至少 512MB 余量）';
                     continue;
                   }
                 } catch {}
-                const existingFiles = collectMirrorFilesRecursively(allMirroredRoot)
+                const existingFiles = (await collectMirrorFilesRecursively(allMirroredRoot))
                   .filter((f) => {
                     if (!MIRROR_MANAGED_OUTPUT_RE.test(path.basename(f.path))) return false;
                     const fRel = path.relative(allMirroredRoot, f.path).replace(/\\/g, '/');
@@ -4802,7 +4842,7 @@ async function polishForStudio(ownerId,wf,input) {
                   '-f', 'segment', '-segment_time', '4', '-reset_timestamps', '1', '-y',
                   path.join(splitDir, 'chunk_%03d.mp4'),
                 ], { timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
-                const parts = fs.readdirSync(splitDir)
+                const parts = (await fs.promises.readdir(splitDir))
                   .filter((f) => /^chunk_\d+\.mp4$/i.test(f))
                   .sort()
                   .map((f) => path.join(splitDir, f))
@@ -4869,7 +4909,7 @@ async function polishForStudio(ownerId,wf,input) {
               const mergedHd = path.join(ownerOutDir, `${job.id}-autohd-merged.mp4`);
               autoUpTemps.push(mergedHd);
               await stitchVideoSegments(hdParts, mergedHd, { fps: vidOut.fps || 16, dropOverlapFrame: false, comfyDir: config.comfyDir });
-              hdBuf = fs.readFileSync(mergedHd);
+              hdBuf = await fs.promises.readFile(mergedHd);
             } else {
               hdBuf = await runPass(srcVidPath, 0, 1);
             }
@@ -4969,7 +5009,7 @@ async function polishForStudio(ownerId,wf,input) {
               const ownerRootNorm = path.resolve(ownerOutDir);
               const insideOwner = candidatePath.toLowerCase().startsWith((ownerRootNorm + path.sep).toLowerCase());
               if (insideOwner && fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-                const anchorBuf = fs.readFileSync(candidatePath);
+                const anchorBuf = await fs.promises.readFile(candidatePath);
                 const anchorMagic = detectMediaMagic(anchorBuf);
                 if (!anchorMagic || anchorMagic.kind !== 'image') {
                   throw new Error(`起手定妆图（${carryInputImage}）不是合法图像文件`);
@@ -5001,7 +5041,7 @@ async function polishForStudio(ownerId,wf,input) {
                 const comfyInputRoot = path.resolve(config.comfyDir, 'input');
                 if (comfyInputCandidate.toLowerCase().startsWith((comfyInputRoot + path.sep).toLowerCase())
                   && fs.existsSync(comfyInputCandidate) && fs.statSync(comfyInputCandidate).isFile()) {
-                  initialAnchorBuf = fs.readFileSync(comfyInputCandidate);
+                  initialAnchorBuf = await fs.promises.readFile(comfyInputCandidate);
                 }
               } catch {}
             }
@@ -5017,7 +5057,7 @@ async function polishForStudio(ownerId,wf,input) {
                 const ownerRootNorm = path.resolve(ownerOutDir);
                 const insideOwner = candidatePath.toLowerCase().startsWith((ownerRootNorm + path.sep).toLowerCase());
                 if (insideOwner && fs.existsSync(candidatePath) && fs.statSync(candidatePath).isFile()) {
-                  const kfBuf = fs.readFileSync(candidatePath);
+                  const kfBuf = await fs.promises.readFile(candidatePath);
                   const kfMagic = detectMediaMagic(kfBuf);
                   if (!kfMagic || kfMagic.kind !== 'image') {
                     throw new Error(`分镜关键帧 #${ki + 1}（${kf.image}）不是合法图像文件`);
@@ -5268,7 +5308,7 @@ async function polishForStudio(ownerId,wf,input) {
                   comfyDir: config.comfyDir,
                 },
               );
-              const stitchedBuf = fs.readFileSync(stitchedPath);
+              const stitchedBuf = await fs.promises.readFile(stitchedPath);
               const stitchedMagic = detectMediaMagic(stitchedBuf);
               if (stitchedMagic && stitchedMagic.kind === 'video') {
                 stitchedOk = true;
@@ -6046,7 +6086,7 @@ async function polishForStudio(ownerId,wf,input) {
         const filePath = path.join(outputsRoot, safeOwnerSlug(ownerId), path.basename(String(out.filename || '')));
         if (!fs.existsSync(filePath)) return `错误：成品文件不存在（${out.filename}）`;
         const mime = detectImageDataUrlMime(filePath);
-        const imageDataUrl = `data:${mime};base64,${fs.readFileSync(filePath).toString('base64')}`;
+        const imageDataUrl = `data:${mime};base64,${await fs.promises.readFile(filePath,'base64')}`;
         const env = detectLocalPolisherEnvironment({ config, comfyDir: config.comfyDir });
         const answer = await promptPolisher.askAboutImage({
           imageDataUrl, question,
@@ -6554,7 +6594,7 @@ async function polishForStudio(ownerId,wf,input) {
           localExecution: Boolean(isLocal),
           config: sanitizeConfigForViewer(config, isLocal),
           health: { online: env.health.online, baseUrl: env.health.baseUrl, latencyMs: env.health.latencyMs, error: env.health.error || '' },
-          runtime: processManager.sanitizeRuntimeForViewer(processManager.getStatus({ health: env.health }), isLocal),
+          runtime: processManager.sanitizeRuntimeForViewer(await processManager.getStatus({ health: env.health }), isLocal),
           downloads: modelDownloader.listState({ isLocal }),
           hardware: env.hardware,
           inventory: summarizeInventoryForLlm(env.inventory),
@@ -6563,7 +6603,7 @@ async function polishForStudio(ownerId,wf,input) {
           workflows: ownerWorkflows,
           jobs: ownerJobs,
           directorRuns: listOwnerDirectorRuns(ownerId),
-          exportedOutputs: getVerifiedExportMap(ownerId, { isLocal }),
+          exportedOutputs: await getVerifiedExportMap(ownerId, { isLocal }),
           extensions: extensionHost.listExtensions(),
       userMods: userModsManager.getState(),
         });
@@ -6730,7 +6770,7 @@ async function polishForStudio(ownerId,wf,input) {
       if (route === '/api/collab/comfy/runtime' && req.method === 'GET') {
         const client = comfyClientFactory(config.comfyUrl);
         const health = await client.health().catch(() => ({ online: false, baseUrl: config.comfyUrl, latencyMs: 0 }));
-        const rawStatus = processManager.getStatus({ health });
+        const rawStatus = await processManager.getStatus({ health });
         json(res, 200, { ok: true, runtime: processManager.sanitizeRuntimeForViewer(rawStatus, isLocal) });
         return true;
       }
@@ -6745,7 +6785,7 @@ async function polishForStudio(ownerId,wf,input) {
           ok: true,
           alreadyOnline: Boolean(startRes.alreadyOnline),
           managedByUs: Boolean(startRes.managedByUs),
-          runtime: processManager.sanitizeRuntimeForViewer(processManager.getStatus({ health: env.health }), isLocal),
+          runtime: processManager.sanitizeRuntimeForViewer(await processManager.getStatus({ health: env.health }), isLocal),
           health: env.health,
           hardware: env.hardware,
         });
@@ -6772,7 +6812,7 @@ async function polishForStudio(ownerId,wf,input) {
         json(res, 200, {
           ok: true,
           ...stopRes,
-          runtime: processManager.sanitizeRuntimeForViewer(processManager.getStatus({ health }), isLocal),
+          runtime: processManager.sanitizeRuntimeForViewer(await processManager.getStatus({ health }), isLocal),
         });
         return true;
       }
@@ -6901,7 +6941,7 @@ async function polishForStudio(ownerId,wf,input) {
             const ancPath = path.resolve(ownerOutDir, path.basename(anchorImageFilename));
             if (ancPath.toLowerCase().startsWith((path.resolve(ownerOutDir) + path.sep).toLowerCase())
               && fs.existsSync(ancPath) && fs.statSync(ancPath).isFile()) {
-              const ancBuf = fs.readFileSync(ancPath);
+              const ancBuf = await fs.promises.readFile(ancPath);
               const ancMagic = detectMediaMagic(ancBuf);
               if (ancMagic && ancMagic.kind === 'image' && ancBuf.length <= 4.5 * 1024 * 1024) {
                 anchorImageDataUrl = `data:${ancMagic.mime};base64,${ancBuf.toString('base64')}`;
@@ -7392,7 +7432,7 @@ async function polishForStudio(ownerId,wf,input) {
       if (route === '/api/collab/comfy/drives' && req.method === 'GET') {
         const auth = authorizeComfyAccess({ isLocal, actionType: 'config', source: 'http' });
         if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
-        json(res, 200, { ok: true, drives: listLocalDrives(), defaultFolderName: 'AgentChat-ComfyWorkspace' });
+        json(res, 200, { ok: true, drives: await listLocalDrives(), defaultFolderName: 'AgentChat-ComfyWorkspace' });
         return true;
       }
 
@@ -7617,7 +7657,7 @@ async function polishForStudio(ownerId,wf,input) {
         else if(op==='preview'&&file&&method==='GET'){
           const c=trainer.getJob(id).train.checkpoints.find(c=>c.epoch===Number(file));
           if(!c?.preview)throw Error('尚无预览');
-          result={data:fs.readFileSync(trainer.dir(id,'preview',c.preview),'base64')};
+          result={data:await fs.promises.readFile(trainer.dir(id,'preview',c.preview),'base64')};
         }else if(method==='POST'&&!file){
           if(op==='images')result={job:await trainer.addImages(id,input.files)};
           if(op==='caption')result={job:trainer.startCaption(id,input)};
@@ -7714,7 +7754,7 @@ async function polishForStudio(ownerId,wf,input) {
             json(res, 403, { ok: false, error: '安全限制：成品路径越界' });
             return true;
           }
-          imgBuffer = fs.readFileSync(fileReal);
+          imgBuffer = await fs.promises.readFile(fileReal);
         } else if (typeof input?.dataBase64 === 'string' && input.dataBase64.trim()) {
           const rawB64 = input.dataBase64.trim().replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
           imgBuffer = Buffer.from(rawB64, 'base64');
@@ -7937,7 +7977,7 @@ async function polishForStudio(ownerId,wf,input) {
                   '-y',
                   path.join(splitDir, 'chunk_%03d.mp4'),
                 ], { timeout: 120000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
-                const parts = fs.readdirSync(splitDir)
+                const parts = (await fs.promises.readdir(splitDir))
                   .filter((f) => /^chunk_\d+\.mp4$/i.test(f))
                   .sort()
                   .map((f) => path.join(splitDir, f))
@@ -8023,7 +8063,7 @@ async function polishForStudio(ownerId,wf,input) {
               job.progress = { value: 3, max: 4, percent: 80, node: 'ffmpeg', nodeTitle: `正在无损合并 ${upscaledPaths.length} 段高清超分视频…` };
               emitJobSse(job.id, 'job-progress', { progress: job.progress, attempt: 1, completedNodes: job.completedNodes });
               await stitchVideoSegments(upscaledPaths, mergedPath, { fps: 16, dropOverlapFrame: false, comfyDir: config.comfyDir });
-              upBuf = fs.readFileSync(mergedPath);
+              upBuf = await fs.promises.readFile(mergedPath);
             } else {
               upBuf = await runUpscalePass(srcReal, 0, 1);
             }
@@ -8044,7 +8084,7 @@ async function polishForStudio(ownerId,wf,input) {
               emitJobSse(job.id, 'job-progress', { progress: job.progress, attempt: 1, completedNodes: job.completedNodes });
               try {
                 await interpolateVideoFps2x(rawTmp, finalPath, { targetFps, comfyDir: config.comfyDir });
-                finalBuf = fs.readFileSync(finalPath);
+                finalBuf = await fs.promises.readFile(finalPath);
                 interpolated = true;
                 finalFps = targetFps;
               } catch {
@@ -8273,7 +8313,7 @@ async function polishForStudio(ownerId,wf,input) {
         // Validate & clamp optional Crop-and-Stitch context region against real source image bounds
         let safeCropRegion = null;
         if (input?.cropRegion && typeof input.cropRegion === 'object') {
-          const srcDims = probeImageDimensions(fs.readFileSync(srcReal));
+          const srcDims = probeImageDimensions(await fs.promises.readFile(srcReal));
           const maxW = srcDims?.width || 0;
           const maxH = srcDims?.height || 0;
           if (maxW >= 256 && maxH >= 256) {
@@ -8381,7 +8421,7 @@ async function polishForStudio(ownerId,wf,input) {
           // 需要本机装了 comfyui-inpaint-nodes 和 big-lama.pt；没装就自动退回原来的重绘方式。
           const lamaReady = eraseMode && isObjectRemovalAvailable(env);
           if (lamaReady) {
-            const srcDims = probeImageDimensions(fs.readFileSync(srcReal));
+            const srcDims = probeImageDimensions(await fs.promises.readFile(srcReal));
             const painted = findPaintedBoundingBox(maskBuf, srcDims);
             // wide-spread strokes are split so each object fills LaMa's 256px frame
             const boxes = splitPaintedRegions(painted).map((b) => normalizeRemovalCrop(b, srcDims?.width || 0, srcDims?.height || 0)).filter(Boolean);
@@ -8901,7 +8941,7 @@ async function polishForStudio(ownerId,wf,input) {
             const ancPath = path.resolve(ownerOutDir, path.basename(anchorImageFilename));
             if (ancPath.toLowerCase().startsWith((path.resolve(ownerOutDir) + path.sep).toLowerCase())
               && fs.existsSync(ancPath) && fs.statSync(ancPath).isFile()) {
-              const ancBuf = fs.readFileSync(ancPath);
+              const ancBuf = await fs.promises.readFile(ancPath);
               const ancMagic = detectMediaMagic(ancBuf);
               if (ancMagic && ancMagic.kind === 'image' && ancBuf.length <= 4.5 * 1024 * 1024) {
                 anchorImageDataUrl = `data:${ancMagic.mime};base64,${ancBuf.toString('base64')}`;
@@ -9342,7 +9382,7 @@ async function polishForStudio(ownerId,wf,input) {
           exported,
           skipped,
           failed,
-          exportedOutputs: getVerifiedExportMap(ownerId, { isLocal }),
+          exportedOutputs: await getVerifiedExportMap(ownerId, { isLocal }),
         });
         return true;
       }
@@ -9407,13 +9447,14 @@ async function polishForStudio(ownerId,wf,input) {
           json(res, 404, { ok: false, error: '输出文件不存在' });
           return true;
         }
-        const st = fs.statSync(filePath);
-        const fd = fs.openSync(filePath, 'r');
-        const head = Buffer.alloc(Math.min(32, st.size));
+        const fd = await fs.promises.open(filePath, 'r');
+        let st, head;
         try {
-          fs.readSync(fd, head, 0, head.length, 0);
+          st = await fd.stat();
+          head = Buffer.alloc(Math.min(32, st.size));
+          await fd.read(head, 0, head.length, 0);
         } finally {
-          fs.closeSync(fd);
+          await fd.close();
         }
         const magic = detectMediaMagic(head);
         const contentType = magic ? magic.mime : 'application/octet-stream';

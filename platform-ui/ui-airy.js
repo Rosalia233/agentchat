@@ -3626,7 +3626,11 @@
     const mq = window.matchMedia('(min-width: 760px)');
     let on = false;
     const apply = () => {
-      const want = mq.matches && !root.classList.contains('airy-drawer-mode');
+      const inWs = root.classList.contains('airy-collab-open')
+        || root.classList.contains('airy-comfy-open')
+        || root.classList.contains('airy-xws')
+        || document.body.classList.contains('workspace-open');
+      const want = mq.matches && (!root.classList.contains('airy-drawer-mode') || (inWs && !root.classList.contains('airy-compact-home')));
       if (want === on) return;
       on = want;
       closePop();
@@ -3649,6 +3653,7 @@
       apply();
       mq.addEventListener?.('change', apply);
       new MutationObserver(apply).observe(root, { attributes: true, attributeFilter: ['class'] });
+      new MutationObserver(apply).observe(document.body, { attributes: true, attributeFilter: ['class'] });
       new MutationObserver(scheduleSync).observe(root, { attributes: true, attributeFilter: ['class'] });
       window.addEventListener('comfy-studio-ready', scheduleSync);
       const tabs = sidebar.querySelector('.list-tabs');
