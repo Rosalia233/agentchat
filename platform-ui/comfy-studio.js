@@ -303,6 +303,8 @@
 
   let pendingStudioFrame = 0;
   let bootstrapEpoch = 0;
+  let catalogRequest = 0;
+  let downloadRevision = 0;
   let quietRefreshSeq = 0;
   let openingStudio = null;
   function refreshLiveView() {
@@ -2751,9 +2753,7 @@
       if (epoch !== bootstrapEpoch) return;
       state.bootstrap = data;
       applyUserModThemeVars();
-      if (!state.tierFilter && data.hardware?.vramTier && data.hardware.vramTier !== 'cpu_or_unknown') {
-        state.tierFilter = data.hardware.vramTier;
-      }
+      state.tierFilter = data.catalog?.effectiveTier || data.hardware?.vramTier || 'mid_vram';
       const wfs = Array.isArray(data.workflows) ? data.workflows : [];
       if (preferWorkbench && state.selectedWorkflowId) {
         const explicitWf = wfs.find((w) => w.id === state.selectedWorkflowId);
@@ -2854,28 +2854,38 @@
         const epoch = bootstrapEpoch;
         inFlight = true;
         try {
-          const prevActive = (state.bootstrap?.downloads?.tasks || []).some((t) => ['queued', 'downloading', 'verifying'].includes(t.status));
+          const prevActive = (state.bootstrap?.downloads?.tasks || []).filter(t => ['queued','downloading','verifying'].includes(t.status));
+          const revision = downloadRevision;
           const res = await comfyApi('/api/collab/comfy/downloads');
-          if (!state.bootstrap || timer !== state.dlPollTimer || !state.open || epoch !== bootstrapEpoch) return;
+          if (revision !== downloadRevision || !state.bootstrap || timer !== state.dlPollTimer || !state.open || epoch !== bootstrapEpoch) return;
           state.bootstrap.downloads = { tasks: res.tasks || [], partCaches: res.partCaches || [] };
           const stillActive = (res.tasks || []).some((t) => ['queued', 'downloading', 'verifying'].includes(t.status));
-          if (prevActive && !stillActive) {
+          if (prevActive.length && !stillActive) {
             stopDownloadPolling();
+            const finished = prevActive.map(t => (res.tasks || []).find(next => next.id === t.id));
+            const failed = finished.find(t => t?.status === 'failed');
+            const success = finished.every(t => t?.status === 'completed');
+            let rescanned = false;
             try {
               const refreshed = await comfyApi('/api/collab/comfy/bootstrap?refresh=1');
-              if (!state.open || epoch !== bootstrapEpoch) return;
+              if (!state.open || epoch !== bootstrapEpoch || revision !== downloadRevision) return;
               if (refreshed?.ok) {
                 state.bootstrap = refreshed;
+                rescanned = true;
+                syncDownloadPolling();
                 if (state.activeJob && refreshed.jobs?.length) {
                   const updatedJob = refreshed.jobs.find((j) => j.id === state.activeJob.id);
                   if (updatedJob) state.activeJob = updatedJob;
                 }
               }
             } catch {}
-            if (!state.open || epoch !== bootstrapEpoch) return;
+            if (!state.open || epoch !== bootstrapEpoch || revision !== downloadRevision) return;
             updateHeaderPills();
             updateDownloadDockInPlace();
-            showToast('模型下载完成，已自动扫描就绪状态', 'ok');
+            if (failed) showToast('下载失败，请在下载列表点「继续」或切换下载源', 'error');
+            else if (!success) showToast('下载已暂停或移除，可在下载列表查看', 'info');
+            else if (!rescanned) showToast('文件已下载，扫描未完成，请点刷新', 'warn');
+            else showToast('下载已完成，已重新检查模型文件', 'ok');
             const ae = document.activeElement;
             const isTyping = Boolean(ae && document.getElementById('workspace-comfy')?.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName));
             if (!isTyping) renderBody();
@@ -2944,18 +2954,25 @@
     await requestStop(false);
   }
 
+  function hasModelDirectory(bs) {
+    return Boolean(bs?.config?.comfyDirConfigured || String(bs?.config?.comfyModelsDir || '').trim());
+  }
+
+  async function enqueueModelFiles(presetId, tier, slots, mirror) {
+    const res = await comfyApi('/api/collab/comfy/downloads', {
+      method: 'POST',
+      body: JSON.stringify({ presetId, tier, slots, mirror }),
+    });
+    downloadRevision++;
+    if (state.bootstrap) state.bootstrap.downloads = { tasks: res.tasks || [], partCaches: res.partCaches || [] };
+    syncDownloadPolling();
+    updateDownloadDockInPlace();
+  }
+
   async function startCatalogDownloads(presetId, tier, slots = []) {
     try {
-      const res = await comfyApi('/api/collab/comfy/downloads', {
-        method: 'POST',
-        body: JSON.stringify({ presetId, tier, slots }),
-      });
-      if (state.bootstrap) {
-        state.bootstrap.downloads = { tasks: res.tasks || [], partCaches: res.partCaches || [] };
-      }
-      showToast('已加入模型下载队列（支持多文件并发与断点续传）', 'ok');
-      syncDownloadPolling();
-      updateDownloadDockInPlace();
+      await enqueueModelFiles(presetId, tier, slots);
+      showToast('已加入下载队列，可在下载列表查看进度', 'ok');
     } catch (err) {
       showToast(`启动下载失败：${err.message}`, 'error');
     }
@@ -3079,7 +3096,7 @@
       try {
         const running = (state.bootstrap?.downloads?.tasks || []).filter((t) => ['queued', 'downloading'].includes(t.status) && t.presetId && t.slot);
         await comfyApi('/api/collab/comfy/config', {
-          method: 'POST',
+          method: 'PUT',
           body: JSON.stringify({ downloadMirror: nextMirror }),
         });
         if (state.bootstrap?.config) state.bootstrap.config.downloadMirror = nextMirror;
@@ -3862,8 +3879,8 @@
       const fitText = `${item.fitLabel || '可运行'}${Number.isFinite(item.fitScore) ? ` · ${item.fitScore}` : ''}`;
       const tierShortLabel = (bs.catalog?.tiers || []).find((t) => t.id === effTier)?.shortLabel || effTier;
       const dlSlots = (item.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).map((a) => a.slot);
-      const canDl = Boolean(bs.localExecution && bs.config?.comfyDirConfigured && dlSlots.length);
-      const needsDirForDl = Boolean(bs.localExecution && !bs.config?.comfyDirConfigured && dlSlots.length);
+      const canDl = Boolean(bs.localExecution && hasModelDirectory(bs) && dlSlots.length);
+      const needsDirForDl = Boolean(bs.localExecution && !hasModelDirectory(bs) && dlSlots.length);
       const missGB = (item.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).reduce((acc, a) => acc + (Number(a.approxGB) || 0), 0);
       const mirrorTag = bs.config?.downloadMirror === 'huggingface' ? 'HF' : '国内镜像';
       return `
@@ -3930,14 +3947,7 @@
     }
     try {
       if (downloadSlots.length) {
-        const dlRes = await comfyApi('/api/collab/comfy/downloads', {
-          method: 'POST',
-          body: JSON.stringify({ presetId, tier: effTier, slots: downloadSlots }),
-        });
-        if (state.bootstrap) {
-          state.bootstrap.downloads = { tasks: dlRes.tasks || [], partCaches: dlRes.partCaches || [] };
-        }
-        syncDownloadPolling();
+        await enqueueModelFiles(presetId, effTier, downloadSlots);
       }
       const catItem = (state.bootstrap?.catalog?.items || []).find((c) => c.id === presetId);
       const usePendingI2v = Boolean(
@@ -3946,7 +3956,7 @@
         && (catItem?.kind === 'video')
         && (catItem?.videoModes?.includes('i2v') || ['wan_video', 'wan22_moe_video', 'ltx_video'].includes(catItem?.loaderFamily)),
       );
-      const overrides = usePendingI2v ? { inputImage: state.pendingI2vImage } : {};
+      const overrides = { vramTier: effTier, ...(usePendingI2v ? { inputImage: state.pendingI2vImage } : {}) };
       const res = await comfyApi('/api/collab/comfy/workflows/from-preset', {
         method: 'POST',
         body: JSON.stringify({ presetId, autoAdapt: true, overrides }),
@@ -3961,7 +3971,7 @@
       state.viewTab = 'workbench';
       showToast(
         downloadSlots.length
-          ? `已部署「${res.workflow.name}」并开启高速下载，下载完可直接生成`
+          ? `已部署「${res.workflow.name}」并开始下载，下载结束后会重新检查工作流`
           : `已部署工作流「${res.workflow.name}」并按本机配置适配`,
         'ok',
       );
@@ -4034,7 +4044,7 @@
     const bs = state.bootstrap;
     if (!bs) return;
     const catalog = bs.catalog || {};
-    const effTier = state.tierFilter || catalog.effectiveTier || 'mid_vram';
+    const effTier = catalog.effectiveTier || state.tierFilter || 'mid_vram';
     const isVideoMode = state.studioMode === 'video';
     const domainTotal = (catalog.items || []).filter((item) => (isVideoMode ? item.kind === 'video' : item.kind !== 'video')).length;
     const items = getFilteredCatalogItems(catalog);
@@ -4058,7 +4068,7 @@
     const dlTasks = Array.isArray(bs?.downloads?.tasks) ? bs.downloads.tasks : [];
     const visiblePresets = state.catalogPolisherExpanded ? presets : presets.slice(0, 3);
     const readyModels = Array.isArray(ps?.models) ? ps.models : [];
-    const canDl = Boolean(bs.config?.comfyDirConfigured);
+    const canDl = hasModelDirectory(bs);
     const hasWorkflow = (bs.workflows || []).length > 0;
 
     return `
@@ -4094,7 +4104,7 @@
                       ? `<span class="cs-mini-tag">下载中 ${actTask.percent || 0}%</span>`
                       : (canDl
                         ? `<button type="button" class="cs-btn sm ${p.recommended ? 'primary' : 'lavender'}" data-pol-dl="${esc(p.id)}">${csIcon('download', 11)}<span>一键下载</span></button>`
-                        : `<span class="cs-muted" style="font-size:11px;">请先配置 ComfyUI 目录</span>`))}
+                        : `<button type="button" class="cs-btn sm" data-cs-link-models>关联模型目录</button>`))}
                 </div>
               </div>
             `;
@@ -4111,7 +4121,7 @@
     if (!allItems.length) return '';
     const isVideoMode = state.studioMode === 'video';
     const dlTasks = Array.isArray(bs?.downloads?.tasks) ? bs.downloads.tasks : [];
-    const canDl = Boolean(bs.config?.comfyDirConfigured);
+    const canDl = hasModelDirectory(bs);
     const cfg = bs.config || {};
     const hw = bs.hardware || {};
     const gpuAccel = enh?.gpuAccel || {};
@@ -4208,7 +4218,7 @@
                       ? `<span class="cs-mini-tag">下载中 ${dlPct}%</span>`
                       : (canDl
                         ? `<button type="button" class="cs-btn sm ${isFeatured ? 'primary' : 'lavender'}" data-enh-dl="${esc(e.id)}">${csIcon('download', 11)}<span>一键下载</span></button>`
-                        : `<span class="cs-muted" style="font-size:11px;">请先配置 ComfyUI 目录</span>`))}
+                        : `<button type="button" class="cs-btn sm" data-cs-link-models>关联模型目录</button>`))}
                 </div>
               </div>
             `;
@@ -4266,7 +4276,7 @@
           { id: 'fast', label: '8G~12G 轻量极速' },
           { id: 'cinema', label: '电影旗舰' },
         ];
-    const effTier = state.tierFilter || catalog.effectiveTier || 'mid_vram';
+    const effTier = catalog.effectiveTier || state.tierFilter || 'mid_vram';
     const baseCount = (bs.inventory?.counts?.checkpoints || 0) + (bs.inventory?.counts?.unets || 0) + (bs.inventory?.counts?.diffusionModels || 0);
     const loraCount = bs.inventory?.counts?.loras || 0;
     const domainTotal = (catalog.items || []).filter((item) => (isVideoMode ? item.kind === 'video' : item.kind !== 'video')).length;
@@ -4371,7 +4381,7 @@
     });
     rememberReading(root,'wb/'+state.selectedWorkflowId);
     $('#cs-cat-pick-ws', root)?.addEventListener('click', () => openWorkspaceModal());
-    $('#cs-cat-link-models-btn', root)?.addEventListener('click', () => openConfigModal());
+    root.querySelectorAll('#cs-cat-link-models-btn,[data-cs-link-models]').forEach(btn => btn.onclick = () => openConfigModal());
     $('#cs-cat-install-comfy-btn', root)?.addEventListener('click', () => openComfyInstallerModal());
     $('#cs-cat-import-btn', root)?.addEventListener('click', () => openImportJsonModal());
     $('#cs-cat-goto-wb', root)?.addEventListener('click', () => { state.viewTab = 'workbench'; updateHeaderPills(); renderBody(); });
@@ -4480,16 +4490,20 @@
 
     root.querySelectorAll('[data-tier]').forEach((btn) => {
       btn.onclick = async () => {
-        state.tierFilter = btn.dataset.tier;
+        const request = ++catalogRequest;
+        const boot = state.bootstrap;
+        const tier = btn.dataset.tier;
         try {
-          const cat = await comfyApi(`/api/collab/comfy/catalog?tier=${encodeURIComponent(state.tierFilter)}&style=all`);
-          state.bootstrap.catalog = cat.catalog;
+          const cat = await comfyApi(`/api/collab/comfy/catalog?tier=${encodeURIComponent(tier)}&style=all`);
+          if (request !== catalogRequest || !btn.isConnected || state.bootstrap !== boot) return;
+          state.tierFilter = cat.catalog.effectiveTier || tier;
+          boot.catalog = cat.catalog;
           root.querySelectorAll('[data-tier]').forEach((b) => {
             b.classList.toggle('active', b.dataset.tier === state.tierFilter);
           });
           updateCatalogGridOnly(root);
         } catch (err) {
-          showToast(err.message, 'error');
+          if (request === catalogRequest && btn.isConnected) showToast(err.message, 'error');
         }
       };
     });
@@ -5923,6 +5937,110 @@
         <button type="button" class="cs-btn sm" id="cs-jump-outputs">全部成品</button>
       </div>${art}</div>`;
   }
+  // Workflows may refer to files outside today's recommended tier. Match the
+  // actual failed references, never an arbitrary URL or a similarly named file.
+  function modelGaps(wf, boot = state.bootstrap) {
+    const val = wf?.lastValidation || {};
+    const gaps = new Map();
+    const add = item => {
+      if (typeof item?.file !== 'string' || !item.file.trim()) return;
+      gaps.set(item.slot + '/' + item.file.toLowerCase(), item);
+    };
+    for (const item of val.missingModels || []) add(item);
+    if (wf?.mode === 'preset' && !gaps.size && !boot?.inventory?.source?.includes('live') &&
+        (!boot?.inventory?.source || boot.inventory.source === 'none')) {
+      const card = boot?.catalog?.items?.find(c => c.id === wf.presetId);
+      if (card && (!wf.vramTier || wf.vramTier === boot.catalog.effectiveTier)) {
+        for (const a of card.assetChecks || []) {
+          if (a.required === false || a.found || !a.recommendedFilename) continue;
+          if (wf.baseModels?.[a.slot] && wf.baseModels[a.slot] !== a.recommendedFilename) continue;
+          add({ slot: a.slot, file: a.recommendedFilename, targetDir: a.targetDir,
+            download: a.downloadable && { presetId: card.id, tier: boot.catalog.effectiveTier, slot: a.slot,
+              expectedBytes: Math.round((a.approxGB || 0) * 1073741824) } });
+        }
+      }
+    }
+    return [...gaps.values()];
+  }
+
+  function openModelRepair(wf) {
+    const bs = state.bootstrap;
+    const gaps = modelGaps(wf, bs);
+    if (!gaps.length) return;
+    const local = bs?.localExecution === true;
+    const ready = local && hasModelDirectory(bs);
+    const known = gaps.filter(g => g.download?.presetId && g.download.slot);
+    const mirror = bs?.config?.downloadMirror === 'huggingface' ? 'huggingface' : 'hf-mirror';
+    const bytes = known.reduce((sum, g) => sum + (Number(g.download.expectedBytes) || 0), 0);
+    const manual = known.length !== gaps.length;
+    const folders = { checkpoints:'checkpoints', unets:'unet', diffusionModels:'diffusion_models', clips:'clip', vaes:'vae',
+      loras:'loras', upscalers:'upscale_models', controlnets:'controlnet' };
+    showModal('补齐工作流文件', `
+      <div class="cs-repair">
+        <p>${!local ? '请在运行此工作流的电脑上下载文件，再回到这里重新检查。'
+          : !ready ? '先关联已有模型目录，或在设置里选择 ComfyUI 目录。'
+          : '已有文件可直接放入对应目录，再点「重新检查」。'}</p>
+        <div class="cs-repair-list">${gaps.map((g,i) => `
+          <div class="cs-repair-file">
+            <strong>${esc(g.file)}</strong>
+            <button type="button" class="cs-btn sm" data-repair-copy="${i}">复制文件名</button>
+            <small>${esc(g.targetDir || (folders[g.slot] ? 'models/' + folders[g.slot] : '查看工作流来源说明'))} · ${g.download?.presetId ? (g.download.expectedBytes ? formatDlBytes(g.download.expectedBytes) : '可下载') : '需手动查找'}</small>
+          </div>`).join('')}</div>
+        ${manual ? `<p>未收录的文件请从工作流作者处获取，或复制文件名到 <a href="https://huggingface.co/models" target="_blank" rel="noopener noreferrer">Hugging Face</a> 查找。请核对来源和版本。</p>` : ''}
+        ${known.length && ready ? `<label>下载来源
+          <select class="cs-input" id="cs-repair-source">
+            <option value="hf-mirror" ${mirror === 'hf-mirror' ? 'selected' : ''}>国内镜像</option>
+            <option value="huggingface" ${mirror === 'huggingface' ? 'selected' : ''}>Hugging Face 官方源</option>
+          </select></label>` : ''}
+        <div class="cs-repair-actions">
+          ${local ? '<button type="button" class="cs-btn sm" data-repair-config>关联模型目录</button>' : ''}
+          ${local && gaps.some(g=>g.slot==='loras' && !g.download) ? '<button type="button" class="cs-btn sm" data-repair-lora>去 Civitai 找 LoRA</button>' : ''}
+          <button type="button" class="cs-btn sm" data-repair-rescan>重新检查</button>
+          ${known.length && ready ? `<button type="button" class="cs-btn primary" data-repair-start>下载 ${known.length} 个文件${bytes ? ' · ' + formatDlBytes(bytes) : ''}</button>` : ''}
+        </div>
+        <div role="alert" class="cs-repair-error"></div>
+      </div>`, (root, close) => {
+      const error = text => { $('.cs-repair-error', root).textContent = text; };
+      root.querySelectorAll('[data-repair-copy]').forEach(btn => btn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(gaps[Number(btn.dataset.repairCopy)].file);
+          btn.textContent = '已复制';
+        } catch { error('无法写入剪贴板，请选中文件名手动复制。'); }
+      });
+      $('[data-repair-config]', root)?.addEventListener('click', () => { close(); openConfigModal(); });
+      $('[data-repair-lora]', root)?.addEventListener('click', () => { close(); openCivitaiSearchModal(); });
+      $('[data-repair-rescan]', root).onclick = () => { close(); loadBootstrap(true, { preferWorkbench:true }); };
+      $('[data-repair-start]', root)?.addEventListener('click', async ev => {
+        const btn = ev.currentTarget;
+        if (btn.disabled || !local || !ready) return;
+        if (wf.id !== currentWorkflow()?.id || bs !== state.bootstrap) {
+          error('工作流或模型列表已更新，请重新检查。');
+          return;
+        }
+        const groups = new Map();
+        for (const {download:d} of known) {
+          const key = d.presetId + '|' + d.tier;
+          if (!groups.has(key)) groups.set(key, { presetId:d.presetId, tier:d.tier, slots:new Set() });
+          groups.get(key).slots.add(d.slot);
+        }
+        btn.disabled = true;
+        const source = $('#cs-repair-source', root).value;
+        let count = 0;
+        try {
+          for (const {presetId,tier,slots} of groups.values()) {
+            await enqueueModelFiles(presetId,tier,[...slots],source);
+            count += slots.size;
+          }
+          close();
+          showToast(`已提交 ${count} 个文件${manual ? '，其余文件请手动获取' : '，可在下载列表查看进度'}`, 'ok');
+        } catch (err) {
+          error(`${count ? '已提交 ' + count + ' 个文件。' : ''}下载未全部提交，请检查目录或切换来源。${err.message}`);
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
   function renderCenterWorkflowArea(wf, job) {
     const val = wf.lastValidation || {};
     const trustBanner = val.requiresUserTrust ? `
@@ -5931,15 +6049,16 @@
         <div style="margin-top:6px;"><button type="button" class="cs-btn sm primary" id="cs-trust-nodes-btn">我已核查节点安全，允许在本机运行</button></div>
       </div>
     ` : '';
-    const matchingCat = wf.mode === 'preset'
-      ? (state.bootstrap?.catalog?.items || []).find((c) => c.id === wf.presetId)
-      : null;
-    const wbDlSlots = (matchingCat?.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).map((a) => a.slot);
-    const canWbDl = Boolean(state.bootstrap?.localExecution && state.bootstrap?.config?.comfyDirConfigured && wbDlSlots.length);
-    const errBanner = (val.errors || []).length ? `
-      <div class="cs-hw-warn" style="border-color:rgba(248,113,113,.45);color:#f87171;">
-        <div><b>校验提示：</b>${val.errors.map((e) => esc(e)).join('；')}</div>
-        ${canWbDl ? `<div style="margin-top:6px;"><button type="button" class="cs-btn sm primary" id="cs-wb-dl-missing-btn">${csIcon('download', 12)}<span>一键国内镜像补齐缺失模型</span></button></div>` : ''}
+    const gaps = modelGaps(wf);
+    const issues = (val.errors || []).filter(msg => !gaps.length || !String(msg).startsWith('本机缺少工作流引用的模型文件'));
+    const noInventory = !state.bootstrap?.inventory?.source || state.bootstrap.inventory.source === 'none';
+    const errBanner = gaps.length || issues.length ? `
+      <div class="cs-hw-warn cs-workflow-issue">
+        ${gaps.length ? `<div class="cs-repair-actions"><b>${noInventory ? '待检查' : '缺少'} ${gaps.length} 个模型文件</b>
+          <button type="button" class="cs-btn sm primary" id="cs-wb-dl-missing-btn">${csIcon('download', 12)}<span>下载与安装指引</span></button>
+        </div>` : ''}
+        ${issues.length ? `<div>${esc(issues[0])}${issues.length > 1 ? `<details><summary>另有 ${issues.length - 1} 个问题</summary>${issues.slice(1).map(esc).join('<br>')}</details>` : ''}</div>` : ''}
+        ${issues.some(msg=>String(msg).includes('未安装节点')) ? '<small>请在电脑上用 ComfyUI 的节点管理器安装所需节点，重启后刷新。</small>' : ''}
       </div>
     ` : '';
     const graphModel = state.canvasMode === 'graph' ? buildComfyGraphModel(wf) : null;
@@ -6926,7 +7045,7 @@
         const l2vEnabled = Boolean(tp.lightx2vEnabled);
         const dlTasks = state.bootstrap?.downloads?.tasks || [];
         const l2vDownloading = dlTasks.some((t) => ['queued', 'downloading', 'verifying'].includes(t.status) && (t.slot === 'loraLightx2vHigh' || t.slot === 'loraLightx2vLow'));
-        const canLocalDl = Boolean(state.bootstrap?.localExecution && state.bootstrap?.config?.comfyDirConfigured);
+        const canLocalDl = Boolean(state.bootstrap?.localExecution && hasModelDirectory(state.bootstrap));
         if (l2vReady) {
           l2vBtnHtml = `<button type="button" class="cs-btn sm ${l2vEnabled ? 'lavender' : ''}" id="cs-l2v-toggle-btn" title="${l2vEnabled ? '已挂载 LightX2V 双专家 6步加速，点击切回标准步数' : '开启 LightX2V 6步极速加速（提速 4~8×）'}">${csIcon('zap', 11)}<span>${l2vEnabled ? `LightX2V · ${Number(tp.steps || 6)}步已开` : '开启 LightX2V 极速'}</span></button>`;
         } else if (canLocalDl) {
@@ -6994,7 +7113,7 @@
         const dlTasks = state.bootstrap?.downloads?.tasks || [];
         const l2vDownloading = dlTasks.some((t) => ['queued', 'downloading', 'verifying'].includes(t.status) && (t.slot === 'loraLightx2vHigh' || t.slot === 'loraLightx2vLow'));
         const l2vMissGB = missingL2v.reduce((acc, a) => acc + (Number(a.approxGB) || 0), 0);
-        const canLocalDl = Boolean(state.bootstrap?.localExecution && state.bootstrap?.config?.comfyDirConfigured);
+        const canLocalDl = Boolean(state.bootstrap?.localExecution && hasModelDirectory(state.bootstrap));
         const mirrorLabel = state.bootstrap?.config?.downloadMirror === 'huggingface' ? 'HF' : '国内镜像';
         l2vHtml = `
           <div class="cs-l2v-section ${l2vEnabled ? 'is-active' : ''}">
@@ -8128,13 +8247,7 @@
   }
 
   function bindCenterEvents(root, wf, job) {
-    $('#cs-wb-dl-missing-btn', root)?.addEventListener('click', () => {
-      const cat = (state.bootstrap?.catalog?.items || []).find((c) => c.id === wf.presetId);
-      const slots = (cat?.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).map((a) => a.slot);
-      if (wf.presetId && slots.length) {
-        startCatalogDownloads(wf.presetId, wf.vramTier || state.bootstrap?.hardware?.vramTier || 'mid_vram', slots);
-      }
-    });
+    $('#cs-wb-dl-missing-btn', root)?.addEventListener('click', () => openModelRepair(wf));
     function refreshCanvas() {
       // Keep in-progress edits in the inspector while changing views and browsing.
       const fields = [...root.querySelectorAll('.cs-wb-right input[id],.cs-wb-right textarea[id],.cs-wb-right select[id]')]
@@ -15023,6 +15136,9 @@
     opts: null,
     loading: false,
     lastBootAt: 0,
+    scope: '',
+    epoch: 0,
+    retryTimer: 0,
     activeJob: null,
     jobEventSource: null,
     // 2026-12-18：面板数据加载失败的原因。之前失败会被静默吞掉，面板只剩一行“未找到绑定工作流”，
@@ -15030,7 +15146,25 @@
     loadError: '',
   };
 
+  function panelScope(room) {
+    return JSON.stringify([room?.id, room?.comfyWorkflowId, getRoomWorkflowIdsList(room)]);
+  }
+
+  function panelCurrent(epoch) {
+    return panelState.epoch === epoch && panelState.container?.isConnected && panelState.scope === panelScope(panelState.room);
+  }
+
+  function unmountCollabPanel() {
+    if (!panelState.container && !panelState.jobEventSource) return;
+    closePanelJobStream();
+    panelState.epoch++;
+    Object.assign(panelState, { container:null, room:null, opts:null, scope:'', loading:false, lastBootAt:0,
+      activeJob:null, loadError:'' });
+  }
+
   function closePanelJobStream() {
+    clearTimeout(panelState.retryTimer);
+    panelState.retryTimer = 0;
     if (panelState.jobEventSource) {
       try { panelState.jobEventSource.abort(); } catch {}
       panelState.jobEventSource = null;
@@ -15081,6 +15215,7 @@
 
   async function subscribePanelJobEvents(jobId) {
     closePanelJobStream();
+    const epoch = panelState.epoch;
     const ac = new AbortController();
     panelState.jobEventSource = ac;
     try {
@@ -15105,7 +15240,7 @@
       let buf = '';
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || ac.signal.aborted || !panelCurrent(epoch)) break;
         buf += decoder.decode(value, { stream: true });
         let splitAt;
         while ((splitAt = buf.indexOf('\n\n')) >= 0) {
@@ -15120,6 +15255,7 @@
           if (!dataLine) continue;
           let payload;
           try { payload = JSON.parse(dataLine); } catch { continue; }
+          if (payload.job?.id && payload.job.id !== jobId) continue;
           if (payload.job) {
             panelState.activeJob = payload.job;
           } else if (panelState.activeJob) {
@@ -15127,20 +15263,25 @@
             if (payload.previewDataUrl) panelState.activeJob.previewDataUrl = payload.previewDataUrl;
             if (payload.attempt) panelState.activeJob.attempt = payload.attempt;
           }
-          if (evName === 'job-complete' || evName === 'job-error') {
+          const terminal = payload.job && ['completed','cancelled','failed'].includes(payload.job.status);
+          if (terminal || ['job-complete','job-error','job-cancelled'].includes(evName)) {
             closePanelJobStream();
-            if (evName === 'job-complete') {
-              showPanelToast('🎨 出图完成！成品已同步到工作区 outputs', 'ok');
-              await loadCollabPanelData({ force: true });
-              return;
-            }
-            if (payload?.job?.error) showPanelToast(payload.job.error, 'error');
+            if (evName === 'job-complete') showPanelToast('出图完成，正在刷新成品', 'ok');
+            else if (payload.job?.error) showPanelToast(payload.job.error, 'error');
+            await loadCollabPanelData({ force: true });
+            return;
           }
           renderCollabCreativePanel();
         }
       }
-    } catch (err) {
-      if (err?.name !== 'AbortError') closePanelJobStream();
+    } catch { /* a closed stream will be rechecked below */ }
+    finally {
+      if (panelState.jobEventSource === ac) {
+        closePanelJobStream();
+        if (panelCurrent(epoch)) panelState.retryTimer = setTimeout(() => {
+          if (panelCurrent(epoch)) loadCollabPanelData({ force: true });
+        }, 5000);
+      }
     }
   }
 
@@ -15160,13 +15301,16 @@
     const health = boot?.health || {};
     const workflows = boot?.workflows || [];
     const boundWfIds = getRoomWorkflowIdsList(room);
-    const boundWfId = String(room.comfyWorkflowId || boundWfIds[0] || '').trim();
+    const requestedWfId = String(room.comfyWorkflowId || boundWfIds[0] || '').trim();
     // 数据没回来（加载中 / 加载失败）时，不能下“未找到工作流”的结论：名单还是空的，不代表没有。
     const workflowsKnown = Array.isArray(boot?.workflows);
     const boundWorkflowObjs = boundWfIds.map((id) => workflows.find((w) => w.id === id)).filter(Boolean);
-    const wf = boundWfId ? (workflows.find((w) => w.id === boundWfId) || boundWorkflowObjs[0] || null) : null;
+    const wf = requestedWfId ? (workflows.find(w => w.id === requestedWfId) || boundWorkflowObjs[0] || null) : null;
+    const boundWfId = wf?.id || requestedWfId;
+    const epoch = panelState.epoch;
+    const gaps = modelGaps(wf, boot);
     const allJobs = boot?.jobs || [];
-    const job = panelState.activeJob && (!boundWfId || panelState.activeJob.workflowId === boundWfId)
+    const job = panelState.activeJob && boundWfId && panelState.activeJob.workflowId === boundWfId
       ? panelState.activeJob
       : (boundWfId ? allJobs.find((j) => j.workflowId === boundWfId && ['running', 'queued'].includes(j.status)) : null);
     const jobRunning = Boolean(job && ['running', 'queued'].includes(job.status));
@@ -15269,6 +15413,10 @@
               </div>
             </div>
 
+            ${gaps.length ? `<div class="cs-cp-repair cs-repair-actions"><span>有 ${gaps.length} 个模型文件需要检查</span>
+              <button type="button" class="cs-btn sm primary" id="cs-cp-repair">去创作台补齐</button></div>`
+              : val?.errors?.length ? `<div class="cs-cp-repair">${esc(val.errors[0])} · 点「节点图」查看</div>`
+              : !health.online && !canAutoStartOffline ? '<div class="cs-cp-repair">ComfyUI 未连接，请点「节点图」进入创作台配置或启动。</div>' : ''}
             <div class="cs-cp-controls">
               ${jobRunning ? `
                 <button type="button" class="cs-btn sm danger" id="cs-cp-cancel">${csIcon('x', 12)}<span>停止出图</span></button>
@@ -15380,7 +15528,7 @@
     `;
 
     rememberReading(container,readScope);
-    $('#cs-cp-refresh', container)?.addEventListener('click', () => loadCollabPanelData({ force: true }));
+    $('#cs-cp-refresh', container)?.addEventListener('click', () => loadCollabPanelData({ force: true, rescan:true }));
     $('#cs-cp-retry', container)?.addEventListener('click', () => loadCollabPanelData({ force: true }));
     container.querySelectorAll('[data-cp-switch-wf]').forEach((btn) => {
       btn.onclick = async () => {
@@ -15392,6 +15540,7 @@
             method: 'PUT',
             body: JSON.stringify({ comfyWorkflowId: nextWfId, addComfyWorkflowId: nextWfId }),
           });
+          if (!panelCurrent(epoch)) return;
           if (res?.room) {
             room.comfyWorkflowId = res.room.comfyWorkflowId;
             room.comfyWorkflowIds = res.room.comfyWorkflowIds;
@@ -15399,9 +15548,13 @@
             room.comfyWorkflowId = nextWfId;
           }
           closePanelJobStream();
+          panelState.epoch++;
+          panelState.scope = panelScope(room);
+          panelState.room = room;
+          panelState.loading = false;
           panelState.activeJob = null;
-          showPanelToast('已切换统一创作室焦点工作流', 'ok');
-          renderCollabCreativePanel();
+          showPanelToast('已切换工作流', 'ok');
+          loadCollabPanelData({force:true});
         } catch (err) {
           if (btn.isConnected) btn.disabled = false;
           showPanelToast('切换失败：' + err.message, 'error');
@@ -15410,6 +15563,12 @@
     });
     $('#cs-cp-bind', container)?.addEventListener('click', () => panelState.opts?.onOpenBindModal?.());
     $('#cs-cp-open-studio', container)?.addEventListener('click', () => panelState.opts?.onOpenStudio?.(''));
+    $('#cs-cp-repair', container)?.addEventListener('click', async () => {
+      if (!wf) return;
+      await panelState.opts?.onOpenStudio?.(wf.id);
+      const selected = currentWorkflow();
+      if (state.open && selected?.id === wf.id && modelGaps(selected).length) openModelRepair(selected);
+    });
     $('#cs-cp-open-graph', container)?.addEventListener('click', () => panelState.opts?.onOpenStudio?.(wf?.id || ''));
     $('#cs-cp-opt-prompt', container)?.addEventListener('click', () => {
       panelState.opts?.onFillPrompt?.('请结合当前工作流底模和 LoRA，帮我重写并丰富正向与负向提示词，说明改动点');
@@ -15454,6 +15613,7 @@
       if (!wf) return;
       await executeWorkflowRunWithAutoStart(wf, {
         onQueued: (res) => {
+          if (!panelCurrent(epoch)) return;
           panelState.activeJob = res.job;
           if (state.bootstrap?.jobs) state.bootstrap.jobs.unshift(res.job);
           showPanelToast('▶ 已提交到底卡队列开始出图', 'ok');
@@ -15470,6 +15630,7 @@
       if (!job?.id) return;
       try {
         const res = await comfyApi(`/api/collab/comfy/jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST' });
+        if (!panelCurrent(epoch)) return;
         panelState.activeJob = res.job;
         closePanelJobStream();
         showPanelToast('⏹ 已停止本次出图任务', 'warn');
@@ -15499,8 +15660,9 @@
     });
   }
 
-  async function loadCollabPanelData({ force = false } = {}) {
-    if (panelState.loading) return;
+  async function loadCollabPanelData({ force = false, rescan = false } = {}) {
+    const epoch = panelState.epoch;
+    if (!panelCurrent(epoch) || panelState.loading) return;
     if (!force && state.bootstrap && (Date.now() - panelState.lastBootAt < 6000)) {
       renderCollabCreativePanel();
       return;
@@ -15509,38 +15671,44 @@
     panelState.loadError = '';
     renderCollabCreativePanel();
     try {
-      const boot = await comfyApi('/api/collab/comfy/bootstrap');
+      const boot = await comfyApi('/api/collab/comfy/bootstrap' + (rescan ? '?refresh=1' : ''));
+      if (!panelCurrent(epoch)) return;
       state.bootstrap = boot;
       panelState.lastBootAt = Date.now();
-      const running = (boot.jobs || []).find((j) => ['running', 'queued'].includes(j.status));
-      if (running) {
-        panelState.activeJob = running;
-        if (!panelState.jobEventSource) subscribePanelJobEvents(running.id);
-      } else if (panelState.activeJob && !['running', 'queued'].includes(panelState.activeJob.status)) {
-        // keep finished banner briefly synced
-      }
+      const room = panelState.room;
+      const ids = getRoomWorkflowIdsList(room);
+      const focus = [room.comfyWorkflowId,...ids].find(id => id && boot.workflows?.some(w=>w.id===id));
+      const active = (boot.jobs || []).filter(j => focus && j.workflowId === focus && ['running','queued'].includes(j.status));
+      const running = active.find(j => j.status === 'running') || active[0];
+      if (panelState.activeJob?.id !== running?.id) closePanelJobStream();
+      panelState.activeJob = running || null;
+      if (running && !panelState.jobEventSource) subscribePanelJobEvents(running.id);
     } catch (err) {
+      if (!panelCurrent(epoch)) return;
       // 不再静默：把原因留在面板上，并给重试按钮。
       // 这个函数对调用方保持“永不抛错”的约定（事件回调里有多处不带 await 的调用），所以这里只记录，不往外抛。
       const raw = String(err?.message || '').trim();
       const why = /abort|timeout|超时/i.test(raw) ? '连接创作台超时' : (raw || '创作台暂时没有响应');
       panelState.loadError = `${why}。创作台可能正在启动或暂时离线，稍后点“重试”。`;
     } finally {
-      panelState.loading = false;
-      renderCollabCreativePanel();
+      if (panelCurrent(epoch)) {
+        panelState.loading = false;
+        renderCollabCreativePanel();
+      }
     }
   }
 
   function mountCollabPanel(containerEl, opts = {}) {
     if (!containerEl) return;
-    const prevRoomId = panelState.room?.id || '';
     const nextRoom = opts.room || null;
-    panelState.container = containerEl;
-    panelState.room = nextRoom;
-    panelState.opts = opts;
+    const scope = panelScope(nextRoom);
+    const changed = scope !== panelState.scope || panelState.container !== containerEl;
+    if (changed) unmountCollabPanel();
+    if (!nextRoom?.comfyStudioEnabled || nextRoom.isRemote) return;
+    Object.assign(panelState, {container:containerEl,room:nextRoom,scope,opts});
     renderCollabCreativePanel();
-    if (!state.bootstrap || (nextRoom?.id && nextRoom.id !== prevRoomId) || (Date.now() - panelState.lastBootAt > 8000)) {
-      loadCollabPanelData({ force: !state.bootstrap || nextRoom?.id !== prevRoomId });
+    if (changed || !state.bootstrap || Date.now() - panelState.lastBootAt > 8000) {
+      loadCollabPanelData({ force: changed || !state.bootstrap });
     }
   }
 
@@ -15553,7 +15721,7 @@
     const stillCreative = Boolean(cur && cur.comfyStudioEnabled === true && !cur.isRemote);
     const inDom = panelState.container.querySelector('.cs-collab-panel');
     if (!stillCreative || !inDom) {
-      panelState.container = null;
+      unmountCollabPanel();
       return;
     }
     await loadCollabPanelData({ force: true });
@@ -15705,6 +15873,7 @@
       return { activeCount, label, percent: Math.round(pct) };
     },
     mountCollabPanel,
+    unmountCollabPanel,
     refreshCollabPanel,
   };
 
