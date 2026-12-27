@@ -7988,21 +7988,45 @@
           : '⚠️ <b>执行机当前离线</b>（超过 2 分钟未收到机主心跳），你新发送的指令会暂存待办队列，待机主上线后自动续跑。';
       } else if (isRemoteOwner) {
         sandboxBanner.hidden = false;
+        let bannerFolded = true;
+        try { bannerFolded = localStorage.getItem('agentchat.collab.remoteBannerFold') !== '0'; } catch {}
+        const curPermLabel = coPermissionLabels.get(pMode) || pMode;
         const permBtns = [
           ['readonly', '🛡️ 仅查看'],
           ['plan', '📋 规划审阅'],
           ['workspace', '📝 工作区内'],
           ['full', '🔓 完全权限'],
         ].map(([pm, lbl]) => `<button type="button" class="collab-perm-opt${pMode === pm ? ' is-active' : ''}${pMode === 'plan' && pm === 'plan' ? ' is-plan' : ''}${pMode === 'full' && pm === 'full' ? ' is-full' : ''}" data-remote-set-perm="${pm}" ${r.running ? 'disabled title="运行中不可切换权限"' : ''}>${lbl}</button>`).join('');
-        sandboxBanner.innerHTML = `
-          <div class="collab-banner-flex">
-            <span>📱 <b>机主远程指挥模式</b>：你正遥控自己的执行机，拥有完整指挥控制、待办插队与工作区读写/上传权限。</span>
-            <span class="collab-banner-actions">
-              <span class="collab-perm-seg">${permBtns}</span>
-              ${hasWsAccess ? '<button type="button" class="collab-btn sm primary" id="collab-banner-ws-btn">📁 工作区文件</button>' : ''}
-            </span>
-          </div>
-        `;
+        sandboxBanner.classList.toggle('is-folded', bannerFolded);
+        sandboxBanner.innerHTML = bannerFolded
+          ? `
+            <div class="collab-banner-flex" style="align-items:center;justify-content:space-between;gap:8px;">
+              <span style="font-size:12px;">📱 <b>机主远程指挥</b> · ${esc(curPermLabel)}</span>
+              <span class="collab-banner-actions" style="display:inline-flex;gap:6px;align-items:center;">
+                ${hasWsAccess ? '<button type="button" class="collab-btn sm" id="collab-banner-ws-btn">📁 工作区</button>' : ''}
+                <button type="button" class="collab-btn sm" id="collab-banner-fold-btn">展开 ▾</button>
+              </span>
+            </div>
+          `
+          : `
+            <div class="collab-banner-flex">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+                <span>📱 <b>机主远程指挥模式</b>：你正遥控自己的执行机，拥有完整指挥控制、待办插队与工作区读写/上传权限。</span>
+                <button type="button" class="collab-btn sm" id="collab-banner-fold-btn" style="flex-shrink:0;">收起 ▴</button>
+              </div>
+              <span class="collab-banner-actions">
+                <span class="collab-perm-seg">${permBtns}</span>
+                ${hasWsAccess ? '<button type="button" class="collab-btn sm primary" id="collab-banner-ws-btn">📁 工作区文件</button>' : ''}
+              </span>
+            </div>
+          `;
+        const foldBtn = $('#collab-banner-fold-btn', sandboxBanner);
+        if (foldBtn) {
+          foldBtn.onclick = () => {
+            try { localStorage.setItem('agentchat.collab.remoteBannerFold', bannerFolded ? '0' : '1'); } catch {}
+            renderRoomHeader();
+          };
+        }
         sandboxBanner.querySelectorAll('[data-remote-set-perm]').forEach((btn) => {
           btn.onclick = async () => {
             const nextPerm = btn.dataset.remoteSetPerm;
@@ -8023,6 +8047,8 @@
         if (wsBannerBtn) wsBannerBtn.onclick = () => openWorkspaceFilesModal();
       } else if (isCo) {
         sandboxBanner.hidden = false;
+        let bannerFolded = true;
+        try { bannerFolded = localStorage.getItem('agentchat.collab.remoteBannerFold') !== '0'; } catch {}
         const effPerm = getEffectiveViewerPermission(r);
         const effLabel = coPermissionLabels.get(effPerm) || '工作区内';
         const capsText = [
@@ -8030,12 +8056,33 @@
           canUploadWs ? '可上传文件到工作区' : '',
         ].filter(Boolean).join(' · ') || '工作区文件只读/上传未授权';
         const pausedNote = isCoCommanderPaused(r) ? '（⏸ 当前已被机主暂停操作）' : '';
-        sandboxBanner.innerHTML = `
-          <div class="collab-banner-flex">
-            <span>🛡️ <b>副指挥协同模式</b>${esc(pausedNote)}：当前生效权限「<b>${esc(effLabel)}</b>」 · ${esc(capsText)}（仅机主可改配置与点审批）。</span>
-            ${hasWsAccess ? '<span class="collab-banner-actions"><button type="button" class="collab-btn sm primary" id="collab-banner-ws-btn">📁 打开工作区文件</button></span>' : ''}
-          </div>
-        `;
+        sandboxBanner.classList.toggle('is-folded', bannerFolded);
+        sandboxBanner.innerHTML = bannerFolded
+          ? `
+            <div class="collab-banner-flex" style="align-items:center;justify-content:space-between;gap:8px;">
+              <span style="font-size:12px;">🛡️ <b>副指挥协同</b>${esc(pausedNote)} · ${esc(effLabel)}</span>
+              <span class="collab-banner-actions" style="display:inline-flex;gap:6px;align-items:center;">
+                ${hasWsAccess ? '<button type="button" class="collab-btn sm" id="collab-banner-ws-btn">📁 工作区</button>' : ''}
+                <button type="button" class="collab-btn sm" id="collab-banner-fold-btn">展开 ▾</button>
+              </span>
+            </div>
+          `
+          : `
+            <div class="collab-banner-flex">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;">
+                <span>🛡️ <b>副指挥协同模式</b>${esc(pausedNote)}：当前生效权限「<b>${esc(effLabel)}</b>」 · ${esc(capsText)}（仅机主可改配置与点审批）。</span>
+                <button type="button" class="collab-btn sm" id="collab-banner-fold-btn" style="flex-shrink:0;">收起 ▴</button>
+              </div>
+              ${hasWsAccess ? '<span class="collab-banner-actions"><button type="button" class="collab-btn sm primary" id="collab-banner-ws-btn">📁 打开工作区文件</button></span>' : ''}
+            </div>
+          `;
+        const foldBtn = $('#collab-banner-fold-btn', sandboxBanner);
+        if (foldBtn) {
+          foldBtn.onclick = () => {
+            try { localStorage.setItem('agentchat.collab.remoteBannerFold', bannerFolded ? '0' : '1'); } catch {}
+            renderRoomHeader();
+          };
+        }
         const wsBannerBtn = $('#collab-banner-ws-btn', sandboxBanner);
         if (wsBannerBtn) wsBannerBtn.onclick = () => openWorkspaceFilesModal();
       } else {
