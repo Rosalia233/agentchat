@@ -17,11 +17,11 @@
       <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-close>关闭</button></header>
       <div class="ac-card-body">
         <section class="ac-card-library">
-          <label class="ac-card-drop"><b>选择或拖入 PNG 建 Bot</b><small>酒馆 V2 / V3 · 最大 8 MB</small>
+          <label class="ac-card-drop"><b>选一张角色卡，或拖到这里</b><small>酒馆 PNG · V2 / V3 · 最大 8 MB</small>
             <input aria-label="选择角色卡" type="file" accept="image/png,.png"></label>
-          <label><input type="checkbox" data-lore checked> 导入并绑定私密世界书</label>
+          <label><input type="checkbox" data-lore checked> 同时导入世界书，让角色记住背景设定</label>
           <label>本机角色<select class="lkb-input" data-bots aria-label="本机角色"></select></label>
-          <small>角色和对话仅保存在这台电脑上，不同步到云端。</small>
+          <small>导入后即可创建助手。角色、资料和对话只保留在这台电脑。</small>
         </section>
         <section class="ac-card-chat" hidden>
           <header class="ac-card-bar"><img width="44" height="44" alt=""><div><strong></strong><div data-book></div></div>
@@ -59,7 +59,7 @@
       const inputs=dialog.querySelectorAll('button:not([data-close]),select,input');
       inputs.forEach(n=>n.disabled=true);
       try{status.textContent=await action()||'';}
-      catch(e){status.textContent=e.message||'操作失败，请检查本机模型与角色卡';}
+      catch(e){status.textContent=window.AgentChatUX?.explain(e,'characters') || e.message || '请检查角色卡和本机模型后重试。';}
       finally {busy=false;inputs.forEach(n=>n.disabled=false);bots.disabled=!bots.options.length;}
     }
     function history(messages) {
@@ -105,7 +105,7 @@
       });
       const data=await call('import',{png,importLore:q('[data-lore]').checked});
       await refresh(data.bot);
-      return data.reused?'已打开已有角色':'本机 Bot 已创建，可展开设定选择模型';
+      return data.reused?'已打开已有角色':'已创建助手。展开「角色设定与本机模型」选模型，再发消息。';
     });
     current={dialog,load};
     q('[data-close]').onclick=close;

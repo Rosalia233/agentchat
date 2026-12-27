@@ -65,7 +65,7 @@
         }
         state.statusMsg = '';
       } catch (err) {
-        state.statusMsg = `连接本机知识库服务失败：${err.message || err}`;
+        state.statusMsg = window.AgentChatUX?.explain(err,'memory') || '连接失败，请检查桌面端后刷新。';
       } finally {
         state.busy = false;
         render();
@@ -90,7 +90,7 @@
           <div class="lkb-banner">
             <div class="lkb-banner-left">
               <span class="lkb-badge">100% 本机离线 · 严禁云端同步</span>
-              <span class="lkb-muted">支持文本 PDF、笔记和代码。仅本机可用。</span>
+              <span class="lkb-muted">添加 PDF、笔记或代码，供这台电脑上的模型查阅。</span>
             </div>
             <div class="lkb-row">
               <span id="lkb-status" class="lkb-status">${esc(state.statusMsg)}</span>
@@ -184,7 +184,7 @@
                         </div>
                         <button type="button" class="lkb-btn danger" data-lkb-rm-src="${esc(src.id)}" ${state.busy ? 'disabled' : ''}>移除</button>
                       </div>
-                    `).join('') : '<div class="lkb-muted">尚未添加数据源。绑定目录或粘贴文本后将自动建立本地 BM25 索引。</div>'}
+                    `).join('') : '<div class="lkb-muted">还没有资料。添加文件夹或粘贴笔记后，就能在这里搜索。</div>'}
                   </div>
 
                   ${active.stats?.skippedCount ? `
@@ -198,8 +198,8 @@
                 ${active.characterId ? '<div class="lkb-card"><strong>角色专属世界书</strong> · 仅绑定原角色，不能分享给模型组或协作室。</div>' : `
                 <div class="lkb-card">
                   <div class="lkb-card-head">
-                    <h4 class="lkb-card-title">绑定到本机算力模型组（仅限 loopback 本机模型）</h4>
-                    <span class="lkb-muted">勾选后，该模型组在对话时自动检索本库并附带不可信参考块</span>
+                    <h4 class="lkb-card-title">选择能查阅这份资料的本机模型组</h4>
+                    <span class="lkb-muted">勾选后，模型会在对话时自动查找相关段落。文档仅作参考。</span>
                   </div>
                   <div class="lkb-row">
                     ${state.groups.length ? state.groups.map((g) => {
@@ -220,7 +220,7 @@
                     <h4 class="lkb-card-title">离线检索测试</h4>
                   </div>
                   <div class="lkb-row">
-                    <input type="text" id="lkb-search-input" class="lkb-input" style="flex:1;min-width:200px;" value="${esc(state.searchQuery)}" placeholder="输入问题测试本库召回效果…" />
+                    <input type="text" id="lkb-search-input" class="lkb-input" style="flex:1;min-width:200px;" value="${esc(state.searchQuery)}" placeholder="输入问题，看看能找到哪些段落…" />
                     <button type="button" class="lkb-btn primary" id="lkb-search-btn" ${state.busy ? 'disabled' : ''}>检索</button>
                   </div>
                   ${state.searched ? (state.searchHits.length ? state.searchHits.map((h, idx) => `

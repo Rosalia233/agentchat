@@ -1,10 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const QUIET_START_MIN = 0 * 60 + 30; // 00:30 Beijing time
-const QUIET_END_MIN = 8 * 60 + 30;   // 08:30 Beijing time
+const QUIET_START_MIN = 23 * 60 + 45; // 23:45 Beijing time
+const QUIET_END_MIN = 8 * 60 + 30;    // 08:30 Beijing time
+const MIN_SLEEP_DURATION_MS = 6 * 60 * 60 * 1000; // slept at least 6h before natural wake-up
 
-const INTIMATE_OR_SLEEP_RE = /(?:肉棒|阴蒂|小穴|蜜穴|后庭|屁眼|骚逼|淫水|射精|内射|高潮|潮吹|口交|足交|乳交|做爱|操我|操死|干死|好累|累死了|睡着了|先睡了|熄灯|晚安|困死了|睡衣|贴着睡)/;
+const SLEEP_CUE_RE = /(?:该睡(?:觉|了)|去睡(?:觉|吧)|先睡(?:了|啦)?|睡着了|晚安|熄灯|准备睡)/;
+const INTIMATE_OR_SLEEP_RE = /(?:肉棒|阴蒂|小穴|蜜穴|后庭|屁眼|骚逼|淫水|射精|内射|高潮|潮吹|口交|足交|乳交|做爱|操我|操死|干死|好累|累死了|睡着了|先睡了|熄灯|晚安|困死了|睡衣|贴着睡|该睡(?:觉|了)|去睡(?:觉|吧))/;
 const DO_NOT_DISTURB_RE = /(?:别吵|先别说话|都安静|别出声|我休息会儿|先休息一下|别闹了|去忙别的)/;
 const OUTING_START_RE = /(?:出门(?:逛|玩|买|转)|去(?:商场|超市|街上|外头|外面|美食街|甜品店|奶茶店|电影院|逛街|挑东西)|我们(?:先)?去(?:逛|买|吃|挑)|玩去吧|快去早点回|逛完(?:就)?回来)/;
 const PLAN_SETTLED_RE = /(?:(?:都)?回来了|到家了|回来啦|回屋了|逛完了|买好了|买回来了|拎回来|放在桌上|已经回家|吃饱回来|洗完了|先歇着)/;
@@ -27,7 +29,7 @@ export function isBeijingQuietHour(nowMs = Date.now()) {
   const hour = Number(parts.find((p) => p.type === 'hour')?.value || 0) % 24;
   const minute = Number(parts.find((p) => p.type === 'minute')?.value || 0);
   const mins = hour * 60 + minute;
-  return mins >= QUIET_START_MIN && mins < QUIET_END_MIN;
+  return mins >= QUIET_START_MIN || mins < QUIET_END_MIN;
 }
 
 export function formatClockHHMM(ms) {
@@ -45,6 +47,7 @@ function emptyGroupState() {
     lastOwnerAt: 0,
     lastBotAt: 0,
     lastAnyAt: 0,
+    lastSleepAt: 0,
     lastIntimateOrSleepAt: 0,
     doNotDisturbAt: 0,
     lastBurstAt: 0,
@@ -95,27 +98,30 @@ export class GroupTimelineLedger {
     return this.#ensure(groupKey);
   }
 
-  observeMessage(groupKey, entry = {}) {
+  observeMessage(groupKey, entry = {}, { isSeed = false } = {}) {
     const text = String(entry?.text || '').trim();
     if (!text) return null;
     const at = Number(entry?.at || 0) || Date.now();
     const role = entry?.role === 'human' ? 'human' : 'bot';
     const g = this.#ensure(groupKey);
     const prevAnyAt = g.lastAnyAt || 0;
-    const isOutOfOrderSeed = prevAnyAt > 0 && at < prevAnyAt - 1000;
+    const isOutOfOrderSeed = isSeed || (prevAnyAt > 0 && at < prevAnyAt - 1000);
 
     if (role === 'human') {
-      if (at >= g.lastOwnerAt) {
+      if (at > g.lastOwnerAt) {
         g.lastOwnerAt = at;
-        g.consecutiveIdleBursts = 0;
+        if (!isSeed) g.consecutiveIdleBursts = 0;
       }
       if (DO_NOT_DISTURB_RE.test(text) && at >= g.doNotDisturbAt) {
         g.doNotDisturbAt = at;
       }
-    } else if (at >= g.lastBotAt) {
+    } else if (at > g.lastBotAt) {
       g.lastBotAt = at;
     }
-    if (at >= g.lastAnyAt) g.lastAnyAt = at;
+    if (at > g.lastAnyAt) g.lastAnyAt = at;
+    if (SLEEP_CUE_RE.test(text) && at > (g.lastSleepAt || 0)) {
+      g.lastSleepAt = at;
+    }
 
     if ((entry?.mode === 'intimate' || INTIMATE_OR_SLEEP_RE.test(text)) && at >= g.lastIntimateOrSleepAt) {
       g.lastIntimateOrSleepAt = at;
@@ -165,7 +171,7 @@ export class GroupTimelineLedger {
   seedTimeline(groupKey, entries = []) {
     if (!Array.isArray(entries)) return;
     const sorted = [...entries].sort((a, b) => (Number(a?.at || 0) - Number(b?.at || 0)));
-    for (const item of sorted) this.observeMessage(groupKey, item);
+    for (const item of sorted) this.observeMessage(groupKey, item, { isSeed: true });
     this.#save();
   }
 
@@ -212,8 +218,8 @@ export class GroupTimelineLedger {
     respectQuietHours = true,
     milestone1WaitMs = 22 * 60 * 1000,
     milestone2WaitMs = 35 * 60 * 1000,
-    idleChatterWaitMs = 45 * 60 * 1000,
-    burstCooldownMs = 45 * 60 * 1000,
+    idleChatterWaitMs = 65 * 60 * 1000,
+    burstCooldownMs = 60 * 60 * 1000,
     intimateCooldownMs = 3 * 60 * 60 * 1000,
     maxOwnerAwayMs = 16 * 60 * 60 * 1000,
   } = {}) {
@@ -244,8 +250,11 @@ export class GroupTimelineLedger {
       }
     }
 
+    const putToSleep = (g.lastSleepAt || 0) > 0 && (g.lastSleepAt || 0) >= (g.lastOwnerAt || 0);
+    const sleepBlocked = putToSleep && (nowMs - g.lastSleepAt) < MIN_SLEEP_DURATION_MS;
     if (
-      g.lastOwnerAt > 0
+      !sleepBlocked
+      && g.lastOwnerAt > 0
       && (nowMs - g.lastOwnerAt) <= maxOwnerAwayMs
       && g.lastAnyAt > 0
       && (nowMs - g.lastAnyAt) >= idleChatterWaitMs
@@ -253,6 +262,7 @@ export class GroupTimelineLedger {
     ) {
       return {
         reason: 'chatter',
+        naturalWake: putToSleep,
         elapsedMs: nowMs - g.lastAnyAt,
         lastStarterId: g.lastStarterId || '',
         plan: plan || null,

@@ -1476,6 +1476,7 @@ export function createPrivateGroupCoordinator({
       const ownerDisplayLine = humanEntry.quotePrefix ? `${humanEntry.quotePrefix} ${humanEntry.text}` : humanEntry.text;
       let repliesSent = 0;
       let botHops = 0;
+      const occupiedActs = new Map();
       let lastBubbleSentAt = 0;
       let pendingTailSend = Promise.resolve();
       const flushTail = async () => {
@@ -1608,6 +1609,15 @@ export function createPrivateGroupCoordinator({
             : '';
           if (isIntimateScene) {
             groupTurnHint += `\n【场景锚点】主人（${humanEntry.senderName}）本轮发起：「${ownerDisplayLine.slice(0, 140)}」，刚才 ${currentEntry.senderName} 已发上句；结合两者自然接下去（可兼顾回应主人与互怼/配合 ${currentEntry.senderName}），不照抄她的台词。`;
+            const activeOcc = [];
+            for (const [actKey, info] of occupiedActs.entries()) {
+              if (!info || info.botId === step.id) continue;
+              const actLabel = actKey === 'oral' ? '正在用嘴含住/舔吸肉棒' : (actKey === 'foot' ? '正在用脚踩蹭/足交' : '正在乳交挤蹭');
+              activeOcc.push(`${info.name} ${actLabel}`);
+            }
+            if (activeOcc.length > 0) {
+              groupTurnHint += `\n【本轮部位已占用】${activeOcc.join('、')}。主人只有一根肉棒，你绝不要抢去用嘴/同一部位做重复侍奉或照搬对方刚才的动词，改以语言调侃、贴身轻抚别处或从旁配合！`;
+            }
           } else if (step.isFollowUp) {
             groupTurnHint += `\n提示：话题由主人「${ownerDisplayLine.slice(0, 130)}」引出，刚才 ${currentEntry.senderName} 提到了你（或提到包括你在内的群体）；${perspGuard}${shortTurnAnchor}`;
           } else {
@@ -1771,6 +1781,15 @@ export function createPrivateGroupCoordinator({
         spokenCounts.set(step.id, (spokenCounts.get(step.id) || 0) + 1);
 
         const combinedReply = bubbles.map((b) => String(b?.text || '').trim()).filter(Boolean).join('\n');
+        if (isIntimateScene && combinedReply) {
+          if (/(?:张开嘴|含住|含进|用嘴|吞吐|口交|深喉|吸出来)/.test(combinedReply) && !occupiedActs.has('oral')) {
+            occupiedActs.set('oral', { botId: step.id, name: spokenSenderName });
+          } else if (/(?:用脚|小脚踩|脚尖|踩在|足交)/.test(combinedReply) && !occupiedActs.has('foot')) {
+            occupiedActs.set('foot', { botId: step.id, name: spokenSenderName });
+          } else if (/(?:乳交|双乳|奶子.{0,6}夹|胸口.{0,6}夹)/.test(combinedReply) && !occupiedActs.has('paizuri')) {
+            occupiedActs.set('paizuri', { botId: step.id, name: spokenSenderName });
+          }
+        }
         if (!closed && !idleTried && botHops < turnMaxBotHops && repliesSent < turnMaxReplies) {
           const unspokenIds = candidates
             .map((c) => String(c?.id || ''))
@@ -1783,8 +1802,9 @@ export function createPrivateGroupCoordinator({
             { unspokenIds, rng },
           );
           const scheduleFollowUp = (tid, allowSpoken) => {
-            if (botHops >= turnMaxBotHops || (spokenCounts.get(tid) && queue.length>0 && !/[？?]/.test(combinedReply) && !combinedReply.includes('你'))) return;
             const count = spokenCounts.get(tid) || 0;
+            if (isIntimateScene && count > 0 && (!allowSpoken || !/[？?]/.test(combinedReply) || unspokenIds.length === 0)) return;
+            if (botHops >= turnMaxBotHops || (count && queue.length>0 && !/[？?]/.test(combinedReply) && !combinedReply.includes('你'))) return;
             if (!allowSpoken && count > 0) return;
             if (count>=2 || closeTurn.test(combinedReply) || excluded(tid)) return;
             if(count && !/[?？]|你呢|你来|怎么看|轮到你|你说|你猜|交给你|帮我|一起吧|别笑|快看|等你/.test(combinedReply)
@@ -1997,7 +2017,7 @@ export function createPrivateGroupCoordinator({
           const isStarterHop = hop === 0;
           const lastEntry = state.timeline[state.timeline.length - 1] || null;
           const priorEntries = isStarterHop
-            ? (reason === 'chatter' ? state.timeline.slice(-6) : state.timeline.slice())
+            ? (reason === 'chatter' ? state.timeline.slice(-3) : state.timeline.slice())
             : state.timeline.slice(0, -1);
           const groupHistory = buildHistoryForBot(priorEntries, step.id);
 
@@ -2007,7 +2027,7 @@ export function createPrivateGroupCoordinator({
           if (isStarterHop || !lastEntry) {
             currentPromptText = reason === 'milestone'
               ? `（距上次群里说话已过去约 ${elapsedMins} 分钟，群主此刻还没发言。请由 ${step.name} 先在群里自然发一条近况动态：顺着之前约定的去向/事情往下推进进度${isReturnPhase ? '（此刻时间已够久，适合说起买完/忙完正准备回来或刚到家收尾）' : '（说说路上的小事、到了哪儿或刚买到什么）'}；1-2 句短话，口语自然，不要编造没提过的大事）`
-              : `（现在群里安静了约 ${elapsedMins} 分钟，群主暂未回消息。请由 ${step.name} 另起一个新鲜、轻松的当下小话头跟姐妹随口聊 1-2 句——比如手边刚刷到的事、此刻夜里/白天的小感受、想吃喝的东西；别接着早就聊完的旧话题硬接，别硬找群主，也别提前说“我先去忙/晚点聊”）`;
+              : `（现在群里安静了约 ${elapsedMins} 分钟，群主暂未回消息。请由 ${step.name} 另起一个新鲜、轻松的当下小话头跟姐妹随口聊 1-2 句——只用纯说话提起手边真实的小念头、想吃喝的东西或此刻温度/时间感受；严禁假装发了视频/图片让姐妹“快看”，严禁编造家里养的猫或妈妈爸爸等没出现过的设定，也别把几十分钟前早聊完的旧话当成刚说完来接，更别提前说“先去忙/晚点聊”）`;
           } else {
             currentSenderName = lastEntry.senderName;
             fromBot = lastEntry.role === 'bot';

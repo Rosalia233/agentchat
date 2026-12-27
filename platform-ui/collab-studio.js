@@ -1316,7 +1316,7 @@
       studio.toastTimer = null;
     }
     el.className = `collab-toast is-${kind || 'info'}`;
-    el.textContent = String(message || '');
+    el.textContent = (kind==='error' && window.AgentChatUX) ? window.AgentChatUX.explain(message,'collab') : String(message || '');
     el.hidden = false;
     studio.toastTimer = setTimeout(() => {
       studio.toastTimer = null;
@@ -1408,6 +1408,7 @@
       || (isMobile && !preserveWorkspaceSelection && history.state?.chatOpen)
     );
     studio.open = false;
+    document.getElementById('collab-guide-modal')?.remove();
     studio.loadSeq++;
     studio.switchSeq++;
     studio.historyPushed = false;
@@ -1540,15 +1541,7 @@
     ensureRelayPolling();
     await loadInitialData();
     if (!studio.quotas && studio.activeEngine) fetchQuotas(false);
-    try {
-      if (!localStorage.getItem('collab-guide-seen-v2') && !document.getElementById('collab-guide-modal')) {
-        setTimeout(() => {
-          if (studio.open && !document.getElementById('collab-guide-modal')) {
-            openCollabGuideModal({ firstVisit: true });
-          }
-        }, 260);
-      }
-    } catch { /* 忽略本地存储读取异常 */ }
+    // The manual remains in More. Never cover the editor on room entry.
     if (fromShortcut) {
       setTimeout(() => {
         if (studio.open) document.getElementById('collab-prompt')?.focus();
@@ -3292,8 +3285,8 @@
     let hint = '';
     if (studio.activeEngine) {
       const caps = studio.engineCapabilities;
-      if (!caps || !caps.polish || !caps.groups) {
-        hint = '💡 当前本机协作引擎版本较旧，<b>一键润色</b>、<b>协作组</b> 与 <b>手机实时同步</b> 等功能需升级至 <b>Agent Chat 2.5.33+</b> 桌面端并重启后生效。';
+      if (caps && (caps.polish === false || caps.groups === false)) {
+        hint = '本机暂不支持部分协作功能。请在设置里检查更新，更新后重新打开桌面端。';
       }
     } else if (window.AgentChatDesktop?.isDesktop && typeof window.AgentChatDesktop?.collabBridge !== 'function') {
       hint = '💡 当前桌面端版本缺少本机协作桥接，请在右上角检查更新至 <b>2.5.33+</b> 并重启即可直连本机模型；当前仍可浏览云端同步的协作组与好友房间。';
@@ -4114,6 +4107,7 @@
               </div>
 
               <button type="button" class="collab-btn sm" id="collab-topbar-more" title="展开协作设置">⚙ 设置</button>
+              <button type="button" class="ux-guide" data-ux-guide="collab" title="新手指南" aria-label="新手指南"><b aria-hidden="true">?</b><span>新手指南</span></button>
               <button type="button" class="collab-btn sm" id="collab-toggle-rail">房间</button>
               <button type="button" class="collab-btn sm" id="collab-toggle-ins" title="展开或收起成员与任务面板">成员</button>
             </div>
@@ -4239,10 +4233,11 @@
               </div>
               <span class="collab-composer-mode-hint" id="collab-composer-mode-hint">📝 工作区内：允许在当前工作目录内读写和跑测试</span>
             </div>
+            <div id="cb-work-hint" hidden></div>
             <form class="collab-form" id="collab-form">
               <input type="file" id="collab-file-input" multiple hidden>
               <button type="button" class="collab-btn sm" id="collab-attach-btn" title="添加附件（支持粘贴截图 / 拖拽文件，最多 6 个、合计 ≤ ${COLLAB_ATT_LIMIT_MB} MB）">📎</button>
-              <textarea id="collab-prompt" rows="1" placeholder="输入总目标让所有 Agent 分工协作并定稿（也可用 @成员名 定向指示）"></textarea>
+              <textarea id="collab-prompt" aria-describedby="cb-work-hint" rows="1" placeholder="写下任务和验收要求，也可 @成员…"></textarea>
               <div class="collab-polish-wrap" id="collab-polish-wrap">
                 <button type="button" class="collab-btn sm collab-polish-btn" id="collab-polish-btn" title="用轻量/本机模型把口语整理成结构化需求（保留原话，不占成员名额）">✨ 润色</button>
                 <button type="button" class="collab-btn sm collab-polish-cfg-btn" id="collab-polish-cfg-btn" title="选择或配置润色模型" aria-label="选择或配置润色模型">▾</button>
@@ -4356,7 +4351,7 @@
     let savedCollabPro = false;
     try { savedCollabPro = localStorage.getItem('agent-chat-collab-pro-ui') === '1'; } catch {}
     applyCollabUiDensity(savedCollabPro);
-    if (proUiChk) proUiChk.onchange = () => applyCollabUiDensity(proUiChk.checked);
+    if (proUiChk) proUiChk.onchange = () => {applyCollabUiDensity(proUiChk.checked);renderRoomHeader();};
     $('#collab-settings-memory', sec).onclick = () => openRoomMemory();
     const memPill = $('#collab-memory-pill', sec);
     if (memPill) memPill.onclick = () => openRoomMemory();
@@ -5905,15 +5900,15 @@
       return;
     }
     const tpls = [
-      { id: 'code-team', name: '代码开发与修复', desc: '单强主控直执核心 + 弱执行分担轻量 → 独立审查验收后出终稿' },
-      { id: 'research-doc', name: '调研分析与定稿', desc: '多路并行分析、资料对比，去重融合为一篇最终方案' },
-      { id: 'brainstorm', name: '多模型头脑风暴', desc: '多个不同模型同步提方案，最后收敛出唯一落地结论' },
-      { id: 'comfy-creative', name: 'ComfyUI 创作工作流室', desc: '让 AI 自动查显存、挂载外部 LoRA、微调参数并运行生图/视频工作流' },
+      { id: 'code-team', name: '代码开发与修复', desc: '定位问题，修改代码并验证结果' },
+      { id: 'research-doc', name: '调研分析与定稿', desc: '查资料、比方案，写成一份报告' },
+      { id: 'brainstorm', name: '多模型头脑风暴', desc: '收集不同点子，选出可行方案' },
+      { id: 'comfy-creative', name: '图片与视频创作', desc: '让助手帮你调画面、换风格、出图或视频' },
     ];
     stream.innerHTML = `
       <div class="collab-empty-card">
-        <h3>🚀 多路 Agent 协同干活，只出一份终稿</h3>
-        <p>选一个常用团队直接开始（创建后每个成员都能随时更换 <b>DeepSeek / ChatGPT / Claude / Gemini / Codex / API Bot</b> 模型）：</p>
+        <h3>你想让团队做什么？</h3>
+        <p>选一个场景创建房间，成员和模型随时可以换。</p>
         <div class="collab-tpl-grid">
           ${tpls.map((t) => `<button type="button" class="collab-tpl-card" data-tpl="${esc(t.id)}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small></button>`).join('')}
         </div>
@@ -5942,9 +5937,9 @@
     const targetGroupName = String(modalOpts?.groupName || '').trim();
 
     const options = [
-      { id: 'code-team', templateId: 'code-team', name: '代码开发与修复', desc: '单执行器全仓直通（原生 CLI 优先）· 按需自适应审校（可在设置中切换智能拆单）', mode: 'orchestrated', custom: false },
-      { id: 'research-doc', templateId: 'research-doc', name: '调研分析与定稿', desc: '多路并行分析 → 主编融合单一终稿', mode: 'orchestrated', custom: false },
-      { id: 'brainstorm', templateId: 'brainstorm', name: '多模型头脑风暴', desc: '多模型同题讨论 → 收口成一份结论', mode: 'parallel-synth', custom: false },
+      { id: 'code-team', templateId: 'code-team', name: '代码开发与修复', desc: '从定位问题到修复和测试，分工可调整', mode: 'orchestrated', custom: false },
+      { id: 'research-doc', templateId: 'research-doc', name: '调研分析与定稿', desc: '比较资料，再合成一篇报告', mode: 'orchestrated', custom: false },
+      { id: 'brainstorm', templateId: 'brainstorm', name: '多模型头脑风暴', desc: '比较不同点子，选出可行的方案', mode: 'parallel-synth', custom: false },
       { id: 'comfy-creative', templateId: 'comfy-creative', name: 'ComfyUI 创作工作流室', desc: '专为生图/视频与外部 LoRA 适配打造（自动挂载本机创作台）', mode: 'orchestrated', custom: false, allowEmptyCwd: true },
       { id: 'custom', templateId: 'code-team', name: '自定义团队', desc: '创建后直接自选每位成员的模型与工具', mode: 'orchestrated', custom: true },
     ];
@@ -7952,7 +7947,8 @@
         const canShowHw = !isRestrictedRemote && Boolean(window.AgentChatComfyStudio && (window.AgentChatDesktop || creative));
         hwMonBtn.hidden = !canShowHw;
         if (canShowHw) {
-          if (creative && comfyBtn.parentElement) comfyBtn.before(hwMonBtn);
+          if (toolBox && wsEl?.dataset.collabUi!=='pro' && !creative) toolBox.append(hwMonBtn);
+          else if (creative && comfyBtn.parentElement) comfyBtn.before(hwMonBtn);
           else $('#cb-tool-toggle')?.before(hwMonBtn);
         }
       }
@@ -8558,7 +8554,7 @@
         }
         try { addMemberBtn?.focus?.({ preventScroll: true }); } catch {}
         if (alreadyOnRoster) {
-          showToast('请在右侧「成员与模型」点快捷按钮加人，或点击成员卡片改模型', 'info', 2800);
+          showToast('在「成员与模型」添加成员，点成员卡片可换模型。', 'info', 2800);
         }
       };
       bar.appendChild(addBtn);
@@ -8639,7 +8635,7 @@
     if (!bar) return;
     const members = (studio.currentRoom?.members || []).filter((m) => m.enabled !== false);
     if (!members.length) {
-      bar.innerHTML = '<span>请在右侧「成员与模型」添加 Agent 后开始协作</span>';
+      bar.replaceChildren();
       return;
     }
     bar.innerHTML = '';
@@ -9745,9 +9741,9 @@
       aStream.innerHTML = `
         <div class="pa-hero">
           <h2 class="pa-hero-title">先给助手选一个模型</h2>
-          <p class="pa-hero-sub">只需要这一步：在右侧「成员与模型」里添加一位成员并设为<b>主控</b>，它就是你的个人助手。之后组员、模型、分工、审查和预算都可以直接让助手帮你配置。</p>
+          <p class="pa-hero-sub">添加一位成员作为<b>主控</b>，由它回答问题、安排分工。</p>
           <div class="pa-card-actions" style="justify-content:center;margin-top:14px;">
-            <button type="button" class="pa-btn primary" id="pa-bind-lead-btn">${paIcon('spark')}去绑定助手模型</button>
+            <button type="button" class="pa-btn primary" id="pa-bind-lead-btn">${paIcon('spark')}选择助手模型</button>
           </div>
         </div>
       `;
@@ -10154,10 +10150,10 @@
       if (studio.currentRoom && !studio.currentRoom.isRemote && enabledCount === 0) {
         stream.innerHTML = `
           <div class="collab-empty-card">
-            <h3>👋 先给这个协作室配至少 1 位可用 AI 成员</h3>
-            <p>当前未检测到可用的本机 CLI 或已启用的模型成员。请在右侧「成员与模型」选择已有平台 Bot 或填写 API Key，保存后即可开始协作。</p>
+            <h3>先选一位成员</h3>
+            <p>选一个已有助手，或连接新模型。保存后就能开始协作。</p>
             <div style="margin-top:12px;display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="collab-btn primary" id="empty-pick-models">⚙️ 去右侧选择模型</button>
+              <button type="button" class="collab-btn primary" id="empty-pick-models">选择成员与模型</button>
               <button type="button" class="collab-btn" id="empty-guide-btn">📖 查看说明书</button>
             </div>
           </div>
@@ -10171,8 +10167,8 @@
       } else {
         stream.innerHTML = `
           <div class="collab-empty-card">
-            <h3>群成员已就位</h3>
-            <p>当前配置了 <b>${allMembers.length}</b> 位 Agent 成员（已启用 <b>${enabledCount}</b> 位）。可在右侧「成员与模型」随时切换模型，或在下方输入总任务开始协作。</p>
+            <h3>团队已就位</h3>
+            <p>已启用 <b>${enabledCount}</b> 位成员。写下目标和验收要求，随时可以开始。</p>
           </div>
         `;
       }
@@ -11751,6 +11747,14 @@
     if (phaseBar && !running) phaseBar.classList.add('hidden');
     const runBtn = $('#collab-run-btn');
     const enqueueBtn = $('#collab-enqueue-btn');
+    const guidance = $('#cb-work-hint');
+    if(guidance){
+      guidance.hidden=isAssistant || !studio.currentRoom;
+      guidance.textContent=running
+        ? '补充意见会改变当前任务。另有任务？点「+ 排队」按顺序接着做。'
+        : '写下要交付的结果，点「开始协作」。任务开始后可继续排队。';
+    }
+    if(runBtn)runBtn.title=isAssistant?'发送给助手':running?'给正在执行的任务补充要求':'按当前分工开始这项任务';
     const pauseBtn = $('#collab-pause-btn');
     const stopBtn = $('#collab-stop-btn');
     const aStopBtn = $('#collab-assistant-stop-btn');
@@ -11773,7 +11777,7 @@
           ? '后台工作流运行中，可照常向助手提问或规划下一项任务'
           : (isCreativeRoom(studio.currentRoom)
               ? '和创作助手聊聊：改提示词、调步数/分辨率、挂本机 LoRA，或检查出图方案…'
-              : '和个人助手聊聊：问问题、查代码、聊方案（复杂任务自动出派发卡）');
+              : '问助手，或描述你想完成的事…');
       }
       renderAssistantWfBar();
       return;
@@ -11789,6 +11793,7 @@
     const qCount = Array.isArray(studio.currentRoom?.commandQueue) ? studio.currentRoom.commandQueue.length : 0;
     if (enqueueBtn) {
       enqueueBtn.hidden = !running || !canControl;
+      if(running && !canControl && guidance)guidance.textContent='当前无法下单，请联系房主恢复协作权限。';
       enqueueBtn.textContent = qCount > 0 ? `+ 排队 (${qCount})` : '+ 排队';
     }
     if (pauseBtn) pauseBtn.hidden = !running || !canControl;
@@ -11855,10 +11860,10 @@
     }
     if (ta) {
       ta.placeholder = running
-        ? '协作运行中：可随时输入补充意见或纠偏指令（Enter 发送给正在执行的 Agent）'
+        ? '补充当前要求，或输入下一项任务…'
         : (isCreativeRoom(studio.currentRoom)
             ? '输入创作工作流目标让团队协同调优提示词、参数或检查 ComfyUI 工作流'
-            : '输入总目标让所有 Agent 分工协作并定稿（也可用 @成员名 定向指示）');
+            : '写下任务和验收要求，也可 @成员…');
     }
   }
 
@@ -13333,7 +13338,7 @@
       runBudgetMinutes: Number.isFinite(Number(r.runBudgetMinutes)) ? Math.max(0, Math.min(1440, Math.round(Number(r.runBudgetMinutes)))) : 0,
     };
     let isDirty = false;
-    let settingsOpen = false;
+    let settingsOpen = window.AgentChatUX?.read('collab.roomSettings')==='open';
     let orderPersistTimer = null;
     let orderPersistInFlight = false;
     let orderPersistQueued = false;
@@ -13564,7 +13569,11 @@
       quickEl.ontoggle = () => { if (quickEl.isConnected) quickOpen = quickEl.open; };
 
       const detailsEl = $('#cb-room-details', container);
-      detailsEl.ontoggle = () => { settingsOpen = detailsEl.open; };
+      detailsEl.ontoggle = () => {
+        if(!detailsEl.isConnected)return;
+        settingsOpen = detailsEl.open;
+        window.AgentChatUX?.write('collab.roomSettings',settingsOpen?'open':'closed');
+      };
       $('#cb-room-name', container).oninput = (e) => { roomDraft.name = e.target.value; markDirty(); };
       $('#cb-room-cwd', container).oninput = (e) => { roomDraft.workspaceDir = e.target.value; markDirty(); };
       const pickCwd = $('#cb-pick-cwd', container);
@@ -18462,12 +18471,12 @@
       if (!document.querySelector('link[href*="comfy-studio.css"]')) {
         const link = document.createElement('link');
         link.rel = 'stylesheet';
-        link.href = '/comfy-studio.css?v=haa3602a6';
+        link.href = '/comfy-studio.css?v=h7cee0314';
         document.head.appendChild(link);
       }
       if (!window.__agentChatComfyStudioLoaded && !document.querySelector('script[src*="comfy-studio.js"],script[src*="comfy-studio.min.js"]')) {
         const script = document.createElement('script');
-        script.src = '/comfy-studio.js?v=h2c5941c4';
+        script.src = '/comfy-studio.min.js?v=h068fcc10';
         script.defer = true;
         document.head.appendChild(script);
       }

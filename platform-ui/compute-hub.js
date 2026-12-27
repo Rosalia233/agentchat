@@ -96,7 +96,7 @@
     const el = document.createElement('div');
     el.id = 'ch-floating-toast';
     el.className = `ch-toast${isErr ? ' is-err' : ''}`;
-    el.textContent = String(msg || '');
+    el.textContent = isErr ? window.AgentChatUX?.explain(msg,'compute') || msg : String(msg || '');
     document.body.appendChild(el);
     state.toastTimer = setTimeout(() => el.remove(), 3200);
   }
@@ -365,7 +365,7 @@
   function renderOverviewTab(ov) {
     const hw = ov?.hardware;
     const engines = ov?.engines;
-    const profiles = ov?.profiles || [
+    const profiles = ov?.profiles?.length ? ov.profiles : [
       { id: 'balanced', name: '平衡调度', tagline: '聊天与生图按需自动让位显存' },
       { id: 'chat', name: '对话优先', tagline: '本机 LLM 常驻显存，ComfyUI 空闲释放' },
       { id: 'creative', name: '创作优先', tagline: 'ComfyUI 常驻显存，出图前自动卸载 LLM' },
@@ -401,11 +401,12 @@
     return `
       ${alerts.length ? `<div class="ch-alert-banner">${alerts.map((a) => `<div>${esc(a.message)}</div>`).join('')}</div>` : ''}
 
+      <div class="ch-ux-label">显存模式 <span>按当前用途选择，让聊天和创作共用显卡</span></div>
       <section class="ch-profile-bar">
         ${profiles.map((p) => `
           <button type="button" class="ch-profile-btn ${activeProfile === p.id ? 'active' : ''}" data-ch-profile="${esc(p.id)}" ${state.busyAction || !ov ? 'disabled' : ''}>
             <span class="ch-profile-head"><span>${esc(p.name)}</span><i class="ch-profile-ind"></i></span>
-            <span class="ch-profile-desc">${esc(p.tagline)}</span>
+            <span class="ch-profile-desc" title="${esc(p.tagline)}">${esc(({balanced:'聊天和出图按需分配',chat:'优先保留聊天模型',creative:'为出图腾出显存',standby:'释放闲置显存，降低功耗'})[p.id]||p.tagline)}</span>
           </button>
         `).join('')}
       </section>
@@ -414,7 +415,7 @@
         <div class="ch-bento-col">
           <section>
             <div class="ch-sec-head" style="margin-bottom:7px;">
-              <span class="ch-sec-title">GPU 硬件遥测与功耗调谐 · GRAPHICS PROCESSORS</span>
+              <span class="ch-sec-title">显卡状态与功耗设置</span>
             </div>
             ${gpus.length
               ? `<div class="ch-gpu-grid">${gpus.map((g, i) => renderGpuCard(g, breakdowns[i], history, powerRanges[g.index])).join('')}</div>`
@@ -440,7 +441,7 @@
             </details>
           ` : ''}
 
-          <details class="ch-log-card ch-collapse-card">
+          <details class="ch-log-card ch-collapse-card" data-ux-pref="compute.overview.logs">
             <summary class="ch-collapse-sum">
               <span class="ch-sec-title">显存调度日志 · ORCHESTRATOR LOG (${logs.length})</span>
               <span class="ch-status-chip">展开日志</span>
@@ -541,7 +542,7 @@
             </div>
           </section>
 
-          <details class="ch-log-card ch-collapse-card">
+          <details class="ch-log-card ch-collapse-card" data-ux-pref="compute.console.logs">
             <summary class="ch-collapse-sum">
               <span class="ch-sec-title">本机 AI 端口与服务健康矩阵 · PORT MATRIX</span>
               <span class="ch-status-chip online">${(Array.isArray(ov?.portMatrix) ? ov.portMatrix.filter((x) => x.online).length : 0)} / ${(Array.isArray(ov?.portMatrix) ? ov.portMatrix.length : 0)} 在线</span>
@@ -2077,6 +2078,25 @@
     `;
   }
 
+  function renderShortcuts(ov) {
+    const fleet = Array.isArray(ov?.modelFleet) ? ov.modelFleet.filter(s=>s?.id) : [];
+    const ready = fleet.filter(s=>s.online && s.openaiUrl);
+    const idle = fleet.filter(s=>s.engine!=='external' && !s.online && !s.managedRunning && s.status!=='starting' && s.selectedModel);
+    const start = idle.length===1 ? idle[0] : null;
+    const bot = ready.length===1 ? ready[0] : null;
+    const model = bot?.activeModel || bot?.selectedModel || bot?.name;
+    const disabled = state.busyAction || state.error || !ov ? 'disabled' : '';
+    return `<section class="ch-shortcuts" aria-label="本机快捷操作">
+      <div><strong>本地模型</strong>
+      <span>${esc(bot?'可对话 · '+model:start?'待启动 · '+start.selectedModel:ready.length?'选择一个在线模型来聊天':fleet.length?'在控制台选好模型再启动':'先在模型库扫描或下载模型')}</span></div>
+      ${start ? `<button type="button" class="ux-action" data-ch-fl-start="${esc(start.id)}" title="启动 ${esc(start.selectedModel)}" ${disabled}>启动${bot?' '+esc(start.name || start.selectedModel):'本地模型'}</button>`
+        : `<button type="button" class="${bot?'ux-secondary':'ux-action'}" data-ch-tab-jump="${fleet.length?'fleet':'engines'}">${fleet.length?'管理模型':'查找模型'}</button>`}
+      ${bot ? `<button type="button" class="ux-action" data-ch-inject-bot="${esc(bot.openaiUrl)}" data-ch-inject-model="${esc(model)}" ${disabled}>建聊天 Bot</button>`
+        : ready.length ? '<button type="button" class="ux-secondary" data-ch-tab-jump="fleet">选模型建 Bot</button>' : ''}
+      <button type="button" class="ux-secondary" data-ch-tab-jump="orchestrator">本机磁盘</button>
+    </section>`;
+  }
+
   function render() {
     if (!state.root) return;
     const prevShell = state.root.querySelector('.ch-shell');
@@ -2108,29 +2128,30 @@
         <header class="ch-hero">
           <div class="ch-hero-left">
             <div class="ch-title-row">
-              <h1 class="ch-title">算力中枢</h1>
+              <h1 class="ch-title">算力中枢</h1><button type="button" class="ux-guide" data-ux-guide="compute" title="新手指南" aria-label="新手指南"><b aria-hidden="true">?</b><span>新手指南</span></button>
               <span class="ch-code-tag">COMPUTE HUB</span>
               <span class="ch-health-pill ${healthCls}"><i class="ch-dot"></i>${esc(health.label || '运行健康')}</span>
             </div>
             <p class="ch-sub">
               ${state.error
-                ? `连接失败：${esc(state.error)}`
-                : (ov ? `2s 实时硬件遥测 · 上次采样 ${esc(fmtTime(ov.sampledAt))}${gpus.length ? ` · 检测到 ${gpus.length} 张独立 GPU` : ' · CPU/内存模式'}` : '正在连接本机算力守护引擎…')}
+                ? esc(window.AgentChatUX?.explain(state.error,'compute') || state.error)
+                : (ov ? `上次刷新 ${esc(fmtTime(ov.sampledAt))}${gpus.length ? ` · 检测到 ${gpus.length} 张独立 GPU` : ' · CPU/内存模式'}` : '正在读取这台电脑的运行状态…')}
             </p>
           </div>
           <div class="ch-hero-actions">
             <div class="ch-tabs" role="tablist">
-              <button type="button" class="ch-tab-btn ${state.activeTab === 'overview' ? 'active' : ''}" data-ch-tab="overview">总览仪表</button>
-              <button type="button" class="ch-tab-btn ${state.activeTab === 'fleet' ? 'active' : ''}" data-ch-tab="fleet">模型控制台</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'overview' ? 'active' : ''}" data-ch-tab="overview" title="总览仪表">总览</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'fleet' ? 'active' : ''}" data-ch-tab="fleet" title="模型控制台">控制台</button>
               <button type="button" class="ch-tab-btn ${state.activeTab === 'engines' ? 'active' : ''}" data-ch-tab="engines">模型库</button>
-              <button type="button" class="ch-tab-btn ${state.activeTab === 'orchestrator' ? 'active' : ''}" data-ch-tab="orchestrator">存储与调度</button>
-              <button type="button" class="ch-tab-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-ch-tab="ledger">算力账本</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'orchestrator' ? 'active' : ''}" data-ch-tab="orchestrator" title="存储与调度">磁盘</button>
+              <button type="button" class="ch-tab-btn ${state.activeTab === 'ledger' ? 'active' : ''}" data-ch-tab="ledger" title="算力账本">账本</button>
             </div>
             <button type="button" class="ch-btn" id="ch-refresh-btn" ${state.busyAction ? 'disabled' : ''}>刷新</button>
-            <button type="button" class="ch-btn primary" id="ch-release-all-btn" ${state.busyAction || !ov ? 'disabled' : ''}>${chIcon('bolt', 13)} 一键清显存</button>
+            <button type="button" class="ch-btn" id="ch-release-all-btn" ${state.busyAction || !ov ? 'disabled' : ''}>${chIcon('bolt', 13)} 一键清显存</button>
           </div>
         </header>
 
+        ${state.activeTab==='overview' ? renderShortcuts(ov) : ''}
         <section class="ch-kpi-strip ch-kpi-strip-3">
           <div class="ch-kpi-card">
             <div class="ch-kpi-row">
@@ -2168,6 +2189,7 @@
       </div>
     `;
 
+    window.AgentChatUX?.restore(state.root);
     const nextShell = state.root.querySelector('.ch-shell');
     if (nextShell && prevScrollTop > 0) {
       nextShell.scrollTop = prevScrollTop;
@@ -2256,6 +2278,8 @@
       btn.addEventListener('click', () => {
         const next = btn.getAttribute('data-ch-tab') || btn.getAttribute('data-ch-tab-jump');
         if (next && next !== state.activeTab) {
+          if (!btn.hasAttribute('data-guide-jump')) window.AgentChatUX?.write('compute.tab', next);
+          state.root.querySelector('.ch-shell')?.scrollTo(0,0);
           state.activeTab = next;
           if (next === 'ledger' && !state.ledger.data) loadLedger();
           else render();
@@ -3720,9 +3744,12 @@
     window.AiryShell.register('compute', {
       label: '算力中枢',
       mount(sec) {
+        const tab = window.AgentChatUX?.read('compute.tab');
+        if (['overview','fleet','engines','orchestrator','ledger'].includes(tab)) state.activeTab=tab;
         state.root = sec;
         state.open = true;
-        render();
+        if (state.activeTab==='ledger' && !state.ledger.data) loadLedger();
+        else render();
         loadOverview(true, true);
         startPolling();
       },

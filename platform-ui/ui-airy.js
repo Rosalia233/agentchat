@@ -3242,7 +3242,7 @@
       { label: '建群', icon: 'message-plus', target: byId('show-create-group') },
     ]);
     const helpPop = menuPop('v6-help-pop', [
-      { label: '接入模型与新手引导', icon: 'compass', target: byId('onboarding-open') },
+      { label: '新手指南 · 三步上手', icon: 'compass', target: byId('onboarding-open') },
       { label: '使用问卷', icon: 'clipboard-list', target: byId('survey-entry') },
       { label: '赞赏码', icon: 'gift', target: byId('reward-app-open') },
     ]);

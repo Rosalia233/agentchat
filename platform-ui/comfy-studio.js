@@ -512,7 +512,7 @@
     const el = $('#cs-toast');
     if (!el) return;
     const ms = Math.max(1200, Number(durationMs) || 3800);
-    el.textContent = msg;
+    el.textContent = kind==='error' && window.AgentChatUX ? window.AgentChatUX.explain(msg,'comfy') : msg;
     el.className = `cs-pill ${kind === 'error' ? 'danger' : (kind === 'ok' ? 'ok' : 'warn')}`;
     el.hidden = false;
     clearTimeout(state.toastTimer);
@@ -2477,8 +2477,8 @@
             <details class="cs-tools"><summary class="cs-btn sm" aria-label="更多工具">${csIcon('sliders',14)} 工具</summary>
               <div class="cs-tools-list">            <button type="button" class="cs-btn sm cs-ws-pill" id="cs-ws-btn" title="切换或新建创作工作区">${csIcon('folder', 13)}<span id="cs-ws-label">工作区</span></button>
             <button type="button" class="cs-btn sm" id="cs-top-import-btn" title="导入 ComfyUI API JSON">${csIcon('import', 13)}<span>导入 JSON</span></button>
-            <button type="button" class="cs-btn sm" id="cs-png-info-btn" title="拖入任意 ComfyUI / C 站 PNG 成品图，秒拆正负向提示词、Seed 与 LoRA">${csIcon('sparkle', 13)}<span>PNG 咒语反查</span></button>
-            <button type="button" class="cs-btn sm" id="cs-extensions-btn" title="管理内置扩展模块与本机 extensions/*.ext.json 自定义魔改包">${csIcon('layers', 13)}<span>扩展与魔改</span></button>
+            <button type="button" class="cs-btn sm" id="cs-png-info-btn" title="拖入任意 ComfyUI / C 站 PNG 成品图，秒拆正负向提示词、Seed 与 LoRA">${csIcon('sparkle', 13)}<span>从 PNG 读取提示词</span></button>
+            <button type="button" class="cs-btn sm" id="cs-extensions-btn" title="管理内置扩展模块与本机 extensions/*.ext.json 自定义魔改包">${csIcon('layers', 13)}<span>管理扩展</span></button>
             <button type="button" class="cs-btn sm" id="cs-free-vram-btn" title="安全释放 ComfyUI 空闲显存">${csIcon('zap', 13)}<span>释放显存</span></button>
             <button type="button" class="cs-btn sm" id="cs-config-btn">${csIcon('sliders', 13)}<span>设置</span></button>
             <button type="button" class="cs-btn sm" id="cs-pro-ui-btn" title="切换极简默认视图与专业参数展开视图">${csIcon('sliders', 13)}<span id="cs-pro-ui-label">${state.proUi ? '切回极简视图' : '展开专业控件'}</span></button>
@@ -2486,6 +2486,7 @@
             <span class="cs-pill" id="cs-hw-pill"><span class="cs-dot"></span><span>检测硬件中…</span></span></div>
             </details>
 
+            <button type="button" class="ux-guide" data-ux-guide="comfy" title="新手指南" aria-label="新手指南"><b aria-hidden="true">?</b><span>新手指南</span></button>
           </div>
         </header>
         <div class="cs-body" id="cs-body"></div>
@@ -2493,6 +2494,32 @@
       </div>
     `;
     const tools = $('.cs-tools', sec);
+    sec.querySelector('.cs-topbar').addEventListener('click', e=>{
+      const btn=e.target.closest('[data-cs-tab]');
+      const tab=btn?.dataset.csTab;
+      if(['catalog','workbench','loras'].includes(tab) && !btn.hasAttribute('data-guide-jump'))
+        window.AgentChatUX?.write('studio.view.'+state.studioMode,tab);
+    });
+    sec.querySelector('.cs-shell').addEventListener('click',e=>{
+      const target=e.target.closest('[data-cs-setup]')?.dataset.csSetup;
+      if(!target)return;
+      if(target==='start'){
+        // Only start an available local runtime. Never turn a stale invitation into Stop.
+        if(state.bootstrap?.localExecution && !state.bootstrap.health?.online && state.bootstrap.runtime?.canStart
+          && !state.bootstrap.runtime.starting && !state.bootstrap.runtime.stopping && !state.runtimeBusy)void handleComfyRuntimeAction();
+      }else if(target==='config')openConfigModal();
+      else if(target==='refresh')loadBootstrap(true);
+      else if(target==='catalog')$('#cs-tab-catalog')?.click();
+      else if(target==='write'){
+        if(!domainWorkflows(state.studioMode).length)return;
+        state.rightCollapsed=false;
+        state.rightTab='prompt';
+        state.promptMode='direct';
+        $('#cs-tab-workbench')?.click();
+        const input=$('#cs-direct-pos');
+        input?.scrollIntoView({block:'center'});input?.focus({preventScroll:true});
+      }
+    });
     sec.addEventListener('click', e => {
       if (!e.target.closest('.cs-tools') || e.target.closest('.cs-tools-list button')) tools.open = false;
     });
@@ -2709,7 +2736,7 @@
     state.loading = true;
     const bodyEl = $('#cs-body');
     if (bodyEl && !state.bootstrap) {
-      bodyEl.innerHTML = '<p class="cs-muted">正在检测显卡显存、扫描本地 ComfyUI 模型与工作流…</p>';
+      bodyEl.innerHTML = '<p class="cs-muted">正在查找电脑上的模型和创作工具…</p>';
     }
     try {
       const data = await comfyApi(`/api/collab/comfy/bootstrap${refresh ? '?refresh=1' : ''}`);
@@ -2739,7 +2766,10 @@
       }
       if (!refresh) {
         const hasVisited = safeStorageGet('agent-chat-comfy-visited') === '1';
-        if (modeWfs.length > 0 && (preferWorkbench || hasVisited)) {
+        const previous=window.AgentChatUX?.read('studio.view.'+state.studioMode);
+        if (!preferWorkbench && (['catalog','loras'].includes(previous) || previous==='workbench' && modeWfs.length)) {
+          state.viewTab=previous;
+        } else if (modeWfs.length > 0 && (preferWorkbench || hasVisited)) {
           state.viewTab = 'workbench';
         } else {
           state.viewTab = 'catalog';
@@ -2777,7 +2807,10 @@
       syncDownloadPolling();
     } catch (err) {
       if (epoch !== bootstrapEpoch) return;
-      if (bodyEl) bodyEl.innerHTML = `<div class="cs-hw-warn">连接创作台后端失败：${esc(err.message)}</div>`;
+      if(state.bootstrap)showToast(err.message,'error');
+      else if(bodyEl)bodyEl.innerHTML=`<section class="cs-first-step" role="status">
+        <h3>暂时连不上创作台</h3><p>先打开电脑上的 Agent Chat，确认已登录，再点重新连接。</p>
+        <button type="button" class="ux-action" data-cs-setup="refresh">重新连接</button></section>`;
     } finally {
       if (epoch !== bootstrapEpoch) return;
       state.loading = false;
@@ -3370,9 +3403,12 @@
   function rememberReading(root,scope){
     for(const el of root.querySelectorAll('details[data-read]')){
       const key=scope+'/'+el.dataset.read;
-      if(readingState.has(key))el.open=true;
+      const remembered=window.AgentChatUX?.read('studio.fold.'+key);
+      if(remembered)el.open=remembered==='open';
+      else if(readingState.has(key))el.open=true;
       el.ontoggle=()=>{
         if(!el.isConnected)return;
+        window.AgentChatUX?.write('studio.fold.'+key,el.open?'open':'closed');
         if(el.open)readingState.set(key,true);else readingState.delete(key);
         if(readingState.size>150)readingState.delete(readingState.keys().next().value);
       };
@@ -3662,7 +3698,7 @@
         <div class="cs-onboard-head">
           <span class="cs-title-ico" style="width:40px;height:40px;border-radius:12px;">${csIcon('palette', 20)}</span>
           <div>
-            <h3>先选一个创作工作区，开始你的本地生图 / 视频创作</h3>
+            <h3>先选一个保存作品的文件夹</h3>
             <p class="cs-muted" style="margin:4px 0 0;">如果你是从 0 开始，选一块剩余空间充足的盘一键建好文件夹即可；已有文件夹也能直接绑定。</p>
           </div>
         </div>
@@ -3746,6 +3782,11 @@
   }
 
   function renderCatalogCardsHtml(items, bs, effTier) {
+    if(!items.length && !(bs.catalog?.items||[]).some(x=>state.studioMode==='video'?x.kind==='video':x.kind!=='video')){
+      if(!bs.health?.online)return '';
+      return `<section class="cs-cat-empty"><b>还没有可选的模型</b><p>在设置里添加模型目录，保存后刷新列表。已有工作流也可以直接导入。</p>
+        <button class="ux-secondary" type="button" data-cs-setup="config">设置模型目录</button></section>`;
+    }
     if (!items.length) {
       const hint = state.studioMode === 'video'
         ? '可以试试搜视频模型关键词（例如：Wan 2.2、Wan 2.1、LTX 0.9.8、混元、720p、I2V），或清空当前筛选条件。'
@@ -4126,6 +4167,23 @@
     `;
   }
 
+  function firstStep(bs,hasWorkflow){
+    const video=state.studioMode==='video';
+    const running=bs.runtime?.starting||bs.runtime?.stopping||state.runtimeBusy;
+    const canStart=bs.localExecution&&bs.runtime?.canStart;
+    if(!bs.health?.online)return `<section class="cs-first-step" data-cs-offline>
+      <h3>${running?'正在连接 ComfyUI…':'先连接电脑上的 ComfyUI'}</h3>
+      <p>${bs.localExecution
+        ?canStart?'点「启动 ComfyUI」，等状态变为在线。再选一个模型，写下想要的画面。':'打开设置，选好 ComfyUI 文件夹和 Python 程序。保存后启动，再检查连接。'
+        :'在电脑上启动 ComfyUI，核对设置里的连接地址，再点「检查连接」。'}</p>
+      <div>${canStart?`<button type="button" class="ux-action" data-cs-setup="start" ${running?'disabled':''}>启动 ComfyUI</button>`:''}
+      <button type="button" class="${canStart?'ux-secondary':'ux-action'}" data-cs-setup="config">打开设置</button>
+      <button type="button" class="ux-secondary" data-cs-setup="refresh">检查连接</button></div></section>`;
+    if(hasWorkflow && !video)return `<section class="cs-first-step"><h3>一句话出图</h3><p>用已有工作流开始，输入画面描述后点生成。</p>
+      <button type="button" class="ux-action" data-cs-setup="write">写画面描述</button></section>`;
+    return '';
+  }
+
   function renderCatalogView(root) {
     const bs = state.bootstrap;
     const hw = bs.hardware || {};
@@ -4161,6 +4219,7 @@
       : '';
     root.innerHTML = `
       <div class="cs-catalog-wrap">
+        ${selected==='base'?firstStep(bs,domainWfs.length>0):''}
         <div class="cs-hw-banner">
           <div class="cs-hw-main">
             <h3>${esc(hw.gpuName || '本机硬件')} <small>${esc(isMultiGpu ? `共 ${totalVramCapDisp}GB (${hwGpus.length}卡)` : (hw.vramTierLabel || '自动匹配'))} · ${baseCount} 个底模</small></h3>
@@ -4182,7 +4241,8 @@
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
             ${bs.localExecution ? `<button type="button" class="cs-btn" id="cs-cat-link-models-btn" title="已有本地模型或 ComfyUI-Desktop 共享模型库？点此直接关联并扫描">${csIcon('folder', 14)}<span>关联本地模型目录</span></button>` : ''}
-            <button type="button" class="cs-btn" id="cs-cat-import-btn">${csIcon('import', 14)}<span>导入外部 JSON</span></button>
+            <details class="cs-read" data-read="external-import"><summary>已有工作流</summary>
+            <button type="button" class="cs-btn" id="cs-cat-import-btn">${csIcon('import', 14)}<span>导入 JSON 文件</span></button></details>
             ${domainWfs.length ? `<button type="button" class="cs-btn primary" id="cs-cat-goto-wb">进入${isVideoMode ? '视频' : '生图'}工作台 (${domainWfs.length}) →</button>` : ''}
           </div>
         </div>
@@ -4560,6 +4620,10 @@
       };
     }
 
+    if(!bs.health?.online){
+      const pane=root.querySelector('.cs-wb-right .cs-pane-body');
+      pane?.insertAdjacentHTML('afterbegin',firstStep(bs,!!wf));
+    }
     if (wf) {
       const inspector = $('.cs-wb-right', root);
       const actions = $('.cs-pane-body > .cs-run-bar',inspector);
@@ -7765,12 +7829,12 @@
           </div>
           <button type="button" class="cs-link-btn" id="cs-direct-neg-toggle">${showNeg ? '收起负向词' : (String(draft.neg || '').trim() ? '负向词 (已填)' : '负向词')}</button>
         </div>
-        <textarea id="cs-direct-pos" aria-label="画面描述" class="cs-ai-textarea" rows="4" placeholder="描述画面，输入角色名或触发词可调用角色卡">${esc(draft.pos)}</textarea>
-        ${wf.mode === 'preset' ? `<div class="cs-quick">
+        <textarea id="cs-direct-pos" aria-label="画面描述" class="cs-ai-textarea" rows="4" placeholder="用一句话描述画面，例如清晨海边的白色灯塔，淡彩水粉画">${esc(draft.pos)}</textarea>
+        ${wf.mode === 'preset' ? `<details class="cs-read cs-quick-advanced" data-read="size-seed" ${state.proUi?'open':''}><summary>画面尺寸、步数与随机种子</summary><div class="cs-quick">
           <div><span>画面尺寸</span><div><input aria-label="宽度" type="number" data-quick="width" min="256" max="2048" value="${value('width',1024)}"> × <input aria-label="高度" type="number" data-quick="height" min="256" max="2048" value="${value('height',1536)}"></div></div>
           <label>采样步数<input type="number" data-quick="steps" min="1" max="80" value="${value('steps',12)}"></label>
           <label title="-1 表示每次随机">随机种子<input type="number" data-quick="seed" min="-1" value="${value('seed',-1)}"></label>
-        </div>` : ''}
+        </div></details>` : ''}
         <div class="cs-tag-group" id="cs-direct-char-bar">${renderDirectCharBarInnerHtml(wf, draft.pos)}</div>
         ${loraTriggers.length ? `
           <details class="cs-read" data-read="triggers"><summary>画风触发词 · ${loraTriggers.length}</summary>
@@ -7857,11 +7921,11 @@
         ${vramPillHtml}
       </div>
       ${sideLiveProgHtml}
-      ${renderBatchControlsHtml(wf)}
+      ${state.studioMode==='video' || state.proUi ? renderBatchControlsHtml(wf) : `<details class="cs-read" data-read="batch"><summary>批量生成</summary>${renderBatchControlsHtml(wf)}</details>`}
       ${renderVideoQuickStripHtml(wf)}
 
       <div class="cs-prompt-mode-tabs" role="tablist" aria-label="提词方式切换">
-        <button type="button" class="cs-prompt-mode-tab ${pm === 'direct' ? 'active' : ''}" data-prompt-mode="direct" title="直接写正负提示词并注入 LoRA 触发词，零外部调用">本地直写</button>
+        <button type="button" class="cs-prompt-mode-tab ${pm === 'direct' ? 'active' : ''}" data-prompt-mode="direct" title="直接写正负提示词并注入 LoRA 触发词，零外部调用">${state.studioMode==='video'?'画面描述':'一句话出图'}</button>
         <button type="button" class="cs-prompt-mode-tab ${pm === 'local_polish' ? 'active' : ''}" data-prompt-mode="local_polish" title="本机 0.6B~4B 轻量 GGUF 润色提示词，默认 CPU 0显存且用完秒关">本地润色</button>
         <button type="button" class="cs-prompt-mode-tab ${pm === 'collab_ai' ? 'active' : ''}" data-prompt-mode="collab_ai" title="连接专属协作室 AI 助手同时调参数与挂 LoRA">协作室 AI</button>
       </div>

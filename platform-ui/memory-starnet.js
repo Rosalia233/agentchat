@@ -224,7 +224,7 @@
       const truncated = q('.sn-truncated');
       truncated.hidden = matches.length <= shown.length;
       truncated.textContent = `星图画了 ${shown.length} / ${matches.length} 条，全部见右侧列表`;
-      const empty = q('.sn-empty'); empty.hidden = matches.length > 0; empty.textContent = model.nodes.length ? '没有匹配的记忆或技能' : '还没有记忆。聊得多了，Bot 记下的事会出现在这里。';
+      const empty = q('.sn-empty'); empty.hidden = matches.length > 0; empty.textContent = model.nodes.length ? '没有找到，换个关键词或清除筛选试试。' : '还没有记忆。点「管理记忆」添加第一条。';
       requestPaint();
     }
 

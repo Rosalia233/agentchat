@@ -139,7 +139,7 @@ async function loadApiBots() {
     apiBotState.bots = Array.isArray(data.bots) ? data.bots : [];
     apiBotState.cliBots = Array.isArray(cliBots) ? cliBots : [];
   } catch (error) {
-    if ($('apibot-list')) $('apibot-list').textContent = '读取 Bot 失败：' + error.message;
+    if ($('apibot-list')) $('apibot-list').textContent = '没能读取助手列表，请检查连接后重新打开 AI。';
     throw error;
   }
   renderApiBotList();
@@ -165,7 +165,7 @@ function renderApiBotList() {
   if (!apiBotState.bots.length && !cliBots.length) {
     const p = document.createElement('p');
     p.className = 'muted apibot-empty';
-    p.textContent = '还没有 AI Bot。点右上角「＋ 新建」创建 API Bot 或接入本机 CLI Agent。';
+    p.textContent = '点「新建助手」连接模型，或拖入酒馆角色卡。';
     box.append(p);
     return;
   }
@@ -185,7 +185,8 @@ function renderApiBotList() {
   if (cliBots.length) {
     const sep = document.createElement('div');
     sep.style.cssText = 'margin:10px 6px 4px;font-size:11px;font-weight:600;opacity:.62;letter-spacing:.3px;';
-    sep.textContent = `本机 CLI Agent (${cliBots.length})`;
+    sep.className='ux-cli-group';
+    sep.textContent = `本机助手 (${cliBots.length})`;
     box.append(sep);
     for (const cb of cliBots) {
       const row = document.createElement('button');
@@ -366,7 +367,13 @@ function renderApiBotPanel() {
   if (!bot) {
     // #3（12-07）：已有 Bot 但没选中时直接进第一个的驾驶舱，不再显示「创建第一个」误导
     if (apiBotState.bots.length && !apiBotState.currentId) { selectApiBot(apiBotState.bots[0].id); return; }
-    panel.innerHTML = '<div class="apibot-welcome"><h2>AI 指挥舱</h2><p>还没有 AI Bot。支持创建 API Bot、一键接入本机 CLI Agent 或连接外部 Agent；本机 QQ Agent、手机配对都在右上角「接入管理器」里。</p><button type="button" class="primary" id="apibot-create-inline">＋ 新建第一个 Bot</button></div>';
+    const hasChoices=Boolean(apiBotState.bots.length || apiBotState.cliBots?.length);
+    panel.innerHTML = `<div class="apibot-welcome ux-welcome">
+      <h2>${hasChoices?'选择一个助手':'创建你的第一个助手'}</h2>
+      <p>${hasChoices?'点列表里的名字查看配置，也可以添加新助手。':'有模型地址就能接入。已有角色卡？点「酒馆角色」，再拖入文件。'}</p>
+      <div class="ux-choices"><button type="button" class="ux-action" id="apibot-create-inline">＋ 新建助手</button>
+      <button type="button" class="ux-secondary" data-ux-view="memory" data-ux-kb>本地知识库</button></div>
+    </div>`;
     $('apibot-create-inline').onclick = openAddBotChooser;
     return;
   }
@@ -500,10 +507,10 @@ function ensureApiBotCockpitShell() {
   toggle.className = 'ck-connect-toggle';
   toggle.setAttribute('aria-expanded', 'false');
   toggle.setAttribute('aria-controls', 'apibot-connect');
-  toggle.textContent = '接入管理器';
+  toggle.textContent = '更多接入';
   toggle.title = '本机 QQ Agent 扫描、文件夹选择、手机配对、官网 / 自定义 Bot';
   const create = document.getElementById('apibot-create');
-  if (create) { create.textContent = '＋ 新建 Bot'; create.before(toggle); } else head?.append(toggle);
+  if (create) { create.textContent = '＋ 新建助手'; create.before(toggle); } else head?.append(toggle);
   const drawer = document.createElement('aside');
   drawer.id = 'apibot-connect';
   drawer.className = 'ck-connect';
@@ -511,6 +518,11 @@ function ensureApiBotCockpitShell() {
   drawer.setAttribute('aria-label', '接入管理器');
   drawer.innerHTML = '<div class="ck-connect-head"><b>接入管理器</b><small>不常用的接入与配对都在这里</small><button type="button" class="ck-connect-close" aria-label="收起">×</button></div><div class="ck-connect-body"></div><div class="ck-connect-foot"><button type="button" class="primary" id="apibot-connect-create">＋ 新建自定义 API Bot</button></div>';
   head?.after(drawer);
+  const external=head?.querySelector('#external-agents-open');
+  if(external){
+    external.textContent='管理外部助手';
+    drawer.querySelector('.ck-connect-foot').prepend(external);
+  }
   const body = drawer.querySelector('.ck-connect-body');
   const setOpen = (open) => { drawer.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); };
   toggle.onclick = () => setOpen(drawer.hidden);
@@ -521,7 +533,7 @@ function ensureApiBotCockpitShell() {
     for (const node of ws.querySelectorAll(':scope > .qqa-panel, :scope > .local-bot-connection')) body.append(node);
     const n = body.childElementCount;
     toggle.dataset.count = n ? String(n) : '';
-    if (!n && !body.querySelector('.ck-connect-empty')) body.innerHTML = '<p class="ck-connect-empty muted">这里会出现本机 QQ Agent 扫描（桌面客户端）和官网 / 本机 Bot 切换（官网打开时）。</p>';
+    if (!n && !body.querySelector('.ck-connect-empty')) body.innerHTML = '<p class="ck-connect-empty muted">在桌面端可扫描本机助手。要接入其他模型，请点下方「新建自定义 API Bot」。</p>';
     else if (n > 1) body.querySelector('.ck-connect-empty')?.remove();
   };
   adopt();
@@ -1613,7 +1625,7 @@ function bindApiBotFormSave(bot, profiles = []) {
       apiBotState.currentId = data.bot?.id || apiBotState.currentId;
       renderApiBotList();
       renderApiBotPanel();
-    } catch (error) { $('apibot-form-status').textContent = error.message; } finally { if(saveButton.isConnected)saveButton.disabled=false; }
+    } catch (error) { $('apibot-form-status').textContent = window.AgentChatUX?.explain(error,'chat') || error.message; } finally { if(saveButton.isConnected)saveButton.disabled=false; }
   };
 }
 

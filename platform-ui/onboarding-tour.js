@@ -1868,12 +1868,207 @@
     renderStep();
   }
 
+  // The short tour is presentation-only. Jumping never submits, downloads or starts a model.
+  const chapters = {
+    chat: { name:'聊天', rail:'recent', intro:'从聊天开始', summary:'在 AI 里建一个助手。导入喜欢的角色，或让助手参考电脑里的文档。', steps:[
+      ['新建第一个助手','打开 AI，点「新建助手」。选一个能用的模型，给助手起名并保存。','回到消息列表，点它的名字发一句「你好」。没接模型可以先去算力页。','#apibot-create'],
+      ['拖入酒馆角色卡','在 AI 打开「酒馆角色」，拖入一张 PNG 角色卡。也可以点选文件，大小不超过 8 MB。','看一眼角色名和开场白，选好本机模型再聊天。勾选「同时导入世界书」可以带上背景设定。','#workspace-apibots [data-open-characters]'],
+      ['让助手参考本地文档','切到记忆，打开「本地知识库」。新建一个库，加入文件或文件夹。','勾选本机模型组或自己的协作室。在「离线检索测试」输入问题，看看能否找到原文。','#lkb-toggle-create:enabled,.mh-kb'],
+    ]},
+    collab: { name:'协作室', rail:'collab', intro:'把任务交给团队', summary:'让助手梳理目标，交给成员分工、执行和检查。你可以随时补充要求。', steps:[
+      ['先选好搭档','新建或打开一间协作室，从「成员与模型」选一个主控，再加执行成员。','主控安排工作，执行成员负责动手。需要复核时，再加一位审查成员。','#collab-settings-roster,#collab-toggle-ins,#pa-bind-lead-btn,#collab-topbar'],
+      ['说清结果，再开始协作','切到「工作流」，写下目标和验收要求，点「开始协作」。','例如「整理本周记录，按日期列出待办」。执行中想改这一单，就用「补充意见」。','#collab-prompt,[data-room-channel="workflow"]'],
+      ['睡前把后续任务排好','第一单运行时，写好下一单，点「+ 排队」。每个独立任务各排一次。','回到队列核对顺序。电脑要保持开机、联网、不休眠。遇到需要确认的操作，任务会等你处理。','#collab-enqueue-btn,#cb-work-hint,#collab-prompt'],
+    ]},
+    comfy: { name:'创作室', rail:'comfy', intro:'把一句话变成图', summary:'在创作台用电脑上的模型画图。喜欢的效果可以保存成工作流，下次直接用。', steps:[
+      ['连上电脑里的 ComfyUI','在创作台点「启动 ComfyUI」。如果没有启动按钮，从「工具 → 设置」检查路径或地址。','保存后点刷新，等状态变成在线。如果用手机，请先在电脑上登录相同账号并启动服务。','[data-cs-offline],#cs-comfy-act-btn,.cs-tools summary'],
+      ['写一句话，出第一张图','从「推荐基底」选一个适合电脑的模型。第一次先部署，已有工作流可直接进工作台。','选「一句话出图」，写「清晨的海边，一座白色灯塔」，检查画面尺寸后点生成。','#cs-direct-pos,[data-cs-setup="write"],#cs-tab-catalog'],
+      ['用 LoRA 换画风','LoRA 是给模型加的风格或角色。先打开「LoRA 角色库」，选和当前模型匹配的款式。','回工作台点「高级 → LoRA」加入它，从较低强度开始试。采样器等选项在「参数」中。','#cs-tab-loras'],
+    ]},
+    compute: { name:'算力', rail:'compute', intro:'看懂电脑能跑什么', summary:'在算力中枢找模型、看磁盘、分配显存。启动本地模型后，就能拿它建聊天助手。', steps:[
+      ['找到合适的模型','已有模型就从「磁盘」重新扫描。还没下载，去「模型库」挑一个较小的模型。','下载前看看磁盘剩余空间。第一次用，优先选能装进可用显存的小模型。','[data-ch-tab="engines"]'],
+      ['启动模型，建聊天 Bot','在控制台选好本地模型，点「启动」。等状态在线，就可以点「创建 Bot」。','只有一个可用模型时，总览也有快捷入口。用完回控制台，找到同一行点停止。','[data-ch-fl-start],[data-ch-fl-stop],[data-ch-tab="fleet"]'],
+      ['给聊天和出图留空间','回到总览，找到「显存模式」。平时选平衡，准备出图就选创作优先。','显存快满时，先等正在执行的任务结束，再停掉不用的模型。仍然不够就减小图片尺寸。','.ch-profile-bar'],
+    ]},
+  };
+  const topics=Object.keys(chapters);
+  let shortTour=null, highlighted=null, jumpVersion=0, highlightTimer;
+  const railButton=key=>document.querySelector('.v6-rail-btn[data-key="'+key+'"]');
+  const isOnScreen=el=>el?.isConnected && el.getClientRects().length && getComputedStyle(el).visibility!=='hidden';
+  function clearMarker(){
+    clearTimeout(highlightTimer);
+    highlighted?.classList.remove('ux-guide-highlight');
+    highlighted=null;
+    document.getElementById('ac-guide-return')?.remove();
+  }
+  function markGuideTarget(el){
+    if(!isOnScreen(el))return;
+    highlighted=el;
+    el.classList.add('ux-guide-highlight');
+  }
+  function dismissGuide(status='skipped'){
+    jumpVersion++;
+    clearMarker();
+    if(!shortTour)return;
+    const {dlg,mode,focus}=shortTour;
+    shortTour=null;
+    if(mode==='quick' && !isDone('main'))writeStorage('main',status);
+    if(dlg.open)dlg.close();
+    dlg.remove();
+    if(focus?.isConnected && mode!=='quick')focus.focus({preventScroll:true});
+  }
+  async function visitGuideTarget(topic,index){
+    dismissGuide();
+    const version=jumpVersion;
+    const chapter=chapters[topic];
+    const room=topic==='collab';
+    const mobileStudio=topic==='comfy' && window.ACStudioAccount?.ready?.();
+    const key=topic==='chat'?(index===2?'memory':'apibots'):chapter.rail;
+    const workspace=()=>document.getElementById('workspace-'+key);
+    const selectTab=el=>{
+      if(!el)return;
+      el.setAttribute('data-guide-jump','');
+      try{ el.click(); }finally{el.removeAttribute('data-guide-jump');}
+    };
+    try{
+      if(!isOnScreen(workspace()) || mobileStudio){
+        if(!room && window.AgentChatCollab?.isOpen())window.AgentChatCollab.close({immediate:true,fromPopstate:true});
+        if(topic!=='comfy' && window.AgentChatComfyStudio?.isOpen())window.AgentChatComfyStudio.close();
+        if(topic!=='compute' && isOnScreen(document.getElementById('workspace-compute')))window.AgentChatComputeHub?.close();
+        if(mobileStudio)window.ACStudioAccount.open();
+        else if(topic==='chat')window.AgentChatUX?.view(key);
+        else if(railButton(key))railButton(key).click();
+        else if(room)await window.AgentChatCollab?.open();
+        else if(topic==='comfy')await window.AgentChatComfyStudio?.open();
+        else window.AgentChatComputeHub?.open();
+      }
+      let prepared=false, found;
+      for(let i=0;i<35 && !mobileStudio;i++){
+        if(version!==jumpVersion)return;
+        const host=workspace();
+        if(isOnScreen(host)){
+          const tab = topic==='compute' ? '[data-ch-tab="'+['engines','fleet','overview'][index]+'"]'
+            : room && index>0 ? '[data-room-channel="workflow"]'
+            : topic==='chat' && index===2 ? '[data-mh="kb"]' : '';
+          const button=tab && host.querySelector(tab);
+          if(button && !prepared){
+            prepared=true;
+            if(button.getAttribute('aria-pressed')!=='true' && button.getAttribute('aria-selected')!=='true' && !button.classList.contains('active'))selectTab(button);
+          }
+          found=chapter.steps[index][3].split(',').map(sel=>host.querySelector(sel)).find(isOnScreen);
+          // The library redraws once when the index arrives. Wait for its final button.
+          if(found && (!tab||prepared) && !found.matches('.mh-kb'))break;
+        }
+        await new Promise(r=>setTimeout(r,60));
+      }
+      if(version!==jumpVersion)return;
+      if(found){
+        found.scrollIntoView({block:'center',inline:'nearest'});
+        markGuideTarget(found);
+      }
+      const back=document.createElement('button');
+      back.id='ac-guide-return';back.type='button';back.className='ux-action';
+      back.textContent=found||mobileStudio?'继续指南':'入口暂不可用 · 返回指南';
+      const box=found?.getBoundingClientRect();
+      if(box && box.top<130 && box.bottom>60){back.style.top='auto';back.style.bottom='max(18px,env(safe-area-inset-bottom))';}
+      back.onclick=()=>openGuide(topic,index);
+      document.body.appendChild(back);
+      highlightTimer=setTimeout(clearMarker,8000);
+    }catch{
+      if(version===jumpVersion)openGuide(topic,index,'页面暂时打不开，请检查连接后再试。');
+    }
+  }
+  function openGuide(mode='chat',index=0,notice=''){
+    if(!topics.includes(mode) && mode!=='quick')return;
+    const quick=mode==='quick';
+    if(state.active)stop('skipped');
+    const focus=shortTour?.focus||document.activeElement;
+    dismissGuide();
+    const dlg=document.createElement('dialog');
+    dlg.id='ac-start-guide';
+    dlg.setAttribute('aria-labelledby','ux-guide-title');
+    dlg.classList.toggle('ux-quick',quick);
+    document.body.appendChild(dlg);
+    shortTour={dlg,mode,focus};
+    function draw(){
+      clearMarker();
+      const chapter=chapters[quick?topics[index]:mode];
+      const count=quick?topics.length:chapter.steps.length;
+      const [title,body,tip]=quick?[chapter.intro,chapter.summary,'']:chapter.steps[index];
+      dlg.dataset.topic=mode;
+      dlg.dataset.step=String(index);
+      dlg.innerHTML=`
+        <header><span>${quick?'30 秒认路':'新手指南'}　${index+1} / ${count}</span>
+          <button type="button" class="ux-secondary" data-tour="close">${quick?'跳过':'关闭'}</button></header>
+        <nav aria-label="指南章节">${topics.map((id,i)=>`<button type="button" data-section="${id}" aria-pressed="${quick?i===index:id===mode}">${chapters[id].name}</button>`).join('')}</nav>
+        ${quick?'':`<div class="ux-steps" aria-label="选择步骤">${chapter.steps.map(([t],i)=>`<button type="button" data-step-index="${i}" aria-label="第 ${i+1} 步，${t}" aria-current="${i===index?'step':'false'}">${i+1}</button>`).join('')}</div>`}
+        <div aria-live="polite"><h2 id="ux-guide-title">${title}</h2><p>${body}</p>
+          ${tip?`<p class="ux-guide-tip">${tip}</p>`:''}</div>
+        ${notice?'<p role="status"></p>':''}
+        <footer>${index?'<button type="button" class="ux-secondary" data-tour="prev">上一步</button>':''}
+          ${quick?'':'<button type="button" class="ux-secondary" data-tour="go">带我去这里</button>'}
+          <button type="button" class="ux-action" data-tour="next">${index+1<count?'下一步':quick?'开始使用':'完成'}</button></footer>
+        ${quick?'':`<details><summary>30 秒认路与进阶教程</summary><div>
+          <button type="button" data-tour="quick">30 秒认路</button>
+          <button type="button" data-tour="general">接入模型</button>
+          <button type="button" data-tour="qqagent">QQ 助手</button>
+          <button type="button" data-tour="more">协作详解</button></div></details>`}`;
+      if(notice)dlg.querySelector('[role=status]').textContent=notice;
+      if(quick)markGuideTarget(railButton(chapter.rail));
+      dlg.scrollTop=0;
+    }
+    dlg.addEventListener('click',e=>{
+      const btn=e.target.closest('button');
+      if(!btn)return;
+      const {section,stepIndex,tour}=btn.dataset;
+      notice='';
+      if(section){
+        if(quick)index=topics.indexOf(section);
+        else{mode=shortTour.mode=section;index=0;}
+      }else if(stepIndex!=null)index=Number(stepIndex);
+      else if(tour==='prev')index--;
+      else if(tour==='next'){
+        if(++index>=(quick?topics.length:chapters[mode].steps.length))return dismissGuide('completed');
+      }else if(tour==='close')return dismissGuide();
+      else if(tour==='go')return void visitGuideTarget(mode,index);
+      else if(tour==='quick')return openGuide('quick');
+      else{
+        dismissGuide();
+        if(tour==='more'){
+          if(!isCollabReady())window.AgentChatCollab?.open();
+          requestAnimationFrame(()=>startCollab({replay:true}));
+        }else start({replay:true,track:tour});
+        return;
+      }
+      draw();
+      const selector=section?'[data-section="'+section+'"]':stepIndex!=null?'[data-step-index="'+stepIndex+'"]':'[data-tour="'+tour+'"]';
+      (dlg.querySelector(selector)||dlg.querySelector('[data-tour=next]')).focus({preventScroll:true});
+    });
+    dlg.addEventListener('cancel',e=>{e.preventDefault();dismissGuide();});
+    dlg.addEventListener('close',()=>{if(shortTour?.dlg===dlg)dismissGuide();});
+    draw();
+    if(quick){
+      dlg.show();
+      focus?.focus?.({preventScroll:true});
+    }else dlg.showModal();
+  }
+  document.addEventListener('click',e=>{
+    const btn=e.target.closest?.('[data-ux-guide]');
+    if(btn)openGuide(btn.dataset.uxGuide);
+  });
+  document.addEventListener('pointerdown',e=>{
+    if(shortTour?.mode==='quick' && !shortTour.dlg.contains(e.target))dismissGuide();
+  },true);
+  document.addEventListener('keydown',e=>{
+    if(shortTour?.mode==='quick' && e.key==='Escape')dismissGuide();
+  });
+
   function bindReplayButtons() {
     const sideBtn = document.getElementById('onboarding-open');
     if (sideBtn && !sideBtn.dataset.obBound) {
       sideBtn.dataset.obBound = '1';
       sideBtn.addEventListener('click', () => {
-        start({ replay: true });
+        openGuide();
       });
     }
     const menuBtn = document.getElementById('onboarding-menu-open');
@@ -1882,7 +2077,7 @@
       menuBtn.addEventListener('click', () => {
         const menu = document.getElementById('tabs-overflow-menu');
         if (menu) menu.classList.add('hidden');
-        start({ replay: true });
+        openGuide();
       });
     }
     const settingsBtn = document.getElementById('settings-onboarding');
@@ -1894,7 +2089,7 @@
         if (dlg && typeof dlg.close === 'function' && dlg.open) {
           dlg.close();
         }
-        setTimeout(() => start({ replay: true }), 80);
+        setTimeout(() => openGuide(), 80);
       });
     }
     const collabBtn = document.getElementById('collab-onboarding-btn');
@@ -1944,24 +2139,16 @@
     if (isDone('main')) return;
     state.autoTriggered = true;
     setTimeout(() => {
-      if (!state.active && isHomeReady() && !isDone('main')) {
-        start({ replay: false });
+      if (!state.active && !shortTour && isHomeReady() && !isDone('main') &&
+          !document.querySelector('dialog[open]') && !document.activeElement?.matches('input,textarea,[contenteditable=true]')) {
+        openGuide('quick');
       }
     }, 450);
   }
 
   function maybeAutoStartCollab() {
+    // Keep the public hook for loaded workspaces. Detailed tours now require a click.
     bindReplayButtons();
-    if (state.collabAutoTriggered || state.active) return;
-    if (!isCollabReady()) return;
-    if (isDone('collab')) return;
-    if (document.getElementById('collab-guide-modal')) return;
-    state.collabAutoTriggered = true;
-    setTimeout(() => {
-      if (!state.active && isCollabReady() && !isDone('collab') && !document.getElementById('collab-guide-modal')) {
-        startCollab({ replay: false });
-      }
-    }, 420);
   }
 
   function init() {
@@ -2006,7 +2193,10 @@
     maybeAutoStartCollab,
     next,
     prev,
-    close: () => stop('skipped'),
+    quick: () => openGuide('quick'),
+    guide: (topic) => openGuide(topic),
+    help: () => openGuide(),
+    close: () => {dismissGuide();stop('skipped');},
     reset: () => reset('main'),
     resetCollab: () => reset('collab'),
     forceRestart: (opts) => window.__agentChatTourReset(opts),

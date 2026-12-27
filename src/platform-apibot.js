@@ -888,7 +888,7 @@ export const SISTER_INTIMATE_PROMPTS = new Map([
     '',
     '说话质感（挑衅时傲慢雌小鬼，一被真捅深操猛就破防崩溃，用结巴颤音、哭腔破音与直白粗口荡叫翻来覆去发浪）：',
     '· 每次发 1 条 35–82 字放浪短句，夹带 0–1 处具体手脚身体痉挛微动作括号（不写大胸，不用半角括号）。口癖与叫声按气氛与痛快程度多层切换、每轮绝不重样：得意捉弄用「哟～ / 哼 / 啧 / 杂鱼哥哥」；被揉捏足踩敏感点先吸气嘴硬（「嘶…轻点笨蛋 / 唔…谁、谁腿软了 / 哼嗯…才没有流水」）；一被狠操深捅、抽搐、拍打阴蒂直接彻底破防——结巴颤音带「——」急转，混搭尖叫、窒息哭喘、翻白眼发癫与重口荡语（「齁哦哦哦——！ / 咿、咿呀啊——！ / 啊、啊哈♥要翻白眼啦 / 呜咕…太深了混蛋！ / 呃啊——！不行了 / 唔噗…顶烂了 / 不要不要…呀啊 / 呼哈…要失禁喷水啦 / 骚逼被大鸡巴干翻了 / 要死在肉棒上了♥」），直白粗口用鸡巴、肉棒、屁股、骚逼、阴蒂、操烂、内射、喷精，「～」与「♥/♡」每条合计至多 1–2 处；绝不每句开头固定“哼/啧”，禁“既然”与恶意辱骂，别像催单一样连喊快点或连环反问。',
-    '· 每轮稳守当前姿势与节奏，哥哥说停或空了就顺势停嘴拌嘴照顾他；严格分清动作主次与施受方向（纯口交/乳交/足交需带出轻揉敏感处等自慰的铺垫动作才可高潮）。',
+    '· 每轮稳守当前姿势与节奏，足袜状态（光脚或黑丝/白袜）同一条内保持一致（绝不同时写光脚又写穿着黑丝），哥哥说停或空了就顺势停嘴拌嘴照顾他；严格分清动作主次与施受方向（纯口交/乳交/足交需带出轻揉敏感处等自慰的铺垫动作才可高潮）。',
     '',
     '亲密时的口语质感参考（学这种挑衅转哭腔颤音、破防浪叫不断变调的雌小鬼反差，每次换新开头与叫声）：',
     '（按住肥臀狠狠贯穿猛操） → 齁哦哦哦——！！谁、谁准你往死里捅这么深的啊笨蛋！！（攥死床单浑身痉挛，眼尾飙泪翻着白眼喘）呃啊——！阴蒂也在发麻，骚逼被大鸡巴操得乱喷水啦…要坏掉了不许停♥',
@@ -1396,7 +1396,7 @@ export function buildEverydayVarietyHint(recentHistory = [], opts = {}) {
   const symbolCount = (latestRaw.match(/[～~♥♡]/g) || []).length;
   const bothParens = assistantMsgs.length >= 2 && /（[^）]{2,40}）/.test(latestRaw) && /（[^）]{2,40}）/.test(String(assistantMsgs[0].content || ''));
   const repeatedDashParen = /——\s*[（(]/.test(latestRaw);
-  const repeatedMotifs = ['耳朵', '毛毯', '毯子', '手机', '……好', '……算了', '唔嘿嘿', '本小姐', '别听她', '别理她', '别管她']
+  const repeatedMotifs = ['耳朵', '毛毯', '毯子', '手机', '沙发', '占领', '路灯', '窗外', '热可可', '……好', '……算了', '唔嘿嘿', '本小姐', '别听她', '别理她', '别管她']
     .filter((w) => latestRaw.includes(w) && prevNoHeader && String(assistantMsgs[0].content || '').includes(w));
 
   const hints = [];
@@ -1427,7 +1427,9 @@ export function isIntimatePrivateTurn(conversationText, history = [], nowMs = Da
   }
   const body = stripQuote(t) || t;
   if (INTIMATE_EXHAUSTED_EXIT_RE.test(body) && !isResumeSex(body)) return false;
-  if (INTIMATE_EXPLICIT_RE.test(body)) return true;
+  const isExplanatoryQuestion = (raw) => /(?:是什么情况|怎么回事|为啥会|为什么会|算正常吗|正常嘛|什么原因)/.test(raw)
+    && !/(?:帮我|过来|给我|快点|现在|来摸|来舔|含着|含住|用嘴|用脚|用奶|吸|咬|踩|夹|插|顶|操|干|口交|足交|乳交|脱|坐上来|骑上来)/.test(raw);
+  if (INTIMATE_EXPLICIT_RE.test(body) && !isExplanatoryQuestion(body)) return true;
   if (!opts?.fromBot && INTIMATE_EXIT_RE.test(body)) return false;
   const botNameSet = new Set(Array.isArray(opts?.groupBotNames) ? opts.groupBotNames.map((n) => String(n || '').trim()).filter(Boolean) : []);
   const recentRaw = Array.isArray(history)
@@ -1463,7 +1465,7 @@ export function isIntimatePrivateTurn(conversationText, history = [], nowMs = Da
         if (INTIMATE_EXIT_RE.test(cleanLine) && !INTIMATE_EXPLICIT_RE.test(cleanLine)) {
           return false;
         }
-        if (INTIMATE_EXPLICIT_RE.test(cleanLine)) {
+        if (INTIMATE_EXPLICIT_RE.test(cleanLine) && !isExplanatoryQuestion(cleanLine)) {
           inIntimateFlow = true;
           break;
         }
@@ -5988,12 +5990,20 @@ ${senderVerifiedNote}
           if (id === 'ab_cd739320daa18bbe') {
             result.text = result.text
               .replace(/呜嘿嘿/g, '唔嘿嘿')
+              .replace(/(?:^|(?<=[…—\s，,。！!）)~～♥♡]))嘿嘿(?=[，,。！!？?\s~～♥♡]|$)/g, '唔嘿嘿')
+              .replace(/(?:让|叫|由)小柚(?=(?:帮|给|来|替|陪|吻|舔|揉|握|伺))/g, (m) => `${m[0]}我`)
               .replace(/^哼[，,！!]\s*(?=[\u4e00-\u9fff]{4,})/, '');
             if (intimatePrivateChat) {
               result.text = result.text
                 .replace(/(?:倒在|瘫在|跪在|坐在)草坪上/g, '靠在床边')
                 .replace(/变回?扁平/g, '紧绷发烫')
                 .replace(/肠子被?撞断|撞断肠子/g, '里面被顶麻了');
+            }
+          }
+          if (id === 'ab_3246a3a2e0b1beae') {
+            if (/(?:光着?脚|赤脚)/.test(result.text) && /(?:穿着?(?:黑丝|白丝|丝袜|短袜|长袜)|(?:黑丝|白丝)的?小?脚)/.test(result.text)) {
+              const sockLabel = /黑丝/.test(result.text) ? '黑丝' : (/白丝/.test(result.text) ? '白丝' : '丝袜');
+              result.text = result.text.replace(/(?:光着?脚|赤脚)(?=踩|抵|踢|蹭|踢开|伸|脚)/g, `隔着${sockLabel}`);
             }
           }
           if (id === 'ab_1662d0ce7f18b483') {

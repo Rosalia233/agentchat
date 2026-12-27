@@ -27,7 +27,7 @@ if (extended) tests.push('src/platform-collab-tools.test.mjs', 'src/collab/long-
   'src/local-knowledge/knowledge-hub.test.mjs','src/local-knowledge/knowledge-v2.test.mjs',
   'src/local-mcp/model-tools.test.mjs','src/local-automation/mcp-automation.test.mjs',
   'src/local-automation/automation-v2.test.mjs','src/local-characters/character-card.test.mjs');
-const out = path.join(root, 'evidence', extended ? 'agent-ecosystem-v3055' : 'core-local');
+const out = path.join(root, 'evidence', extended ? 'ux-polish-v3058' : 'core-local');
 fs.mkdirSync(out, { recursive: true });
 const temp = fs.mkdtempSync(path.join(out, 'run-'));
 const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp,
@@ -66,9 +66,9 @@ try {
       };
       if ([360,1280].includes(row.width) && row.pages) {
         const views = {};
-        for (const name of ['chat','ai','collab','comfy','compute','memory','cli','knowledge','characters','mcp','automation']) {
+        for (const name of ['chat','ai','collab','comfy','compute','memory','cli','knowledge','characters','mcp','automation','scenarios','orientation','guide-chat','guide-collab','guide-comfy','guide-compute','workflow','workbench','modelReady']) {
           const v = row.pages[name];
-          if (v) views[name] = {width:Number(v.width), overflow:Math.max(v.overflow,v.body), contrast:Math.min(...v.colors.map(c=>c[1]))};
+          if (v) views[name] = {width:Number(v.width), overflow:Math.max(v.overflow,v.body), samples:v.colors.length, contrast:Math.min(...v.colors.map(c=>c[1])), ...(!passed ? {lowContrast:v.colors.filter(c=>c[1]<4.5).map(c=>c.slice(0,2))} : {})};
         }
         metrics[row.width] = views;
         metrics['uiChecks'+row.width] = Object.keys(row.checks || {}).filter(k=>row.checks[k]===true).length;

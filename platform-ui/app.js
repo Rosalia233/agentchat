@@ -151,6 +151,7 @@ let statusClearTimer = null;
 function show(id, text, presence = '') {
   const element = $(id);
   if (!element) return;
+  if(id==='status' && text && window.AgentChatUX)text=window.AgentChatUX.explain(text);
   if (id === 'conversation-subtitle' && (presence === 'on' || presence === 'offline')) {
     element.innerHTML = '<i class="presence ' + presence + '" aria-hidden="true"></i>' + esc(text);
     return;
@@ -3013,10 +3014,15 @@ function drawConversation({ keepScroll = false, forceBottom = false } = {}) {
     const emptyLine = loading ? '正在加载聊天记录…' : state.target.kind === 'bot' ? `和 ${esc(name)} 聊天`
       : state.target.kind === 'friend' ? `和 ${esc(name)} 聊天`
       : '开始一段新会话';
-    const emptyHint = loading ? '' : state.target.kind === 'bot' ? '消息进入这个 Bot 专属的本地会话与记忆'
-      : state.target.kind === 'friend' ? '你们是好友，消息只有对方能看到，不会进任何 Bot 的记忆'
-      : '消息会发送给群里的每个 Bot';
+    const emptyHint = loading ? '' : state.target.kind === 'bot' ? '在下方输入问题，点「发送」开始聊天。'
+      : state.target.kind === 'friend' ? '在下方给好友发消息，或点图片图标分享照片。'
+      : '在下方发消息给群成员。想单独问 AI，可以另开对话。';
     empty.innerHTML = `<div class="empty-logo">${esc(name.slice(0, 1))}</div><p>${emptyLine}</p><span>${emptyHint}</span>`;
+    if (!loading && state.target.kind === 'group') {
+      const ai=document.createElement('button');
+      ai.type='button';ai.className='ux-action';ai.dataset.uxView='apibots';ai.textContent='选择 AI 助手';
+      empty.append(ai);
+    }
     box.append(empty);
     return;
   }
@@ -5038,7 +5044,7 @@ async function removeFriend(id) {
     if (state.target.kind === 'friend' && state.target.id === id) {
       state.target = { kind: 'none', id: '' };
       $('conversation-title').textContent = 'Agent Chat';
-      $('conversation-subtitle').textContent = '选择一个 Bot 开始聊天';
+      $('conversation-subtitle').textContent = '选择对话开始聊天';
       drawConversation();
     }
     await loadSocial();
@@ -6203,7 +6209,7 @@ async function removeAgent(agentId) {
     if (state.target.kind === 'bot' && state.target.id === agentId) {
       state.target = { kind: 'none', id: '' };
       $('conversation-title').textContent = 'Agent Chat';
-      $('conversation-subtitle').textContent = '选择一个 Bot 开始聊天';
+      $('conversation-subtitle').textContent = '选择对话开始聊天';
       $('bot-settings').classList.add('hidden');
       $('bot-clear-context')?.classList.add('hidden');
       drawConversation();
@@ -6231,7 +6237,7 @@ async function removeFriendBotContact(agentId, displayName = '') {
     if (state.target.kind === 'bot' && String(state.target.id) === id) {
       state.target = { kind: 'none', id: '' };
       $('conversation-title').textContent = 'Agent Chat';
-      $('conversation-subtitle').textContent = '选择一个 Bot 开始聊天';
+      $('conversation-subtitle').textContent = '选择对话开始聊天';
       $('bot-settings')?.classList.add('hidden');
       $('bot-clear-context')?.classList.add('hidden');
       drawConversation();
@@ -6257,7 +6263,7 @@ async function leaveGroup(groupId) {
     if (state.target.kind === 'group' && state.target.id === groupId) {
       state.target = { kind: 'none', id: '' };
       $('conversation-title').textContent = 'Agent Chat';
-      $('conversation-subtitle').textContent = '选择一个 Bot 开始聊天';
+      $('conversation-subtitle').textContent = '选择对话开始聊天';
       $('members-panel').classList.add('hidden');
       drawConversation();
     }
@@ -6280,7 +6286,7 @@ async function dissolveGroup(groupId) {
     if (state.target.kind === 'group' && state.target.id === groupId) {
       state.target = { kind: 'none', id: '' };
       $('conversation-title').textContent = 'Agent Chat';
-      $('conversation-subtitle').textContent = '选择一个 Bot 开始聊天';
+      $('conversation-subtitle').textContent = '选择对话开始聊天';
       $('members-panel').classList.add('hidden');
       drawConversation();
     }
@@ -11094,7 +11100,7 @@ function syncWorkspace() {
         if (typeof renderPlugins === 'function') renderPlugins();
         else { page.dataset.loaded = ''; $('plugin-list').textContent = '插件页脚本未加载，请刷新'; }
       }
-      else if (typeof renderApiBots === 'function') renderApiBots().catch((e) => { page.dataset.loaded = ''; $('apibot-panel').textContent = e.message; });
+      else if (typeof renderApiBots === 'function') renderApiBots().catch((e) => { page.dataset.loaded = ''; $('apibot-panel').textContent = window.AgentChatUX?.explain(e,'chat') || '暂时没能打开助手，请检查连接后再点 AI。'; });
     }
   }
   if (active && innerWidth < 760) document.body.classList.add('chat-open');

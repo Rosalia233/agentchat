@@ -2161,3 +2161,37 @@ html[data-theme="light"] #workspace-compute {
   color: var(--text);
   background: var(--bg);
 }
+
+/* Local model actions and memory profiles */
+#workspace-compute .ch-shortcuts{display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:16px 20px;border-radius:14px;background:var(--ux-panel);border:1px solid var(--ux-line)}
+#workspace-compute .ch-shortcuts>div{flex:1 1 180px;min-width:0}
+#workspace-compute .ch-shortcuts strong{font-size:16px;color:var(--ux-ink)}
+#workspace-compute .ch-shortcuts span{display:block;color:var(--ux-sub);font-size:13px;line-height:1.6;margin-top:4px;overflow-wrap:anywhere}
+#workspace-compute .ch-shortcuts button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+#workspace-compute .ch-ux-label{font-size:15px;font-weight:600;color:var(--ux-ink)}
+#workspace-compute .ch-ux-label span{font-size:12px;font-weight:400;display:inline-block;color:var(--ux-sub);margin-left:6px}
+#workspace-compute .ch-title-row .ux-guide{order:5;margin-left:auto}
+#workspace-compute .ch-profile-btn .ch-profile-desc{color:var(--ux-sub);font-size:12px;line-height:1.5}
+#workspace-compute .ch-tab-btn{min-height:32px}
+@media(max-width:720px){
+  #workspace-compute .ch-title-row{gap:8px}
+  #workspace-compute .ch-code-tag{display:none}
+  #workspace-compute .ch-hero{gap:10px;padding:12px;align-items:stretch}
+  #workspace-compute .ch-hero-left{flex:1 1 100%}
+  #workspace-compute .ch-hero-actions{width:100%;gap:8px}
+  #workspace-compute .ch-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));width:100%;gap:1px;padding:3px;box-sizing:border-box}
+  #workspace-compute .ch-tab-btn{font-size:12px;letter-spacing:0;min-height:36px;padding:4px 0}
+  #workspace-compute .ch-shortcuts{padding:14px}
+  #workspace-compute .ch-shortcuts>div{flex-basis:100%}
+  #workspace-compute .ch-shortcuts button{min-height:38px}
+  #workspace-compute .ch-profile-bar{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #workspace-compute .ch-profile-btn{padding:12px 10px}
+}
+
+#workspace-compute .ch-health-pill{color:var(--ux-ink)}
+#workspace-compute .ch-kpi-card :is(.ch-kpi-label,.ch-kpi-sub),#workspace-compute .ch-sub{color:var(--ux-sub)}
+#workspace-compute .ch-hero-actions .ch-btn{min-height:34px}
+#workspace-compute button#ch-release-all-btn{background:var(--ux-panel);color:var(--ux-sub);border-color:var(--ux-line)}
+@media(max-width:540px){
+ #workspace-compute .ch-kpi-strip.ch-kpi-strip-3 .ch-kpi-card:last-child{grid-column:1/-1}
+}

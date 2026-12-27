@@ -37,9 +37,15 @@ function setup() {
       settings: {}, enabled: true, config: { enabled: true }, hardware: { gpus: [] },
       overview: { profile: 'balanced', hardware: { gpus: [] }, engines: {}, profiles: [], logs: [] },
       catalog: [], inventory: {}, jobs: [], presets: [], status: {}, outputs: [], skills: [], remoteDevices: [] };
+    if (p.endsWith('/bootstrap') && window.fixtureWorkflow) {
+      Object.assign(data,{health:{online:true},catalog:{items:[]},workflows:[{
+        id:'example', name:'海边灯塔',mode:'preset',kind:'image',params:{width:512,height:512,steps:20},loras:[],
+      }]});
+    }
+    if (p.endsWith('/overview') && window.fixtureFleet) data.overview.modelFleet=window.fixtureFleet;
     if (p === '/api/apibots') data.bots = [{ id: 'demo-bot', name: '本地演练助手', enabled: true, kind:'api', model: 'test' }];
     if (p.endsWith('/cli-bots')) data.bots = [{ id:'cmd', name:'模拟本地助手', status:'offline', enabled:true }];
-    if (p.endsWith('/rooms')) data.rooms = [{ id:'r', name:'研发协作室', messages: [], members: [], tasks: [] }];
+    if (p.endsWith('/rooms') && !window.fixtureNoRooms) data.rooms = [{ id:'r', name:'研发协作室', messages: [], members: [], tasks: [] }];
     if (p.endsWith('/rooms/r')) data.room = {id:'r', name:'研发协作室', messages: [], members: [], tasks: []};
     return Response.json(data);
   };
@@ -50,6 +56,24 @@ async function exercise(theme) {
   const wait = (ms = 220) => new Promise(r => setTimeout(r, ms));
   const q = selector => document.querySelector(selector);
   const visible = el => !!el?.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+  const hit = el => {
+    if(!visible(el))return false;
+    const r=el.getBoundingClientRect();
+    return !el.disabled && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  };
+  const guideSel='#ac-start-guide';
+  const guide=()=>q(guideSel);
+  const clickGuide=sel=>{
+    const el=guide()?.querySelector(sel);
+    if(!hit(el))throw new Error('Guide control covered');
+    el.click();
+  };
+  const openChapter=topic=>{
+    const el=[...document.querySelectorAll('[data-ux-guide="'+topic+'"]')].find(hit);
+    if(!el)throw new Error('Missing guide entry');
+    el.click();
+    report.checks[topic+'Entry']=guide()?.open && guide().dataset.topic===topic;
+  };
   const contrast = el => {
     const rgb = css => css.match(/[\d.]+/g)?.map(Number);
     const mix = (fg,bg) => bg.map((v,i) => Math.round(v + (fg[i] - v)*(fg[3] ?? 1)));
@@ -69,14 +93,23 @@ async function exercise(theme) {
     const outside = el ? [...el.querySelectorAll('button')].filter(b => {
       if (!visible(b)) return false;
       const r = b.getBoundingClientRect();
-      if (r.right <= innerWidth + 2 && r.left >= -2) return false;
+      if (r.right <= innerWidth && r.left >= 0) return false;
       for (let p = b.parentElement; p && p !== el; p = p.parentElement) {
         if (/(auto|scroll)/.test(getComputedStyle(p).overflowX)) return false;
       }
       return true;
     }).map(b => b.id || b.classList[0] || 'button').slice(0, 5) : [];
-    const sample = el && [...el.querySelectorAll('h1,h2,h3,h4,b,strong,.lkb-badge,.mh-name,.cbm-badge.ok,.cbm-tab,.msg-text,.message-text,.bubble,.text')].filter(n => visible(n) && n.innerText.trim()).slice(0,10);
-    const colors = sample?.map(n => [n.classList[0]||n.tagName,contrast(n),...(contrast(n)<4.5?[n.parentElement.classList[0],getComputedStyle(n).color,getComputedStyle(el).backgroundColor]:[])]);
+    const mainText = el && [...el.querySelectorAll('h1,h2,h3,h4,b,strong,.lkb-badge,.mh-name,.cbm-badge.ok,.cbm-tab,.msg-text,.message-text,.bubble,.text,.ux-guide,.ux-action,.ux-secondary,.cs-first-step p,.ch-shortcuts span,.ch-profile-desc,.ch-tab-btn,.ch-ux-label,.pa-hero-sub,.collab-channel-btn,.collab-ins-tabs button.active,.sn-empty,.ux-welcome p,#cs-run-btn,#cs-run-btn span,.cs-rtab,.cs-prompt-mode-tab,.collab-tpl-card small,#empty-pick-models,.collab-empty-card p,#cb-work-hint,#ac-start-guide button,#ac-start-guide p,#ac-start-guide summary')].filter(n => visible(n) && n.innerText.trim());
+    // Include visible text beyond headings, including muted hints and runtime status.
+    // Check opacity-zero hover actions separately from the resting view.
+    const visibleText = el && [...el.querySelectorAll('*')].filter(n=>{
+      if(!visible(n) || ![...n.childNodes].some(t=>t.nodeType===3 && t.nodeValue.trim()) ||
+          n.matches('script,style,option,select') || n.closest('[disabled]'))return false;
+      const rect=n.getBoundingClientRect();
+      return rect.bottom>0 && rect.top<innerHeight && rect.right>0 && rect.left<innerWidth && Number(getComputedStyle(n).opacity)>0;
+    });
+    const sample=el && [...new Set([...mainText,...visibleText])];
+    const colors = sample?.map(n => [n.id||n.classList[0]||n.tagName,contrast(n),...(contrast(n)<4.5?[n.parentElement.classList[0],getComputedStyle(n).color,getComputedStyle(el).backgroundColor]:[])]);
     report.pages[name] = { colors, visible: visible(el), width: Math.round(rect?.width || 0),
       overflow: Math.max(0,(el?.scrollWidth||0)-(el?.clientWidth||0),Math.round((rect?.right||0)-innerWidth),Math.round(-(rect?.left||0))),
       body: Math.max(0, document.documentElement.scrollWidth - innerWidth), text: (el?.innerText || '').trim().length, outside };
@@ -94,21 +127,143 @@ async function exercise(theme) {
     document.body.classList.add('chat-open');
     window.AiryUI?.setCompactHome?.(false);
     drawConversation();
+    report.stage='first-login';
+    window.AgentChatOnboarding.onLogin();
+    await wait(620);
+    await measure('orientation',guideSel);
+    report.checks.lightTour=guide()?.open && !guide().matches(':modal') && guide().dataset.topic==='quick';
+    clickGuide('[data-tour=next]');
+    report.checks.tourNext=guide().dataset.step==='1';
+    clickGuide('[data-section=compute]');
+    report.checks.jumpToFourth=guide().dataset.step==='3';
+    clickGuide('[data-tour=prev]');
+    report.checks.tourPrev=guide().dataset.step==='2';
+    clickGuide('[data-tour=close]');
+    window.AgentChatOnboarding.onLogin();
+    await wait(500);
+    report.checks.skipped=!guide() && window.AgentChatOnboarding.isDone() && !q('.ux-guide-highlight');
+    q('#onboarding-open').click();
+    report.checks.fromHelp=guide()?.open && guide().dataset.topic==='chat';
+    for(const topic of ['chat','collab','comfy','compute']){
+      report.stage='chapter-'+topic;
+      clickGuide('[data-section='+topic+']');
+      await measure('guide-'+topic,guideSel);
+      const chapters=[...guide().querySelectorAll('[data-section]')];
+      const headings=new Set();
+      for (const idx of [0,2,1,2]){
+        clickGuide('[data-step-index="'+idx+'"]');
+        const heading=guide().querySelector('h2').textContent;
+        headings.add(heading);
+        if(topic==='chat' && idx===1)report.checks.guideCardFormat=/PNG/.test(guide().innerText) && !/JSON/.test(guide().innerText);
+        if(guide().dataset.step!==String(idx) || !hit(guide().querySelector('[data-tour=go]'))) throw Error('Missing step');
+      }
+      report.checks[topic+'Steps']=guide().dataset.topic===topic && headings.size===3 &&
+        chapters.length===4 && guide().querySelectorAll('[data-section]').length===4 &&
+        [...guide().querySelectorAll('[data-section]')].every(b=>b.offsetWidth>=54);
+    }
+    clickGuide('[data-tour=next]');
+    report.checks.finished=!guide() && !q('dialog[open]');
+    report.stage='chat';
     await measure('chat','#chat');
+    openChapter('chat');
+    clickGuide('[data-tour=go]');
+    await wait(480);
+    report.checks.firstBotJump=visible(q('#apibot-create.ux-guide-highlight')) && !!q('#ac-guide-return');
+    q('#ac-guide-return')?.click();
+    report.checks.backToGuide=guide()?.dataset.step==='0';
+    window.AgentChatOnboarding.close();
+    report.checks.explained=/重新登录/.test(AgentChatUX.explain('401')) &&
+      /显存/.test(AgentChatUX.explain('CUDA out of memory','comfy')) &&
+      /刷新/.test(AgentChatUX.explain('Failed to fetch','compute')) &&
+      /额度/.test(AgentChatUX.explain('429 quota exceeded','chat'));
+    report.stage='ai';
     state.view='apibots'; syncWorkspace();
     await measure('ai','#workspace-apibots');
+    report.checks.aiActions=hit(q('#apibot-create')) && hit(q('#workspace-apibots [data-open-characters]'))
+      && !q('#workspace-apibots').innerText.includes('还没有 Bot');
+    report.stage='collab';
     state.view='recent'; syncWorkspace();
+    window.fixtureNoRooms=true;
+    await window.AgentChatCollab.open();
+    await measure('scenarios','#workspace-collab');
+    report.checks.scenarios=q('#workspace-collab').querySelectorAll('[data-tpl]').length===4 && hit(q('[data-tpl="code-team"]'));
+    window.AgentChatCollab.close({immediate:true,fromPopstate:true});
+    window.fixtureNoRooms=false;
     await window.AgentChatCollab.open();
     await measure('collab','#workspace-collab');
+    const roomDelete=q('.collab-room-item .collab-room-del');
+    if(visible(roomDelete)){
+      const row=roomDelete.closest('.collab-room-item');
+      row.focus({preventScroll:true});
+      report.checks.roomAction=contrast(roomDelete)>=4.5;
+      row.blur();
+    }
+    report.checks.noBlockingManual=!q('#collab-guide-modal') && hit(q('#pa-bind-lead-btn'));
+    openChapter('collab');
+    clickGuide('[data-step-index="2"]');
+    clickGuide('[data-tour=go]');
+    await wait(400);
+    report.checks.workflowHint=visible(q('#cb-work-hint')) && /排队/.test(q('#cb-work-hint').textContent)
+      && !!q('#workspace-collab .ux-guide-highlight');
+    AgentChatOnboarding.close();
+    await measure('workflow','#workspace-collab');
+    report.stage='comfy';
     window.AgentChatCollab.close({immediate:true,fromPopstate:true});
     if (!window.AgentChatComfyStudio) await new Promise((resolve,reject)=>{
       const s=document.createElement('script');s.src='/comfy-studio.min.js';s.onload=resolve;s.onerror=reject;document.head.append(s);
     });
     await AgentChatComfyStudio.open();
     await measure('comfy','#workspace-comfy');
+    report.checks.offlineHelp=hit(q('[data-cs-setup=config]')) && hit(q('[data-cs-setup=refresh]'))
+      && !q('.cs-tools').open && !q('[data-cs-setup=start]');
+    openChapter('comfy');
+    clickGuide('[data-tour=close]');
+    report.checks.dismissGuide=!guide();
+    const hardware=q('[data-read=hardware]');
+    hardware.open=true;
+    await wait(80);
+    q('#cs-tab-catalog').click();
+    report.checks.catalogFold=q('[data-read=hardware]').open;
+    q('[data-read=hardware]').open=false;
+    await wait(60);
+    window.fixtureWorkflow=true;
+    q('[data-cs-setup=refresh]').click();
+    await wait(400);
+    report.stage='comfy-first-image';
+    report.checks.writeShortcut=hit(q('[data-cs-setup=write]'));
+    q('[data-cs-setup=write]').click();
+    await measure('workbench','#workspace-comfy');
+    const prompt=q('#cs-direct-pos');
+    report.checks.firstImage=visible(prompt) && !q('[data-read=batch]')?.open && !!q('#cs-run-btn');
+    report.checks.proDetails=!!q('[data-read=size-seed]') && !q('[data-read=size-seed]').open;
+    report.checks.primaryControl=hit(prompt) && hit(q('#cs-run-btn')) && hit(q('#cs-rtab-expand-pro'));
+    q('#cs-rtab-expand-pro').click();
+    await wait(150);
+    report.checks.professional=visible(q('[data-cs-rtab=params].active')) && visible(q('[data-cs-rtab=loras]'));
+    report.stage='compute';
     AgentChatComfyStudio.close();
     AgentChatComputeHub.open();
     await measure('compute','#workspace-compute');
+    report.checks.modelSetup=hit(q('.ch-shortcuts [data-ch-tab-jump=engines]')) &&
+      hit(q('.ch-shortcuts [data-ch-tab-jump=orchestrator]')) && q('.ch-profile-bar').children.length===4;
+    openChapter('compute');
+    clickGuide('[data-tour=go]');
+    await wait(250);
+    report.checks.modelGuide=visible(q('[data-ch-tab=engines].active.ux-guide-highlight')) && !AgentChatUX.read('compute.tab');
+    AgentChatOnboarding.close();
+    q('[data-ch-tab=overview]').click();
+    const logs=q('.ch-log-card');
+    logs.open=true;
+    await wait(80);
+    window.fixtureFleet=[{id:'slot',engine:'llama',selectedModel:'small.gguf'}];
+    await AgentChatComputeHub.refresh();
+    report.checks.launchButton=hit(q('.ch-shortcuts [data-ch-fl-start=slot]')) && q('.ch-log-card').open;
+    window.fixtureFleet[0].online=true;
+    window.fixtureFleet[0].openaiUrl=location.origin+'/v1';
+    await AgentChatComputeHub.refresh();
+    report.checks.createFromRunning=hit(q('.ch-shortcuts [data-ch-inject-bot]')) && !q('.ch-shortcuts [data-ch-fl-start]');
+    await measure('modelReady','#workspace-compute');
+    report.checks.noGuideSideEffects=!Object.keys(fixtureRequests).some(p=>/fleet\/start|runtime\/start|\/jobs\/run|\/rooms\/r\/run|\/compute\/profile/.test(p));
     const body = q('#workspace-compute .ch-shell');
     const before = fixtureRequests['/api/collab/comfy/compute/overview'];
     await AgentChatComputeHub.refresh();
@@ -117,7 +272,9 @@ async function exercise(theme) {
     await AgentChatComputeHub.refresh();
     report.checks.hiddenOverview = fixtureRequests['/api/collab/comfy/compute/overview'] === before+1;
     state.view='memory';syncWorkspace();
+    report.stage='memory';
     await measure('memory','#workspace-memory');
+    report.checks.memoryActions=hit(q('[data-mh=kb]')) && hit(q('#workspace-memory .ux-memory-more summary')) && !q('.ux-memory-more').open;
     state.view='recent';syncWorkspace();
     report.checks.memorySuspended = !q('#workspace-memory').dataset.loaded;
     state.view='memory';syncWorkspace();
@@ -134,7 +291,12 @@ async function exercise(theme) {
     const panel='#workspace-plugins .workspace-body:not([hidden]) .lkb-root';
     const root='/api/collab/comfy/';
     await AgentChatCollabBridge.privateLocalApi(root+'kb/create',{method:'POST',body:JSON.stringify({name:'UI fixture'})});
-    q('[data-mh=kb]').click();
+    AgentChatOnboarding.guide('chat');
+    clickGuide('[data-step-index="2"]');
+    clickGuide('[data-tour=go]');
+    await until('library-guide',()=>q('#workspace-memory .ux-guide-highlight'));
+    report.checks.kbJump=visible(q('.mh-kb')) && hit(q('#lkb-toggle-create.ux-guide-highlight'));
+    AgentChatOnboarding.close();
     await until('kb-load',()=>q('[data-lkb-bind-room]'));
     q('[data-lkb-addtab=note]').click();
     change('#lkb-note-title','fixture');
@@ -331,18 +493,19 @@ for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+wid
     res.writeHead(404);res.end();
   });
   await new Promise(r => server.listen(0,'127.0.0.1',r));
-  const { stdout } = await promisify(execFile)(edge,['--headless=new','--no-first-run','--no-default-browser-check','--disable-sync','--disable-extensions','--disable-gpu','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+path.join(dir,'edge'),'--window-size=1380,880','--virtual-time-budget=30000','--dump-dom','http://127.0.0.1:'+server.address().port+'/'], { timeout:30000,windowsHide:true,maxBuffer:4*1024*1024 });
+  const { stdout } = await promisify(execFile)(edge,['--headless=new','--no-first-run','--no-default-browser-check','--disable-sync','--disable-component-update','--disable-features=msEdgeComponentUpdater,msEdgeShoppingAssistant,msEdgeNewTabPagePrerender','--disable-extensions','--disable-gpu','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+path.join(dir,'edge'),'--window-size=1380,880','--virtual-time-budget=30000','--dump-dom','http://127.0.0.1:'+server.address().port+'/'], { timeout:30000,windowsHide:true,maxBuffer:4*1024*1024 });
   const result = JSON.parse(decodeURIComponent(stdout.match(/data-result="([^"]+)"/)?.[1] || '{}'));
   t.diagnostic(JSON.stringify(result));
   assert.equal(result.width,width);
   assert.deepEqual(result.errors,[]);
   assert.equal(result.fatal,undefined);
   assert.equal(hit,true);
-  assert.equal(Object.keys(result.pages).length,11);
+  assert.equal(Object.keys(result.pages).length,20);
   for (const [name,view] of Object.entries(result.pages)) {
     assert.ok(view.visible && view.width>150 && view.text>0,name+' content');
     assert.ok(view.colors?.length && view.colors.every(sample => sample[1] >= 4.5),name+' text contrast');
-    assert.ok(view.overflow<=2 && view.body<=2 && !view.outside.length,name+' overflow');
+    assert.ok(view.overflow===0 && view.body===0 && !view.outside.length,name+' overflow');
   }
-  assert.ok(Object.values(result.checks).every(Boolean));
+  assert.ok(Object.keys(result.checks).length>=55);
+  assert.deepEqual(Object.entries(result.checks).filter(([,ok])=>ok!==true),[]);
 });

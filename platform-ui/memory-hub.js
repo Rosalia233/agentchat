@@ -42,9 +42,11 @@
           <button type="button" class="mh-btn" data-mh="bots" data-icon="users" aria-expanded="false" title="切换 Bot"><span>切换 Bot</span></button>
           <button type="button" class="mh-btn" data-mh="characters" data-open-characters data-icon="users" aria-label="酒馆角色" title="酒馆角色 · 本机 Bot"><span>酒馆角色</span></button>
           <button type="button" class="mh-btn" data-mh="kb" data-icon="book" aria-pressed="false" title="管理本机离线私密知识库 (RAG)"><span>本地知识库</span></button>
+          <button type="button" class="mh-btn mh-primary" data-mh="manage" data-icon="edit"><span>管理记忆</span></button>
+          <details class="ux-memory-more"><summary class="mh-btn">更多</summary><div>
           <button type="button" class="mh-btn" data-mh="external" data-icon="upload" title="把 DeepSeek Harness / Claude Code / Codex 等外部会话导入成记忆"><span>接入外部 Agent</span></button>
           <button type="button" class="mh-btn" data-mh="refresh" data-icon="refresh" title="重新读取"><span>刷新</span></button>
-          <button type="button" class="mh-btn mh-primary" data-mh="manage" data-icon="edit"><span>管理记忆</span></button>
+          </div></details>
         </div>
       </header>
       <div class="mh-stage" aria-live="polite"></div>
@@ -55,6 +57,13 @@
   hub.querySelector('.mh-legacy').append(legacy);
   legacy.classList.add('mh-legacy-body');
   const $ = selector => hub.querySelector(selector);
+  const more=$('.ux-memory-more');
+  hub.addEventListener('click',e=>{if(!e.target.closest('.ux-memory-more summary'))more.open=false;});
+  more.addEventListener('keydown',e=>{if(e.key==='Escape'){more.open=false;more.querySelector('summary').focus();}});
+  const guide=document.createElement('button');
+  guide.type='button'; guide.className='ux-guide';guide.dataset.uxGuide='chat';
+  guide.setAttribute('aria-label','新手指南');guide.innerHTML='<b aria-hidden="true">?</b><span>新手指南</span>';
+  page.querySelector('.workspace-head')?.append(guide);
 
   let bots = [], selectedKey = localStorage.getItem(STORE) || '', generation = 0, dispose = null, managing = false, kbOpen = false, disposeKb = null;
   const counts = new Map();
@@ -82,7 +91,7 @@
     }
     if (!bots.length) {
       const empty = text('div', '', 'mh-side-empty');
-      empty.append(text('p', '还没有 Bot。'), text('small', '在「AI」里新建一个 AI Bot，或者装连接器接入本地 Bot，它的记忆就会出现在这里。'));
+      empty.append(text('p', '还没有 Bot。'), text('small', '点「酒馆角色」导入角色，或去 AI 新建助手。'));
       box.append(empty);
     }
   }
@@ -119,6 +128,9 @@
     suspended = true;
     ++generation;
     disposeStage();
+    disposeKb?.();
+    disposeKb=null;
+    $('.ux-memory-more').open=false;
     delete page.dataset.loaded;
   }
   window.AgentChatMemoryHub = { suspend };
@@ -139,7 +151,8 @@
     const bot = current(), ticket = ++generation;
     disposeStage();
     renderBots(); renderHead(bot, counts.get(selectedKey));
-    if (!bot) { stageMessage(bots.length ? '在左边选一个 Bot。' : '这里还没有可以看的记忆。'); return; }
+    if(kbOpen)return;
+    if (!bot) { stageMessage(bots.length ? '点「切换 Bot」选择助手。' : '点「本地知识库」导入资料，或去 AI 创建助手。'); return; }
     stageMessage('正在读取记忆…');
     try {
       let entries, skills = [];
@@ -159,7 +172,7 @@
       dispose = createApiBotBrainView(holder, buildApiBotBrainModel(entries, skills, directory));
       decorateStarNet(holder);
     } catch (error) {
-      if (ticket === generation) stageMessage('读取失败', String(error?.message || error));
+      if (ticket === generation) stageMessage('没能读取记忆', window.AgentChatUX?.explain(error,'memory') || '打开「更多」再点「刷新」。');
     }
   }
 
@@ -174,6 +187,7 @@
       if (sp) sp.textContent = kbOpen ? '回到星网' : '本地知识库';
     }
     if (kbOpen) {
+      ++generation;
       managing = false;
       $('.mh-legacy').hidden = true;
       $('.mh-stage').hidden = true;
@@ -213,7 +227,10 @@
   }
   setSide(localStorage.getItem(SIDE_KEY) === '1');
   $('[data-mh="bots"]').onclick = () => setSide(!hub.classList.contains('is-side-open'));
-  $('[data-mh="kb"]').onclick = () => setKbOpen(!kbOpen);
+  $('[data-mh="kb"]').onclick = e => {
+    setKbOpen(!kbOpen);
+    if(!e.currentTarget.hasAttribute('data-guide-jump'))window.AgentChatUX?.write('memory.view',kbOpen?'kb':'star');
+  };
   $('[data-mh="external"]').onclick = () => {
     const bot = current();
     if (typeof window.openExternalMemoryWizard === 'function') window.openExternalMemoryWizard({ botId: bot?.kind === 'api' ? bot.id : '' });
@@ -309,9 +326,11 @@
   }
 
   window.renderMemory = function renderMemoryHub() {
+    const returning=suspended;
     suspended = false;
+    if(returning && (kbOpen || window.AgentChatUX?.read('memory.view')==='kb'))setKbOpen(true);
     setManaging(false);
-    load().catch(error => stageMessage('读取失败', String(error?.message || error)));
+    load().catch(error => stageMessage('没能读取记忆', window.AgentChatUX?.explain(error,'memory') || '打开「更多」再点「刷新」。'));
     // 旧界面的数据（本地 Bot 列表、编辑区）照旧准备好，切到「管理记忆」时直接能用。
     try { legacyRender(); } catch { /* 旧界面出错不影响星网 */ }
   };

@@ -9857,3 +9857,48 @@ mark.collab-search-hit.is-current {
 
 html[data-theme="light"] #workspace-collab .pa-hero-sub,
 html[data-theme="light"] #workspace-collab .pa-hero-sub b { color: #52647b; }
+
+/* Room essentials stay visible, equipment and diagnostics live in More. */
+#workspace-collab #cb-work-hint{font-size:12px;line-height:1.55;color:var(--ux-sub);padding:3px 6px 6px}
+#workspace-collab #cb-work-hint[hidden]{display:none!important}
+#workspace-collab .collab-topbar-row1>.ux-guide{width:33px;min-height:32px;padding:4px}
+#workspace-collab .collab-topbar-row1>.ux-guide span{display:none}
+#workspace-collab .collab-topbar-row1{gap:6px;flex-wrap:wrap}
+#workspace-collab .collab-topbar-row1 .collab-btn,#workspace-collab .collab-form button:not([hidden]),#workspace-collab #collab-private-knowledge:not([hidden]),#workspace-collab .pa-card-actions .pa-btn{min-height:32px}
+#workspace-collab .pa-hero{padding:24px;max-width:520px;margin:auto;box-sizing:border-box}
+#workspace-collab .pa-hero .pa-hero-title,#workspace-collab #collab-room-title,#workspace-collab .collab-rail-head h2,#workspace-collab .collab-empty-card h3,#workspace-collab .collab-tpl-card b{color:var(--ux-ink)!important}
+#workspace-collab .pa-hero .pa-hero-sub,#workspace-collab .collab-empty-card p,#workspace-collab .collab-tpl-card small,#workspace-collab .collab-composer-mode-hint{color:var(--ux-sub)!important;line-height:1.7}
+#workspace-collab .pa-hero .pa-card-actions{display:flex;justify-content:center!important}
+#workspace-collab #pa-bind-lead-btn,#workspace-collab #collab-run-btn:not(:disabled){background:var(--ux-solid)!important;color:var(--ux-on)!important;border:1px solid transparent!important;border-radius:9px}
+#workspace-collab #collab-private-knowledge:not([hidden]){border:1px solid var(--ux-line);padding:4px 8px;background:transparent;color:var(--ux-sub);border-radius:8px;cursor:pointer}
+#workspace-collab #cb-toolbox:not([hidden]){max-height:min(430px,68dvh);overflow-y:auto}
+#workspace-collab .collab-tpl-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#workspace-collab .collab-tpl-card{padding:14px;border-radius:12px;min-width:0;text-align:left;white-space:normal}
+@media(max-width:760px){
+ #workspace-collab .collab-tpl-grid{grid-template-columns:minmax(0,1fr)}
+ #workspace-collab .collab-topbar-row1{gap:5px!important}
+ #workspace-collab .collab-topbar-row1 .collab-topbar-title{flex:1 1 calc(100% - 147px)!important}
+ #workspace-collab .collab-topbar-row1 .ux-guide{order:0}
+ #workspace-collab .collab-topbar-row1 #cb-tool-toggle{order:2}
+ #workspace-collab .collab-form{flex-wrap:wrap;gap:5px}
+ #workspace-collab #collab-prompt{min-width:0;flex:1 1 100%;width:100%;order:-1;line-height:1.55}
+ #workspace-collab #collab-run-btn{margin-inline-start:auto}
+ #workspace-collab #cb-work-hint{font-size:12px}
+ #workspace-collab .pa-hero{padding:18px}
+}
+
+#workspace-collab .pa-hero .pa-card-actions{margin-inline:auto;width:100%}
+#workspace-collab :is(.collab-rail-head>b,.collab-room-item b,.collab-channel-btn.is-active,#collab-ins-tabs button.active){color:var(--ux-ink)!important}
+#workspace-collab :is(.collab-room-item small,.collab-channel-btn:not(.is-active),#collab-ins-tabs button:not(.active),.collab-ins-tabs small){color:var(--ux-sub)!important;opacity:1}
+#workspace-collab .collab-channel-btn,#workspace-collab .collab-ins-tabs button,#workspace-collab .collab-rail-head .collab-btn,#workspace-collab .pa-modebar-right button{min-height:32px}
+@media(max-width:760px){
+ #workspace-collab .collab-topbar-row1>.ux-guide{margin-left:auto;order:3}
+ #workspace-collab .collab-topbar-row1>button:is(#collab-toggle-rail,#collab-toggle-ins){order:1}
+ #workspace-collab .collab-channel-btn{min-height:34px}
+}
+
+/* Keep the common toolbar legible while switching between the assistant and workflow. */
+#workspace-collab :is(#collab-close,#collab-inbox-btn,#collab-topbar-more,#collab-toggle-rail,#collab-toggle-ins,#collab-polish-btn,#collab-polish-cfg-btn,#collab-attach-btn):not(:disabled){color:var(--ux-sub)!important}
+#workspace-collab :is(.collab-topbar-row1 button,.collab-channel-btn,.collab-form button,.pa-modebar-right button,#pa-bind-lead-btn):not(:disabled){transition-property:transform,box-shadow,border-color!important}
+#workspace-collab .collab-channel-btn.is-active,#workspace-collab .pa-hero-sub b{color:var(--ux-ink)!important}
+#workspace-collab #cb-tool-toggle:not([aria-expanded=true]){color:var(--ux-ink)!important;background:var(--ux-panel)!important}

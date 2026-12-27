@@ -5077,7 +5077,7 @@ html[data-theme="light"] .cs-comic-dlg-in {
 }
 #workspace-comfy .cs-rtab-more {
   margin-left: auto;
-  opacity: 0.72;
+  opacity: 1;
   font-weight: 500;
   font-size: 11.5px;
   letter-spacing: 0.01em;
@@ -5137,3 +5137,21 @@ html[data-theme="light"] #workspace-comfy.comfy-studio {
 }
 html[data-theme="light"] #workspace-comfy .cs-hw-banner { background-color: #fff; color: var(--airy-ink); }
 html[data-theme="light"] #workspace-comfy .cs-hw-banner h3 { color: var(--airy-ink); }
+
+/* Connection and first image */
+#workspace-comfy .cs-first-step{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;border:1px solid var(--ux-line);background:var(--ux-panel);border-radius:16px;padding:clamp(14px,2vw,22px);margin:0 0 14px;color:var(--ux-ink)}
+#workspace-comfy .cs-first-step h3{margin:0;color:var(--ux-ink);font-size:18px;line-height:1.45;letter-spacing:0}
+#workspace-comfy .cs-first-step p{color:var(--ux-sub);margin:0;line-height:1.7;font-size:14px;flex:1 1 260px}
+.cs-first-step>div{display:flex;gap:8px;flex-wrap:wrap}
+#workspace-comfy .cs-topbar-right .ux-guide{width:34px;padding:0}
+.cs-topbar-right .ux-guide span{display:none}
+.cs-quick-advanced .cs-quick{margin-block:10px}
+#workspace-comfy .cs-read>summary{cursor:pointer;color:var(--ux-sub);line-height:2;min-height:32px}
+@media (max-width:700px){
+  #workspace-comfy .cs-topbar{padding:10px;gap:8px}
+  #workspace-comfy .cs-topbar-right{gap:6px;flex-wrap:wrap}
+  #workspace-comfy .cs-first-step{gap:10px}
+  #workspace-comfy .cs-first-step button{min-height:38px}
+  #workspace-comfy .cs-first-step p{flex-basis:100%}
+  #workspace-comfy .cs-topbar-right .cs-tab{min-height:34px}
+}
