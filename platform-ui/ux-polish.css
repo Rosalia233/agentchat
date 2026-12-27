@@ -1,6 +1,6 @@
 /* Shared type and controls for the four workspaces. */
-:root{--ux-ink:#eef0f4;--ux-sub:#bdc2ce;--ux-line:#ffffff24;--ux-panel:#222329;--ux-hover:#ffffff0d;--ux-accent:#bfbcff;--ux-solid:#e1dfff;--ux-on:#201c3a}
-html[data-theme=light]{--ux-ink:#182337;--ux-sub:#465675;--ux-line:#17294a26;--ux-panel:#fff;--ux-hover:#536a9d0c;--ux-accent:#414bb0;--ux-solid:#3846a5;--ux-on:#fff}
+:root{--ux-ink:#ededed;--ux-sub:#a6a6ad;--ux-line:rgba(255,255,255,0.12);--ux-panel:#18181a;--ux-hover:rgba(255,255,255,0.06);--ux-accent:#e2c07d;--ux-solid:#ececec;--ux-on:#141416}
+html[data-theme=light]{--ux-ink:#18181b;--ux-sub:#52525b;--ux-line:rgba(24,24,27,0.14);--ux-panel:#ffffff;--ux-hover:rgba(24,24,27,0.05);--ux-accent:#b4781f;--ux-solid:#18181b;--ux-on:#ffffff}
 body button.ux-guide,body .ux-secondary,body .ux-action{font:inherit;font-size:13px;font-weight:550;line-height:1.4;min-height:34px;padding:6px 12px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:none;white-space:nowrap;cursor:pointer}
 body button.ux-guide,body .ux-secondary{color:var(--ux-sub)!important;background:transparent!important;border:1px solid var(--ux-line)!important}
 body button.ux-guide b{display:inline-grid;place-items:center;height:15px;width:15px;border:1.4px solid;border-radius:50%;font:600 12px/1 system-ui}
@@ -46,31 +46,31 @@ body:has(.workspace:not(.hidden):not([hidden]) .mh,dialog[open],#workspace-colla
 }
 
 /* Quick orientation stays out of the way. Full guides use native dialog focus. */
-body #ac-start-guide{box-sizing:border-box;position:fixed;inset:0;margin:auto;border:1px solid var(--ux-line);border-radius:20px;color:var(--ux-ink);background:var(--ux-panel);padding:24px;width:min(470px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 32px);box-shadow:0 24px 88px #0003;text-align:left;overflow:auto;overscroll-behavior:contain;font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif}
-body #ac-start-guide::backdrop{background:#0d152664}
-body #ac-start-guide.ux-quick{inset:auto 18px max(20px,env(safe-area-inset-bottom)) auto;margin:0;width:min(380px,calc(100vw - 36px));z-index:100005}
-#ac-start-guide :is(header,footer,.ux-steps,details div){display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-#ac-start-guide header{justify-content:space-between;color:var(--ux-sub);font-weight:600;font-size:13px;margin-bottom:16px}
-#ac-start-guide button{color:var(--ux-sub);background:none;border:none;border-radius:10px;line-height:1.45;font-size:14px;padding:8px 12px;cursor:pointer;min-height:36px}
+body #ac-start-guide{box-sizing:border-box;position:fixed;inset:0;margin:auto;border:1px solid var(--ux-line);border-radius:14px;color:var(--ux-ink);background:var(--ux-panel);padding:16px 18px;width:min(376px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 32px);box-shadow:0 18px 60px rgba(0,0,0,0.45);text-align:left;overflow:auto;overscroll-behavior:contain;font:13px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+body #ac-start-guide::backdrop{background:rgba(0,0,0,0.52)}
+body #ac-start-guide.ux-quick{inset:auto 16px max(18px,env(safe-area-inset-bottom)) auto;margin:0;width:min(340px,calc(100vw - 32px));z-index:100005}
+#ac-start-guide :is(header,footer,.ux-steps,details div){display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#ac-start-guide header{justify-content:space-between;color:var(--ux-sub);font-weight:600;font-size:12.5px;margin-bottom:10px}
+#ac-start-guide button{color:var(--ux-sub);background:none;border:none;border-radius:8px;line-height:1.35;font-size:12.5px;padding:5px 10px;cursor:pointer;min-height:30px}
 #ac-start-guide button:hover{background:var(--ux-hover)}
-#ac-start-guide nav{display:grid;align-items:stretch;grid-template-columns:repeat(4,1fr);background:var(--ux-hover);border-radius:13px;padding:4px;gap:2px}
-#ac-start-guide nav button{font-weight:550;padding-inline:0}
-#ac-start-guide .ux-steps{margin:20px 0 12px}
-#ac-start-guide .ux-steps button{border:1px solid var(--ux-line);border-radius:50%;width:36px;line-height:1;font-variant-numeric:tabular-nums}
+#ac-start-guide nav{display:grid;align-items:stretch;grid-template-columns:repeat(4,1fr);background:var(--ux-hover);border-radius:9px;padding:3px;gap:2px}
+#ac-start-guide nav button{font-weight:550;padding-inline:0;min-height:28px}
+#ac-start-guide .ux-steps{margin:12px 0 8px}
+#ac-start-guide .ux-steps button{border:1px solid var(--ux-line);border-radius:50%;width:28px;min-height:28px;padding:0;line-height:1;font-variant-numeric:tabular-nums}
 #ac-start-guide [aria-pressed=true],#ac-start-guide [aria-current=step],#ac-start-guide button.ux-action{background:var(--ux-solid)!important;color:var(--ux-on)!important}
-#ac-start-guide h2{font-weight:650;letter-spacing:0;font-size:21px;margin:18px 0 8px;color:var(--ux-ink);line-height:1.4}
-#ac-start-guide p{font-size:15px;line-height:1.75;margin:8px 0;color:var(--ux-ink)}
-#ac-start-guide p.ux-guide-tip{background:var(--ux-hover);padding:12px 14px;border-radius:12px;font-size:14px;color:var(--ux-sub)}
-#ac-start-guide footer{justify-content:flex-end;margin-top:20px}
-#ac-start-guide details{margin-top:18px;border-top:1px solid var(--ux-line);padding-top:12px}
-#ac-start-guide summary{cursor:pointer;color:var(--ux-sub);line-height:2.25}
-body .ux-guide-highlight{outline:3px solid var(--ux-accent)!important;outline-offset:-2px!important;border-radius:10px}
-body #ac-guide-return{position:fixed;right:16px;top:max(74px,env(safe-area-inset-top));z-index:100004;box-shadow:0 4px 20px #0003}
+#ac-start-guide h2{font-weight:650;letter-spacing:0;font-size:16px;margin:10px 0 6px;color:var(--ux-ink);line-height:1.35}
+#ac-start-guide p{font-size:13px;line-height:1.65;margin:6px 0;color:var(--ux-ink)}
+#ac-start-guide p.ux-guide-tip{background:var(--ux-hover);padding:9px 11px;border-radius:9px;font-size:12.5px;color:var(--ux-sub)}
+#ac-start-guide footer{justify-content:flex-end;margin-top:12px}
+#ac-start-guide details{margin-top:12px;border-top:1px solid var(--ux-line);padding-top:8px}
+#ac-start-guide summary{cursor:pointer;color:var(--ux-sub);font-size:12.5px;line-height:1.9}
+body .ux-guide-highlight{outline:2px solid var(--ux-accent)!important;outline-offset:-2px!important;border-radius:10px}
+body #ac-guide-return{position:fixed;right:16px;top:max(74px,env(safe-area-inset-top));z-index:100004;box-shadow:0 4px 20px rgba(0,0,0,0.35)}
 @media(max-width:480px){
-  body #ac-start-guide{padding:16px}
+  body #ac-start-guide{padding:14px}
   #ac-start-guide footer{gap:6px}
-  #ac-start-guide button{font-size:13px;min-height:38px;padding:8px 10px}
-  #ac-start-guide h2{font-size:19px}
+  #ac-start-guide button{font-size:12.5px;min-height:32px;padding:6px 9px}
+  #ac-start-guide h2{font-size:15.5px}
 }
 
 #workspace-memory .sn .sn-empty{background:var(--ux-panel);color:var(--ux-sub);border:1px solid var(--ux-line);border-radius:12px;padding:12px 14px;line-height:1.65}
