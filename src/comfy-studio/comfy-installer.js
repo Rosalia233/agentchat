@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { fetchWithApiProxy } from '../platform-http-proxy.js';
 
 const execFileAsync = promisify(execFile);
 const USER_AGENT = 'AgentChat-ComfyInstaller/1.0';
@@ -123,7 +124,7 @@ export function pickPortableReleaseAsset(assets = [], variant = 'nvidia') {
 }
 
 export function createComfyInstaller({
-  fetchFn = globalThis.fetch,
+  fetchFn = (url, init) => fetchWithApiProxy(url, init),
   getHardware = null,
   onInstalled = null,
 } = {}) {

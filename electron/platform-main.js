@@ -10,7 +10,7 @@ import { PluginRuntime } from '../src/platform-plugin-runtime.js';
 //   2. 阻止系统因为"空闲"把进程挂起（显示器可以睡，进程不能睡）
 //   3. 固定网址隧道的连通性由 platform-server 自己维持，这里只保证进程活着
 //   4. 自动更新：下载 → 校验 → 静默装 → 自动重启
-import { app, BrowserWindow, Tray, Menu, nativeImage, shell, ipcMain, powerSaveBlocker, dialog, session, screen, nativeTheme, net as electronNet } from 'electron';
+import { app, BrowserWindow, Tray, Menu, clipboard, nativeImage, shell, ipcMain, powerSaveBlocker, dialog, session, screen, nativeTheme, net as electronNet } from 'electron';
 
 import path from 'node:path';
 import { probePlatform as probePort } from '../src/platform-service-probe.js';
@@ -704,7 +704,7 @@ function createWindow() {
     try { window.flashFrame(false); } catch { /* 忽略 */ }
     try { if (typeof stopTrayBlink === 'function') stopTrayBlink(); } catch { /* 忽略 */ }
   });
-  // 恢复无菜单栏模式下的 Ctrl+R / F5 刷新与 Ctrl+Shift+R / Ctrl+F5 强刷
+  // 恢复无菜单栏模式下的 Ctrl+R / F5 刷新、Ctrl+Shift+R 强刷与 Ctrl +/-/0 缩放
   window.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
     const key = String(input.key || '').toLowerCase();
@@ -715,7 +715,60 @@ function createWindow() {
         if (input.shift || (accel && key === 'f5')) window.webContents.reloadIgnoringCache();
         else window.webContents.reload();
       } catch { /* 忽略 */ }
+      return;
     }
+    if (accel && (key === '=' || key === '+' || key === '-' || key === '_' || key === '0')) {
+      event.preventDefault();
+      try {
+        const cur = window.webContents.getZoomFactor() || 1;
+        const next = key === '0'
+          ? 1
+          : Math.max(0.75, Math.min(1.6, Number((cur + (key === '-' || key === '_' ? -0.1 : 0.1)).toFixed(2))));
+        window.webContents.setZoomFactor(next);
+      } catch { /* 忽略 */ }
+    }
+  });
+  // 原生中文右键菜单（复制/剪切/粘贴/全选/复制图片/复制链接；不干扰网页已 preventDefault 的自定义菜单）
+  window.webContents.on('context-menu', (_event, params) => {
+    try {
+      const tpl = [];
+      const hasSel = Boolean(String(params?.selectionText || '').trim());
+      if (params?.isEditable) {
+        tpl.push(
+          { label: '撤销', role: 'undo', enabled: Boolean(params.editFlags?.canUndo) },
+          { label: '重做', role: 'redo', enabled: Boolean(params.editFlags?.canRedo) },
+          { type: 'separator' },
+          { label: '剪切', role: 'cut', enabled: Boolean(params.editFlags?.canCut) },
+          { label: '复制', role: 'copy', enabled: Boolean(params.editFlags?.canCopy) },
+          { label: '粘贴', role: 'paste', enabled: Boolean(params.editFlags?.canPaste) },
+          { label: '纯文本粘贴', role: 'pasteAndMatchStyle', enabled: Boolean(params.editFlags?.canPaste) },
+          { type: 'separator' },
+          { label: '全选', role: 'selectAll', enabled: Boolean(params.editFlags?.canSelectAll) },
+        );
+      } else {
+        if (hasSel) {
+          tpl.push({ label: '复制', role: 'copy' });
+        }
+        if (params?.mediaType === 'image') {
+          tpl.push({
+            label: '复制图片',
+            click: () => { try { window?.webContents?.copyImageAt?.(params.x, params.y); } catch {} },
+          });
+        }
+        if (params?.linkURL && /^https?:\/\//i.test(params.linkURL)) {
+          tpl.push({
+            label: '复制链接地址',
+            click: () => { try { clipboard.writeText(params.linkURL); } catch {} },
+          });
+        }
+        if (hasSel) {
+          tpl.push({ type: 'separator' }, { label: '全选', role: 'selectAll' });
+        }
+      }
+      if (tpl.length && typeof Menu?.buildFromTemplate === 'function') {
+        Menu.buildFromTemplate(tpl).popup({ window });
+      }
+    } catch { /* 忽略 */ }
   });
 
   // ── 打开永不白屏 ────────────────────────────────────────────────

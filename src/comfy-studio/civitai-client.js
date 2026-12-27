@@ -21,6 +21,7 @@ import path from 'node:path';
 import { URL } from 'node:url';
 import { isPathWithinRoot, resolveModelSearchRoots, resolvePrimaryModelsRoot } from './comfy-client.js';
 import { updateLoraMeta, validateSafetensorsFile } from './lora-manager.js';
+import { fetchWithApiProxy } from '../platform-http-proxy.js';
 
 const CIVITAI_ORIGIN = 'https://civitai.com';
 const CIVITAI_HOST = 'civitai.com';
@@ -263,7 +264,7 @@ export function createCivitaiClient({
   dataDir,
   getConfig,
   isEnabled = () => true,
-  fetchFn = globalThis.fetch,
+  fetchFn = (url, init) => fetchWithApiProxy(url, init),
   httpsModule = https,
   dnsLookupFn = (hostname, opts) => dns.promises.lookup(hostname, opts),
   onImported = null,
@@ -309,7 +310,11 @@ export function createCivitaiClient({
         signal: AbortSignal.timeout(API_TIMEOUT_MS),
       });
     } catch (err) {
-      throw new Error(`连接 Civitai 失败：${redactKeyFromText(err?.message || err, apiKey)}`);
+      const rawMsg = redactKeyFromText(err?.message || err, apiKey);
+      const hint = /fetch failed|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|network/i.test(rawMsg)
+        ? '（请确认已开启代理/系统代理或 TUN 模式）'
+        : '';
+      throw new Error(`连接 Civitai 失败：${rawMsg}${hint}`);
     }
 
     const ct = String(resp.headers?.get?.('content-type') || '').toLowerCase();

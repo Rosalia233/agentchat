@@ -13299,31 +13299,32 @@
 
     const fmtMb = (bytes) => bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : '未知大小';
 
-    const ctrlStyle = 'background:#23262b;color:#e5e7eb;border:1px solid rgba(255,255,255,0.12);border-radius:8px;padding:7px 10px;font-size:12.5px;outline:none;height:34px;box-sizing:border-box;';
+    const ctrlStyle = 'background:var(--airy-surface-subtle,#23262b);color:var(--airy-ink,#e5e7eb);border:1px solid var(--airy-hairline,rgba(255,255,255,0.12));border-radius:8px;padding:7px 10px;font-size:12.5px;outline:none;height:34px;box-sizing:border-box;';
+    const optStyle = 'background:var(--airy-surface-solid,#23262b);color:var(--airy-ink,#e5e7eb);';
 
     showModal('Civitai LoRA 搜索与一键导入', `
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
         <input id="cs-civ-q" type="text" placeholder="搜关键词、#标签、@作者，或直接贴 Civitai 链接 / 模型 ID…" style="${ctrlStyle}flex:1;min-width:220px;">
         <select id="cs-civ-base" style="${ctrlStyle}width:136px;cursor:pointer;">
-          <option value="" style="background:#23262b;color:#e5e7eb;">全部底模</option>
-          <option value="Illustrious" style="background:#23262b;color:#e5e7eb;">Illustrious</option>
-          <option value="NoobAI" style="background:#23262b;color:#e5e7eb;">NoobAI</option>
-          <option value="Pony" style="background:#23262b;color:#e5e7eb;">Pony</option>
-          <option value="SDXL 1.0" style="background:#23262b;color:#e5e7eb;">SDXL 1.0</option>
-          <option value="SDXL Turbo" style="background:#23262b;color:#e5e7eb;">SDXL Turbo</option>
-          <option value="Flux.1 D" style="background:#23262b;color:#e5e7eb;">Flux.1 D</option>
-          <option value="Flux.1 S" style="background:#23262b;color:#e5e7eb;">Flux.1 S</option>
-          <option value="Flux.2" style="background:#23262b;color:#e5e7eb;">Flux.2</option>
-          <option value="SD 1.5" style="background:#23262b;color:#e5e7eb;">SD 1.5</option>
-          <option value="Wan Video" style="background:#23262b;color:#e5e7eb;">Wan Video</option>
-          <option value="Qwen" style="background:#23262b;color:#e5e7eb;">Qwen</option>
-          <option value="Anima" style="background:#23262b;color:#e5e7eb;">Anima</option>
+          <option value="" style="${optStyle}">全部底模</option>
+          <option value="Illustrious" style="${optStyle}">Illustrious</option>
+          <option value="NoobAI" style="${optStyle}">NoobAI</option>
+          <option value="Pony" style="${optStyle}">Pony</option>
+          <option value="SDXL 1.0" style="${optStyle}">SDXL 1.0</option>
+          <option value="SDXL Turbo" style="${optStyle}">SDXL Turbo</option>
+          <option value="Flux.1 D" style="${optStyle}">Flux.1 D</option>
+          <option value="Flux.1 S" style="${optStyle}">Flux.1 S</option>
+          <option value="Flux.2" style="${optStyle}">Flux.2</option>
+          <option value="SD 1.5" style="${optStyle}">SD 1.5</option>
+          <option value="Wan Video" style="${optStyle}">Wan Video</option>
+          <option value="Qwen" style="${optStyle}">Qwen</option>
+          <option value="Anima" style="${optStyle}">Anima</option>
         </select>
         <select id="cs-civ-sort" style="${ctrlStyle}width:112px;cursor:pointer;">
-          <option value="Relevance" style="background:#23262b;color:#e5e7eb;">最相关</option>
-          <option value="Most Downloaded" style="background:#23262b;color:#e5e7eb;" selected>最热下载</option>
-          <option value="Highest Rated" style="background:#23262b;color:#e5e7eb;">最高评分</option>
-          <option value="Newest" style="background:#23262b;color:#e5e7eb;">最新发布</option>
+          <option value="Relevance" style="${optStyle}">最相关</option>
+          <option value="Most Downloaded" style="${optStyle}" selected>最热下载</option>
+          <option value="Highest Rated" style="${optStyle}">最高评分</option>
+          <option value="Newest" style="${optStyle}">最新发布</option>
         </select>
         <label class="cs-check is-compact" style="font-size:12px;padding:0 4px;"><input type="checkbox" id="cs-civ-nsfw"><span>含 R18</span></label>
         <button type="button" class="cs-btn sm primary" id="cs-civ-go" style="height:34px;padding:0 16px;">搜索</button>
