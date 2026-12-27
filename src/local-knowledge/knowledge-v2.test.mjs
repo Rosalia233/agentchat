@@ -47,6 +47,18 @@ test('PDF literal escapes, UTF16, arrays, Flate, encrypted, scanned and invalid 
   assert.equal((await hub.reindexKb(kb.id)).stats.fileCount,0);
 });
 
+test('single-note room matches exact short queries, respects explicit threshold and excludes unrelated terms',async t=>{
+  const {hub}=fixture(t);
+  const {kb}=hub.createKb({name:'fixture'});
+  hub.addSource({kbId:kb.id,kind:'note',content:'forest meadow aurora'});
+  await hub.reindexKb(kb.id);
+  const scope={targetType:'room',targetId:'a'};
+  hub.setBindings({...scope,kbIds:[kb.id]});
+  for (const query of ['forest','forest meadow']) assert.equal((await hub.searchHybrid({...scope,query})).hits.length,1);
+  assert.equal(hub.search({...scope,query:'forest',minScore:0.65}).hits.length,0);
+  assert.equal(hub.search({...scope,query:'mountain'}).hits.length,0);
+});
+
 async function vectorServer(t) {
   const routes=[];
   const server=http.createServer(async(req,res)=>{
@@ -154,4 +166,3 @@ test('extension routes check local owner on listing, binding, search and inferen
     assert.deepEqual(Object.keys(other.payload.bindings.roomIds),[]);
   } finally {app.dispose();}
 });
-

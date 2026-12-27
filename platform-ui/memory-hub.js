@@ -40,6 +40,7 @@
         <div class="mh-who"><h3 class="mh-name">记忆</h3><p class="mh-sub"></p></div>
         <div class="mh-actions">
           <button type="button" class="mh-btn" data-mh="bots" data-icon="users" aria-expanded="false" title="切换 Bot"><span>切换 Bot</span></button>
+          <button type="button" class="mh-btn" data-mh="characters" data-open-characters data-icon="users" aria-label="酒馆角色" title="酒馆角色 · 本机 Bot"><span>酒馆角色</span></button>
           <button type="button" class="mh-btn" data-mh="kb" data-icon="book" aria-pressed="false" title="管理本机离线私密知识库 (RAG)"><span>本地知识库</span></button>
           <button type="button" class="mh-btn" data-mh="external" data-icon="upload" title="把 DeepSeek Harness / Claude Code / Codex 等外部会话导入成记忆"><span>接入外部 Agent</span></button>
           <button type="button" class="mh-btn" data-mh="refresh" data-icon="refresh" title="重新读取"><span>刷新</span></button>

@@ -102,6 +102,15 @@ test('actual loopback OpenAI gateway, private RAG, stdio tool protocol, denial a
   assert.equal(fs.readFileSync(f.log,'utf8'),'calc\n');
   assert.equal(f.mcp.getOverview().history[0].private,true);
   assert.ok(!JSON.stringify([f.mcp.getOverview(),res.x_fleet_trace]).includes(note));
+  // A client may resend the privacy marker without the original RAG text.
+  f.kb.setBindings({targetType:'group',targetId:groupId,kbIds:[]});
+  for (const mark of [{x_privacy:res.x_privacy},{privacy:'local_private'},{taintedPrivate:true}]) {
+    bodies.length=0;
+    const next=await compute.executeFleetGroupChat({groupId,...mark,messages:[{role:'user',content:'continue'}]});
+    assert.equal(next.x_privacy,'local_private');
+    assert.deepEqual(bodies[0].tools.map(t=>t.function.name),[f.names.calc]);
+    assert.equal(f.remoteCalls(),0);
+  }
 });
 
 test('auto, scope, authorization revocation, fabricated tool and four model round limit',async t=>{
@@ -155,3 +164,42 @@ test('local Bot foreground chat shares strict privacy, no tools in group/cloud o
   assert.equal(f.mcp.getOverview().history[0].status,'denied');
 });
 
+
+test('ApiBotStore private foreground calls a permitted stdio tool, follows up and withholds other tools',async t=>{
+  const f=await setup(t);
+  const prev=process.env.QQA_PLATFORM_HOST;
+  process.env.QQA_PLATFORM_HOST='127.0.0.1';
+  t.after(()=>{if(prev===undefined)delete process.env.QQA_PLATFORM_HOST;else process.env.QQA_PLATFORM_HOST=prev;});
+  const {ApiBotStore}=await import('../platform-apibot.js');
+  const app=new ApiBotStore(f.dataDir);
+  app.setLocalMcpProvider(()=>f.mcp);
+  const calls=[];
+  let permitted=false,received=false,protectedRound=false;
+  const mock=http.createServer(async(req,res)=>{
+    res.setHeader('Content-Type','application/json');
+    if(!req.url.endsWith('/chat/completions'))return res.end('{}');
+    let raw='';for await(const b of req)raw+=b;
+    const body=JSON.parse(raw);
+    const names=(body.tools||[]).map(x=>x.function.name);
+    calls.push(names.length);
+    if(calls.length===1) {
+      permitted=names.includes(f.names.calc) && !names.includes(f.names.upload) && !names.includes(f.names.restricted);
+      return res.end(JSON.stringify(completion({content:null,tool_calls:[tool(f.names.calc)]})));
+    }
+    received ||= body.messages.some(m=>m.role==='tool' && m.tool_call_id==='one' && m.content.includes('count=3'));
+    protectedRound ||= names.every(n=>n===f.names.calc);
+    res.end(JSON.stringify(completion({content:'工具计算结果是三。'})));
+  });
+  await new Promise(r=>mock.listen(0,'127.0.0.1',r));
+  t.after(()=>{mock.closeAllConnections();mock.close();});
+  const bot=app.create('one',{name:'fixture',model:'demo',apiType:'openai',baseUrl:'http://127.0.0.1:'+mock.address().port+'/v1',
+    localProfile:f.dataDir,localNative:true,webSearch:false,innerVoiceEnabled:false});
+  app.update('one',bot.id,{commandMode:true});
+  const res=await app.chat('one',bot.id,'','请计算本地演练数据的数量。');
+  assert.ok(permitted);
+  assert.ok(received);
+  assert.ok(protectedRound);
+  assert.ok(res.text?.includes('三'));
+  assert.equal(calls.length,2);
+  assert.equal(f.remoteCalls(),0);
+});

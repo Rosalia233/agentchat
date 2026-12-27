@@ -832,7 +832,7 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now(), fetchImp
     return [...validSet];
   }
 
-  function prepare({ query, ownerId = '', kbIds = null, targetType = '', targetId = '', topK = 5, minScore = DEFAULT_MIN_SCORE } = {}) {
+  function prepare({ query, ownerId = '', kbIds = null, targetType = '', targetId = '', topK = 5, minScore } = {}) {
     const text = String(query || '').trim().slice(0,8192);
     const ids = resolveAuthorizedKbIds({ targetType, targetId, requestedKbIds:kbIds, ownerId });
     const tokens = tokenizeText(text);
@@ -843,7 +843,10 @@ export function createKnowledgeHub({ dataDir, nowFn = () => Date.now(), fetchImp
       const index = loadKbIndex(kb);
       if (!index) continue;
       libraries.push({kb,index});
-      for (const item of scoreBm25(index,tokens,{topK:limit*4,minScore})) lexical.push({...item,kb});
+      // A single chunk gives every exact term IDF ln(4/3). The normal
+      // multi-document floor would reject even two exact terms (0.575).
+      const threshold=minScore ?? (index.docCount===1 ? 0.25 : DEFAULT_MIN_SCORE);
+      for (const item of scoreBm25(index,tokens,{topK:limit*4,minScore:threshold})) lexical.push({...item,kb});
     }
     lexical.sort((a,b)=>b.score-a.score);
     return {text, limit, lexical, libraries};

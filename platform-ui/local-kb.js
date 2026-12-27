@@ -6,7 +6,7 @@
     if (document.querySelector('link[data-local-kb-css]')) return;
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/local-kb.css?v=20261226a';
+    link.href = '/local-kb.css?v=h1b59e1ed';
     link.dataset.localKbCss = 'true';
     document.head.append(link);
   }
@@ -195,6 +195,7 @@
                   ` : ''}
                 </div>
 
+                ${active.characterId ? '<div class="lkb-card"><strong>角色专属世界书</strong> · 仅绑定原角色，不能分享给模型组或协作室。</div>' : `
                 <div class="lkb-card">
                   <div class="lkb-card-head">
                     <h4 class="lkb-card-title">绑定到本机算力模型组（仅限 loopback 本机模型）</h4>
@@ -213,6 +214,7 @@
                   <span class="lkb-muted">在房间助手栏点「本机知识」，内容不写入房间记录。</span>
                 </div>
 
+                `}
                 <div class="lkb-card">
                   <div class="lkb-card-head">
                     <h4 class="lkb-card-title">离线检索测试</h4>
@@ -482,7 +484,8 @@
   async function openRoom(roomId) {
     if (!roomId) return;
     ensureCss();
-    document.querySelector('#lkb-room-dialog')?.close();
+    const previous=document.querySelector('#lkb-room-dialog');
+    if(previous){previous.close();previous.remove();}
     const dlg = document.createElement('dialog');
     dlg.id = 'lkb-room-dialog';
     dlg.className = 'lkb-card';
@@ -491,8 +494,10 @@
       <input class="lkb-input" maxlength="2000" required placeholder="检索当前房间绑定的资料" aria-label="检索内容">
       <button class="lkb-btn primary" disabled>查询</button></form><output aria-live="polite">检查房间绑定…</output>`;
     const q = s=>dlg.querySelector(s), out=q('output'), submit=q('form button');
-    q('button').onclick=()=>dlg.close();
-    dlg.onclose=()=>dlg.remove();
+    const close=()=>{if(dlg.open)dlg.close();dlg.remove();};
+    q('button').onclick=close;
+    dlg.onclose=close;
+    dlg.oncancel=e=>{e.preventDefault();close();};
     document.body.append(dlg); dlg.showModal();
     try {
       const ov=await kbFetch('/api/collab/comfy/kb/overview');

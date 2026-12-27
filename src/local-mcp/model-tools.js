@@ -5,6 +5,13 @@ const MAX_ROUNDS = 4;
 const MAX_CALLS = 8;
 const TIMEOUT = 15000;
 
+// Both an inbound flag and a previous gateway result may carry the taint.
+// Callers can opt into a stricter boundary, never opt out of a detected hit.
+export function hasPrivateMarker(input) {
+  return input?.x_privacy==='local_private' || input?.privacy==='local_private' ||
+    input?.local_private===true || input?.taintedPrivate===true || input?.privateData===true;
+}
+
 export function modelToolCatalog(hub, privateData) {
   const table = new Map();
   const overview = hub?.getOverview();
@@ -47,6 +54,7 @@ async function invoke(hub, tool, args, privateData, parent) {
 export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=globalThis.fetch, hub, privateData=false,
   maxTokens=1024, temperature, signal }) {
   const base=localEndpoint(endpoint).href.replace(/\/+$/,'').replace(/\/v1$/,'');
+  privateData ||= messages.some(hasPrivateMarker);
   const history = messages.map(m=>({...m}));
   const events = [];
   const seen = new Set();
@@ -136,4 +144,3 @@ export function localBotToolSession(bot, options, getHub) {
     },
   };
 }
-

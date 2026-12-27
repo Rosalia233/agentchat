@@ -140,4 +140,3 @@ for (const cancel of [false,true]) test((cancel?'manual abort':'workflow timeout
   assert.deepEqual(hub.takeNotices(uid,[]),[]);
   for(const pid of JSON.parse(fs.readFileSync(pids,'utf8'))) assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
 });
-

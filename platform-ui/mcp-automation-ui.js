@@ -6,7 +6,7 @@
     if (document.querySelector('link[data-local-kb-css]')) return;
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/local-kb.css?v=20261226a';
+    link.href = '/local-kb.css?v=h1b59e1ed';
     link.dataset.localKbCss = 'true';
     document.head.append(link);
   }
@@ -371,7 +371,9 @@
     const dlg=document.createElement('dialog');
     dlg.id='ac-auto-editor';dlg.className='lkb-card';
     document.body.append(dlg);
-    dlg.onclose=()=>dlg.remove();
+    function closeEditor(){ if(dlg.open)dlg.close();dlg.remove(); }
+    dlg.onclose=closeEditor;
+    dlg.oncancel=e=>{e.preventDefault();closeEditor();};
     const q=sel=>dlg.querySelector(sel);
     const fields=(obj,key,title,kind='text',hint='')=>{
       const v=esc(obj[key]??'');
@@ -446,11 +448,11 @@
       const action=e.target.closest('[data-act]')?.dataset.act;
       if(!action)return;
       const i=Number(e.target.closest('[data-step]')?.dataset.step);
-      if(action==='close'){dlg.close();return;}
+      if(action==='close'){closeEditor();return;}
       if(action==='save'){
         if(validateDraft(wf)||q('#auto-save').disabled)return;
         q('#auto-save').disabled=true;
-        try { await onSave({...wf,steps:wf.steps.map((s,j)=>({...s,id:'s'+(j+1)}))});dlg.close(); }
+        try { await onSave({...wf,steps:wf.steps.map((s,j)=>({...s,id:'s'+(j+1)}))});closeEditor(); }
         catch(err){q('output').textContent=err.message;q('#auto-save').disabled=false;}
         return;
       }
@@ -559,7 +561,7 @@
       const edit=async original=>{
         const [libs,tools]=await Promise.all(['kb','mcp'].map(key=>localApi('/api/collab/comfy/'+key+'/overview').catch(()=>null)));
         if (!container.isConnected)return;
-        openEditor(original,libs?.kbs||[],tools?.servers||[],async draft=>{
+        openEditor(original,(libs?.kbs||[]).filter(k=>!k.characterId),tools?.servers||[],async draft=>{
           const res=await localApi('/api/collab/comfy/automation/upsert',{method:'POST',body:JSON.stringify(draft)});
           state.overview=res.overview;
           state.statusMsg='工作流已保存';

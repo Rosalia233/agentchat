@@ -6,6 +6,8 @@ import os from 'node:os';
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { createComfyStudioManager } from '../src/comfy-studio/studio-manager.js';
+import { cardPng } from '../scripts/fixtures/character-png.mjs';
 const edge = ['ProgramFiles(x86)', 'ProgramFiles'].map(k =>
   path.join(process.env[k] || '', 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find(p => fs.existsSync(p));
 const ui = path.resolve(import.meta.dirname, '../platform-ui');
@@ -29,6 +31,7 @@ function setup() {
     const p = url.pathname;
     if (url.origin === location.origin && /\.(js|css|svg)$/.test(p)) return nativeFetch(input, options);
     requests[p] = 1 + (requests[p] || 0);
+    if (url.origin===location.origin && /^\/api\/collab\/comfy\/(kb|characters|mcp|automation)\//.test(p)) return nativeFetch(input, options);
     const data = { ok: true, list: [], groups: [], friends: [], users: [], rooms: [], bots: [], workflows: [],
       adapters: [], items: [], agents: [], messages: [], members: [], cliTools: [], models: [],
       settings: {}, enabled: true, config: { enabled: true }, hardware: { gpus: [] },
@@ -72,7 +75,7 @@ async function exercise(theme) {
       }
       return true;
     }).map(b => b.id || b.classList[0] || 'button').slice(0, 5) : [];
-    const sample = el && [...el.querySelectorAll('h1,h2,h3,b,strong,.mh-name,.cbm-badge.ok,.cbm-tab,.msg-text,.message-text,.bubble,.text')].filter(n => visible(n) && n.innerText.trim()).slice(0,10);
+    const sample = el && [...el.querySelectorAll('h1,h2,h3,h4,b,strong,.lkb-badge,.mh-name,.cbm-badge.ok,.cbm-tab,.msg-text,.message-text,.bubble,.text')].filter(n => visible(n) && n.innerText.trim()).slice(0,10);
     const colors = sample?.map(n => [n.classList[0]||n.tagName,contrast(n),...(contrast(n)<4.5?[n.parentElement.classList[0],getComputedStyle(n).color,getComputedStyle(el).backgroundColor]:[])]);
     report.pages[name] = { colors, visible: visible(el), width: Math.round(rect?.width || 0),
       overflow: Math.max(0,(el?.scrollWidth||0)-(el?.clientWidth||0),Math.round((rect?.right||0)-innerWidth),Math.round(-(rect?.left||0))),
@@ -120,6 +123,136 @@ async function exercise(theme) {
     state.view='memory';syncWorkspace();
     await wait();
     report.checks.memoryReturned = visible(q('#workspace-memory .mh-stage'));
+    const until=async(label,fn)=>{
+      report.stage=label;
+      for(let i=0;i<80;i++){if(fn()){delete report.stage;return;}await wait(40);}
+      throw new Error('Timed out');
+    };
+    const change=(sel,value)=>{
+      const n=q(sel);n.value=value;n.dispatchEvent(new Event('input',{bubbles:true}));
+    };
+    const panel='#workspace-plugins .workspace-body:not([hidden]) .lkb-root';
+    const root='/api/collab/comfy/';
+    await AgentChatCollabBridge.privateLocalApi(root+'kb/create',{method:'POST',body:JSON.stringify({name:'UI fixture'})});
+    q('[data-mh=kb]').click();
+    await until('kb-load',()=>q('[data-lkb-bind-room]'));
+    q('[data-lkb-addtab=note]').click();
+    change('#lkb-note-title','fixture');
+    change('#lkb-note-content','forest meadow aurora');
+    q('#lkb-add-note').click();
+    await until('index-note',()=>q('[data-lkb-rm-src]:not(:disabled)'));
+    await measure('knowledge','#workspace-memory .mh-kb .lkb-root');
+    q('[data-lkb-bind-room]').click();
+    await until('kb-binding',()=>q('[data-lkb-bind-room]:checked:not(:disabled)'));
+    const libs=await AgentChatCollabBridge.privateLocalApi(root+'kb/overview');
+    report.checks.binding=!!libs.bindings.roomIds.r?.length && !!q('#lkb-progress') && !!q('#lkb-provider') && !!q('#lkb-pdf');
+    q('[data-mh=kb]').click();
+    await AgentChatLocalKB.openRoom('r');
+    change('#lkb-room-dialog input','forest meadow');
+    q('#lkb-room-dialog form button').click();
+    await until('room-hit',()=>q('#lkb-room-dialog output').textContent.includes('aurora'));
+    q('#lkb-room-dialog button').click();
+    report.checks.roomClosed=!q('#lkb-room-dialog');
+    const png=new File([Uint8Array.from(atob(window.fixturePng),c=>c.charCodeAt(0))],'fixture.png',{type:'image/png'});
+    const transfer=new DataTransfer();transfer.items.add(png);
+    const memoryCard=q('#workspace-memory [data-open-characters]');
+    report.checks.memoryEntry=visible(memoryCard);
+    memoryCard.click();
+    await until('picker',()=>q('#ac-characters input[type=file]:not(:disabled)'));
+    const picker=q('#ac-characters input[type=file]');
+    picker.files=transfer.files;picker.dispatchEvent(new Event('change',{bubbles:true}));
+    await until('import',()=>q('#ac-characters [data-book]')?.textContent.includes('世界书 1'));
+    q('#ac-characters details').open=true;
+    await measure('characters','#ac-characters');
+    change('#ac-characters [data-endpoint]',location.origin+'/v1');
+    change('#ac-characters [data-text]','lighthouse signal');
+    q('#ac-characters [type=submit]').click();
+    await until('reply',()=>q('#ac-characters [data-messages]')?.children.length===3);
+    report.checks.worldbook=q('#ac-characters output').textContent.includes('已引用') && q('#ac-characters img').naturalWidth===1;
+    q('#ac-characters [data-close]').click();
+    await until('close',()=>!q('#ac-characters'));
+    state.view='apibots';syncWorkspace();await wait();
+    const aiCard=q('#workspace-apibots [data-open-characters]');
+    report.checks.aiEntry=visible(aiCard);
+    aiCard.click();
+    await until('history',()=>q('#ac-characters [data-messages]')?.children.length===3);
+    const drop=new DataTransfer();drop.items.add(png);
+    report.checks.dropHandled=!q('#ac-characters').dispatchEvent(new DragEvent('drop',{dataTransfer:drop,bubbles:true,cancelable:true}));
+    await until('drop',()=>q('#ac-characters output')?.textContent.includes('已有角色'));
+    report.checks.singleBot=q('#ac-characters [data-bots]').options.length===1;
+    q('#ac-characters [data-close]').click();
+    await until('close-again',()=>!q('#ac-characters'));
+    state.view='plugins';syncWorkspace();await wait();
+    q('[data-plug-tab=mcp]').click();
+    await until('stdio-tools',()=>q('[data-mcp-private]'));
+    q('[data-mcp-tool-row] details').open=true;
+    change('[data-mcp-scope]','{"limit":{"min":1,"max":3}}');
+    q('[data-mcp-private]').click();
+    await until('permission',()=>q('[data-mcp-private]:checked:not(:disabled)'));
+    q('[data-mcp-tool-row] details').open=true;
+    q('#mcp-history').open=true;
+    report.checks.permissions=!!q('#mcp-history time') && q('[data-mcp-scope]').value.includes('limit');
+    await measure('mcp',panel);
+    q('[data-plug-tab=auto]').click();await wait();
+    q('#auto-new').click();
+    await until('editor',()=>q('#ac-auto-editor[open]'));
+    change('[data-k=name]','自主测试');
+    change('[data-trigger] [data-k=type]','folder_watch');
+    change('[data-k=watchDir]','C:/mock');
+    change('[data-step="0"] [data-k=type]','write_file');
+    change('[data-k=outputDir]','C:/mock/out');
+    report.checks.noLoop=q('#auto-save').disabled && q('#ac-auto-editor output').textContent.includes('防死循环');
+    await measure('automation','#ac-auto-editor');
+    change('[data-trigger] [data-k=type]','interval');
+    change('[data-k=intervalMin]',1);
+    report.checks.interval=q('#auto-save').disabled;
+    change('[data-trigger] [data-k=type]','cron');
+    change('[data-k=cron]','10 8 * * *');
+    const step='[data-step="0"] [data-k=type]';
+    change(step,'rss_fetch');
+    report.checks.rss=!!q('[data-step] [data-k=url]');
+    change(step,'kb_search');
+    report.checks.kbOption=!!q('[data-step] [data-k=kbIds]');
+    change(step,'local_llm');
+    report.checks.prompt=!!q('[data-k=prompt]') && !!q('[data-k=endpointUrl]');
+    change(step,'kb_search');
+    q('[data-k=kbIds]').click();
+    change('[data-k=query]','forest meadow');
+    q('[data-act=add]').click();
+    change('[data-k=message]','{{prev}}');
+    q('#auto-save').click();
+    await until('workflow',()=>q('[data-auto-edit]')&&!q('#ac-auto-editor[open]'));
+    q('[data-auto-edit]').click();
+    await until('workflow-edit',()=>q('#ac-auto-editor[open]'));
+    report.checks.persisted=q('[data-k=cron]')?.value==='10 8 * * *' && q('[data-k=message]')?.value==='{{prev}}' && q('[data-k=kbIds]').checked;
+    q('#ac-auto-editor [data-act=close]').click();
+    await until('editor-close',()=>!q('#ac-auto-editor[open]'));
+    // No network socket exists in this profile. Exercise the actual notice
+    // claim and serializer with a group the simulated account belongs to.
+    const prevSocket=state.ws;
+    const packets=[];
+    state.ws={readyState:1,send:raw=>{const msg=JSON.parse(raw);if(msg.type==='message')packets.push(msg);}};
+    q('[data-auto-run]').click();
+    await until('local-notification',()=>[...document.querySelectorAll('.toast-text')].some(n=>n.textContent.includes('aurora')));
+    report.checks.privateNoSocket=packets.length===0;
+    q('[data-auto-edit]').click();
+    await until('group-editor',()=>q('#ac-auto-editor[open]'));
+    change('[data-step="1"] [data-k=type]','notify_group');
+    report.checks.privateGroupBlocked=q('#auto-save').disabled && q('#ac-auto-editor output').textContent.includes('私密');
+    q('[data-step="0"] [data-act=remove]').click();
+    change('[data-k=groupId]','g');
+    change('[data-k=message]','group-fixture');
+    report.checks.optInRequired=q('#auto-save').disabled;
+    q('[data-k=confirmGroupPush]').click();
+    q('#auto-save').click();
+    await until('save-public',()=>!q('#ac-auto-editor'));
+    q('[data-auto-run]').click();
+    await until('public-notification',()=>packets.length===1);
+    report.checks.mockGroup=packets[0].kind==='group' && packets[0].text==='group-fixture' && packets[0].groupId==='g';
+    const notices=await AgentChatCollabBridge.privateLocalApi(root+'automation/notices',{method:'POST',body:JSON.stringify({groups:['g']})});
+    report.checks.noRepeat=notices.notices.length===0;
+    state.ws=prevSocket;
+    q('[data-plug-tab=plugins]').click();
     state.view='recent';syncWorkspace();
     await window.openCliBotModal('mounted');
     await measure('cli','#cli-bot-dialog');
@@ -141,15 +274,52 @@ async function exercise(theme) {
 for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+width+' '+theme, async t => {
   assert.ok(edge);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-site-'));
-  t.after(() => fs.rmSync(dir, {recursive:true,force:true,maxRetries:8,retryDelay:250}));
-  const server = http.createServer((req,res) => {
+  const manager=createComfyStudioManager({dataDir:path.join(dir,'data'),listKnowledgeRooms:()=>[{id:'r',name:'研发协作室'}]});
+  const mcp=manager.getLocalMcpHub();
+  let server, hit=false;
+  t.after(async()=>{
+    server?.closeAllConnections();server?.close();
+    await mcp.dispose();manager.dispose();
+    fs.rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:250});
+  });
+  const script=path.join(dir,'mock.mjs');
+  fs.writeFileSync(script,`import {createInterface} from 'node:readline';
+    for await(const line of createInterface({input:process.stdin})){
+      const {id,method}=JSON.parse(line);
+      if(!id)continue;
+      const result=method==='tools/list'?{tools:[{name:'demo',inputSchema:{type:'object'}}]}:{content:[]};
+      console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
+    }`);
+  const serverId=mcp.upsertServer({name:'本机演练',command:'node',args:[script]}).server.id;
+  await mcp.connectServer(serverId);
+  mcp.setToolPolicy({serverId,toolName:'demo',enabled:true,allowAuto:true});
+  await mcp.callTool({serverId,toolName:'demo',args:{}});
+  server = http.createServer(async(req,res) => {
     const p = new URL(req.url, 'http://localhost').pathname;
     res.setHeader('Content-Security-Policy',"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; form-action 'none'");
+    if (p === '/v1/chat/completions') {
+      let raw=''; for await(const buf of req) raw+=buf;
+      hit=raw.includes('sapphire') && !raw.includes('discarded');
+      return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'mock'}}]}));
+    }
+    if (/^\/api\/collab\/comfy\/(?:kb|characters|mcp|automation)\//.test(p)){
+      res.setHeader('Content-Type','application/json');
+      try {
+        const handled=await manager.handleRoute(req,res,new URL(req.url,'http://localhost'),'one',{
+          isLocal:true,body:async(_req,limit)=>{
+            let raw='';for await(const b of req){raw+=b;if(raw.length>limit)throw Error();}
+            return JSON.parse(raw||'{}');
+          },json:(r,code,body)=>{r.statusCode=code;r.end(JSON.stringify(body));},
+        });
+        if(!handled && !res.writableEnded){res.statusCode=404;res.end('{}');}
+      } catch {res.statusCode=500;res.end('{}');}
+      return;
+    }
     if (p === '/' || p === '/app') {
       res.setHeader('Content-Type','text/html;charset=utf-8');
       if (p === '/') return res.end('<!doctype html><style>body{margin:0;overflow:hidden}iframe{border:0}</style><script>addEventListener("message",e=>{if(e.data?.kind==="complete")document.body.dataset.result=encodeURIComponent(JSON.stringify(e.data.report))})</script><body><iframe src="/app" width="'+width+'" height="800"></iframe>');
       const html = fs.readFileSync(path.join(ui,'index.html'),'utf8')
-        .replace(/<head[^>]*>/i, tag => tag+'<script>('+setup.toString()+')()</script>')
+        .replace(/<head[^>]*>/i, tag => tag+'<script>window.fixturePng="'+cardPng().toString('base64')+'";('+setup.toString()+')()</script>')
         .replace(/<\/body>/i, () => '<script>window.addEventListener("load",()=>('+exercise.toString()+')("'+theme+'"))</script></body>');
       return res.end(html);
     }
@@ -161,14 +331,14 @@ for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+wid
     res.writeHead(404);res.end();
   });
   await new Promise(r => server.listen(0,'127.0.0.1',r));
-  t.after(() => { server.closeAllConnections();server.close(); });
-  const { stdout } = await promisify(execFile)(edge,['--headless=new','--no-first-run','--no-default-browser-check','--disable-sync','--disable-extensions','--disable-gpu','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+dir,'--window-size=1380,880','--virtual-time-budget=9000','--dump-dom','http://127.0.0.1:'+server.address().port+'/'], { timeout:30000,windowsHide:true,maxBuffer:4*1024*1024 });
+  const { stdout } = await promisify(execFile)(edge,['--headless=new','--no-first-run','--no-default-browser-check','--disable-sync','--disable-extensions','--disable-gpu','--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--user-data-dir='+path.join(dir,'edge'),'--window-size=1380,880','--virtual-time-budget=30000','--dump-dom','http://127.0.0.1:'+server.address().port+'/'], { timeout:30000,windowsHide:true,maxBuffer:4*1024*1024 });
   const result = JSON.parse(decodeURIComponent(stdout.match(/data-result="([^"]+)"/)?.[1] || '{}'));
   t.diagnostic(JSON.stringify(result));
   assert.equal(result.width,width);
   assert.deepEqual(result.errors,[]);
   assert.equal(result.fatal,undefined);
-  assert.equal(Object.keys(result.pages).length,7);
+  assert.equal(hit,true);
+  assert.equal(Object.keys(result.pages).length,11);
   for (const [name,view] of Object.entries(result.pages)) {
     assert.ok(view.visible && view.width>150 && view.text>0,name+' content');
     assert.ok(view.colors?.length && view.colors.every(sample => sample[1] >= 4.5),name+' text contrast');

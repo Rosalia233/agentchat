@@ -67,8 +67,10 @@ import {
 import { createStudioExtensionHost } from './studio-extensions.js';
 import { createSystemMonitor } from './system-monitor.js';
 import { createComputeHub } from './compute-hub.js';
+import { createCharacterHub, CharacterError } from '../local-characters/character-hub.js';
 import { createKnowledgeHub } from '../local-knowledge/knowledge-hub.js';
 import { createMcpHub } from '../local-mcp/mcp-hub.js';
+import { hasPrivateMarker } from '../local-mcp/model-tools.js';
 import { createAutomationHub } from '../local-automation/automation-hub.js';
 import { createUserExtensionsManager } from './user-extensions.js';
 import { evaluateEnhancersAgainstInventory, matchCatalogToEnvironment } from './base-catalog.js';
@@ -1848,7 +1850,8 @@ async function polishForStudio(ownerId,wf,input) {
     return {...ov,rooms,kbs:ov.kbs.filter(k=>!k.characterOwner || k.characterOwner===ownerId),bindings:{...ov.bindings,roomIds}};
   }
   function requireKbOwner(ownerId,id) {
-    const kb=knowledgeHub.getOverview().kbs.find(k=>k.id===id);
+    if(typeof id!=='string' || !id.trim()) throw Object.assign(new Error('知识库编号无效'),{status:400});
+    const kb=knowledgeHub.getOverview().kbs.find(k=>k.id===id.trim());
     if (kb?.characterOwner && kb.characterOwner!==ownerId) throw Object.assign(new Error('无权访问此知识库'),{status:403});
   }
   extensionHost.registerBuiltInExtension({
@@ -2088,7 +2091,7 @@ async function polishForStudio(ownerId,wf,input) {
             toolName: input?.toolName,
             args: input?.args || {},
             unattended: false,
-            taintedPrivate: false,
+            taintedPrivate: hasPrivateMarker(input),
           });
           json(200, resData);
         },
@@ -2197,6 +2200,37 @@ async function polishForStudio(ownerId,wf,input) {
     getMcpHub: () => config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
     getKnowledgeHub: () => config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
   });
+  const characters = createCharacterHub({
+    dataDir,
+    getKb: () => config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
+    getMcp: () => config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
+    getCompute: () => config.disabledStudioExtensions?.includes('compute-hub') ? null : computeHub,
+  });
+  extensionHost.registerBuiltInExtension({
+    manifest:{manifestVersion:1,id:'local-characters',name:'本机酒馆角色',version:'1.0.0',
+      description:'本机 PNG 角色卡、世界书与私密对话',category:'knowledge',
+      permissions:['read_status','config'],capabilities:['local_characters']},
+    routes:['overview','detail','import','chat','delete'].map(action=>({
+      method:action==='overview'?'GET':'POST',path:'/api/collab/comfy/characters/'+action,
+      actionType:['detail','overview'].includes(action)?'read_status':'config',
+      localOnly:true,allowWhenDisabled:false,
+      handler:async({json,ownerId,readBody})=>{
+        try {
+          if(action==='overview')return json(200,characters.overview(ownerId));
+          const input=await readBody(action==='import'?12*1024*1024:32768);
+          if(action==='import')return json(200,await characters.importPng(ownerId,input));
+          if(action==='chat')return json(200,await characters.chat(ownerId,input));
+          if(action==='delete')return json(200,characters.remove(ownerId,input.id));
+          return json(200,characters.detail(ownerId,input.id));
+        } catch (err) {
+          // Never echo provider errors, card content or local paths.
+          const safe=[400,401,404,409,502,503].includes(err.status) && err instanceof CharacterError;
+          json(safe?err.status:400,{ok:false,error:safe?err.message:'本机角色操作失败，请检查文件、模型或存储空间'});
+        }
+      },
+    })),
+  });
+
   extensionHost.registerBuiltInExtension({
     manifest: {
       manifestVersion: 1,
@@ -9825,6 +9859,7 @@ async function polishForStudio(ownerId,wf,input) {
       jobSubscribers.clear();
       processManager.dispose();
       automationHub.dispose();
+      characters.dispose();
       knowledgeHub.dispose();
       mcpHub.dispose().catch(() => {});
       computeHub.dispose().catch(() => {});

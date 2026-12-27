@@ -303,7 +303,7 @@ ctx 提供：
           <p class="hint" id="market-status"></p>
         </div>
 </div></section><section id="workspace-apibots" class="workspace hidden" aria-label="通用 API Bot">
-      <header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>通用 API Bot</h2><span id="offline-badge" class="offline-badge hidden"></span><button type="button" id="external-agents-open">外部 Agent</button><button type="button" class="primary" id="apibot-create">＋ 新建</button></header>
+      <header class="workspace-head"><button type="button" class="workspace-back">‹ 返回</button><h2>通用 API Bot</h2><span id="offline-badge" class="offline-badge hidden"></span><button type="button" id="external-agents-open">外部 Agent</button><button type="button" data-open-characters title="本机角色 Bot · 导入酒馆 PNG">酒馆角色</button><button type="button" class="primary" id="apibot-create">＋ 新建</button></header>
       <div class="workspace-body apibot-layout">
         <aside class="apibot-side"><div id="apibot-list" class="apibot-list"><p class="muted">正在读取…</p></div></aside>
         <div id="apibot-panel" class="apibot-panel"></div>
@@ -589,15 +589,15 @@ ctx 提供：
 <script src="/chat-viewport.min.js?v=h2cdbd835"></script><script src="/media-cache.min.js?v=hded8632e"></script><script src="/offline-queue.min.js?v=fix20261201"></script><script src="/app.min.js?v=h9d615c5a" fetchpriority="high"></script><script>/* 开屏保险：app 没加载成功或中途报错（没走到开屏控制器）就撤掉开屏、照旧露出登录框，绝不卡在开屏上 */if(!window.AgentChatBoot){document.documentElement.classList.remove("boot-authed");document.documentElement.classList.remove("android-native-splash");var bootSplash=document.getElementById("app-boot-splash");if(bootSplash)bootSplash.remove();try{window.AgentChatBridge&&window.AgentChatBridge.onAppReady&&window.AgentChatBridge.onAppReady()}catch(e){}}</script>
 <script src="/icons.js?v=h6c22b0af" defer></script>
 <script src="/ui-airy.js?v=h61e169bf" defer></script>
-<script src="/collab-studio.min.js?v=hb3f65e4e" async fetchpriority="high"></script>
+<script src="/collab-studio.min.js?v=h57f2f910" async fetchpriority="high"></script>
 <link rel="stylesheet" href="/fish-overlay.css?v=gsfix20261123" media="print" onload="this.media='all'"><link rel="stylesheet" href="/bot-inspector.css?v=gsfix20261123" media="print" onload="this.media='all'">
 <script src="/avatar-crop.min.js?v=avfix20261126" defer></script><script src="/fish-games.min.js?v=v303-20261207" defer></script><script src="/fish-download.min.js?v=gsfix20261123" defer></script><script src="/fish-overlay.min.js?v=v303-20261207" defer></script>
 <script src="/settings-v3.js?v=v303-20261207" defer></script><script src="/mood-panel.js?v=v3s-20261207" defer></script><script src="/mods-runtime.js?v=v3s-20261207" defer></script>
 <script src="/market.min.js?v=v302-20261207" defer></script>
 <script src="/qqa-sticker-market.js?v=gsfix20261123" defer></script>
-<script src="/plugins-page.min.js?v=h0edb25e6" defer></script><script src="/mcp-automation-ui.js?v=20261226a" defer></script>
+<script src="/plugins-page.min.js?v=h0edb25e6" defer></script><script src="/mcp-automation-ui.min.js?v=h14522632" defer></script>
 <script src="/local-bots-web.min.js?v=v3s-20261207" defer></script><script src="/brain-network.min.js?v=gsfix20261123" defer></script><script src="/bot-inspector.js?v=memory-unified-20261128" defer></script>
-<script src="/apibot.js?v=h7662edf5" defer></script><script src="/memory-workspace.js?v=20261207b" defer></script><script src="/memory-starnet.js?v=20261207c" defer></script><script src="/local-kb.js?v=20261226a" defer></script><script src="/memory-hub.js?v=h6d22965e" defer></script><script src="/external-memory.js?v=v3s-20261207" defer></script><script src="/api-bot-contacts.min.js?v=20261210ts1" defer></script><script src="/qqa-bridge.min.js?v=20261129a" defer></script>
+<script src="/apibot.js?v=h7662edf5" defer></script><script src="/memory-workspace.js?v=20261207b" defer></script><script src="/memory-starnet.js?v=20261207c" defer></script><script src="/local-characters.min.js?v=h3981b809" defer></script><script src="/local-kb.min.js?v=had9aa507" defer></script><script src="/memory-hub.min.js?v=h264010b5" defer></script><script src="/external-memory.js?v=v3s-20261207" defer></script><script src="/api-bot-contacts.min.js?v=20261210ts1" defer></script><script src="/qqa-bridge.min.js?v=20261129a" defer></script>
 <script src="/botchat.min.js?v=gsfix20261123" defer></script>
 <dialog id="apibot-form-dialog"><form method="dialog" class="dialog-head"><h2 id="apibot-form-title">新建 API Bot</h2><button class="icon-btn">×</button></form><div class="dialog-body" id="apibot-form-body"></div></dialog>
 <dialog id="market-mine-dialog"><form method="dialog" class="dialog-head"><h2>我的作品</h2><button class="icon-btn">×</button></form><div class="dialog-body">

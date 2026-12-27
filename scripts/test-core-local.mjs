@@ -23,8 +23,11 @@ const tests = [
   "electron/compute-ui.test.mjs",
   "electron/platform-desktop-regressions.test.mjs"
 ];
-if (extended) tests.push('src/platform-collab-tools.test.mjs', 'src/collab/long-run.test.mjs', 'electron/site-ui.test.mjs');
-const out = path.join(root, 'evidence', extended ? 'deep-opt-v3052' : 'core-local');
+if (extended) tests.push('src/platform-collab-tools.test.mjs', 'src/collab/long-run.test.mjs', 'electron/site-ui.test.mjs',
+  'src/local-knowledge/knowledge-hub.test.mjs','src/local-knowledge/knowledge-v2.test.mjs',
+  'src/local-mcp/model-tools.test.mjs','src/local-automation/mcp-automation.test.mjs',
+  'src/local-automation/automation-v2.test.mjs','src/local-characters/character-card.test.mjs');
+const out = path.join(root, 'evidence', extended ? 'agent-ecosystem-v3055' : 'core-local');
 fs.mkdirSync(out, { recursive: true });
 const temp = fs.mkdtempSync(path.join(out, 'run-'));
 const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp,
@@ -63,11 +66,12 @@ try {
       };
       if ([360,1280].includes(row.width) && row.pages) {
         const views = {};
-        for (const name of ['chat','ai','collab','comfy','compute','memory','cli']) {
+        for (const name of ['chat','ai','collab','comfy','compute','memory','cli','knowledge','characters','mcp','automation']) {
           const v = row.pages[name];
           if (v) views[name] = {width:Number(v.width), overflow:Math.max(v.overflow,v.body), contrast:Math.min(...v.colors.map(c=>c[1]))};
         }
         metrics[row.width] = views;
+        metrics['uiChecks'+row.width] = Object.keys(row.checks || {}).filter(k=>row.checks[k]===true).length;
       }
     } catch {}
   }

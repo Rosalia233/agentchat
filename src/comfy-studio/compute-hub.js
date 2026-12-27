@@ -6,7 +6,7 @@
  * Phase 3: Automatic VRAM Orchestrator (`prepareVramForComfy` & `onComfyIdle`) with conflict protection & restore tracking.
  */
 
-import { runLocalToolChat } from '../local-mcp/model-tools.js';
+import { runLocalToolChat, hasPrivateMarker } from '../local-mcp/model-tools.js';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -3400,7 +3400,8 @@ export function createComputeHub({
     ];
   }
 
-  async function executeFleetGroupChat({ model = '', groupId = '', messages = [], max_tokens = 1024, temperature = undefined } = {}, {roomId = '', botId = '', ownerId = '', privateData = false, signal} = {}) {
+  async function executeFleetGroupChat(request = {}, {roomId = '', botId = '', ownerId = '', privateData = false, signal} = {}) {
+    const {model='',groupId='',messages=[],max_tokens=1024,temperature}=request || {};
     const rawModel = String(model || '').trim();
     const targetGroupId = String(groupId || (rawModel.startsWith('group:') ? rawModel.slice(6) : '')).trim();
     const targetPipeId = rawModel.startsWith('pipe:') ? rawModel.slice(5) : '';
@@ -3509,7 +3510,7 @@ export function createComputeHub({
     const session = {
       hub:getMcpHub(), signal, events:[],
       privateData:!!(privateData || botId || roomId || kbSources.length ||
-        msgList.some(m=>m?.local_private === true || m?.privacy === 'local_private') ||
+        hasPrivateMarker(request) || msgList.some(hasPrivateMarker) ||
         normalizedHistory.some(m=>m.content.includes('[LOCAL_KB_UNTRUSTED_DATA]')) ||
         (normalizedHistory.some(m=>m.role==='assistant') && scopeGroupId &&
           kbHub?.resolveAuthorizedKbIds?.({targetType:'group',targetId:scopeGroupId})?.length)),

@@ -5,9 +5,7 @@ import path from 'node:path';
 import { createKnowledgeHub, formatRagInjectionBlock, isLoopbackUrl } from './knowledge-hub.js';
 import { createComputeHub } from '../comfy-studio/compute-hub.js';
 
-const tmpBase = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '__tmp_test__');
-fs.mkdirSync(tmpBase, { recursive: true });
-const tmpRoot = fs.mkdtempSync(path.join(tmpBase, 'kb-'));
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-kb-'));
 const dataDir = path.join(tmpRoot, 'data');
 const docsDir = path.join(tmpRoot, 'my-notes');
 fs.mkdirSync(dataDir, { recursive: true });
@@ -122,5 +120,5 @@ try {
   console.log('ALL_LOCAL_KB_TESTS_PASSED');
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
-  try { fs.rmdirSync(tmpBase); } catch {}
+
 }

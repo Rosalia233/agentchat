@@ -1,0 +1,89 @@
+// SillyTavern PNG cards. Only inert text fields cross this boundary. Never
+// execute extensions, load external assets or copy the metadata into avatars.
+const signature=Buffer.from([137,80,78,71,13,10,26,10]);
+const MAX_PNG=8*1024*1024;
+const MAX_JSON=2*1024*1024;
+const table=Array.from({length:256},(_,i)=>{
+  for(let j=0;j<8;j++) i=i&1 ? (i>>>1)^0xedb88320 : i>>>1;
+  return i>>>0;
+});
+function checksum(bytes) {
+  let crc=0xffffffff;
+  for(const v of bytes)crc=table[(crc^v)&255]^(crc>>>8);
+  return (crc^0xffffffff)>>>0;
+}
+export class CharacterError extends Error {}
+function invalid(message='PNG 角色卡损坏或不支持') {
+  throw Object.assign(new CharacterError(message),{status:400});
+}
+function base64(input,max) {
+  if(typeof input!=='string'||input.length>Math.ceil(max/3)*4+2048) invalid('角色卡数据过大或无效');
+  const b=input.replace(/\s/g,'');
+  if(!/^[A-Za-z0-9+/]+={0,2}$/.test(b)||b.length%4===1)invalid();
+  const buf=Buffer.from(b,'base64');
+  if(buf.length>max || buf.toString('base64').replace(/=+$/,'')!==b.replace(/=+$/,''))invalid();
+  return buf;
+}
+function field(value,limit=32000) {
+  if(typeof value!=='string') return '';
+  const s=value.replace(/\0/g,'').trim();
+  if(s.length>limit)invalid('角色卡字段过长，请精简后重试');
+  return s;
+}
+function normalize(json) {
+  const data=json?.data;
+  if(!['chara_card_v2','chara_card_v3'].includes(json?.spec) || !data || !field(data.name,96))invalid('请使用带名称的 V2 或 V3 角色卡');
+  const raw=data.character_book?.entries;
+  if(raw!=null && (!Array.isArray(raw)||raw.length>3000))invalid('世界书条目格式或数量无效');
+  const entries=[];
+  for(const e of raw||[]) {
+    if(!e || e.enabled===false || !field(e.content,120000))continue;
+    const keys=['keys','secondary_keys'].flatMap(k=>Array.isArray(e[k])?e[k]:[]).map(k=>field(k,180)).filter(Boolean);
+    entries.push({name:field(e.name || e.comment,300),keys,content:field(e.content,120000),constant:e.constant===true});
+  }
+  return {spec:json.spec,name:field(data.name,96),description:field(data.description),personality:field(data.personality),
+    scenario:field(data.scenario),first_mes:field(data.first_mes),mes_example:field(data.mes_example,65000),
+    character_book:{name:field(data.character_book?.name,180),entries}};
+}
+
+export function parseCharacterPng(input) {
+  const png=Buffer.isBuffer(input)?input:base64(input,MAX_PNG);
+  if(png.length>MAX_PNG||!png.subarray(0,8).equals(signature))invalid('请选择 8 MB 内的 PNG 角色卡');
+  const avatar=[signature], records=new Map();
+  let pos=8, count=0, ended=false, image=false;
+  while(pos+12<=png.length && ++count<=4096) {
+    const len=png.readUInt32BE(pos);
+    const end=pos+8+len;
+    if(end+4>png.length || checksum(png.subarray(pos+4,end))!==png.readUInt32BE(end))invalid();
+    const type=png.toString('latin1',pos+4,pos+8), payload=png.subarray(pos+8,end);
+    if(count===1 && type!=='IHDR') invalid();
+    if(type==='IHDR') {
+      if(count!==1 || len!==13)invalid();
+      const w=payload.readUInt32BE(0),h=payload.readUInt32BE(4);
+      if(!w||!h||w>8192||h>8192||w*h>20000000)invalid('角色头像尺寸超出限制');
+    }
+    if(type==='IDAT' && len)image=true;
+    if(type==='tEXt'){
+      const sep=payload.indexOf(0);
+      const key=sep>0 && sep<80 ? payload.toString('latin1',0,sep).toLowerCase() : '';
+      if(key==='chara'||key==='ccv3') {
+        if(records.has(key))invalid('角色卡包含重复字段');
+        records.set(key,payload.toString('latin1',sep+1));
+      }
+    }
+    if(['IHDR','PLTE','tRNS','IDAT','IEND'].includes(type))avatar.push(png.subarray(pos,end+4));
+    pos=end+4;
+    if(type==='IEND'){if(len)invalid();ended=true;break;}
+  }
+  if(!ended || !image || pos!==png.length)invalid();
+  if(!records.size)invalid('这张 PNG 不含酒馆角色卡');
+  let json;
+  try { json=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(base64(records.get('ccv3') || records.get('chara'),MAX_JSON))); }
+  catch {invalid('角色卡元数据无法解析');}
+  return {card:normalize(json),avatar:Buffer.concat(avatar)};
+}
+
+export function loreText(entries) {
+  return entries.map((e,i)=>'## '+(e.name||'条目 '+(i+1)).replace(/[\r\n]/g,' ')+
+    '\n'+e.keys.join(' ')+'\n'+e.content.replace(/^#/gm,'＃')).join('\n\n');
+}

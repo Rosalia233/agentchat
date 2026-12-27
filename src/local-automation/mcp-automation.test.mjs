@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createKnowledgeHub } from '../local-knowledge/knowledge-hub.js';
 import { createMcpHub, resolveSafeStdioCommand } from '../local-mcp/mcp-hub.js';
 import { createAutomationHub, assertSafePublicUrl, cronMatchesDate } from './automation-hub.js';
 
-const tmpBase = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '__tmp_mcp_auto__');
-fs.mkdirSync(tmpBase, { recursive: true });
-const tmpRoot = fs.mkdtempSync(path.join(tmpBase, 'run-'));
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-mcp-auto-'));
 const dataDir = path.join(tmpRoot, 'data');
 const watchDir = path.join(tmpRoot, 'inbox');
 const outDir = path.join(tmpRoot, 'reports');
@@ -200,5 +199,5 @@ try {
   console.log('ALL_MCP_AND_AUTOMATION_TESTS_PASSED');
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
-  try { fs.rmdirSync(tmpBase); } catch {}
+
 }
