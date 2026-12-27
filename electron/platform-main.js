@@ -690,6 +690,7 @@ function createWindow() {
   // 2026-11-14：窗口获得焦点时停止闪烁（用户看到窗口了就不用再提示）
   window.on('focus', () => {
     try { window.flashFrame(false); } catch { /* 忽略 */ }
+    try { if (typeof stopTrayBlink === 'function') stopTrayBlink(); } catch { /* 忽略 */ }
   });
   // 恢复无菜单栏模式下的 Ctrl+R / F5 刷新与 Ctrl+Shift+R / Ctrl+F5 强刷
   window.webContents.on('before-input-event', (event, input) => {
@@ -1782,16 +1783,26 @@ ipcMain.handle('agentchat:attention', (_event, on) => {
     if (!window || window.isDestroyed()) return { ok: false };
     if (on) {
       // 窗口已经在前台就不用闪了
-      if (!window.isMinimized() && window.isFocused()) return { ok: true, skipped: true };
+      if (!window.isMinimized() && window.isVisible() && window.isFocused()) return { ok: true, skipped: true };
       window.flashFrame(true);
+      if (trayUnreadCount > 0 || !window.isVisible() || window.isMinimized()) {
+        startTrayBlink();
+      }
     } else {
       window.flashFrame(false);
+      stopTrayBlink();
     }
     return { ok: true };
   } catch (error) { return { ok: false, error: error.message }; }
 });
 
 let cachedWinBadgeIcon = null;
+let trayBaseIcon = null;
+let cachedTrayUnreadIcon = null;
+let trayUnreadCount = 0;
+let trayBlinkTimer = null;
+let trayBlinkPhase = false;
+
 function getWinBadgeIcon() {
   if (cachedWinBadgeIcon) return cachedWinBadgeIcon;
   // Electron nativeImage 不支持 SVG，直接绘制 16x16 BGRA 抗锯齿红点（带白边）
@@ -1815,7 +1826,103 @@ function getWinBadgeIcon() {
   return cachedWinBadgeIcon;
 }
 
-// 未读数显示在任务栏/程序坞（macOS 显示数字，Windows 使用原生 BGRA 红点）
+// 2026-12-27（反馈 #85）：最小化到托盘时，合成带右上角红点的托盘图标 + 闪烁提醒 + 悬停未读提示
+function getTrayUnreadIcon() {
+  if (cachedTrayUnreadIcon) return cachedTrayUnreadIcon;
+  if (!trayBaseIcon || trayBaseIcon.isEmpty()) return getWinBadgeIcon();
+  try {
+    const resized = trayBaseIcon.resize({ width: 32, height: 32 });
+    const sz = resized.getSize();
+    const w = sz.width || 32;
+    const h = sz.height || 32;
+    const raw = resized.toBitmap();
+    if (!raw || raw.length < w * h * 4) return getWinBadgeIcon();
+    const buf = Buffer.from(raw);
+    const r = Math.max(4.5, w * 0.23);
+    const border = Math.max(1.2, w * 0.055);
+    const cx = w - r - 1;
+    const cy = r + 1;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const dist = Math.hypot(x - cx, y - cy);
+        if (dist > r + border) continue;
+        const idx = (y * w + x) * 4;
+        if (dist <= r) {
+          buf[idx] = 0x4d; buf[idx + 1] = 0x48; buf[idx + 2] = 0xe5; buf[idx + 3] = 0xff; // #e5484d (BGRA)
+        } else {
+          const alpha = Math.max(0, Math.min(1, (r + border - dist) / border));
+          const inv = 1 - alpha;
+          buf[idx] = Math.round(buf[idx] * inv + 0xff * alpha);
+          buf[idx + 1] = Math.round(buf[idx + 1] * inv + 0xff * alpha);
+          buf[idx + 2] = Math.round(buf[idx + 2] * inv + 0xff * alpha);
+          buf[idx + 3] = Math.max(buf[idx + 3], Math.round(255 * alpha));
+        }
+      }
+    }
+    cachedTrayUnreadIcon = nativeImage.createFromBitmap(buf, { width: w, height: h });
+    return cachedTrayUnreadIcon;
+  } catch {
+    return getWinBadgeIcon();
+  }
+}
+
+function stopTrayBlink() {
+  if (trayBlinkTimer) {
+    clearInterval(trayBlinkTimer);
+    trayBlinkTimer = null;
+  }
+  trayBlinkPhase = false;
+  if (tray && !tray.isDestroyed()) {
+    try {
+      const targetIcon = trayUnreadCount > 0 ? getTrayUnreadIcon() : trayBaseIcon;
+      if (targetIcon && !targetIcon.isEmpty()) tray.setImage(targetIcon);
+    } catch { /* ignore */ }
+  }
+}
+
+function startTrayBlink() {
+  if (!tray || tray.isDestroyed()) return;
+  if (trayBlinkTimer) return;
+  trayBlinkPhase = true;
+  try { tray.setImage(getTrayUnreadIcon()); } catch { /* ignore */ }
+  trayBlinkTimer = setInterval(() => {
+    if (!tray || tray.isDestroyed()) {
+      stopTrayBlink();
+      return;
+    }
+    if (window && !window.isDestroyed() && window.isVisible() && !window.isMinimized() && window.isFocused()) {
+      stopTrayBlink();
+      return;
+    }
+    trayBlinkPhase = !trayBlinkPhase;
+    try {
+      const nextIcon = trayBlinkPhase ? getTrayUnreadIcon() : (trayBaseIcon || getTrayUnreadIcon());
+      if (nextIcon && !nextIcon.isEmpty()) tray.setImage(nextIcon);
+    } catch { /* ignore */ }
+  }, 550);
+  trayBlinkTimer.unref?.();
+}
+
+function syncTrayUnreadState(count) {
+  const n = Math.max(0, Math.round(Number(count) || 0));
+  trayUnreadCount = n;
+  if (!tray || tray.isDestroyed()) return;
+  try {
+    tray.setToolTip(n > 0 ? `Agent Chat · ${n} 条未读消息` : 'Agent Chat');
+  } catch { /* ignore */ }
+  if (n > 0) {
+    const hiddenOrBackground = !window || window.isDestroyed() || !window.isVisible() || window.isMinimized() || !window.isFocused();
+    if (hiddenOrBackground) {
+      startTrayBlink();
+    } else {
+      stopTrayBlink();
+    }
+  } else {
+    stopTrayBlink();
+  }
+}
+
+// 未读数显示在任务栏/程序坞（macOS 显示数字，Windows 使用原生 BGRA 红点 + 托盘红点闪烁提示）
 ipcMain.handle('agentchat:set-badge', (_event, count) => {
   try {
     const n = Number(count) || 0;
@@ -1828,6 +1935,7 @@ ipcMain.handle('agentchat:set-badge', (_event, count) => {
         window.setOverlayIcon(null, '');
       }
     }
+    syncTrayUnreadState(n);
     return { ok: true };
   } catch (error) { return { ok: false, error: error.message }; }
 });
@@ -2528,8 +2636,11 @@ else {
     // create tray first (pure UI, does not depend on start())
     try {
       const trayIcon = icon(32, 'tray');
+      trayBaseIcon = trayIcon;
+      cachedTrayUnreadIcon = null;
       tray = new Tray(trayIcon);
       tray.setToolTip('Agent Chat');
+      if (trayUnreadCount > 0) syncTrayUnreadState(trayUnreadCount);
       // 2026-11-15：创建后确认图标不是空的，空的话打日志方便排查
       try {
         const bounds = tray.getBounds();
@@ -2568,6 +2679,7 @@ else {
   app.on('window-all-closed', (event) => event.preventDefault());
   app.on('before-quit', () => {
     quitting = true;
+    stopTrayBlink();
     rememberUiTheme();
     if (updateTimer) clearInterval(updateTimer);
     try { if (sleepBlocker !== null) powerSaveBlocker.stop(sleepBlocker); } catch { /* 忽略 */ }
