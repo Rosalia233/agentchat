@@ -15008,6 +15008,10 @@
   }
 
   function openStudio({ workflowId = '' } = {}) {
+    if (!workflowId && window.ACStudioAccount?.ready?.()) {
+      window.ACStudioAccount.open();
+      return Promise.resolve();
+    }
     // Repeated navigation taps share only the current open. Closing or changing workflow invalidates it.
     if (openingStudio?.id === workflowId && state.open && openingStudio.epoch === bootstrapEpoch)
       return openingStudio.promise;
