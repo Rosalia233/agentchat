@@ -5933,7 +5933,7 @@
               : (!o.enhanced ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-enhance-video="${esc(o.filename)}" ${state.enhancingVideoNames?.has(o.filename) ? 'disabled' : ''} title="${refineTitle}">${csIcon('sparkle', 11)}<span>${state.enhancingVideoNames?.has(o.filename) ? '精绘中…' : '高清精绘'}</span></button>` : '')}
             ${hasSeed ? `<button type="button" class="cs-btn sm icon-only cs-seed-copy-btn" data-copy-seed="${esc(o.seed)}" title="复制 Seed (${esc(o.seed)})：随机种子号，用来复现同一张图">${csIcon('copy', 11)}</button>` : ''}
             ${isImgOut && hasSeed ? (() => {
-              const curWfSeed = Number(getSelectedWorkflow()?.params?.seed);
+              const curWfSeed = Number(currentWorkflow()?.params?.seed);
               const lockedHere = Number.isFinite(curWfSeed) && curWfSeed >= 0 && curWfSeed === Number(o.seed);
               return `<button type="button" class="cs-btn sm ${lockedHere ? 'lavender' : ''}" data-lock-seed="${esc(o.seed)}" data-lock-job="${esc(o.jobId || '')}" data-lock-file="${esc(o.filename)}" title="${lockedHere ? `已锁定 Seed ${esc(o.seed)}，点击解锁恢复随机种子` : `锁定这张图的 Seed (${esc(o.seed)})，微调 1~2 个提示词时尽量保留当前姿态和比例`}">${lockedHere ? '✓ 已锁种子' : '锁种子微调'}</button>`;
             })() : ''}
