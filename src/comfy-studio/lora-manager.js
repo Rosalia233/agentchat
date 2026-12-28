@@ -882,6 +882,7 @@ export function updateLoraMeta({
   family = undefined,
   notes = undefined,
   fixedPrompt = undefined,
+  fixedNegative = undefined,
   appearance = undefined,
   source = '',
   suppressAliases = undefined,
@@ -892,6 +893,9 @@ export function updateLoraMeta({
   const prev = map[key] || {};
   if (fixedPrompt !== undefined && (typeof fixedPrompt !== 'string' || fixedPrompt.length > 4000)) {
     throw new Error('固定提示词最多可保存 4000 个字符，请精简后重试');
+  }
+  if (fixedNegative !== undefined && (typeof fixedNegative !== 'string' || fixedNegative.length > 4000)) {
+    throw new Error('固定负向词最多可保存 4000 个字符，请精简后重试');
   }
   const nextStrength = Number(recommendedStrength ?? prev.recommendedStrength ?? 0.7);
   const explicitCat = category !== undefined ? normalizeLoraCategory(category) : normalizeLoraCategory(prev.category);
@@ -907,6 +911,7 @@ export function updateLoraMeta({
     family: String(family ?? prev.family ?? '').trim().slice(0, 60),
     notes: String(notes ?? prev.notes ?? '').trim().slice(0, 4000),
     fixedPrompt: String(fixedPrompt ?? prev.fixedPrompt ?? '').trim(),
+    fixedNegative: String(fixedNegative ?? prev.fixedNegative ?? '').trim(),
     appearance: String(appearance ?? prev.appearance ?? '').trim().slice(0, 1200),
     // 反向别名：提示词命中这些词时跳过该 LoRA（如白丝 LoRA 遇到「薄白丝」）
     suppressAliases: String(suppressAliases ?? prev.suppressAliases ?? '').trim().slice(0, 800),
@@ -1008,6 +1013,7 @@ export function listLoras({
       suppressAliases: meta.suppressAliases || '',
       recommendedStrength: meta.recommendedStrength ?? 0.7,
       fixedPrompt: meta.fixedPrompt || '',
+      fixedNegative: meta.fixedNegative || '',
       appearance: meta.appearance || '',
       notes: meta.notes || '',
       source: meta.source || (name.startsWith('agentchat-external/') ? 'external' : 'local'),
@@ -1085,19 +1091,140 @@ function promptParts(value) {
   return result.filter(Boolean);
 }
 
+// 构图/景别/质量前缀词：始终保留在最前排，不被角色外貌/微调词挤到后面导致切脚或全身变半身。
+const LEADING_FRAMING_TAG_RE = /^(?:masterpiece|best quality|newest|very aesthetic|amazing quality|highres|absurdres|score_\d+(?:_up)?|full body|wide shot|long shot|medium shot|cowboy shot|upper body|lower body|portrait|close-?up|dutch angle|from above|from below|from side|from behind|back view|side view|front view|three-?quarter view|entire body in frame|head to toe|feet visible|solo|1girl|1boy|one girl|one boy)$/i;
+
+function normalizeTagKey(tag) {
+  return String(tag || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function stripTagWeightWrapper(tag) {
+  return String(tag || '').replace(/^[\(\[]+|[\)\]]+(?::[\d.]+)?$/g, '').trim();
+}
+
+function isLeadingAnchorTag(tag, triggerSet) {
+  const bare = normalizeTagKey(stripTagWeightWrapper(tag));
+  if (!bare) return false;
+  return LEADING_FRAMING_TAG_RE.test(bare) || triggerSet.has(bare);
+}
+
+function buildTriggerKeySet(matchedCharacters = []) {
+  const set = new Set();
+  for (const card of Array.isArray(matchedCharacters) ? matchedCharacters : []) {
+    for (const tok of tokenizeMatcherTerms(String(card?.triggerWords || ''), { isAlias: false })) {
+      const k = normalizeTagKey(tok);
+      if (k) set.add(k);
+    }
+  }
+  return set;
+}
+
 export function applyFixedCharacterPrompts(positive, matchedCharacters = []) {
   if (!matchedCharacters.some((card) => card.fixedPrompt)) return positive;
-  const norm = (tag) => tag.toLowerCase().replace(/\s+/g, ' ');
-  const seen = new Set(promptParts(positive).map(norm));
+  const parts = promptParts(positive);
+  const seen = new Set(parts.map(normalizeTagKey));
   const additions = [];
   for (const card of matchedCharacters) {
     for (const tag of promptParts(card.fixedPrompt)) {
-      if (seen.has(norm(tag))) continue;
+      const key = normalizeTagKey(tag);
+      if (!key || seen.has(key)) continue;
       additions.push(tag);
-      seen.add(norm(tag));
+      seen.add(key);
     }
   }
-  return additions.length ? [...additions, positive].filter(Boolean).join(', ') : positive;
+  if (!additions.length) return positive;
+  const triggerSet = buildTriggerKeySet(matchedCharacters);
+  let splitIdx = 0;
+  while (splitIdx < parts.length && isLeadingAnchorTag(parts[splitIdx], triggerSet)) {
+    splitIdx += 1;
+  }
+  if (splitIdx > 0) {
+    return [...parts.slice(0, splitIdx), ...additions, ...parts.slice(splitIdx)].join(', ');
+  }
+  return [...additions, positive].filter(Boolean).join(', ');
+}
+
+export function applyFixedCharacterNegative(negative, matchedCharacters = []) {
+  if (!matchedCharacters.some((card) => card.fixedNegative)) return negative;
+  const base = String(negative || '').trim();
+  const seen = new Set(promptParts(base).map(normalizeTagKey));
+  const additions = [];
+  for (const card of matchedCharacters) {
+    for (const tag of promptParts(card.fixedNegative)) {
+      const key = normalizeTagKey(tag);
+      if (!key || seen.has(key)) continue;
+      additions.push(tag);
+      seen.add(key);
+    }
+  }
+  if (!additions.length) return negative;
+  return [base, ...additions].filter(Boolean).join(', ');
+}
+
+/**
+ * 黄金顺序注入角色触发词、用户微调固定词与缺失外观词：
+ *   [前排景别/构图词] → [角色触发词(已有+补齐)] → [用户微调固定词 fixedPrompt] → [缺失外观词 appearance] → [正文]
+ * 避免 `blue necktie, white waist cape` 被顶到 `full body` / 触发词前面抢占构图权重。
+ */
+export function composeCharacterPromptInjection(positive = '', {
+  missingTriggers = [],
+  missingAppearance = [],
+  matchedCharacters = [],
+} = {}) {
+  const parts = promptParts(positive);
+  const triggerSet = buildTriggerKeySet(matchedCharacters);
+  for (const t of Array.isArray(missingTriggers) ? missingTriggers : []) {
+    const k = normalizeTagKey(t);
+    if (k) triggerSet.add(k);
+  }
+  let splitIdx = 0;
+  while (splitIdx < parts.length && isLeadingAnchorTag(parts[splitIdx], triggerSet)) {
+    splitIdx += 1;
+  }
+  const seen = new Set(parts.map(normalizeTagKey));
+  const leadFraming = [];
+  const leadTriggers = [];
+  for (const p of parts.slice(0, splitIdx)) {
+    const bare = normalizeTagKey(stripTagWeightWrapper(p));
+    if (triggerSet.has(bare)) leadTriggers.push(p);
+    else leadFraming.push(p);
+  }
+  const addTriggers = [];
+  for (const t of Array.isArray(missingTriggers) ? missingTriggers : []) {
+    const clean = String(t || '').trim();
+    const k = normalizeTagKey(clean);
+    if (!k || seen.has(k)) continue;
+    addTriggers.push(clean);
+    seen.add(k);
+  }
+  const addFixed = [];
+  for (const card of Array.isArray(matchedCharacters) ? matchedCharacters : []) {
+    for (const tag of promptParts(card?.fixedPrompt || '')) {
+      const k = normalizeTagKey(tag);
+      if (!k || seen.has(k)) continue;
+      addFixed.push(tag);
+      seen.add(k);
+    }
+  }
+  const addAppearance = [];
+  for (const a of Array.isArray(missingAppearance) ? missingAppearance : []) {
+    const clean = String(a || '').trim();
+    const k = normalizeTagKey(clean);
+    if (!k || seen.has(k)) continue;
+    addAppearance.push(clean);
+    seen.add(k);
+  }
+  if (!addTriggers.length && !addFixed.length && !addAppearance.length) {
+    return String(positive || '');
+  }
+  return [
+    ...leadFraming,
+    ...leadTriggers,
+    ...addTriggers,
+    ...addFixed,
+    ...addAppearance,
+    ...parts.slice(splitIdx),
+  ].filter(Boolean).join(', ');
 }
 
 export function selectWorkflowLorasForExecution({
@@ -1115,6 +1242,7 @@ export function selectWorkflowLorasForExecution({
   const skippedCharacters = [];
   const promptSuppressed = [];
   const missingCharacterTriggers = [];
+  const missingCharacterAppearance = [];
   const positiveText = String(promptTexts?.[0] || '').trim();
   const positiveLower = positiveText.toLowerCase();
   const characterEntries = [];
@@ -1204,6 +1332,7 @@ export function selectWorkflowLorasForExecution({
       suppressAliases,
       notes: String(meta.notes || '').trim(),
       fixedPrompt: String(meta.fixedPrompt || '').trim(),
+      fixedNegative: String(meta.fixedNegative || '').trim(),
       appearance: String(meta.appearance || '').trim(),
     };
     characterEntries.push(effective);
@@ -1324,11 +1453,13 @@ export function selectWorkflowLorasForExecution({
         }
       }
     }
-    // 2026-12-22 用户反馈：点名璐璐卡兽耳不出。原因是只注入了触发词、没注入卡片外貌描述，
-    // 卡本身压不过默认提示词。这里把被点名卡片的 appearance 标签一并补进提示词（已存在的不重复）。
+    // 2026-12-22 用户反馈：点名璐璐卡兽耳不出。将缺失外观词单独收集为 missingCharacterAppearance，
+    // 由 composeCharacterPromptInjection 放在「构图词 + 触发词 + 固定微调词」之后注入，不再顶到最前排抢构图。
     for (const tok of String(effective.appearance || '').split(',')) {
       const t = tok.trim();
-      if (t && !positiveLower.includes(t.toLowerCase()) && !missingCharacterTriggers.includes(t)) missingCharacterTriggers.push(t);
+      if (t && !positiveLower.includes(t.toLowerCase()) && !missingCharacterTriggers.includes(t) && !missingCharacterAppearance.includes(t)) {
+        missingCharacterAppearance.push(t);
+      }
     }
   }
 
@@ -1339,6 +1470,7 @@ export function selectWorkflowLorasForExecution({
     skippedCharacters,
     promptSuppressed,
     missingCharacterTriggers,
+    missingCharacterAppearance,
     otherCharacterTerms: [...new Set(otherCharacterTerms.map((t) => String(t).trim().toLowerCase()).filter(Boolean))],
     familyMismatch,
     workflowFamily,
@@ -1425,6 +1557,8 @@ export function resolveWorkflowLoraContext({
       triggerWords,
       aliases,
       appearance: category === 'character' ? String(meta.appearance || '').trim() : '',
+      fixedPrompt: category === 'character' ? String(meta.fixedPrompt || '').trim() : '',
+      fixedNegative: category === 'character' ? String(meta.fixedNegative || '').trim() : '',
       notes: String(meta.notes || '').trim(),
       explicitTrigger: Boolean(explicitTrig),
       autoDetected: Boolean(!explicitTrig && detected),

@@ -676,6 +676,10 @@ export class AccountStore {
   }
 
   /** 手机端读：拿这个账号的网关（电脑关了就返回空）。 */
+  hasGatewayBinding(userId, url) {
+    return Boolean(url && this.accounts.some(a => a.id === userId && a.gateway?.url === url && a.gateway.token));
+  }
+
   gatewayOf(userId) {
     const me = this.accounts.find((a) => a.id === userId);
     if (!me || !me.gateway || !me.gateway.url) return null;

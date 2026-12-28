@@ -35,7 +35,12 @@ export function startGatewayHeartbeat({ dataDir, publicUrl, botToken, log = cons
   }
 
   const sessionFile = path.join(dataDir, 'platform-session.json');
-  let timer = null;
+  let timer = null, retryTimer, failures = 0, active;
+  function retryLater() {
+    if (stopped || retryTimer || failures >= 3) return;
+    retryTimer = setTimeout(beat, [5000, 15000, 30000][failures++]);
+    retryTimer.unref?.();
+  }
   let stopped = false;
 
   /** 读本机保存的平台登录令牌。 */
@@ -91,8 +96,12 @@ export function startGatewayHeartbeat({ dataDir, publicUrl, botToken, log = cons
 
   async function beat() {
     if (stopped) return;
+    clearTimeout(retryTimer);
+    retryTimer = null;
     const token = readPlatformToken();
-    if (!token) return;   // 还没在本机登录过平台，静默跳过
+    if (!token || active?.token === token) return;
+    active?.controller.abort();
+    const current = active = { token, controller: new AbortController() };
 
     try {
       const r = await fetch(CLOUD_BASE + '/api/account/gateway', {
@@ -106,30 +115,39 @@ export function startGatewayHeartbeat({ dataDir, publicUrl, botToken, log = cons
           token: botToken,
           label: '电脑',
         }),
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.any([current.controller.signal, AbortSignal.timeout(15000)]),
       });
+      await r.body?.cancel().catch(() => {});
+      if (stopped || current !== active) return;
       if (!r.ok) {
-        const text = await r.text().catch(() => '');
-        log('[gateway] 心跳失败 HTTP ' + r.status + ' ' + text.slice(0, 100));
-      } else {
-        // 心跳成功时顺便同步本机 Bot 的影子账号（2026-11-05）
-        // 服务器上没有这些账号的话，手机/别人邀请它们进群会提示"用户不存在"。
-        await syncBotShadows(token);
+        if (r.status === 408 || r.status >= 500) retryLater();
+        log('[gateway] 心跳失败 HTTP ' + r.status);
+        return;
       }
-    } catch (error) {
-      log('[gateway] 心跳异常: ' + (error?.message || error));
+      failures = 0;
+    } catch {
+      if (current === active && !stopped) {
+        retryLater();
+        log('[gateway] 心跳暂时失败，等待重新连接');
+      }
+      return;
+    } finally {
+      if (current === active) active = null;
     }
+    if (!stopped) await syncBotShadows(token);
   }
 
-  timer = setInterval(beat, HEARTBEAT_MS);
-  setTimeout(beat, START_DELAY_MS);
-  beat();   // 立即试一次
+  timer = setInterval(() => { failures = 0; void beat(); }, HEARTBEAT_MS);
+  if (!readPlatformToken()) retryTimer = setTimeout(beat, START_DELAY_MS);
+  else void beat();
 
   log('[gateway] 心跳已启动 → ' + publicUrl);
 
   return {
     stop() {
       stopped = true;
+      clearTimeout(retryTimer);
+      active?.controller.abort();
       if (timer) clearInterval(timer);
       timer = null;
     },

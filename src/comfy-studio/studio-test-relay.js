@@ -28,7 +28,9 @@ export function testRelay({accounts,origin,pc,secret,botKey,handle,fetchFn=fetch
    }
    const id=auth.current();if(!id)return reject(res,401);
    const gw=accounts.gatewayOf(id);
-   if(!gw||gw.url!==pc||!/^https:\/\//.test(pc)||new URL(pc).origin!==pc||!gw.token)return reject(res,403);
+   // A stale heartbeat on this binding is retryable. Unbound accounts stay forbidden.
+   if(!gw)return reject(res,accounts.hasGatewayBinding?.(id,pc)?503:403);
+   if(gw.url!==pc||!/^https:\/\//.test(pc)||new URL(pc).origin!==pc||!gw.token)return reject(res,403);
    const sid=auth.sessionId,time=String(Date.now()),nonce=randomBytes(16).toString('hex');
    const headers={'x-studio-time':time,'x-studio-request':nonce,'x-studio-owner':id,'x-studio-session':sid,'x-studio-signature':mac(secret,[...fields,time,nonce,id,sid,gw.token]),'content-type':'application/json',origin:pc};
    if(range)headers.range=range;

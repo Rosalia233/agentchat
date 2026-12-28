@@ -73,7 +73,30 @@ test('AC gateway device lifecycle',async t=>{
   assert.equal(await (await request('save/hello.png','loginB',{range:'bytes=1-3'})).text(),'bcd');
   assert.equal((await request('state','other')).status,403);
   assert.equal((await request('state','loginA')).status,401);
-  gw.at=Date.now()-660000;assert.equal((await request('state')).status,403);
+  gw.at=Date.now()-660000;assert.equal((await request('state')).status,503);
+  assert.equal((await request('available')).status,503);
+  gw.at=Date.now();assert.equal((await request('state')).status,200);
   gw.at=Date.now();gw.url='https://another.test';assert.equal((await request('state')).status,403);
  });
+});
+test('desktop heartbeat retries transient outages only, stops cleanly and deduplicates concurrent reads', async t=>{
+ const {startGatewayHeartbeat}=await import('../platform-gateway.js');
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-hb-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ fs.writeFileSync(path.join(dir,'platform-session.json'),JSON.stringify({token:'fixture'}));
+ t.mock.timers.enable({apis:['setTimeout','setInterval']});
+ let calls=0;
+ t.mock.method(globalThis,'fetch',async()=>{
+  calls++;
+  if(calls===1)throw Error('offline');
+  return new Response(null,{status:({2:503,3:200,4:401})[calls]||502});
+ });
+ const flush=()=>new Promise(resolve=>setImmediate(resolve));
+ const service=startGatewayHeartbeat({dataDir:dir,publicUrl:'https://pc.test',botToken:'a'.repeat(64),log(){}});
+ t.after(()=>service.stop());
+ await service.beat();await flush();assert.equal(calls,1);
+ t.mock.timers.tick(5000);await flush();assert.equal(calls,2);
+ t.mock.timers.tick(15000);await flush();assert.equal(calls,3);
+ await service.beat();t.mock.timers.tick(60000);await flush();assert.equal(calls,4);
+ await service.beat();service.stop();t.mock.timers.tick(120000);await flush();assert.equal(calls,5);
 });

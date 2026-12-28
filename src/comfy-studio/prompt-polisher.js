@@ -948,6 +948,8 @@ export function buildPolisherMessages({
     if (aliases) parts.push(`aliases: "${aliases}"`);
     if (trig) parts.push(`REQUIRED trigger token: "${trig}"`);
     if (l.appearance) parts.push(`default look: "${String(l.appearance).slice(0, 400)}"`);
+    if (l.fixedPrompt) parts.push(`pinned user tweaks (preserve): "${String(l.fixedPrompt).slice(0, 300)}"`);
+    if (l.fixedNegative) parts.push(`pinned negative exclusions: "${String(l.fixedNegative).slice(0, 200)}"`);
     if (l.notes) parts.push(`note: "${String(l.notes).slice(0, 120)}"`);
     loraMappingLines.push(parts.join(' | '));
   }
@@ -958,7 +960,7 @@ export function buildPolisherMessages({
   } else if (isTagStyle) {
     styleGuidance = 'Write concise, high-impact English Danbooru/Booru comma-separated tags (20-45 tags) ordered from quality/count/subject to pose, outfit, expression, lighting, framing, and background.';
   } else if (isAnimeNatural) {
-    styleGuidance = 'Write a vivid English anime illustration prompt (60-130 words) combining concrete Danbooru pose, clothing-state, and anatomy tags with evocative lighting, framing and atmosphere, matching an anime/2D illustration model (NEVER default to realistic macro photography or literal plants unless explicitly requested; prefer plain un-weighted tags without heavy (>1.15) parenthetical multipliers like (tag:1.3) that distort anatomy).';
+    styleGuidance = 'Write a concise English anime illustration prompt using concrete Danbooru visual tags (22-48 tags, ordered: framing/shot -> character trigger -> hair/body/outfit -> pose/expression -> lighting/background; NEVER default to realistic macro photography or literal plants unless explicitly requested). Use 1-2 standard tags per concept; NEVER write literary sentences, contradictory phrases (like "opaque fabric suggesting figure beneath"), invented ratio phrases ("high leg-to-body ratio"), or stacked synonyms ("very large breasts, full bust, heavy chest"). For full-body requests, lead with "full body, wide shot, feet visible" and add "cropped legs, cut off feet, upper body, cowboy shot" to negative. Prefer plain un-weighted tags without heavy (>1.15) multipliers.';
   }
 
   const triggerNote = enabledTriggers.length

@@ -235,7 +235,7 @@ export function extractComfyActionBlock(rawText = '') {
   return { displayText, payload: parsed, parseError: false };
 }
 
-const IMPERATIVE_COMFY_RE = /(改成|改为|改一下|改好|换掉|换成|换为|调成|调到|调整|调高|调低|设为|设置|设成|加上|挂上|挂载|加载|启用|禁用|停用|去掉|移除|删掉|清空|适配|优化|生成|出图|跑一下|跑一轮|运行|重绘|放大|按这个|照这个|帮我改|帮我调|帮我配|应用)/;
+const IMPERATIVE_COMFY_RE = /(改成|改为|改一下|改好|换掉|换成|换为|调成|调到|调整|调高|调低|设为|设置|设成|加上|挂上|挂载|加载|启用|禁用|停用|去掉|移除|删掉|清空|适配|优化|生成|出图|跑一下|跑一轮|运行|重绘|放大|按这个|照这个|帮我改|帮我调|帮我配|应用|固定|保存)/;
 const NEGATION_OR_HYPOTHETICAL_COMFY_RE = /(不要|别改|别动|先别|不用|无需|没必要|假如|如果|假设|要是|万一|比如|例如|举个例)/;
 const ADVISORY_COMFY_RE = /(怎么|如何|怎样|为什么|建议|推荐|是否|要不要|该不该|好不好|行不行|能不能|可不可以|哪个好|区别|看看|看得到|能看到)/;
 
@@ -965,6 +965,58 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     }
   }
 
+  // 2b. loraMeta: pin/clear character card fixedPrompt in local LoRA metadata (independent of LoRA stack lock)
+  const rawLoraMeta = Array.isArray(p.loraMeta)
+    ? p.loraMeta
+    : (p.loraMeta && typeof p.loraMeta === 'object' ? [p.loraMeta] : (Array.isArray(p.pinLoraPrompt) ? p.pinLoraPrompt : (p.pinLoraPrompt && typeof p.pinLoraPrompt === 'object' ? [p.pinLoraPrompt] : null)));
+  if (rawLoraMeta && rawLoraMeta.length) {
+    const invNames = Array.isArray(inventory?.loras) ? inventory.loras : [];
+    const mountedNames = (Array.isArray(wf.loras) ? wf.loras : []).map((l) => String(l?.name || '').trim()).filter(Boolean);
+    const metaNames = (Array.isArray(loraMetaList) ? loraMetaList : []).map((m) => String(m?.name || '').trim()).filter(Boolean);
+    const allKnownLoras = Array.from(new Set([...invNames, ...mountedNames, ...metaNames]));
+    const updates = [];
+    for (let i = 0; i < rawLoraMeta.length && i < 8; i += 1) {
+      const item = rawLoraMeta[i];
+      if (!item || typeof item !== 'object') continue;
+      const targetQuery = trimStr(item.name || item.loraName, 260);
+      if (!targetQuery) {
+        ignored.push({ path: `loraMeta[${i}].name`, reason: '缺少角色卡 LoRA 名称' });
+        continue;
+      }
+      const hasPos = typeof item.fixedPrompt === 'string';
+      const hasNeg = typeof item.fixedNegative === 'string';
+      if (!hasPos && !hasNeg) {
+        ignored.push({ path: `loraMeta[${i}]`, reason: '至少提供 fixedPrompt 或 fixedNegative 字符串（传空字符串可清空）' });
+        continue;
+      }
+      const resolved = resolveLocalLoraFilename(targetQuery, allKnownLoras);
+      if (!resolved.ok) {
+        ignored.push({ path: `loraMeta[${i}].name`, reason: resolved.reason });
+        continue;
+      }
+      const nextFixed = hasPos ? trimStr(item.fixedPrompt, 4000) : undefined;
+      const nextNeg = hasNeg ? trimStr(item.fixedNegative, 4000) : undefined;
+      const short = resolved.name.split('/').pop().replace(/\.safetensors$/i, '');
+      updates.push({
+        loraName: resolved.name,
+        ...(hasPos ? { fixedPrompt: nextFixed } : {}),
+        ...(hasNeg ? { fixedNegative: nextNeg } : {}),
+      });
+      const parts = [];
+      if (hasPos) parts.push(nextFixed ? `正向「${nextFixed.slice(0, 44)}${nextFixed.length > 44 ? '…' : ''}」` : '清空正向');
+      if (hasNeg) parts.push(nextNeg ? `负向「${nextNeg.slice(0, 44)}${nextNeg.length > 44 ? '…' : ''}」` : '清空负向');
+      ops.push({
+        type: 'update_lora_meta',
+        risk: 'low',
+        text: `更新角色卡「${short}」固定微调：${parts.join('，')}`,
+      });
+    }
+    if (updates.length) {
+      patchInput.loraMetaUpdates = updates;
+      hasMutation = true;
+    }
+  }
+
   const hasHigh = ops.some((o) => o.risk === 'high');
   const risk = hasHigh ? 'high' : 'low';
   const defaultSummary = ops.map((o) => o.text).slice(0, 2).join('；') || '工作流调整方案';
@@ -1092,19 +1144,20 @@ export const COMFY_ACTION_PROTOCOL = [
   '  "summary": "一句话说明调整内容",',
   '  "params": { "positive": "...", "negative": "...", "width": 1024, "height": 1536, "steps": 12, "cfg": 4.5, "sampler": "dpmpp_2m_sde_gpu", "scheduler": "sgm_uniform", "seed": -1, "tiledVae": true, "clipDevice": "cpu", "hiresEnabled": true, "hiresScale": 1.3, "hiresSteps": 4, "hiresDenoise": 0.45, "length": 49, "fps": 16, "videoSegments": 1, "lightx2vEnabled": true },',
   '  "loras": [{ "action": "add|remove|set_strength|toggle|clear", "name": "必须与【本机可用 LoRA 清单】完全一致的文件名", "strength": 0.75, "triggerWords": "..." }],',
+  '  "loraMeta": [{ "name": "角色卡LoRA名", "fixedPrompt": "正向微调(身材/腿袜，勿抄默认外观)", "fixedNegative": "负向排除(如ponytail,see-through)" }],',
   '  "autoAdapt": false,',
   '  "runWorkflow": false,',
-  '  "batchRun": { "items": [{ "label": "方案/角色名", "positive": "完整英文提示词（以对应角色触发词+外观开头）", "negative": "可选" }] },',
-  '  "directorLongVideo": { "mode": "full_auto|keyframes_only", "length": 49, "keyframes": [{ "prompt": "英文关键帧1", "hardCut": false }, { "prompt": "英文关键帧2" }], "transitions": [{ "prompt": "镜1→镜2英文动作过渡词", "hardCut": false }] }',
+  '  "batchRun": { "items": [{ "label": "方案/角色名", "positive": "完整英文提示词（构图+角色触发词开头）", "negative": "可选" }] },',
+  '  "directorLongVideo": { "mode": "full_auto|keyframes_only", "length": 49, "keyframes": [{ "prompt": "英文关键帧1", "hardCut": false }, { "prompt": "英文关键帧2" }], "transitions": [{ "prompt": "镜1→镜2英文过渡词", "hardCut": false }] }',
   '}',
   '```',
   '- 通用规则与安全红线：',
-  '  1. 所有字段均为可选，只填需要修改的项；拍多镜长视频时只需填写 `directorLongVideo`（2~12 张 `keyframes` 与对应 `transitions`），不要把生图 LoRA 挂到视频工作流上。',
-  '  2. **严格锁定用户的 LoRA 链**：用户已固定挂载的 LoRA 绝不要轻易增删、停用或改权重；即使出图有问题也只通过改提示词/机位/负向词修复，严禁输出 `loras` 字段——只有用户本次明确点名要「挂载/卸载/改权重某个 LoRA」时才允许输出 `loras`（文件名必须与清单完全一致）。',
-  '  3. 需要用户拍板的调整、出图或重新生成，一律输出 ```comfy-action``` 卡片（不要纯文字追问）；涉及本机 GPU 出图（`runWorkflow: true` / `batchRun` / `directorLongVideo`）或底层节点修改（`nodePatches`）时，切勿在文字里谎称已完成。',
-  '  4. 用户要多角色或多方案出图（各出一张 / 跑一批）时，必须输出单张 `batchRun.items` 卡片（最多 8 项，每项完整英文提示词），不要只列文字，也不要拆成多张卡。',
-  '  5. 使用角色卡时必须从【本机可用 LoRA 清单】原样抄写该角色触发词（不加权，放在 `positive` 最开头）并附外观标签；单张提示词只放一个角色（除非用户明确要同框/合影）。',
-  '  6. 修正提示词时以用户原话为唯一锚点重写完整 `positive`（保留角色触发词与核心需求，只补针对本次问题的修正词，不堆叠历史旧权重）；将用户的负面反馈（太油/粗糙/多指/脸糊等）转为正向修正词 + 负向排除词，不要把抱怨原样写进正向。',
-  '  7. 听懂人话、一步到位：遇到日常口语需求直接自动翻译为具体参数并输出可执行卡片，不要反问技术参数（如：手机壁纸/竖图→竖屏比例，电脑壁纸/横屏→横屏比例，头像→方图；更清晰/细节更多→开启 HiRes 放大；再来一张/换个角度→`seed: -1` 且 `runWorkflow: true`；太糊/崩坏/多指→自动补负向词并微调步数/CFG）。',
-  '  8. 普通问答、咨询原理或单纯查看参数时直接作答，不要输出 ```comfy-action``` 块。',
+  '  1. 所有字段可选，只填需修改项；长视频只填 `directorLongVideo`（2~12 张 `keyframes` 与 `transitions`），勿将生图 LoRA 挂到视频工作流。',
+  '  2. **锁定用户 LoRA 链**：严禁擅自输出 `loras` 增删或改权重，仅在用户明确点名改 LoRA/权重时才允许输出（文件名须与清单一致）。',
+  '  3. 需用户拍板的改词、调参或出图一律输出 ```comfy-action``` 卡（勿纯文字追问）；含出图或改节点时切勿谎称已完成。',
+  '  4. 多角色或多方案出图须输出单张 `batchRun.items` 卡（最多 8 项，每项完整英文提示词）。',
+  '  5. **稳定写词铁律**：用简短标准 Danbooru 标签，每项只用 1~2 个高命中词；严禁英文小作文、矛盾长句（如"不透明但透出轮廓"）和同义词堆砌。全身立绘把 `full body, wide shot, feet visible` 放最开头（长耳/高帽推荐 9:16 如 896×1536），负向补 `cropped legs, cut off feet, cowboy shot, upper body`；角色触发词不加权紧随其后。',
+  '  6. 改图时以用户原话重写完整 `positive`，不堆历史旧权重；负面反馈转为正向修正 + 负向排除，勿把抱怨写进正向。',
+  '  7. 口语需求直接翻为具体参数并出卡（竖图/横图/方图/更清晰开HiRes/再来一张 `seed:-1`+`runWorkflow:true`）。',
+  '  8. 固定/清空角色微调用 `loraMeta`（`fixedPrompt`/`fixedNegative` 传空串清空，不改权重）；纯问答不输出块。',
 ].join('\n');

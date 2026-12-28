@@ -1,12 +1,12 @@
 'use strict';
 const $=id=>document.getElementById(id),fields=['positive','negative','width','height','steps','cfg','seed'];
-let data,tab='compose',limit=12,timer,toastTimer,busy=false,loading=false,requestId='',signature='',connected=false,refreshPending=false;
+let data,tab='compose',limit=12,timer,toastTimer,busy=false,loading=null,failures=0,requestId='',signature='',connected=false,refreshPending=false;
 function session(){const t=localStorage.getItem('agent-chat-token')||localStorage.getItem('qqa-platform-token')||'';return parent!==window&&parent.ACStudioAccount?.matches(t)?t:''}
 const initial=session(),urls=new Set();
-let ended=false;
+let ended=false,accessVersion=0;
 function finish(reason){
  if(ended)return;
- ended=true;mediaCache.clear();clearTimeout(timer);clearInterval(watch);
+ ended=true;loading?.abort();mediaCache.clear();clearTimeout(timer);clearInterval(watch);
  for(const u of urls)URL.revokeObjectURL(u);
  if(parent!==window)parent.postMessage(reason==='expired'?'ac-studio-expired':'ac-studio-close',location.origin);
  document.body.replaceChildren(el('p','请在 AC 中登录机主账号，再打开创作台。'));
@@ -18,6 +18,7 @@ async function acFetch(path,options={}){
  const url=new URL(path,location.href);
  if(ended||!initial||initial!==session()||url.origin!==location.origin||!url.pathname.startsWith('/studio/')){finish();throw Error('账号已变更')}
  const r=await fetch(url,{...options,credentials:'omit',redirect:'error',cache:'no-store',headers:{...options.headers,Authorization:'Bearer '+initial}});
+ if(options.signal?.aborted)throw Error('请求已取消');
  if(session()!==initial)finish();
  else if(r.status===401)finish('expired');
  return r;
@@ -36,7 +37,14 @@ function remember(key,b){
 }
 function shared(key,load){
  if(mediaCache.has(key))return Promise.resolve(mediaCache.get(key));
- if(!requests.has(key))requests.set(key,load().then(b=>remember(key,b)).finally(()=>requests.delete(key)));
+ if(!requests.has(key)){
+  const version=accessVersion;
+  const job=load().then(b=>{
+   if(version!==accessVersion||ended)throw Error('访问已结束');
+   return remember(key,b);
+  }).finally(()=>{if(requests.get(key)===job)requests.delete(key)});
+  requests.set(key,job);
+ }
  return requests.get(key);
 }
 async function displayMedia(m,url){
@@ -83,35 +91,62 @@ function original(o,progress){
   return new Blob(parts,{type})
  })
 }
+function albumBridge(){
+ for(const b of [window.AgentChatBridge,parent.AgentChatBridge])if(typeof b?.saveStudioImage==='function')return b;
+}
+function exportImage(blob,name){
+ const dialog=el('dialog'),img=el('img'),note=el('p','原图已加载。可长按图片保存，或尝试下载到文件。');
+ dialog.id='exportImage';dialog.setAttribute('aria-label','导出原图');
+ img.alt=name;img.src=URL.createObjectURL(blob);urls.add(img.src);
+ const valid=()=>!ended&&session()===initial&&dialog.open&&!!data;
+ const action=(label,fn)=>{
+  const b=el('button',label);b.type='button';b.onclick=()=>{if(valid())fn()};dialog.append(b);
+ };
+ dialog.append(img,note);
+ const file=new File([blob],name,{type:blob.type});
+ try{
+  if(navigator.share&&navigator.canShare?.({files:[file]}))action('分享原图',async()=>{
+   try{await navigator.share({files:[file]})}catch(e){if(e.name!=='AbortError')note.textContent='系统分享不可用，请尝试下载到文件。'}
+  });
+ }catch{}
+ if(blob.type==='image/png'&&navigator.clipboard?.write&&window.ClipboardItem)action('复制图片',async()=>{
+  try{await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);note.textContent='图片已复制，可粘贴到聊天中再保存。'}
+  catch{note.textContent='无法复制，请尝试下载到文件。'}
+ });
+ const a=el('a','下载到文件');a.href=img.src;a.download=name;
+ a.onclick=e=>{if(!valid())e.preventDefault();else note.textContent='请查看系统下载目录。若没有文件，请用手机浏览器登录同一账号，在创作台的成品页下载。'};
+ dialog.append(a);
+ const browser=[window.AgentChatBridge,parent.AgentChatBridge].find(b=>typeof b?.openUrl==='function');
+ if(browser&&location.protocol==='https:')action('浏览器打开 AC',()=>{
+  note.textContent='请登录同一账号，打开创作台 → 成品 → 下载原件。';
+  browser.openUrl(location.origin+'/app');
+ });
+ action('关闭',()=>dialog.close());
+ dialog.onclose=()=>{release(dialog);dialog.remove()};
+ document.body.append(dialog);dialog.showModal();
+}
 async function download(e,o,link){
- e.preventDefault();if(link.dataset.busy)return;
- if(o.kind!=='video'&&/Android/i.test(navigator.userAgent)&&window.AgentChatBridge&&!window.AgentChatBridge.saveStudioImage&&!navigator.canShare){
-  alert('此版 AC 无法写入相册，请先安装安卓 3.0.6 或更高版本，或使用手机浏览器下载。');return
- }
+ e.preventDefault();if(link.dataset.busy||!data)return;
+ const access=accessVersion;
  link.dataset.busy='1';const label=link.textContent;link.textContent='下载中…';
  try{
   const blob=await original(o,n=>link.textContent=n+'%');
-  if(ended||session()!==initial)return;
+  if(ended||session()!==initial||access!==accessVersion)return;
   if(o.kind!=='video'&&/Android/i.test(navigator.userAgent)){
-   const bridge=window.AgentChatBridge||parent.AgentChatBridge;
-   if(bridge?.saveStudioImage){
-    if(blob.size>24*1048576){alert('图片超过 24 MB，请在浏览器中下载原件。');return}
+   const bridge=albumBridge();
+   if(bridge&&blob.size<=24*1048576){
     const encoded=await new Promise((ok,no)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result.split(',')[1]);reader.onerror=no;reader.readAsDataURL(blob)});
-    if(session()!==initial||ended)return;
-    if(!bridge.saveStudioImage(encoded))alert('未保存，请确认系统为安卓 10 及以上，或等待上一张图片保存完成。');
-    return;
+    if(session()!==initial||ended||access!==accessVersion)return;
+    try{if(bridge.saveStudioImage(encoded))return}catch{}
    }
-   if(bridge||/; wv\)/i.test(navigator.userAgent)){
-    const file=new File([blob],o.file,{type:blob.type});
-    if(navigator.canShare?.({files:[file]})){
-      link.textContent='分享图片';link.onclick=async ev=>{ev.preventDefault();if(session()===initial)await navigator.share({files:[file]}).catch(()=>{})};return;
-    }
-    alert('此版本无法直接写入相册。请安装支持保存图片的安卓新版，或在手机浏览器中登录 AC 下载原件。');return;
+   if(window.AgentChatBridge||parent.AgentChatBridge||/; wv\)/i.test(navigator.userAgent)){
+    if(link.isConnected&&!$('exportImage'))exportImage(blob,o.file);
+    return;
    }
   }
   const a=el('a');a.download=o.file;a.href=URL.createObjectURL(blob);document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
  }catch(err){if(!ended)link.textContent='重试下载';tell(err.stop?err.message:'下载中断，请重试')}
- finally{if(link.textContent!=="分享图片")link.textContent=label;delete link.dataset.busy}
+ finally{link.textContent=label;delete link.dataset.busy}
 }
 function zoomImage(m){
  const area=$('preview'),pointers=new Map();let scale=1,x=0,y=0,lastTap=0,start=null;
@@ -154,7 +189,7 @@ function openMedia(o,img,dl){
  const video=o.kind==='video',m=el(video?'video':'img'),box=$('preview'),url='./file/'+encodeURIComponent(o.file);
  box.replaceChildren(m);box.classList.toggle('photo',!video);
  $('zoomTools').hidden=video;$('quality').hidden=video;
- $('save').textContent=!video&&window.AgentChatBridge?.saveStudioImage?'保存到相册':'下载原件';$('save').href=dl.href;$('save').download=o.file;$('save').onclick=e=>download(e,o,$('save'));
+ $('save').textContent=!video&&albumBridge()?'保存到相册':'下载原件';$('save').href=dl.href;$('save').download=o.file;$('save').onclick=e=>download(e,o,$('save'));
  $('viewer').showModal();
  if(video){m.controls=true;m.playsInline=true;displayMedia(m,url);return}
  m.draggable=false;m.alt='加载预览中';const thumb=mediaCache.get(img.dataset.src);if(thumb){m.src=URL.createObjectURL(thumb);urls.add(m.src)}
@@ -193,8 +228,8 @@ const lazy=new IntersectionObserver(es=>{for(const e of es)e.isIntersecting?queu
 
 function tell(s){$('message').textContent=s;$('message').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('message').hidden=true,4500)}
 function el(tag,label,cls){const e=document.createElement(tag);if(label!=null)e.textContent=label;if(cls)e.className=cls;return e}
-async function api(route,input){
- const controller=new AbortController(),t=setTimeout(()=>controller.abort(),input?60000:25000);
+async function api(route,input,controller=new AbortController()){
+ const t=setTimeout(()=>controller.abort(),input?60000:route==='state'?12000:25000);
  try{
   const r=await acFetch('./'+route,{signal:controller.signal,cache:'no-store',redirect:'error',...(input?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)}:{})});
   const j=await r.json().catch(()=>null);
@@ -476,7 +511,7 @@ function gallery(){
   const card=el('figure'),btn=el('button'),url='./file/'+encodeURIComponent(o.file),dl=el('a','下载 · '+(o.size?(o.size/1048576).toFixed(1)+' MB':'原件'));
   dl.href='./save/'+encodeURIComponent(o.file);dl.download=o.file;dl.onclick=e=>download(e,o,dl);
   const img=el('img');img.alt=o.kind==='video'?'播放视频':'查看成品';img.loading='lazy';img.decoding='async';img.onerror=()=>{img.onerror=null;btn.textContent=o.kind==='video'?'▶ 播放视频':'查看原图'};img.dataset.src='./thumb/'+encodeURIComponent(o.file);lazy.observe(img);btn.append(img);if(o.kind==='video')dl.textContent='视频 · '+dl.textContent;
-  else if(window.AgentChatBridge?.saveStudioImage)dl.textContent=dl.textContent.replace('下载','保存到相册');
+  else if(albumBridge())dl.textContent=dl.textContent.replace('下载','保存到相册');
   btn.onclick=()=>openMedia(o,img,dl);
   card.append(btn,el('time',stamp(o.time)),dl);
   if(Number.isInteger(o.seed)&&o.seed>=0&&o.seed<=4294967295&&data.workflows.some(w=>w.id===o.workflow)){
@@ -488,22 +523,42 @@ $('files').append(card);
  }
 }
 async function refresh(){
- if(loading){refreshPending=true;return}loading=true;clearTimeout(timer);
+ if(ended)return;
+ if(loading){refreshPending=true;return}
+ clearTimeout(timer);
+ const current=loading=new AbortController();
+ let retry=true;
  try{
-  const result=await api('state');
-  if(ended)return;
+  const result=await api('state',undefined,current);
+  if(ended||current!==loading)return;
   if(![result.workflows,result.outputs,result.tasks].every(Array.isArray))throw Error('创作台数据未就绪');
-  data=result;connected=true;$('app').hidden=false;$('refresh').textContent='刷新';render();
+  data=result;connected=true;$('app').hidden=false;$('refresh').textContent='刷新';render();failures=0;
  }catch(e){
-  if(ended)return;
-  connected=false;if(data)modelOptions();$('status').className='';$('run').disabled=true;$('refresh').textContent='重新连接';
-  $('status').textContent=e.status===403?'请确认手机和电脑登录同一账号，且电脑已开启同账号访问。':
-   e.status===404?'当前服务没有手机版创作台入口，请检查服务器和版本。':
-   '电脑暂时离线 · 请确认电脑已开机、联网且 AC 服务在运行';
-  if(e.status===401||e.status===403){release($('files'));mediaCache.clear();cachedBytes=0;$('app').hidden=true;$('viewer').close();data=null;$('files').replaceChildren();signature='';return}
+  if(ended||current!==loading)return;
+  connected=false;$('status').className='';$('run').disabled=true;$('refresh').textContent='重新连接';
+  if([401,403].includes(e.status)){
+   retry=false;accessVersion++;requests.clear();
+   $('status').textContent='请确认手机和电脑登录同一账号，且电脑已开启同账号访问。';
+   release($('files'));mediaCache.clear();cachedBytes=0;$('app').hidden=true;$('viewer').close();
+   document.getElementById('exportImage')?.close();data=null;$('files').replaceChildren();signature='';return
+  }
+  failures++;
+  $('status').textContent=e.status===404?'暂时找不到创作台，正在重试，请检查电脑版本。':
+   failures<3?'连接波动，正在自动重连…':'正在重连 · 请确认电脑已联网、未休眠且 AC 正在运行';
  }finally{
-  loading=false;if(!ended&&!document.hidden&&(data||refreshPending||!$('app').hidden||$('status').textContent.startsWith('电脑暂时离线')))timer=setTimeout(refresh,refreshPending?50:!connected?12000:data?.tasks.some(j=>['running','queued'].includes(j.status))||data?.training?3000:10000);refreshPending=false;
+  if(current===loading){
+   loading=null;
+   const delay=failures?[1000,2000,4000,8000,12000][Math.min(4,failures-1)]:
+    data?.tasks.some(j=>['running','queued'].includes(j.status))||data?.training?3000:10000;
+   if(retry&&!ended&&!document.hidden)timer=setTimeout(refresh,refreshPending?50:delay);
+   refreshPending=false;
+  }
  }
+}
+// Supersede a stalled read after a network change. Never replay a submission.
+function reconnect(){
+ loading?.abort();loading=null;refreshPending=false;clearTimeout(timer);
+ if(!document.hidden)refresh();
 }
 $('editor').oninput=e=>{
  if(!e.target.closest('#studioChat,#result,#models')&&e.target.id!=='searchLora')requestId='';
@@ -523,10 +578,10 @@ $('editor').onsubmit=async e=>{
 };
 $('workflow').onchange=()=>{saveDraft();loadPreset();$('run').disabled=!connected||!workflow()||busy||pending||!!data.training||!!data.polishing};$('swap').onclick=()=>{[$('width').value,$('height').value]=[$('height').value,$('width').value];requestId='';markSize()};
 $('more').onclick=()=>{limit+=12;gallery()};$('close').onclick=()=>$('viewer').close();$('viewer').onclose=()=>{loadVisible();for(const k of ['onpointerup','onpointerdown','onpointermove','onpointercancel'])$('preview')[k]=null;release($('preview'));$('preview').replaceChildren()};
-$('refresh').onclick=refresh;$('leave').onclick=()=>{if(parent===window)location.replace('/');else finish()};
+$('refresh').onclick=reconnect;$('leave').onclick=()=>{if(parent===window)location.replace('/');else finish()};
 for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>switchTab(b.dataset.tab);
-document.addEventListener('visibilitychange',()=>{clearTimeout(timer);if(!document.hidden)refresh()});
-window.addEventListener('online',refresh);
+document.addEventListener('visibilitychange',reconnect);
+window.addEventListener('online',reconnect);
 
 const roomPick=$('roomPick'),timeline=$('timeline'),roomText=$('roomText'),roomDrafts=new Map();
 let rid='',flow=false,revision='',roomSeq=0,roomTimer=0,roomLoading=false,roomSent=false,roomItems=[],roomCount=0;

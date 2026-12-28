@@ -84,6 +84,7 @@
     pendingI2vImage: '',
     batchCount: clampBatch(safeStorageGet('agent-chat-comfy-batch-count', '1')),
     fastDraft: safeStorageGet('agent-chat-comfy-fast-draft', '0') === '1',
+    stableBestOf: safeStorageGet('agent-chat-comfy-stable-bestof', '0') === '1',
     justArrivedNames: new Set(),
     gallerySelectMode: false,
     selectedOutputs: new Set(),
@@ -3204,11 +3205,13 @@
     overrides = null,
     batchCount = state.batchCount,
     fastDraft = state.fastDraft,
+    stableBestOf = state.stableBestOf,
     onBeforeSubmit = null,
     onQueued = null,
     onError = null,
   } = {}) {
-    const cleanBatch = clampBatch(batchCount);
+    const useStable = Boolean(stableBestOf && wf?.kind === 'image');
+    const cleanBatch = clampBatch(useStable ? Math.max(2, Number(batchCount) || 2) : batchCount);
     const useDraft = Boolean(fastDraft);
     const submitRun = async (confirmStartComfy) => {
       if (onBeforeSubmit) await onBeforeSubmit();
@@ -3216,6 +3219,7 @@
         confirmStartComfy: Boolean(confirmStartComfy),
         batchCount: cleanBatch,
         fastDraft: useDraft,
+        ...(useStable ? { stableBestOf: true } : {}),
         ...(wf?.kind === 'video' ? {
           videoSegments: Math.max(1, Math.min(20, Math.round(Number(overrides?.videoSegments ?? wf.params?.videoSegments ?? 1)) || 1)),
           ...(Array.isArray(overrides?.videoSegmentPrompts || wf.params?.videoSegmentPrompts)
@@ -5913,6 +5917,7 @@
             <span class="cs-output-name" title="${esc(`${o.jobName || ''} · ${o.filename}${hasSeed ? ` · Seed ${o.seed}` : ''}`)}">${esc(footTitle)}</span>
             ${isExported ? `<span class="cs-draft-pill" style="background:rgba(62,207,142,0.16);color:#3ecf8e;border-color:rgba(62,207,142,0.38);" title="已下载至 ${esc(expInfo.savedPath || exportDirPath)}（若在电脑里删掉了，点顶部刷新会自动识别为未下载）">✓ 已下载</span>` : ''}
             ${o.draftMode ? '<span class="cs-draft-pill">草稿</span>' : ''}
+            ${o.bestPick ? `<span class="cs-draft-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b;border-color:rgba(245,158,11,0.38);" title="${esc(o.bestReason || `稳出优选：从 ${o.bestOfTotal || 2} 张候选中自动挑出表现最佳的一张`)}">★ 稳出优选</span>` : ''}
             ${o.inpainted ? '<span class="cs-draft-pill" style="background:rgba(45,212,191,0.16);color:#2dd4bf;border-color:rgba(45,212,191,0.34);">局部已修</span>' : ''}
             ${o.enhanced ? `<span class="cs-draft-pill" style="background:rgba(168,136,242,0.18);color:#c4b5fd;border-color:rgba(168,136,242,0.42);" title="${esc(o.upscaleModel ? `已用 ${o.upscaleModel} 完成 2× 超分` : '已完成高清超分')}">${o.interpolated ? `HD 2× · ${esc(o.fps || 32)}fps` : 'HD 2×'}</span>` : ''}
             ${o.stitched && Number(o.segmentTotal) > 1 ? `<span class="cs-draft-pill" style="background:rgba(45,212,191,0.16);color:#2dd4bf;border-color:rgba(45,212,191,0.34);">${esc(o.segmentTotal)}段接力 · ${(Math.max(1, Number(o.totalFrames || 0)) / Math.max(1, Number(o.fps || 16))).toFixed(1)}s</span>` : ''}
@@ -5927,6 +5932,11 @@
               ? (hasSeed ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-refine-seed="${esc(o.seed)}" title="让 Gemma 看图找出画错的地方，再在原图上重绘修正（低/中/高三档）">${csIcon('sparkle', 11)}<span>精修</span></button>` : '')
               : (!o.enhanced ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-enhance-video="${esc(o.filename)}" ${state.enhancingVideoNames?.has(o.filename) ? 'disabled' : ''} title="${refineTitle}">${csIcon('sparkle', 11)}<span>${state.enhancingVideoNames?.has(o.filename) ? '精绘中…' : '高清精绘'}</span></button>` : '')}
             ${hasSeed ? `<button type="button" class="cs-btn sm icon-only cs-seed-copy-btn" data-copy-seed="${esc(o.seed)}" title="复制 Seed (${esc(o.seed)})：随机种子号，用来复现同一张图">${csIcon('copy', 11)}</button>` : ''}
+            ${isImgOut && hasSeed ? (() => {
+              const curWfSeed = Number(getSelectedWorkflow()?.params?.seed);
+              const lockedHere = Number.isFinite(curWfSeed) && curWfSeed >= 0 && curWfSeed === Number(o.seed);
+              return `<button type="button" class="cs-btn sm ${lockedHere ? 'lavender' : ''}" data-lock-seed="${esc(o.seed)}" data-lock-job="${esc(o.jobId || '')}" data-lock-file="${esc(o.filename)}" title="${lockedHere ? `已锁定 Seed ${esc(o.seed)}，点击解锁恢复随机种子` : `锁定这张图的 Seed (${esc(o.seed)})，微调 1~2 个提示词时尽量保留当前姿态和比例`}">${lockedHere ? '✓ 已锁种子' : '锁种子微调'}</button>`;
+            })() : ''}
         ${isImgOut && o.jobId ? `<button type="button" class="cs-btn sm" data-copy-prompt-job="${esc(o.jobId)}" data-copy-prompt-file="${esc(o.filename)}" title="复制这张图的完整提示词（正向 + 负向 + Seed + 尺寸）">${csIcon('copy', 11)}<span>提示词</span></button>
         <button type="button" class="cs-btn sm" data-reuse-job="${esc(o.jobId)}" data-reuse-file="${esc(o.filename)}" title="用这张图的提示词和 Seed 填回参数面板并再次生成">${csIcon('refresh', 11)}<span>再次生成</span></button>` : ''}
             ${dlBtnHtml}
@@ -6171,6 +6181,8 @@
     }
     const canDraft = wf?.mode === 'preset' && wf?.kind === 'image';
     const isDraft = canDraft && Boolean(fastDraft);
+    const isStable = wf?.kind === 'image' && Boolean(state.stableBestOf);
+    if (isStable) return `稳出优选 (${Math.max(2, bt)}选1)`;
     if (bt > 1) return isDraft ? `极速连抽 ${bt} 张` : `连抽 ${bt} 张`;
     return isDraft ? '极速试抽' : '开始生成';
   }
@@ -6211,6 +6223,7 @@
           <input type="number" id="cs-batch-custom" class="cs-batch-custom-input ${isCustom ? 'active' : ''}" min="1" max="${MAX_BATCH_COUNT}" step="1" inputmode="numeric" placeholder="自定义" value="${isCustom ? bt : ''}" title="输入自定义连抽数量 (1~${MAX_BATCH_COUNT})">
         </div>
         ${canDraft ? `<button type="button" class="cs-batch-chip is-draft ${state.fastDraft ? 'active' : ''}" id="cs-fast-draft-toggle" title="抽卡阶段跳过二次潜空间高清放大并控在 12 步内提速约 2 倍；选中满意构图可一键同 Seed 精绘">${csIcon('zap', 11)}<span>极速抽卡</span></button>` : ''}
+        ${wf?.kind === 'image' ? `<button type="button" class="cs-batch-chip ${state.stableBestOf ? 'active' : ''}" id="cs-stable-bestof-toggle" title="稳出优选：一次自动抽多张随机种子并由本地视觉模型筛掉切脚/穿帮废片，优先展示表现最好的一张">${csIcon('sparkle', 11)}<span>稳出优选</span></button>` : ''}
       </div>
     `;
   }
@@ -6225,7 +6238,7 @@
     const activationMode = category === 'character'
       ? (l?.activationMode === 'always' ? 'always' : 'on_mention')
       : 'always';
-    return { name, cacheMeta, triggerWords, aliases, category, activationMode, fixedPrompt: cacheMeta?.fixedPrompt || '' };
+    return { name, cacheMeta, triggerWords, aliases, category, activationMode, fixedPrompt: cacheMeta?.fixedPrompt || '', fixedNegative: cacheMeta?.fixedNegative || '' };
   }
 
   function escapeCharRegExp(str = '') {
@@ -6377,7 +6390,7 @@
             <input type="text" class="cs-lora-meta-input cs-lib-trig-in" value="${esc(item.triggerWords || '')}" placeholder="触发词（英文 Tag）" title="调用此 LoRA 时自动注入的触发词">
 </div>
           ${isChar ? `<div class="cs-lora-meta-row" style="gap:6px;">
-            <button type="button" class="cs-btn sm" data-lib-fixed>${item.fixedPrompt ? '已固定 · 编辑' : '固定提示词'}</button>
+            <button type="button" class="cs-btn sm" data-lib-fixed>${(item.fixedPrompt || item.fixedNegative) ? '已固定 · 编辑' : '固定提示词'}</button>
             <input type="text" class="cs-lora-meta-input cs-lib-look-in" value="${esc(item.appearance || '')}" placeholder="固定形象（英文标签，选填）" title="这个角色默认的发型、眼睛、服装。润色提示词时会自动带上；你在提示词里说要换衣服时，以你说的为准">
           </div>` : ''}
 <div class="cs-meta-actions">              <button type="button" class="cs-btn sm" data-lib-toggle-cat="${esc(item.name)}" data-next-cat="${isChar ? 'style' : 'character'}" title="切换分类：角色卡 / 画风通用">${isChar ? '改画风' : '设角色'}</button>
@@ -6869,22 +6882,27 @@
   function openFixedPrompt(wf, cards, selected, onSaved) {
     const options = cards.map((c) => {
       const label = c.aliases || c.triggerWords || c.name;
-      return `<option value="${esc(c.name)}" ${c.name === selected ? 'selected' : ''}>${esc(label)}${c.fixedPrompt ? ' · 已固定' : ''}</option>`;
+      return `<option value="${esc(c.name)}" ${c.name === selected ? 'selected' : ''}>${esc(label)}${(c.fixedPrompt || c.fixedNegative) ? ' · 已固定' : ''}</option>`;
     }).join('');
     if (!options) return;
     const positive = String($('#cs-direct-pos')?.value ?? getDirectPromptDraft(wf).pos).trim();
-    showModal('角色卡 · 固定提示词', `
+    const negative = String($('#cs-direct-neg')?.value ?? getDirectPromptDraft(wf).neg).trim();
+    showModal('角色卡 · 固定微调提示词', `
       <div class="cs-fixed-editor">
         <div class="cs-field"><label for="cs-fixed-card">保存到角色</label>
           <select id="cs-fixed-card">${options}</select>
           <small class="cs-muted" id="cs-fixed-path"></small>
         </div>
-        <div class="cs-field"><label for="cs-fixed-text">点名出图时自动加入正向提示词</label>
-          <textarea id="cs-fixed-text" maxlength="4000" rows="6" placeholder="如 (silver hair:1.15), blue ribbon, soft light"></textarea>
-          <small class="cs-muted">同一张 LoRA 卡跨工作流共用。只保留想复用的部分，场景和动作可以删掉。</small>
+        <div class="cs-field"><label for="cs-fixed-text">固定正向微调词（点名出图自动加在角色触发词后）</label>
+          <textarea id="cs-fixed-text" maxlength="4000" rows="4" placeholder="只填想长期保留的微调偏好，如 huge breasts, white thighhighs（勿重复默认外观）"></textarea>
+        </div>
+        <div class="cs-field"><label for="cs-fixed-neg">固定负向排除词（可选，点名时自动加入负向）</label>
+          <textarea id="cs-fixed-neg" maxlength="4000" rows="3" placeholder="如 ponytail, see-through, sideboob, cleavage cutout"></textarea>
+          <small class="cs-muted">同一张 LoRA 卡跨工作流共用。只保留长期微调，一次性场景动作可以删掉。</small>
         </div>
         <div class="cs-fixed-actions">
           <button type="button" class="cs-btn sm" id="cs-fixed-take" ${positive ? '' : 'disabled'}>取当前正向词</button>
+          <button type="button" class="cs-btn sm" id="cs-fixed-take-neg" ${negative ? '' : 'disabled'}>取当前负向词</button>
           <button type="button" class="cs-btn sm" id="cs-fixed-clear">清空</button>
           <button type="button" class="cs-btn primary" id="cs-fixed-save">保存</button>
         </div>
@@ -6892,19 +6910,26 @@
       </div>`, (modal, close) => {
       const select = $('#cs-fixed-card', modal);
       const field = $('#cs-fixed-text', modal);
+      const negField = $('#cs-fixed-neg', modal);
       const status = $('#cs-fixed-status', modal);
       const save = $('#cs-fixed-save', modal);
       const take = $('#cs-fixed-take', modal);
+      const takeNeg = $('#cs-fixed-take-neg', modal);
       const clear = $('#cs-fixed-clear', modal);
-      let active = '', initial = '';
+      let active = '', initial = '', initialNeg = '';
       const sync = () => {
-        const dirty = initial !== field.value.trim();
-        save.disabled = !dirty || field.value.length > 4000;
+        const curPos = field.value.trim();
+        const curNeg = negField.value.trim();
+        const dirty = initial !== curPos || initialNeg !== curNeg;
+        const tooLong = field.value.length > 4000 || negField.value.length > 4000;
+        const hasAny = Boolean(curPos || curNeg);
+        const hadAny = Boolean(initial || initialNeg);
+        save.disabled = !dirty || tooLong;
         select.disabled = dirty;
-        clear.disabled = !field.value;
-        save.textContent = field.value.trim() ? '保存' : '取消固定';
-        status.textContent = field.value.length > 4000 ? '超过 4000 字，请精简后保存' :
-          (dirty ? '保存后生效，关闭可放弃修改' : initial ? '已固定，清空后保存即可取消' : '这张角色卡还没有固定词');
+        clear.disabled = !(field.value || negField.value);
+        save.textContent = hasAny ? '保存' : '取消固定';
+        status.textContent = tooLong ? '超过 4000 字，请精简后保存' :
+          (dirty ? '保存后生效，关闭可放弃修改' : hadAny ? '已固定，清空后保存即可取消' : '这张角色卡还没有固定词');
       };
       select.onchange = async () => {
         active = select.value;
@@ -6912,8 +6937,7 @@
         const card = cards.find((c) => c.name === active);
         let meta = card?.cacheMeta;
         if (!meta) {
-          // 工作流可能引用列表前 300 条以外的角色，先读回旧值，避免误覆盖。
-          select.disabled = field.disabled = take.disabled = clear.disabled = save.disabled = true;
+          select.disabled = field.disabled = negField.disabled = take.disabled = takeNeg.disabled = clear.disabled = save.disabled = true;
           status.textContent = '正在读取角色卡…';
           try {
             const data = await comfyApi('/api/collab/comfy/loras?q=' + encodeURIComponent(active));
@@ -6926,34 +6950,52 @@
           }
         }
         field.disabled = false;
+        negField.disabled = false;
         take.disabled = !positive;
+        takeNeg.disabled = !negative;
         initial = field.value = meta.fixedPrompt || '';
+        initialNeg = negField.value = meta.fixedNegative || '';
         sync();
       };
       field.oninput = sync;
+      negField.oninput = sync;
       take.onclick = () => { field.value = positive; sync(); field.focus(); };
-      clear.onclick = () => { field.value = ''; sync(); field.focus(); };
+      takeNeg.onclick = () => { negField.value = negative; sync(); negField.focus(); };
+      clear.onclick = () => { field.value = ''; negField.value = ''; sync(); field.focus(); };
       save.onclick = async () => {
         const fixedPrompt = field.value.trim();
-        select.disabled = field.disabled = take.disabled = clear.disabled = save.disabled = true;
+        const fixedNegative = negField.value.trim();
+        const patchBody = { loraName: active };
+        if (fixedPrompt !== initial || fixedNegative === initialNeg) patchBody.fixedPrompt = fixedPrompt;
+        if (fixedNegative !== initialNeg) patchBody.fixedNegative = fixedNegative;
+        select.disabled = field.disabled = negField.disabled = take.disabled = takeNeg.disabled = clear.disabled = save.disabled = true;
         status.textContent = '正在保存…';
         try {
           const result = await comfyApi('/api/collab/comfy/loras/meta', {
-            method: 'PATCH', body: JSON.stringify({ loraName: active, fixedPrompt }),
+            method: 'PATCH', body: JSON.stringify(patchBody),
           });
-          if (result?.meta?.fixedPrompt !== fixedPrompt) throw new Error('本机创作服务未确认保存，请更新客户端后重试');
+          if ('fixedPrompt' in patchBody && result?.meta?.fixedPrompt !== fixedPrompt) throw new Error('本机创作服务未确认保存，请更新客户端后重试');
+          if ('fixedNegative' in patchBody && result?.meta?.fixedNegative !== undefined && result.meta.fixedNegative !== fixedNegative) {
+            throw new Error('本机创作服务未确认保存固定负向词，请更新客户端后重试');
+          }
           const cached = state.lorasCache.find((item) => item.name === active);
-          if (cached) cached.fixedPrompt = fixedPrompt;
-          else state.lorasCache.push(result.meta);
+          if (cached) {
+            cached.fixedPrompt = fixedPrompt;
+            cached.fixedNegative = fixedNegative;
+          } else {
+            state.lorasCache.push(result.meta);
+          }
         } catch (err) {
           field.disabled = false;
+          negField.disabled = false;
           take.disabled = !positive;
+          takeNeg.disabled = !negative;
           sync();
           status.textContent = err?.message || '没有保存成功，请检查本机连接后重试';
           return;
         }
         close();
-        showToast(fixedPrompt ? '已固定，下次点名出图自动带上' : '已取消固定提示词', 'ok');
+        showToast((fixedPrompt || fixedNegative) ? '已固定，下次点名出图自动带上' : '已取消固定提示词', 'ok');
         onSaved?.(fixedPrompt);
       };
       select.onchange();
@@ -6982,7 +7024,7 @@
         : (matched
           ? `已点名激活：本次会加载「${m.name}」并注入 ${m.triggerWords || dispName}`
           : `待命中（未点名不加载）：点击插入「${insertTok}」即可调用`);
-      return `<button type="button" class="cs-mini-tag cs-char-pill ${matched ? 'is-char-matched' : 'is-char-standby'}" data-pol-char-insert="${esc(insertTok)}" title="${esc(tip)}">${matched ? '✓' : '○'} ${esc(dispName)}${m.fixedPrompt ? ' · 固' : ''}</button>`;
+      return `<button type="button" class="cs-mini-tag cs-char-pill ${matched ? 'is-char-matched' : 'is-char-standby'}" data-pol-char-insert="${esc(insertTok)}" title="${esc(tip)}">${matched ? '✓' : '○'} ${esc(dispName)}${(m.fixedPrompt || m.fixedNegative) ? ' · 固' : ''}</button>`;
     }).join(' ');
     const moreBtn = hiddenCnt > 0
       ? `<button type="button" class="cs-link-btn" data-toggle-char-bar="1" style="font-size:11px;">+${hiddenCnt} 展开</button>`
@@ -7016,7 +7058,7 @@
         ${shown.map(({ m, matched }) => {
           const disp = (m.aliases || '').split(/[,，、/|;\s]+/).find(Boolean) || m.triggerWords || m.name;
           const trig = m.triggerWords || disp;
-          return `<button type="button" class="cs-tag-chip is-char-chip ${matched ? 'is-on' : ''}" data-direct-tag="${esc(trig)}" title="${esc(matched ? `已点名：本次会加载 ${m.name}` : `点击插入 ${trig} 并调用 ${m.name}`)}">${matched ? '✓ ' : '○ '}${esc(disp)}${m.fixedPrompt ? ' · 固' : ''}</button>`;
+          return `<button type="button" class="cs-tag-chip is-char-chip ${matched ? 'is-on' : ''}" data-direct-tag="${esc(trig)}" title="${esc(matched ? `已点名：本次会加载 ${m.name}` : `点击插入 ${trig} 并调用 ${m.name}`)}">${matched ? '✓ ' : '○ '}${esc(disp)}${(m.fixedPrompt || m.fixedNegative) ? ' · 固' : ''}</button>`;
         }).join('')}
       </div>
     `;
@@ -8868,6 +8910,44 @@
         catch { showToast('复制失败：浏览器未授权剪贴板', 'error'); }
       };
     });
+    root.querySelectorAll('[data-lock-seed]').forEach((btn) => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        if (!wf) return;
+        const targetSeed = Number(btn.dataset.lockSeed);
+        if (!Number.isFinite(targetSeed) || targetSeed < 0) return;
+        const curSeed = Number(wf.params?.seed);
+        const unlocking = Number.isFinite(curSeed) && curSeed === targetSeed;
+        const nextSeed = unlocking ? -1 : targetSeed;
+        const meta = !unlocking && btn.dataset.lockJob
+          ? await findOutputMeta(btn.dataset.lockJob, btn.dataset.lockFile)
+          : null;
+        try {
+          const nextParams = { seed: nextSeed };
+          if (!unlocking && meta?.positive) nextParams.positive = String(meta.positive);
+          if (!unlocking && meta?.negative) nextParams.negative = String(meta.negative);
+          const res = await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(wf.id)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ params: nextParams }),
+          });
+          if (res?.workflow) replaceWorkflowInCache(res.workflow);
+          const draft = getDirectPromptDraft(res?.workflow || wf);
+          if (!unlocking && meta?.positive) draft.pos = String(meta.positive);
+          if (!unlocking && meta?.negative) draft.neg = String(meta.negative);
+          (draft.quick ||= {}).seed = nextSeed;
+          state.directDraftByWfId.set(wf.id, draft);
+          renderBody();
+          showToast(
+            unlocking
+              ? '已解锁随机种子（Seed = -1），下次将自由抽卡'
+              : `已锁定 Seed ${targetSeed} 并带回提示词：微调 1~2 个词再生成可尽量保持原构图`,
+            'ok',
+          );
+        } catch (err) {
+          showToast(err?.message || '切换种子锁定失败', 'error');
+        }
+      };
+    });
     root.querySelectorAll('[data-reuse-job]').forEach((btn) => {
       btn.onclick = async (e) => {
         e.stopPropagation();
@@ -9110,6 +9190,19 @@
       e.currentTarget.classList.toggle('active', state.fastDraft);
       const runSpan = $('#cs-run-btn span', root);
       if (runSpan) runSpan.textContent = getRunButtonLabel(wf);
+    });
+    $('#cs-stable-bestof-toggle', root)?.addEventListener('click', (e) => {
+      state.stableBestOf = !state.stableBestOf;
+      safeStorageSet('agent-chat-comfy-stable-bestof', state.stableBestOf ? '1' : '0');
+      e.currentTarget.classList.toggle('active', state.stableBestOf);
+      const runSpan = $('#cs-run-btn span', root);
+      if (runSpan) runSpan.textContent = getRunButtonLabel(wf);
+      showToast(
+        state.stableBestOf
+          ? `已开启稳出优选：点击生成将自动连抽 ${Math.max(2, clampBatch(state.batchCount))} 张并优先展示最佳成品`
+          : '已关闭稳出优选，恢复常规生成',
+        'info',
+      );
     });
 
     $('#cs-jump-outputs', root)?.addEventListener('click', () => {

@@ -138,3 +138,80 @@ test('Android shortcut handles expired device session, missing workflow and expl
   `);
   assert.deepEqual(result,['',true,false,0,false,'blue sky']);
 });
+
+test('Android studio recovers from a lost heartbeat and a stalled read without losing drafts or replaying writes',async t=>{
+ const {js}=await phone(t);
+ const result=await js(`
+  await AgentChatComfyStudio.open();await waitForStudio(loaded);
+  const w=getFrame().contentWindow,doc=mobileDoc(),orig=w.fetch.bind(w);
+  const input=doc.querySelector('#positive');input.value='我的草稿';
+  let reads=0,writes=0,late;
+  w.fetch=async(u,o)=>{
+   if(o.method==='POST')writes++;
+   if(u.pathname==='/studio/state'){
+    reads++;
+    if(reads===1)return new Response('',{status:503});
+    if(reads===3)return new Promise(resolve=>late=resolve);
+    if(reads===5)return new Response('',{status:403});
+   }
+   return orig(u,o);
+  };
+  const before=probes;
+  window.answer=403;window.dispatchEvent(new Event('online'));
+  doc.querySelector('#refresh').click();
+  const reconnecting=await waitForStudio(()=>doc.querySelector('#status').textContent.includes('重连'));
+  const recovered=await waitForStudio(loaded);
+  doc.querySelector('#refresh').click();await waitForStudio(()=>late);
+  w.dispatchEvent(new w.Event('online'));
+  await waitForStudio(()=>reads===4);
+  late(new Response('',{status:401}));
+  await new Promise(r=>setTimeout(r,150));
+  const retained=loaded()&&doc===mobileDoc()&&input.value==='我的草稿';
+  doc.querySelector('#refresh').click();
+  const denied=await waitForStudio(()=>doc.querySelector('#app').hidden);
+  return [reconnecting,recovered,retained,denied,reads,writes,probes-before];
+ `);
+ assert.deepEqual(result,[true,true,true,true,5,0,0]);
+});
+
+test('Android original uses parent gallery bridge, then provides a usable export when absent or rejected',async t=>{
+ const {js}=await phone(t);
+ const result=await js(`
+  await AgentChatComfyStudio.open();await waitForStudio(loaded);
+  const w=getFrame().contentWindow,doc=mobileDoc(),orig=w.fetch.bind(w);
+  let encoded='',count=0;
+  const png=doc.createElement('canvas').toDataURL().split(',')[1];
+  const bytes=Uint8Array.from(atob(png),c=>c.charCodeAt(0));
+  w.AgentChatBridge={};window.AgentChatBridge.saveStudioImage=x=>{encoded=x;return true};
+  w.fetch=async(u,o)=>{
+   if(!u.pathname.endsWith('/save/photo.png'))return orig(u,o);
+   count++;
+   return new Response(bytes,{status:206,headers:{'content-type':'image/png','content-range':'bytes 0-'+(bytes.length-1)+'/'+bytes.length}});
+  };
+  const save=()=>w.download(new w.Event('click'),{kind:'image',size:bytes.length,file:'photo.png'},doc.querySelector('#save'));
+  await save();
+  const native=encoded===png&&!doc.querySelector('#exportImage');
+  delete window.AgentChatBridge.saveStudioImage;
+  await save();
+  const dialog=doc.querySelector('#exportImage'),link=dialog?.querySelector('a');
+  const img=dialog?.querySelector('img');
+  await img?.decode();
+  const file=link?.download==='photo.png'&&link.href.startsWith('blob:')&&link.href===img.src&&img.naturalWidth===300;
+  const fits=dialog?.open&&dialog.scrollWidth<=dialog.clientWidth;
+  dialog?.close();await waitForStudio(()=>!doc.querySelector('#exportImage'));
+  window.AgentChatBridge.saveStudioImage=()=>false;
+  await save();
+  return [native,file,fits,!!doc.querySelector('#exportImage')?.open,count];
+ `);
+ assert.deepEqual(result,[true,true,true,true,1]);
+});
+
+test('Android cold entry retries a temporary outage on network return', async t=>{
+ const {js}=await phone(t);
+ assert.deepEqual(await js(`
+  window.answer=503;void AgentChatComfyStudio.open();
+  const retry=await waitForStudio(()=>stage()?.innerText.includes('自动重连'));
+  window.answer=200;window.dispatchEvent(new Event('online'));
+  return [retry,await waitForStudio(loaded),bootstraps];
+ `),[true,true,0]);
+});

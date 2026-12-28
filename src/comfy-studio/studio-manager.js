@@ -88,6 +88,8 @@ import {
   resolveWorkflowLoraContext,
   selectWorkflowLorasForExecution,
   applyFixedCharacterPrompts,
+  applyFixedCharacterNegative,
+  composeCharacterPromptInjection,
   stockingsGuardNegative,
   stripTermsFromPositive,
   readLoraMetaMap,
@@ -1127,6 +1129,8 @@ export function sanitizeJobForViewer(job, { isLocal = true, comfyDir = '' } = {}
     videoSegmentTotal: Math.max(1, Number(job.videoSegmentTotal) || 1),
     videoSegmentCurrent: Math.max(0, Number(job.videoSegmentCurrent) || 0),
     fastDraft: Boolean(job.fastDraft),
+    stableBestOf: Boolean(job.stableBestOf),
+    stableReview: job.stableReview || null,
     completedNodes: Array.isArray(job.completedNodes) ? job.completedNodes.map(String) : [],
     currentSeed: Number.isFinite(Number(job.currentSeed)) ? Number(job.currentSeed) : null,
     degradationHistory: isLocal ? deg : redactDeep(deg, comfyDir),
@@ -3714,13 +3718,15 @@ async function polishForStudio(ownerId,wf,input) {
           const cat = String(l.category || meta.category || 'style');
           const trig = String(l.triggerWords || meta.triggerWords || '').trim();
           const look = String(l.appearance || meta.appearance || '').trim();
+          const fixed = String(l.fixedPrompt || meta.fixedPrompt || '').trim();
+          const fixedNeg = String(l.fixedNegative || meta.fixedNegative || '').trim();
           const aliases = String(l.aliases || meta.aliases || '').trim();
           const shortName = String(l.name).replace(/\.safetensors$/i, '');
           if (cat === 'character') {
             const tokens = [shortName, ...aliases.split(/[,，、;；]+/), ...trig.split(/[,，]+/)].map((s) => s.trim().toLowerCase()).filter((s) => s.length >= 2);
             const mentioned = msgLow && tokens.some((t) => msgLow.includes(t));
             if (mentioned) {
-              focusedChars.push(`\`${shortName}\`（别名=${aliases || shortName}｜触发词=${trig || '-'}｜外观=${look.slice(0, 140) || '-'}）`);
+              focusedChars.push(`\`${l.name}\`（别名=${aliases || shortName}｜触发词=${trig || '-'}｜外观=${look.slice(0, 120) || '-'}${fixed ? `｜用户微调固定词=${fixed.slice(0, 120)}` : ''}${fixedNeg ? `｜用户微调负向=${fixedNeg.slice(0, 100)}` : ''}）`);
             } else {
               otherChars.push(`${aliases.split(/[,，、]/)[0] || shortName}(${trig || shortName})`);
             }
@@ -4153,7 +4159,32 @@ async function polishForStudio(ownerId,wf,input) {
           error: '在你讨论或确认期间，工作流刚刚被改动过（版本冲突），请查看最新差异后重新提议',
         };
       }
-      const { workflow, validation } = await _updateWorkflowUnlocked(ownerId, workflowId, patchInput, {
+      const { loraMetaUpdates, ...workflowPatch } = (patchInput && typeof patchInput === 'object') ? patchInput : {};
+      if (Array.isArray(loraMetaUpdates) && loraMetaUpdates.length) {
+        for (const item of loraMetaUpdates) {
+          if (!item || !item.loraName) continue;
+          const hasPos = typeof item.fixedPrompt === 'string';
+          const hasNeg = typeof item.fixedNegative === 'string';
+          if (!hasPos && !hasNeg) continue;
+          updateLoraMeta({
+            dataDir,
+            loraName: item.loraName,
+            ...(hasPos ? { fixedPrompt: item.fixedPrompt } : {}),
+            ...(hasNeg ? { fixedNegative: item.fixedNegative } : {}),
+          });
+        }
+      }
+      const hasWorkflowPatch = Object.keys(workflowPatch).length > 0;
+      if (!hasWorkflowPatch) {
+        return {
+          ok: true,
+          workflow: wf,
+          validation: wf.lastValidation || null,
+          afterRevision: liveRev,
+          afterHash: liveHash,
+        };
+      }
+      const { workflow, validation } = await _updateWorkflowUnlocked(ownerId, workflowId, workflowPatch, {
         allowTrustFlagChange: false,
         mirrorRoomId: roomId,
         mirrorWorkspaceDir: workspaceDir,
@@ -5393,6 +5424,78 @@ async function polishForStudio(ownerId,wf,input) {
       }
 
       if (disposed) return;
+      if (job.stableBestOf && job.kind === 'image' && savedOutputs.length >= 2) {
+        try {
+          job.progress = { ...(job.progress || {}), stage: '稳出 AI 择优对比中…', percent: 96 };
+          emitJobSse(job.id, 'job-progress', { job: sanitizeJobForViewer(job) });
+          const env = detectLocalPolisherEnvironment({ config, comfyDir: config.comfyDir });
+          const requestedDevice = ['cpu', 'gpu', 'ollama'].includes(config.polisherDevice) ? config.polisherDevice : 'cpu';
+          const scored = [];
+          let vlmAvailable = true;
+          for (let idx = 0; idx < savedOutputs.length; idx += 1) {
+            const out = savedOutputs[idx];
+            const fPath = path.join(outputsRoot, safeOwnerSlug(job.ownerId), path.basename(String(out.filename || '')));
+            if (!vlmAvailable || !fs.existsSync(fPath)) {
+              scored.push({ idx, score: Number(out.sizeBytes || 0) / 100000, reason: '', verdict: 'skipped' });
+              continue;
+            }
+            try {
+              const mime = detectImageDataUrlMime(fPath);
+              const imageDataUrl = `data:${mime};base64,${await fs.promises.readFile(fPath, 'base64')}`;
+              const rv = await promptPolisher.reviewGeneratedImage({
+                imageDataUrl,
+                positive: String(out.positive || ''),
+                negative: String(out.negative || ''),
+                userRequest: '请严格检查构图是否切头切脚、手脚关节是否正常、服装是否穿帮、角色是否准确。',
+                device: requestedDevice,
+                llamaServerPath: env.llamaServerPath,
+                modelPath: env.defaultModelPath,
+                ollamaUrl: config.polisherOllamaUrl || 'http://127.0.0.1:11434',
+                ollamaModel: config.polisherOllamaModel || '',
+                autoCloseAfterPolish: config.polisherAutoClose !== false,
+                timeoutMs: 90000,
+              });
+              if (rv?.verdict === 'no_vision' || rv?.ok === false) {
+                vlmAvailable = false;
+                scored.push({ idx, score: Number(out.sizeBytes || 0) / 100000, reason: '', verdict: 'no_vision' });
+                continue;
+              }
+              const issues = Array.isArray(rv?.issues) ? rv.issues : [];
+              const summary = String(rv?.summary_zh || '').trim();
+              let score = rv?.verdict === 'pass' ? 100 : 50;
+              score -= issues.length * 18;
+              if (/(切脚|切头|半身|只画到|多指|缺指|六指|崩坏|裂开|穿帮|多余)/.test(summary)) score -= 25;
+              scored.push({ idx, score, reason: summary.slice(0, 120), verdict: String(rv?.verdict || 'done') });
+            } catch {
+              vlmAvailable = false;
+              scored.push({ idx, score: Number(out.sizeBytes || 0) / 100000, reason: '', verdict: 'error' });
+            }
+          }
+          if (scored.length) {
+            scored.sort((a, b) => b.score - a.score);
+            const best = scored[0];
+            const winner = savedOutputs[best.idx];
+            if (winner) {
+              winner.bestPick = true;
+              winner.bestOfTotal = savedOutputs.length;
+              winner.bestScore = Math.round(best.score);
+              winner.bestMode = vlmAvailable ? 'vlm' : 'fallback';
+              if (best.reason) winner.bestReason = best.reason;
+              // previewItems() reverses job.outputs so placing winner last makes it the immediate hero preview.
+              const reordered = savedOutputs.filter((_, i) => i !== best.idx);
+              reordered.push(winner);
+              savedOutputs.splice(0, savedOutputs.length, ...reordered);
+              job.stableReview = {
+                mode: vlmAvailable ? 'vlm' : 'fallback',
+                total: savedOutputs.length,
+                winnerFilename: winner.filename,
+                winnerScore: Math.round(best.score),
+                reason: best.reason || (vlmAvailable ? 'AI 看图对比已优先展示综合表现最佳的一张' : '未启用本地视觉模型，已生成全部候选供左右切换挑选'),
+              };
+            }
+          }
+        } catch {}
+      }
       job.outputs = savedOutputs;
       job.status = 'completed';
       job.batchCompleted = batchTotal;
@@ -5471,6 +5574,7 @@ async function polishForStudio(ownerId,wf,input) {
         const cards = kept.filter(l => (l.category || metadata[l.name]?.category) === 'character')
           .map(l => metadata[l.name]).filter(Boolean);
         working.params.positive = applyFixedCharacterPrompts(working.params.positive, cards);
+        working.params.negative = applyFixedCharacterNegative(working.params.negative, cards);
       }
       return {
         workingWf: working,
@@ -5497,13 +5601,14 @@ async function polishForStudio(ownerId,wf,input) {
       working.params.positive = stripTermsFromPositive(String(working.params.positive || ''), sel.otherCharacterTerms);
     working.params.positive = unwrapCharacterTriggerWeights(working.params.positive, sel.matchedCharacters);
     }
-    if (sel.missingCharacterTriggers.length && working.params) {
-      const basePos = String(working.params.positive || '').trim();
-      working.params.positive = basePos
-        ? `${sel.missingCharacterTriggers.join(', ')}, ${basePos}`
-        : sel.missingCharacterTriggers.join(', ');
+    if (working.params) {
+      working.params.positive = composeCharacterPromptInjection(String(working.params.positive || ''), {
+        missingTriggers: sel.missingCharacterTriggers || [],
+        missingAppearance: sel.missingCharacterAppearance || [],
+        matchedCharacters: sel.matchedCharacters || [],
+      });
+      working.params.negative = applyFixedCharacterNegative(working.params.negative, sel.matchedCharacters || []);
     }
-    if (working.params) working.params.positive = applyFixedCharacterPrompts(working.params.positive, sel.matchedCharacters);
     if (working.params && working.mode === 'preset') {
       // 有丝袜时把脚留在丝袜里（默认提示词的 detailed toes 会把脚趾往裸露推）
       const guard = stockingsGuardNegative(working.params.positive);
@@ -5529,6 +5634,7 @@ async function polishForStudio(ownerId,wf,input) {
     lorasOverride = null,
     comicMeta = null,
     batchCount = 1,
+    stableBestOf = false,
     videoSegments = null,
     videoSegmentPrompts = null,
     videoKeyframes = null,
@@ -5539,7 +5645,8 @@ async function polishForStudio(ownerId,wf,input) {
     preRunAuthCheck = null,
     priorFamilyMismatch = null,
   } = {}) {
-    const cleanBatchCount = clampBatchCount(batchCount);
+    const isStableBestOf = Boolean(stableBestOf);
+    const cleanBatchCount = clampBatchCount(isStableBestOf ? Math.max(2, Number(batchCount) || 2) : batchCount);
     const isFastDraft = Boolean(fastDraft);
     const cleanReqId = typeof clientRequestId === 'string' ? clientRequestId.trim().slice(0, 120) : '';
     const inflightKey = cleanReqId ? `${String(ownerId)}::${String(workflowId)}::${cleanReqId}` : '';
@@ -5665,6 +5772,7 @@ async function polishForStudio(ownerId,wf,input) {
         batchTotal: cleanBatchCount,
         batchCompleted: 0,
         batchCurrent: 0,
+        stableBestOf: isStableBestOf && wf.kind === 'image',
         videoSegmentTotal: cleanVideoSegments,
         videoSegmentCurrent: 0,
         fastDraft: isFastDraft,
@@ -5929,6 +6037,8 @@ async function polishForStudio(ownerId,wf,input) {
                 loraName: { type: 'string', description: 'LoRA 相对路径或文件名' },
                 strength: { type: 'number', description: 'LoRA 权重（默认 0.75，范围 -2~2）' },
                 triggerWords: { type: 'string', description: '触发词' },
+                fixedPrompt: { type: 'string', description: 'action=update_meta 时保存给角色卡的固定正向微调英文词（传空字符串清空，最长 4000 字）' },
+                fixedNegative: { type: 'string', description: 'action=update_meta 时保存给角色卡的固定负向排除英文词（如 ponytail, see-through；传空字符串清空，最长 4000 字）' },
                 loras: {
                   type: 'array',
                   items: {
@@ -6231,6 +6341,8 @@ async function polishForStudio(ownerId,wf,input) {
             family: args.family || '',
             aliases: args.aliases,
             appearance: args.appearance,
+            fixedPrompt: args.fixedPrompt,
+            fixedNegative: args.fixedNegative,
           });
           return JSON.stringify({ ok: true, meta: entry }, null, 2);
         }
@@ -7594,6 +7706,7 @@ async function polishForStudio(ownerId,wf,input) {
           family: input?.family,
           notes: input?.notes,
           fixedPrompt: input?.fixedPrompt,
+          fixedNegative: input?.fixedNegative,
           appearance: input?.appearance,
           suppressAliases: input?.suppressAliases,
         });
@@ -8388,12 +8501,14 @@ async function polishForStudio(ownerId,wf,input) {
           workingWf.params.positive = stripTermsFromPositive(String(workingWf.params.positive || ''), loraSel.otherCharacterTerms);
     workingWf.params.positive = unwrapCharacterTriggerWeights(workingWf.params.positive, loraSel.matchedCharacters);
         }
-        if (loraSel.missingCharacterTriggers?.length) {
-          workingWf.params.positive = workingWf.params.positive
-            ? `${loraSel.missingCharacterTriggers.join(', ')}, ${workingWf.params.positive}`
-            : loraSel.missingCharacterTriggers.join(', ');
+        if (workingWf.params) {
+          workingWf.params.positive = composeCharacterPromptInjection(String(workingWf.params.positive || ''), {
+            missingTriggers: loraSel.missingCharacterTriggers || [],
+            missingAppearance: loraSel.missingCharacterAppearance || [],
+            matchedCharacters: loraSel.matchedCharacters || [],
+          });
+          workingWf.params.negative = applyFixedCharacterNegative(workingWf.params.negative, loraSel.matchedCharacters || []);
         }
-        if (workingWf.params) workingWf.params.positive = applyFixedCharacterPrompts(workingWf.params.positive, loraSel.matchedCharacters);
         {
           const guard = stockingsGuardNegative(workingWf.params.positive);
           if (guard && !String(workingWf.params.negative || '').includes('barefoot')) {
@@ -8881,6 +8996,7 @@ async function polishForStudio(ownerId,wf,input) {
           const job = await enqueueJob(ownerId, wfId, {
             overrides: input?.overrides || {},
             batchCount: input?.batchCount ?? 1,
+            stableBestOf: input?.stableBestOf === true,
             videoSegments: input?.videoSegments ?? input?.overrides?.videoSegments ?? null,
             videoSegmentPrompts: Array.isArray(input?.videoSegmentPrompts)
               ? input.videoSegmentPrompts

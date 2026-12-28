@@ -118,3 +118,6 @@ nav{gap:clamp(12px,5vw,28px)}
 .roomRow button,#older{font-size:13px;padding:4px 7px;min-height:34px;border:none;background:transparent;flex:none}
 .roomRow .selected,#older{background:var(--soft);color:var(--link)}
 @media(max-width:355px){.roomRow{gap:2px}.roomRow button{padding-inline:4px}}
+#exportImage{max-width:420px;max-height:90vh;overflow:auto;text-align:center;padding:16px}
+#exportImage img{display:block;width:100%;max-height:48vh;object-fit:contain;-webkit-touch-callout:default}
+#exportImage button,#exportImage a{display:inline-flex;align-items:center;justify-content:center;margin:4px;min-height:44px}

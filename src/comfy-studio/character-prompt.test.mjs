@@ -4,7 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createComfyStudioManager } from './studio-manager.js';
-import { applyFixedCharacterPrompts, listLoras, selectWorkflowLorasForExecution, updateLoraMeta } from './lora-manager.js';
+import { applyFixedCharacterPrompts, applyFixedCharacterNegative, composeCharacterPromptInjection, listLoras, selectWorkflowLorasForExecution, updateLoraMeta } from './lora-manager.js';
+import { planComfyAction } from './creative-collab.js';
 
 test('card prompts persist across workflows, trigger only on selection and leave other metadata intact',async t=>{
   const dataDir=await fs.mkdtemp(path.join(os.tmpdir(),'ac-role-'));
@@ -48,4 +49,52 @@ test('card prompts persist across workflows, trigger only on selection and leave
   assert.throws(()=>updateLoraMeta({dataDir,loraName:name,fixedPrompt:'x'.repeat(4001)}),/4000/);
   assert.equal((await patch('')).data.meta.fixedPrompt,'');
   assert.equal(render('sky','星光'),'sky');
+});
+
+test('comfy-action loraMeta plans and applies character fixedPrompt via applyComfyActionWithLock', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ac-role-action-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true, maxRetries: 4 }));
+  const manager = createComfyStudioManager({ dataDir, detectComfyDirFn: () => '', comfyClientFactory: () => ({ health: async () => ({ online: false }) }) });
+  t.after(() => manager.dispose());
+  const loraName = 'agentchat-external/gratia_sp_anima_v1.safetensors';
+  updateLoraMeta({ dataDir, loraName, category: 'character', aliases: '肥兔子, 库拉蒂', triggerWords: 'gratiasp', family: 'anima' });
+  const created = await manager.createWorkflowFromPreset('owner1', {
+    presetId: 'anima-turbo-gguf',
+    name: 'Anima Test',
+    loras: [{ name: loraName, enabled: true, strengthModel: 1.0, strengthClip: 1.0 }],
+    params: { positive: 'gratiasp, 1girl' },
+  });
+  const wf = created.workflow || created;
+  const planned = planComfyAction(wf, {
+    summary: '固定库拉蒂微调词',
+    loraMeta: [{ name: 'gratia_sp_anima_v1.safetensors', fixedPrompt: 'huge breasts, white thighhighs', fixedNegative: 'ponytail, see-through' }],
+  }, { inventory: { loras: [loraName] }, userText: '帮我把这版固定到库拉蒂角色卡里' });
+  assert.equal(planned.hasMutation, true);
+  assert.equal(planned.risk, 'low');
+  assert.deepEqual(planned.patchInput.loraMetaUpdates, [{ loraName, fixedPrompt: 'huge breasts, white thighhighs', fixedNegative: 'ponytail, see-through' }]);
+
+  const applied = await manager.applyComfyActionWithLock('owner1', wf.id, { patchInput: planned.patchInput });
+  assert.equal(applied.ok, true);
+  const listed = listLoras({ dataDir, inventory: { loras: [loraName] } });
+  assert.equal(listed.items[0].fixedPrompt, 'huge breasts, white thighhighs');
+  assert.equal(listed.items[0].fixedNegative, 'ponytail, see-through');
+
+  // Golden order: framing + trigger stay ahead of fixedPrompt and missing appearance
+  const composed = composeCharacterPromptInjection('full body, wide shot, gratiasp, standing in palace', {
+    missingTriggers: [],
+    missingAppearance: ['blue necktie', 'white waist cape'],
+    matchedCharacters: [{ triggerWords: 'gratiasp', fixedPrompt: 'huge breasts, white thighhighs', fixedNegative: 'ponytail, see-through' }],
+  });
+  assert.equal(composed, 'full body, wide shot, gratiasp, huge breasts, white thighhighs, blue necktie, white waist cape, standing in palace');
+
+  const neg = applyFixedCharacterNegative('worst quality, ponytail', [{ fixedNegative: 'ponytail, see-through' }]);
+  assert.equal(neg, 'worst quality, ponytail, see-through');
+
+  const clearPlan = planComfyAction(wf, {
+    loraMeta: [{ name: loraName, fixedPrompt: '', fixedNegative: '' }],
+  }, { inventory: { loras: [loraName] }, userText: '清空库拉蒂固定词' });
+  const cleared = await manager.applyComfyActionWithLock('owner1', wf.id, { patchInput: clearPlan.patchInput });
+  assert.equal(cleared.ok, true);
+  assert.equal(listLoras({ dataDir, inventory: { loras: [loraName] } }).items[0].fixedPrompt, '');
+  assert.equal(listLoras({ dataDir, inventory: { loras: [loraName] } }).items[0].fixedNegative, '');
 });

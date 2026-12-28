@@ -4012,7 +4012,7 @@
 (() => {
   if (window.ACStudioAccount) return;
   let visible = false, last = '', next = 0, pending, timer;
-  let host, frame, loadTimer, attempt = 0, returning = false, queuedOpen = null;
+  let host, frame, loadTimer, reconnectTimer, attempt = 0, returning = false, queuedOpen = null;
   const phone = () => !!window.AgentChatBridge || navigator.userAgentData?.mobile === true ||
     /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent) ||
     (!window.AgentChatDesktop && matchMedia('(pointer: coarse) and (max-width: 1024px)').matches);
@@ -4025,6 +4025,8 @@
   const shouldUse = () => phone() || ready();
 
   function removeFrame() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
     clearTimeout(loadTimer);
     frame?.remove();
     frame = null;
@@ -4092,7 +4094,8 @@
     const token = updateSession();
     if (!token || local()) return Promise.resolve(401);
     if (pending) return pending.promise;
-    if (!force && (document.hidden || Date.now() < next)) return Promise.resolve();
+    // The active editor already polls the authenticated state endpoint.
+    if (!force && (frame || document.hidden || Date.now() < next)) return Promise.resolve();
     const entry = { controller: new AbortController() };
     pending = entry;
     entry.promise = (async () => {
@@ -4127,6 +4130,13 @@
     box.hidden = false;
     box.querySelector('[role="status"]').textContent = code == null ? '正在连接同账号电脑…' : reason(code);
     box.querySelector('[data-studio-retry]').hidden = code == null;
+    if (code === 0 || code === 408 || code === 429 || code >= 500) {
+      box.querySelector('[role="status"]').textContent += ' 正在自动重连…';
+      reconnectTimer = setTimeout(resumeConnection, code === 429 ? 30000 : 6000);
+    }
+  }
+  function resumeConnection() {
+    if (host && reconnectTimer && !document.hidden) void connect(host.dataset.workflowId);
   }
   async function connect(workflowId) {
     const turn = ++attempt;
@@ -4142,6 +4152,7 @@
     const child = document.createElement('iframe');
     frame = child;
     child.title = '随身创作台';
+    child.allow = 'web-share; clipboard-write';
     child.dataset.workflowId = workflowId;
     child.src = '/studio/';
     child.hidden = true;
@@ -4196,7 +4207,8 @@
   }
   window.addEventListener('storage', scheduleCheck);
   window.addEventListener('agent-chat-login', () => { next = 0; scheduleCheck(); });
-  window.addEventListener('online', () => { next = 0; scheduleCheck(); });
+  window.addEventListener('online', () => { next = 0; resumeConnection(); scheduleCheck(); });
+  document.addEventListener('visibilitychange', resumeConnection);
   window.addEventListener('pagehide', () => {
     clearTimeout(timer);
     pending?.controller.abort();

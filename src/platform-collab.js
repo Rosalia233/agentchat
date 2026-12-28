@@ -19660,14 +19660,22 @@ export function createCollabRoutes({
       else if (toolName === 'comfy_manage_loras') {
         const act = String(args.action || '').toLowerCase();
         const name = String(args.loraName || '').trim();
-        const loras = [];
-        if (act === 'add' && name) loras.push({ action: 'add', name, strength: Number(args.strength ?? 0.75), triggerWords: String(args.triggerWords || '') });
-        else if (act === 'remove' && name) loras.push({ action: 'remove', name });
-        else if (act === 'set_strength' && name) loras.push({ action: 'set_strength', name, strength: Number(args.strength ?? args.strengthModel ?? 0.75) });
-        else if (act === 'toggle' && name) loras.push({ action: 'toggle', name });
-        else if (act === 'clear') loras.push({ action: 'clear' });
-        if (!loras.length) return { ok: false, error: `不支持的 LoRA 操作：${act || '(空)'}` };
-        payload.loras = loras;
+        if (act === 'update_meta' && name && (typeof args.fixedPrompt === 'string' || typeof args.fixedNegative === 'string')) {
+          payload.loraMeta = [{
+            name,
+            ...(typeof args.fixedPrompt === 'string' ? { fixedPrompt: args.fixedPrompt } : {}),
+            ...(typeof args.fixedNegative === 'string' ? { fixedNegative: args.fixedNegative } : {}),
+          }];
+        } else {
+          const loras = [];
+          if (act === 'add' && name) loras.push({ action: 'add', name, strength: Number(args.strength ?? 0.75), triggerWords: String(args.triggerWords || '') });
+          else if (act === 'remove' && name) loras.push({ action: 'remove', name });
+          else if (act === 'set_strength' && name) loras.push({ action: 'set_strength', name, strength: Number(args.strength ?? args.strengthModel ?? 0.75) });
+          else if (act === 'toggle' && name) loras.push({ action: 'toggle', name });
+          else if (act === 'clear') loras.push({ action: 'clear' });
+          if (!loras.length) return { ok: false, error: `不支持的 LoRA 操作：${act || '(空)'}` };
+          payload.loras = loras;
+        }
       } else if (toolName === 'comfy_validate_and_adapt') payload.autoAdapt = true;
       else return { ok: false, error: `工具 ${toolName} 在「助手」档需要切换到「全自动」或手动操作` };
       const env = await comfyStudio.inspectEnvironment().catch(() => ({ inventory: { loras: [] } }));
@@ -19908,7 +19916,7 @@ export function createCollabRoutes({
       '【出图看图检查】附件是刚按你的方案生成的成品图，请直接看图检查，不要只凭提示词推断。',
       reviewRequest ? `用户原始要求：「${reviewRequest}」` : '',
       '逐项核对：①角色是否正确（发色/瞳色/角或耳/服装）②姿势、构图、视角是否符合要求（第一人称要求时是否画成角色抱自己）③手指脚趾数量、关节、有无多余或缺失肢体、悬空的手 ④皮肤是否油亮或写实、脚背是否粗糙 ⑤该穿丝袜时是否穿着、是否为厚白质感 ⑥是否只画了半身而要求全身。',
-      '没有问题就一句话确认。有问题则简述看到了什么，然后【重新写一份完整的 positive】（不是在旧提示词上打补丁）：以「用户原始要求」为唯一锚点，从零组织这份提示词——开头必须是用户点名角色的触发词与其外观标签（从当前提示词或 LoRA 清单中取，绝不能丢），然后按用户要求写姿势/构图/服装，只针对本次发现的问题补上对应的修正词；不要继承旧提示词里为修别的问题而堆叠的加权词，不要给同一主题加多重权重，不要添加用户没要求的构图限制（如 head to toe / feet visible in frame）。negative 可以在原有基础上追加本次缺陷词。按创作工作流协议输出 comfy-action 修正块（params.positive 为完整新提示词；需要重新出图验证时加 "runWorkflow": true）。不要在文字里问「要不要改」——卡片本身就是让用户确认的。',
+      '没有问题就一句话确认。有问题则简述看到了什么，然后【重新写一份精简干净的完整 positive】（不是在旧提示词上打补丁）：以「用户原始要求」为唯一锚点，严格按「景别构图 → 角色触发词(不加权) → 核心外观/微调 → 姿势表情 → 背景光影」组织标准 Danbooru 短标签，每个概念只写 1~2 个高命中词；严禁文学长句、自相矛盾的布料描述（如不透明却透出轮廓）和同义词堆砌；不要继承旧提示词里堆叠的加权词。全身需求把 full body, wide shot, feet visible 放最开头，负向补 cropped legs, cut off feet, cowboy shot, upper body。按创作工作流协议输出 comfy-action 修正块（需要重新出图验证时加 "runWorkflow": true）。不要在文字里问「要不要改」——卡片本身就是让用户确认的。',
     ].filter(Boolean).join('\n');
     let parsedAtts = [];
     try { parsedAtts = prepareAttachments([{ name: att.name, data: att.data }]); }
