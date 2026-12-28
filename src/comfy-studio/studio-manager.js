@@ -1704,6 +1704,20 @@ async function polishForStudio(ownerId,wf,input) {
           json(200, { ok: true, job });
         },
       },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/civitai/translate',
+        actionType: 'read_status',
+        localOnly: false,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(32 * 1024);
+          const text = String(input?.text || '').trim();
+          if (!text) { json(400, { ok: false, error: '缺少待翻译文本' }); return; }
+          const result = await civitaiClient.translateTextToZh(text);
+          json(200, { ok: true, ...result });
+        },
+      },
     ],
   });
 

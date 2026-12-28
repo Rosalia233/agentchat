@@ -850,11 +850,113 @@ export function createCivitaiClient({
     return activeByVersionId.size > 0 || pendingVersionStarts.size > 0;
   }
 
+  const translateCache = new Map();
+
+  function polishLoraZhTranslation(text = '') {
+    return String(text || '')
+      .replace(/推荐重量/g, '推荐权重')
+      .replace(/建议重量/g, '建议权重')
+      .replace(/权重\s*[:：]\s*/g, '权重：')
+      .replace(/触发字/g, '触发词')
+      .trim();
+  }
+
+  function chunkTextForTranslate(text, maxChunk = 1200) {
+    const lines = String(text || '').split('\n');
+    const chunks = [];
+    let cur = '';
+    for (const line of lines) {
+      if ((cur.length + line.length + 1) > maxChunk && cur) {
+        chunks.push(cur);
+        cur = '';
+      }
+      if (line.length > maxChunk) {
+        for (let i = 0; i < line.length; i += maxChunk) {
+          chunks.push(line.slice(i, i + maxChunk));
+        }
+      } else {
+        cur = cur ? `${cur}\n${line}` : line;
+      }
+    }
+    if (cur) chunks.push(cur);
+    return chunks.slice(0, 4);
+  }
+
+  async function translateChunkGoogle(chunk) {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(chunk)}`;
+    const resp = await fetchFn(url, {
+      method: 'GET',
+      headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    const parts = Array.isArray(data?.[0]) ? data[0] : [];
+    const out = parts.map((p) => (Array.isArray(p) && typeof p[0] === 'string' ? p[0] : '')).join('');
+    if (!out.trim()) throw new Error('empty google result');
+    return out;
+  }
+
+  async function translateChunkMyMemory(chunk) {
+    const subChunks = chunkTextForTranslate(chunk, 450);
+    const outParts = [];
+    for (const sub of subChunks) {
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(sub)}&langpair=en|zh-CN`;
+      const resp = await fetchFn(url, {
+        method: 'GET',
+        headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const translated = String(data?.responseData?.translatedText || '').trim();
+      if (!translated || /MYMEMORY WARNING/i.test(translated)) throw new Error('mymemory quota');
+      outParts.push(translated);
+    }
+    return outParts.join('\n');
+  }
+
+  async function translateTextToZh(rawText = '') {
+    const clean = String(rawText || '').replace(/\r/g, '').trim().slice(0, 3000);
+    if (!clean) return { translated: '', provider: 'none', cached: false };
+    const cacheKey = crypto.createHash('sha256').update(clean).digest('hex');
+    if (translateCache.has(cacheKey)) {
+      return { translated: translateCache.get(cacheKey), provider: 'cache', cached: true };
+    }
+    const chunks = chunkTextForTranslate(clean, 1200);
+    let provider = 'google';
+    let joined = '';
+    try {
+      const outs = [];
+      for (const ch of chunks) outs.push(await translateChunkGoogle(ch));
+      joined = outs.join('\n');
+    } catch {
+      provider = 'mymemory';
+      try {
+        const outs = [];
+        for (const ch of chunks) outs.push(await translateChunkMyMemory(ch));
+        joined = outs.join('\n');
+      } catch (err) {
+        throw new Error(`免费翻译服务暂时不可用（请确认代理正常后重试）：${err?.message || '网络超时'}`);
+      }
+    }
+    const translated = polishLoraZhTranslation(joined);
+    if (translateCache.size >= 200) {
+      const firstKey = translateCache.keys().next().value;
+      if (firstKey) translateCache.delete(firstKey);
+    }
+    translateCache.set(cacheKey, translated);
+    return { translated, provider, cached: false };
+  }
+
   return {
     searchModels,
     startImport,
     listImports,
     cancelImport,
     hasActiveImports,
+    translateTextToZh,
   };
 }

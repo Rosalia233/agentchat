@@ -13511,6 +13511,8 @@
     let pollTimer = null;
     const completedIds = new Set();
     const selectedVersionByModel = new Map();
+    const translatedTextCache = new Map();
+    const showTranslatedKeys = new Set();
     let detailModelId = '';
     let detailImgIdx = 0;
     let savedListScroll = 0;
@@ -13552,6 +13554,20 @@
         </select>
         <label class="cs-check is-compact" style="font-size:12px;padding:0 4px;"><input type="checkbox" id="cs-civ-nsfw"><span>含 R18</span></label>
         <button type="button" class="cs-btn sm primary" id="cs-civ-go" style="height:34px;padding:0 16px;">搜索</button>
+        <button type="button" class="cs-btn sm ${state.bootstrap?.config?.civitaiApiKeyConfigured ? '' : 'lavender'}" id="cs-civ-key-toggle" style="height:34px;padding:0 11px;" title="配置 Civitai 账号 API Key，解锁需登录的模型下载">${state.bootstrap?.config?.civitaiApiKeyConfigured ? '✓ C站已配' : '🔑 配置C站'}</button>
+      </div>
+      <div id="cs-civ-key-panel" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--airy-surface-subtle,rgba(124,106,247,0.08));border:1px solid var(--airy-hairline,rgba(124,106,247,0.28));">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <div style="font-size:12.5px;font-weight:600;color:var(--airy-ink,#f1f5f9);">一键配置 Civitai 账号密钥（解锁需登录/授权的模型）</div>
+          <a href="https://civitai.com/login?returnUrl=%2Fuser%2Faccount%23api-keys" target="_blank" rel="noopener noreferrer" id="cs-civ-open-auth" class="cs-btn sm primary" style="height:28px;display:inline-flex;align-items:center;gap:4px;">去 C 站登录 / 生成密钥 ↗</a>
+        </div>
+        <div class="cs-muted" style="font-size:11.5px;line-height:1.5;margin-bottom:8px;">① 点右上角按钮在浏览器登录或注册 C 站 → ② 页面最下方 API Keys 点 <b>+ Add API key</b> 并复制 → ③ 切回本窗口自动读取，或直接点「粘贴并保存」立即生效。</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <input id="cs-civ-key-input" type="password" autocomplete="off" placeholder="${state.bootstrap?.config?.civitaiApiKeyConfigured ? '已配置密钥（粘贴新密钥可覆盖）' : '粘贴 C 站 API Key（32 位字母数字）…'}" style="${ctrlStyle}flex:1;min-width:210px;height:32px;">
+          <button type="button" class="cs-btn sm lavender" id="cs-civ-key-paste-save" style="height:32px;">粘贴并保存</button>
+          <button type="button" class="cs-btn sm primary" id="cs-civ-key-save" style="height:32px;">保存</button>
+          <button type="button" class="cs-btn sm" id="cs-civ-key-clear" style="height:32px;${state.bootstrap?.config?.civitaiApiKeyConfigured ? '' : 'display:none;'}">清除</button>
+        </div>
       </div>
       <div id="cs-civ-jobs" style="margin-bottom:8px;"></div>
       <div id="cs-civ-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));grid-auto-rows:max-content;align-content:start;gap:12px;max-height:58vh;overflow-y:auto;padding:2px 4px 4px 2px;"></div>
@@ -13569,7 +13585,26 @@
         dialogBox.style.width = 'min(940px, 94vw)';
         dialogBox.style.maxWidth = '94vw';
       }
+      let waitingClipboardAuth = false;
+      const onWindowFocusCheckKey = async () => {
+        if (!waitingClipboardAuth || !modal.isConnected) return;
+        waitingClipboardAuth = false;
+        try {
+          const clip = String(await navigator.clipboard.readText() || '').trim();
+          if (/^[a-f0-9]{32,64}$/i.test(clip)) {
+            const keyIn = $('#cs-civ-key-input', modal);
+            if (keyIn && !keyIn.value.trim()) {
+              keyIn.value = clip;
+              keyPanelEl.style.display = 'block';
+              showToast('已自动读取你刚复制的 C 站 API Key，点「保存」立即生效', 'ok', 4200);
+            }
+          }
+        } catch {}
+      };
+      window.addEventListener('focus', onWindowFocusCheckKey);
+
       const close = () => {
+        window.removeEventListener('focus', onWindowFocusCheckKey);
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         origClose();
       };
@@ -13578,10 +13613,65 @@
       modal.onclick = (e) => { if (e.target === modal) close(); };
 
       const searchBarEl = $('#cs-civ-search-bar', modal);
+      const keyPanelEl = $('#cs-civ-key-panel', modal);
+      const keyToggleBtn = $('#cs-civ-key-toggle', modal);
+      const keyInputEl = $('#cs-civ-key-input', modal);
+      const keyClearBtn = $('#cs-civ-key-clear', modal);
       const listEl = $('#cs-civ-list', modal);
       const detailEl = $('#cs-civ-detail', modal);
       const jobsEl = $('#cs-civ-jobs', modal);
       const moreBtn = $('#cs-civ-more', modal);
+
+      const syncKeyUi = (configured) => {
+        if (state.bootstrap?.config) state.bootstrap.config.civitaiApiKeyConfigured = Boolean(configured);
+        if (keyToggleBtn) {
+          keyToggleBtn.textContent = configured ? '✓ C站已配' : '🔑 配置C站';
+          keyToggleBtn.classList.toggle('lavender', !configured);
+        }
+        if (keyClearBtn) keyClearBtn.style.display = configured ? '' : 'none';
+        if (keyInputEl) {
+          keyInputEl.placeholder = configured ? '已配置密钥（粘贴新密钥可覆盖）' : '粘贴 C 站 API Key（32 位字母数字）…';
+        }
+      };
+
+      const saveCivitaiKey = async (rawKey) => {
+        const val = String(rawKey || '').trim();
+        if (!val) { showToast('请先粘贴 Civitai API Key', 'error'); return; }
+        try {
+          const res = await comfyApi('/api/collab/comfy/config', {
+            method: 'PUT',
+            body: JSON.stringify({ civitaiApiKey: val }),
+          });
+          if (state.bootstrap && res?.config) state.bootstrap.config = res.config;
+          const isCleared = val === 'CLEAR';
+          syncKeyUi(!isCleared);
+          if (keyInputEl) keyInputEl.value = '';
+          if (!isCleared) keyPanelEl.style.display = 'none';
+          showToast(isCleared ? '已清除 Civitai API Key' : 'Civitai API Key 已保存生效，现在可直接下载需登录模型！', 'ok', 3600);
+        } catch (err) {
+          showToast(err?.message || '保存 Civitai API Key 失败', 'error', 4000);
+        }
+      };
+
+      keyToggleBtn.onclick = () => {
+        keyPanelEl.style.display = keyPanelEl.style.display === 'none' ? 'block' : 'none';
+        if (keyPanelEl.style.display === 'block') keyInputEl?.focus();
+      };
+      $('#cs-civ-open-auth', modal).onclick = () => {
+        waitingClipboardAuth = true;
+        showToast('请在打开的浏览器中登录 C 站并复制 API Key，切回此窗口会自动读取', 'info', 4500);
+      };
+      $('#cs-civ-key-save', modal).onclick = () => saveCivitaiKey(keyInputEl.value);
+      $('#cs-civ-key-paste-save', modal).onclick = async () => {
+        let v = String(keyInputEl.value || '').trim();
+        if (!v) {
+          try { v = String(await navigator.clipboard.readText() || '').trim(); } catch {}
+        }
+        if (!v) { showToast('剪贴板为空，请先在 C 站复制 API Key 后重试', 'error'); return; }
+        keyInputEl.value = v;
+        await saveCivitaiKey(v);
+      };
+      keyClearBtn.onclick = () => saveCivitaiKey('CLEAR');
 
       const startImportVersion = async (verId, modelId, btnEl) => {
         const item = items.find((x) => x.modelId === modelId) || items.find((x) => x.versionId === verId);
@@ -13641,6 +13731,13 @@
           it.description ? `【模型简介】\n${it.description}` : '',
         ].filter(Boolean).join('\n\n');
 
+        const descKey = `desc:${it.modelId}:${cur.versionId}`;
+        const descZh = translatedTextCache.get(descKey) || '';
+        const showingDescZh = Boolean(descZh && showTranslatedKeys.has(descKey));
+        const imgPromptKey = `imgp:${it.modelId}:${cur.versionId}:${detailImgIdx}`;
+        const imgPromptZh = translatedTextCache.get(imgPromptKey) || '';
+        const showingImgPromptZh = Boolean(imgPromptZh && showTranslatedKeys.has(imgPromptKey));
+
         detailEl.innerHTML = `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--airy-hairline,rgba(255,255,255,0.08));">
             <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
@@ -13679,11 +13776,14 @@
               ` : ''}
               ${activeImg?.prompt ? `
                 <div style="padding:8px 10px;border-radius:8px;background:var(--airy-surface-subtle,rgba(255,255,255,0.04));border:1px solid var(--airy-hairline,rgba(255,255,255,0.08));">
-                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-                    <span class="cs-muted" style="font-size:11px;font-weight:600;">该例图提示词</span>
-                    <button type="button" class="cs-btn sm" id="cs-civ-copy-img-prompt" style="height:24px;font-size:11px;padding:0 8px;">复制</button>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;">
+                    <span class="cs-muted" style="font-size:11px;font-weight:600;">该例图提示词${showingImgPromptZh ? '（已汉化）' : ''}</span>
+                    <div style="display:flex;gap:5px;">
+                      <button type="button" class="cs-btn sm" id="cs-civ-trans-img-prompt" style="height:24px;font-size:11px;padding:0 8px;">${showingImgPromptZh ? '查看原文' : '一键汉化'}</button>
+                      <button type="button" class="cs-btn sm" id="cs-civ-copy-img-prompt" style="height:24px;font-size:11px;padding:0 8px;" title="复制原始英文提示词">复制英文</button>
+                    </div>
                   </div>
-                  <div class="cs-muted" style="font-size:11.5px;line-height:1.45;max-height:74px;overflow-y:auto;word-break:break-word;">${esc(activeImg.prompt)}</div>
+                  <div class="cs-muted" style="font-size:11.5px;line-height:1.45;max-height:74px;overflow-y:auto;word-break:break-word;white-space:pre-wrap;">${esc(showingImgPromptZh ? imgPromptZh : activeImg.prompt)}</div>
                 </div>
               ` : ''}
             </div>
@@ -13715,8 +13815,11 @@
 
               ${descBlocks ? `
                 <div style="padding:9px 10px;border-radius:8px;background:var(--airy-surface-subtle,rgba(255,255,255,0.03));border:1px solid var(--airy-hairline,rgba(255,255,255,0.08));">
-                  <div class="cs-muted" style="font-size:11.5px;font-weight:600;margin-bottom:5px;">作者介绍与使用说明</div>
-                  <div style="font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;max-height:180px;overflow-y:auto;color:var(--airy-ink,#d1d5db);">${esc(descBlocks)}</div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px;">
+                    <span class="cs-muted" style="font-size:11.5px;font-weight:600;">作者介绍与使用说明${showingDescZh ? '（已汉化）' : ''}</span>
+                    <button type="button" class="cs-btn sm ${showingDescZh ? '' : 'lavender'}" id="cs-civ-trans-desc" style="height:24px;font-size:11px;padding:0 9px;" title="免费一键翻译为简体中文（可随时切回原文）">${showingDescZh ? '查看原文' : '一键汉化'}</button>
+                  </div>
+                  <div style="font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;max-height:180px;overflow-y:auto;color:var(--airy-ink,#d1d5db);">${esc(showingDescZh ? descZh : descBlocks)}</div>
                 </div>
               ` : ''}
 
@@ -13761,6 +13864,39 @@
           try { await navigator.clipboard.writeText(allTrigs); showToast('已复制触发词', 'ok'); }
           catch { showToast('复制失败', 'error'); }
         });
+        const toggleTranslate = async (key, sourceText, btnEl) => {
+          if (showTranslatedKeys.has(key)) {
+            showTranslatedKeys.delete(key);
+            renderDetail();
+            return;
+          }
+          if (translatedTextCache.has(key)) {
+            showTranslatedKeys.add(key);
+            renderDetail();
+            return;
+          }
+          if (btnEl) { btnEl.disabled = true; btnEl.textContent = '翻译中…'; }
+          try {
+            const res = await comfyApi('/api/collab/comfy/civitai/translate', {
+              method: 'POST',
+              body: JSON.stringify({ text: sourceText }),
+            });
+            const zh = String(res?.translated || '').trim();
+            if (!zh) throw new Error('翻译结果为空');
+            translatedTextCache.set(key, zh);
+            showTranslatedKeys.add(key);
+            renderDetail();
+          } catch (err) {
+            if (btnEl) { btnEl.disabled = false; btnEl.textContent = '一键汉化'; }
+            showToast(err?.message || '翻译失败，请稍后重试', 'error', 3500);
+          }
+        };
+        $('#cs-civ-trans-desc', detailEl)?.addEventListener('click', (ev) => {
+          toggleTranslate(descKey, descBlocks, ev.currentTarget);
+        });
+        $('#cs-civ-trans-img-prompt', detailEl)?.addEventListener('click', (ev) => {
+          if (activeImg?.prompt) toggleTranslate(imgPromptKey, activeImg.prompt, ev.currentTarget);
+        });
         $('#cs-civ-copy-img-prompt', detailEl)?.addEventListener('click', async () => {
           try { await navigator.clipboard.writeText(activeImg.prompt); showToast('已复制该例图提示词', 'ok'); }
           catch { showToast('复制失败', 'error'); }
@@ -13787,14 +13923,28 @@
               : j.status === 'completed'
                 ? '已导入到 LoRA 角色库 ✓'
                 : `失败：${j.error || '未知错误'}`;
+          const needsAuth = j.status === 'failed' && /API Key|登录|401|403/i.test(String(j.error || ''));
           return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:8px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);margin-bottom:6px;font-size:12px;">
             <div style="min-width:0;flex:1;">
               <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(j.name)}</div>
               <div class="cs-muted" style="font-size:11.5px;">${esc(statusTxt)}</div>
             </div>
-            ${isRunning ? `<button type="button" class="cs-btn sm" data-civ-cancel="${esc(j.id)}">取消</button>` : ''}
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              ${needsAuth ? `<button type="button" class="cs-btn sm lavender" data-civ-open-key="1">去配置 Key</button>` : ''}
+              ${j.status === 'failed' && j.versionId ? `<button type="button" class="cs-btn sm" data-civ-retry-ver="${esc(j.versionId)}" data-civ-retry-name="${esc(j.name || '')}">重试</button>` : ''}
+              ${isRunning ? `<button type="button" class="cs-btn sm" data-civ-cancel="${esc(j.id)}">取消</button>` : ''}
+            </div>
           </div>`;
         }).join('');
+        jobsEl.querySelectorAll('[data-civ-open-key]').forEach((b) => {
+          b.onclick = () => {
+            keyPanelEl.style.display = 'block';
+            keyInputEl?.focus();
+          };
+        });
+        jobsEl.querySelectorAll('[data-civ-retry-ver]').forEach((b) => {
+          b.onclick = () => startImportVersion(b.dataset.civRetryVer, '', b);
+        });
         jobsEl.querySelectorAll('[data-civ-cancel]').forEach((b) => {
           b.onclick = async () => {
             try {
