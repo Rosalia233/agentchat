@@ -522,3 +522,67 @@ test('Windows desktop swap terminates hung unconfirmed candidate before rollback
   const swapLog = fs.readFileSync(command.opts.env.AC_LOG, 'utf8');
   assert.match(swapLog, new RegExp(`terminating unconfirmed candidate pid=${candidatePid} before rollback`));
 });
+
+test('agentchat:pick-path supports folder and file picking with defaultPath fallback, sanitized filters, and pageMayConfigure gate', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentchat-pick-path-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sampleFile = path.join(dir, 'model.gguf');
+  fs.writeFileSync(sampleFile, 'gguf');
+
+  const helpers = main.match(/^function resolvePickerDefaultPath\([\s\S]*?^ipcMain\.handle\('agentchat:pick-path',[\s\S]*?^\}\);/m)?.[0];
+  assert.ok(helpers, 'pick-path IPC block missing in platform-main.js');
+  const preload = fs.readFileSync(new URL('./platform-preload.js', import.meta.url), 'utf8');
+  assert.match(preload, /pickPath:\s*\(options\)\s*=>\s*ipcRenderer\.invoke\('agentchat:pick-path'/);
+
+  let handler;
+  let allow = true;
+  const dialogCalls = [];
+  const sandbox = vm.createContext({
+    fs,
+    path,
+    window: { id: 'win' },
+    pageMayConfigure: () => allow,
+    showDesktopDialog: async (method, win, opts) => {
+      dialogCalls.push({ method, win, opts });
+      return { canceled: false, filePaths: [opts.properties.includes('openFile') ? sampleFile : dir] };
+    },
+    ipcMain: {
+      handle(channel, fn) {
+        if (channel === 'agentchat:pick-path') handler = fn;
+      },
+    },
+  });
+  vm.runInContext(helpers, sandbox);
+  assert.equal(typeof handler, 'function');
+
+  // Unauthorized page is rejected without opening dialog
+  allow = false;
+  assert.equal(await handler({}, { mode: 'file' }), '');
+  assert.equal(dialogCalls.length, 0);
+
+  // Folder mode resolves existing file's parent directory
+  allow = true;
+  assert.equal(await handler({}, { mode: 'folder', title: '选模型目录', defaultPath: sampleFile }), dir);
+  assert.equal(dialogCalls[0].method, 'showOpenDialog');
+  assert.deepEqual(Array.from(dialogCalls[0].opts.properties), ['openDirectory', 'createDirectory']);
+  assert.equal(dialogCalls[0].opts.defaultPath, dir);
+  assert.equal(dialogCalls[0].opts.filters, undefined);
+
+  // File mode resolves missing child back to existing parent and sanitizes filters + appends catch-all
+  const missingChild = path.join(dir, 'nonexistent.gguf');
+  assert.equal(
+    await handler({}, {
+      mode: 'file',
+      title: '选模型',
+      defaultPath: missingChild,
+      filters: [{ name: 'GGUF', extensions: ['.GGUF', 'bad ext!', 'strata'] }],
+    }),
+    sampleFile,
+  );
+  assert.deepEqual(Array.from(dialogCalls[1].opts.properties), ['openFile']);
+  assert.equal(dialogCalls[1].opts.defaultPath, dir);
+  assert.deepEqual(JSON.parse(JSON.stringify(dialogCalls[1].opts.filters)), [
+    { name: 'GGUF', extensions: ['gguf', 'strata'] },
+    { name: '所有文件', extensions: ['*'] },
+  ]);
+});

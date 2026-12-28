@@ -9785,6 +9785,106 @@ window.addEventListener('agentchat:download-dir-changed', (ev) => {
 });
 if (window.AgentChatDesktop?.getDownloadDir) refreshDownloadDir().catch(() => {});
 
+// 通用本机文件 / 文件夹路径选择器（算力中枢、创作台、协作室、知识库、CLI Bot、MCP 自动化共用）
+(function initAgentChatPickPath() {
+  if (window.AgentChatPickPath) return;
+  const FILTER_PRESETS = {
+    exe: [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat', 'com', 'sh', 'bin'] }],
+    gguf: [{ name: 'GGUF / 本地模型', extensions: ['gguf', 'strata', 'bin'] }],
+    safetensors: [{ name: 'LoRA 模型 (.safetensors)', extensions: ['safetensors'] }],
+    doc: [{ name: '文档与笔记', extensions: ['md', 'txt', 'pdf', 'json', 'csv', 'yaml', 'yml', 'docx', 'html'] }],
+  };
+  const helper = {
+    canPick(mode = 'folder') {
+      const d = window.AgentChatDesktop;
+      if (!d) return false;
+      if (typeof d.pickPath === 'function') return true;
+      return mode === 'folder' && typeof d.chooseCollabWorkspace === 'function';
+    },
+    async pick(opts = {}) {
+      const mode = opts?.mode === 'file' ? 'file' : 'folder';
+      const d = window.AgentChatDesktop;
+      if (!d) return '';
+      const filters = Array.isArray(opts.filters)
+        ? opts.filters
+        : (typeof opts.filterPreset === 'string' && FILTER_PRESETS[opts.filterPreset] ? FILTER_PRESETS[opts.filterPreset] : undefined);
+      window.__agentChatPathPickerOpen = true;
+      try {
+        if (typeof d.pickPath === 'function') {
+          return String(await d.pickPath({
+            mode,
+            title: String(opts.title || ''),
+            defaultPath: String(opts.defaultPath || ''),
+            filters,
+          }) || '').trim();
+        }
+        if (mode === 'folder' && typeof d.chooseCollabWorkspace === 'function') {
+          return String(await d.chooseCollabWorkspace() || '').trim();
+        }
+        return '';
+      } finally {
+        window.__agentChatPathPickerOpen = false;
+      }
+    },
+    async pickInto(inputEl, opts = {}) {
+      if (!inputEl) return '';
+      const targetId = inputEl.id || '';
+      const defaultPath = opts.defaultPath != null ? String(opts.defaultPath) : String(inputEl.value || '').trim();
+      const selected = await helper.pick({ ...opts, defaultPath });
+      const liveInput = inputEl.isConnected ? inputEl : (targetId ? document.getElementById(targetId) : null);
+      if (selected && liveInput && liveInput.isConnected) {
+        liveInput.value = selected;
+        liveInput.dispatchEvent(new Event('input', { bubbles: true }));
+        liveInput.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      return selected;
+    },
+    btnHtml({ mode = 'folder', target = '', title = '', filter = '', label = '选择', cls = 'ghost sm', style = '' } = {}) {
+      if (!helper.canPick(mode)) return '';
+      const e = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+      const attrs = [
+        `type="button"`,
+        `class="${e(cls)}"`,
+        `data-ac-pick="${mode === 'file' ? 'file' : 'folder'}"`,
+        target ? `data-ac-pick-for="${e(target)}"` : '',
+        title ? `data-ac-pick-title="${e(title)}"` : '',
+        filter ? `data-ac-pick-filter="${e(filter)}"` : '',
+        style ? `style="${e(style)}"` : '',
+        `title="${e(title || (mode === 'file' ? '浏览并选择本机文件' : '浏览并选择本机文件夹'))}"`,
+      ].filter(Boolean).join(' ');
+      return `<button ${attrs}>${e(label)}</button>`;
+    },
+  };
+  document.addEventListener('click', (e) => {
+    const btn = e.target?.closest?.('[data-ac-pick]');
+    if (!btn || btn.disabled) return;
+    const mode = btn.dataset.acPick === 'file' ? 'file' : 'folder';
+    if (!helper.canPick(mode)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const targetId = btn.dataset.acPickFor || '';
+    let input = null;
+    if (targetId) {
+      const scope = btn.closest('dialog, .cs-modal, .collab-modal, section, form') || document;
+      input = scope.querySelector(`#${CSS.escape(targetId)}`) || document.getElementById(targetId);
+    }
+    if (!input) {
+      input = btn.parentElement?.querySelector('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])')
+        || btn.closest('label, .ch-field, .cs-field, .collab-field, .cbm-field')?.querySelector('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"])');
+    }
+    if (!input) return;
+    btn.disabled = true;
+    helper.pickInto(input, {
+      mode,
+      title: btn.dataset.acPickTitle || '',
+      filterPreset: btn.dataset.acPickFilter || '',
+    }).catch(() => {}).finally(() => {
+      if (btn.isConnected) btn.disabled = false;
+    });
+  }, true);
+  window.AgentChatPickPath = helper;
+})();
+
 if (window.AgentChatDesktop?.version) {
   // 先拿到壳自己的版本号：设置页一打开就能显示，不用等网络。
   window.AgentChatDesktop.version().then((version) => {

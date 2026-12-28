@@ -266,7 +266,10 @@ function renderCliBotCockpitPanel(cliId) {
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;grid-column:1 / -1;">
           <span class="muted">工作目录 (cwd)</span>
-          <input id="clibot-f-cwd" value="${esc(bot.cwd || '')}" placeholder="留空默认用户主目录" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line, rgba(128,128,128,.25));background:var(--panel, transparent);color:inherit;">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="clibot-f-cwd" value="${esc(bot.cwd || '')}" placeholder="留空默认用户主目录" style="flex:1;min-width:0;padding:7px 10px;border-radius:8px;border:1px solid var(--line, rgba(128,128,128,.25));background:var(--panel, transparent);color:inherit;">
+            ${window.AgentChatPickPath?.btnHtml?.({ mode: 'folder', target: 'clibot-f-cwd', title: '选择 Bot 工作目录', label: '选择', cls: 'ghost sm' }) || ''}
+          </div>
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
           <span class="muted">执行权限</span>
@@ -285,7 +288,10 @@ function renderCliBotCockpitPanel(cliId) {
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
           <span class="muted">CLI 命令路径</span>
-          <input id="clibot-f-cmd" value="${esc(bot.command || '')}" placeholder="自动探测或手填绝对路径" style="padding:7px 10px;border-radius:8px;border:1px solid var(--line, rgba(128,128,128,.25));background:var(--panel, transparent);color:inherit;">
+          <div style="display:flex;gap:6px;align-items:center;">
+            <input id="clibot-f-cmd" value="${esc(bot.command || '')}" placeholder="自动探测或手填绝对路径" style="flex:1;min-width:0;padding:7px 10px;border-radius:8px;border:1px solid var(--line, rgba(128,128,128,.25));background:var(--panel, transparent);color:inherit;">
+            ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', target: 'clibot-f-cmd', title: '选择 CLI 可执行文件', filter: 'exe', label: '选择', cls: 'ghost sm' }) || ''}
+          </div>
         </label>
         <label style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
           <span class="muted">附加参数 (extraArgs)</span>

@@ -2231,6 +2231,56 @@ ipcMain.handle('agentchat:set-download-dir', async (event, value) => {
     return { ok: false, error: '目录不可写：' + error.message };
   }
 });
+function resolvePickerDefaultPath(raw, mode) {
+  const text = String(raw || '').trim();
+  if (!text) return undefined;
+  try {
+    const resolved = path.resolve(text);
+    if (fs.existsSync(resolved)) {
+      const st = fs.statSync(resolved);
+      if (mode === 'folder' && !st.isDirectory()) return path.dirname(resolved);
+      return resolved;
+    }
+    const parent = path.dirname(resolved);
+    if (parent && parent !== resolved && fs.existsSync(parent)) return parent;
+  } catch {}
+  return undefined;
+}
+function sanitizePickerFilters(rawFilters) {
+  if (!Array.isArray(rawFilters) || !rawFilters.length) return undefined;
+  const cleaned = [];
+  let hasAll = false;
+  for (const item of rawFilters.slice(0, 8)) {
+    const name = String(item?.name || '').trim().slice(0, 48);
+    const exts = (Array.isArray(item?.extensions) ? item.extensions : [])
+      .map((ext) => String(ext || '').trim().replace(/^\.+/, '').toLowerCase())
+      .filter((ext) => ext === '*' || /^[a-z0-9_-]{1,16}$/.test(ext));
+    if (!name || !exts.length) continue;
+    if (exts.includes('*')) hasAll = true;
+    cleaned.push({ name, extensions: exts });
+  }
+  if (!cleaned.length) return undefined;
+  if (!hasAll) cleaned.push({ name: '所有文件', extensions: ['*'] });
+  return cleaned;
+}
+ipcMain.handle('agentchat:pick-path', async (event, options) => {
+  if (!pageMayConfigure(event)) return '';
+  const mode = options?.mode === 'file' ? 'file' : 'folder';
+  const title = String(options?.title || '').trim().slice(0, 80)
+    || (mode === 'file' ? '选择文件' : '选择文件夹');
+  const dialogOptions = {
+    title,
+    properties: mode === 'file' ? ['openFile'] : ['openDirectory', 'createDirectory'],
+  };
+  const defaultPath = resolvePickerDefaultPath(options?.defaultPath, mode);
+  if (defaultPath) dialogOptions.defaultPath = defaultPath;
+  if (mode === 'file') {
+    const filters = sanitizePickerFilters(options?.filters);
+    if (filters) dialogOptions.filters = filters;
+  }
+  const selection = await showDesktopDialog('showOpenDialog', window || undefined, dialogOptions);
+  return !selection || selection.canceled ? '' : selection.filePaths[0] || '';
+});
 ipcMain.handle('agentchat:choose-collab-workspace', async (event) => {
   if (!pageMayConfigure(event)) return '';
   const selection = await showDesktopDialog('showOpenDialog', window || undefined, {

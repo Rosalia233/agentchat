@@ -163,6 +163,8 @@
                   ${state.addTab === 'dir' ? `
                     <div class="lkb-row">
                       <input type="text" id="lkb-src-path" class="lkb-input" style="flex:1;min-width:220px;" placeholder="输入本机绝对路径（例如 D:\\Notes\\Obsidian 或单个 .md/.txt 文件）" />
+                      ${window.AgentChatPickPath?.btnHtml?.({ mode: 'folder', target: 'lkb-src-path', title: '选择知识库文件夹', label: '选文件夹', cls: 'lkb-btn' }) || ''}
+                      ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', target: 'lkb-src-path', title: '选择知识库文件', filter: 'doc', label: '选文件', cls: 'lkb-btn' }) || ''}
                       <button type="button" class="lkb-btn primary" id="lkb-add-path" ${state.busy ? 'disabled' : ''}>添加并索引</button>
                     </div>
                   ` : `

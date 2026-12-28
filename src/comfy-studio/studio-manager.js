@@ -1718,6 +1718,29 @@ async function polishForStudio(ownerId,wf,input) {
           json(200, { ok: true, ...result });
         },
       },
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/civitai/saved',
+        actionType: 'read_status',
+        localOnly: false,
+        allowWhenDisabled: true,
+        handler: async ({ json }) => {
+          const result = civitaiClient.getSavedLists();
+          json(200, { ok: true, ...result });
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/civitai/favorite',
+        actionType: 'import_lora',
+        localOnly: true,
+        allowWhenDisabled: false,
+        handler: async ({ readBody, json }) => {
+          const input = await readBody(256 * 1024);
+          const result = civitaiClient.toggleFavorite(input?.item || input || {});
+          json(200, { ok: true, ...result });
+        },
+      },
     ],
   });
 

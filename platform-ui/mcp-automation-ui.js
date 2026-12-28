@@ -74,6 +74,7 @@
               ${state.draft.transport === 'stdio' ? `
                 <div class="lkb-row">
                   <input type="text" id="mcp-f-cmd" class="lkb-input" style="flex:1;" value="${esc(state.draft.command)}" placeholder="命令（node 或可信 .exe 绝对路径，禁止 .cmd/shell）" />
+                  ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', target: 'mcp-f-cmd', title: '选择 MCP 可执行文件', filter: 'exe', label: '选择', cls: 'lkb-btn' }) || ''}
                   <input type="text" id="mcp-f-args" class="lkb-input" style="flex:1.4;" value="${esc(state.draft.argsText)}" placeholder="参数（空格分隔，如 D:\\mcp\\index.js D:\\Notes）" />
                 </div>
               ` : `
@@ -377,6 +378,10 @@
     const q=sel=>dlg.querySelector(sel);
     const fields=(obj,key,title,kind='text',hint='')=>{
       const v=esc(obj[key]??'');
+      if (kind === 'dir') {
+        const pick = window.AgentChatPickPath?.btnHtml?.({ mode: 'folder', title: `选择${title}`, label: '选择', cls: 'lkb-btn' }) || '';
+        return `<label>${title}<div class="lkb-row"><input class="lkb-input" style="flex:1;min-width:0;" type="text" data-k="${key}" value="${v}" placeholder="${esc(hint)}">${pick}</div></label>`;
+      }
       return `<label>${title}${kind==='area'?`<textarea rows="3" class="lkb-input" data-k="${key}">${v}</textarea>`:
         `<input class="lkb-input" type="${kind}" data-k="${key}" value="${v}" placeholder="${esc(hint)}">`}</label>`;
     };
@@ -384,10 +389,10 @@
       const f=(...x)=>fields(s,...x);
       switch(s.type) {
         case 'rss_fetch':case 'fetch_url':return f('url','地址','url','https://…')+(s.type==='rss_fetch'?f('limit','条目数','number'):'');
-        case 'read_folder':return f('dir','读取目录','text','默认使用监听目录')+f('maxFiles','最大文件数','number');
+        case 'read_folder':return f('dir','读取目录','dir','默认使用监听目录')+f('maxFiles','最大文件数','number');
         case 'kb_search':return `<div class="lkb-row">${libraries.map(k=>`<label class="lkb-bind-chip"><input type="checkbox" data-k="kbIds" value="${esc(k.id)}" ${s.kbIds?.includes(k.id)?'checked':''}>${esc(k.name)}</label>`).join('')||'请先在记忆页建立本机知识库'}</div>`+f('query','检索问题')+f('topK','片段数','number');
         case 'local_llm':return f('endpointUrl','模型端点')+f('model','模型名')+f('prompt','提示词','area')+f('maxTokens','最大输出','number');
-        case 'write_file':return f('outputDir','输出目录')+f('fileNameTemplate','文件名模板');
+        case 'write_file':return f('outputDir','输出目录','dir')+f('fileNameTemplate','文件名模板');
         case 'mcp_tool':{
           const tools=servers.flatMap(server=>(server.tools||[]).filter(t=>server.toolPolicies?.[t.name]?.enabled).map(t=>[server.id+'|'+t.name,server.name+' · '+t.name]));
           return `<label>本机授权工具<select data-k="tool" class="lkb-input"><option value="">选择工具</option>${optionList(Object.fromEntries(tools),s.serverId+'|'+s.toolName)}</select></label>`+fields({args:s.invalidArgs??JSON.stringify(s.args||{},null,2)},'args','工具参数 JSON','area');
@@ -410,7 +415,7 @@
         <div class="auto-scroll">
           ${fields(wf,'name','工作流名称')}
           <div data-trigger><label>触发条件<select class="lkb-input" data-k="type">${optionList(triggers,t.type)}</select></label>
-          ${t.type==='cron'?fields(t,'cron','Cron · 分 时 日 月 星期'):t.type==='interval'?fields(t,'intervalMin','每隔几分钟','number'):t.type==='folder_watch'?fields(t,'watchDir','监听目录'):''}</div>
+          ${t.type==='cron'?fields(t,'cron','Cron · 分 时 日 月 星期'):t.type==='interval'?fields(t,'intervalMin','每隔几分钟','number'):t.type==='folder_watch'?fields(t,'watchDir','监听目录','dir'):''}</div>
           <small class="lkb-muted">{{prev}} 上一步结果　{{date}} 日期　{{trigger.file}} 触发文件</small>
           ${wf.steps.map((s,i)=>`<section class="lkb-card" data-step="${i}">
             <div class="lkb-row"><b>${i+1}</b><select class="lkb-input" data-k="type" aria-label="节点类型">${optionList(nodes,s.type)}</select>

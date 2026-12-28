@@ -577,10 +577,15 @@
 
   async function chooseWorkspaceFor(input) {
     try {
+      if (window.AgentChatPickPath?.canPick?.('folder')) {
+        await window.AgentChatPickPath.pickInto(input, { mode: 'folder', title: '选择协作室工作区文件夹' });
+        return;
+      }
       const selected = await window.AgentChatDesktop.chooseCollabWorkspace();
       if (selected && input.isConnected) {
         input.value = selected;
         input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
       }
     } catch (error) {
       showToast('无法打开工作区选择器：' + error.message, 'warn');
@@ -13813,7 +13818,7 @@
             <div class="collab-field"><label>接口地址</label><input class="cm-baseurl" value="${esc(m.baseUrl || '')}" placeholder="https://api.deepseek.com"></div>
           ` : ''}
           ${m.kind === 'custom-cli' ? `
-            <div class="collab-field"><label>可执行程序路径</label><input class="cm-cmd" value="${esc(m.command || '')}" placeholder="例如 D:\\tools\\my-agent.exe"></div>
+            <div class="collab-field"><label>可执行程序路径</label><div style="display:flex;gap:6px;align-items:center;"><input class="cm-cmd" style="flex:1;min-width:0;" value="${esc(m.command || '')}" placeholder="例如 D:\\tools\\my-agent.exe">${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', title: '选择可执行程序', filter: 'exe', label: '选择', cls: 'collab-btn sm' }) || ''}</div></div>
             <div class="collab-field"><label title="可用占位符：{model} {prompt} {cwd}">参数模板</label><input class="cm-args" value="${esc(m.argsTemplate || '')}" placeholder="例如 run --model {model} {prompt}"></div>
             <div class="collab-field"><label>传参方式</label>
               <select class="cm-pmode">

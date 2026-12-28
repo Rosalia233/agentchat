@@ -77,6 +77,14 @@
     grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>',
   };
   const chIcon = (name, size = 13) => `<svg class="ch-ico" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CH_SVG[name] || ''}</svg>`;
+  const chPickBtn = (mode, target, title, filter = '') => window.AgentChatPickPath?.btnHtml?.({
+    mode,
+    target,
+    title,
+    filter,
+    label: '选择',
+    cls: 'ch-btn sm ch-pick-btn',
+  }) || '';
 
   function fmtGB(mb) {
     const n = Number(mb);
@@ -978,11 +986,17 @@
         <div class="ch-form-grid">
           <label class="ch-field ch-field-wide">
             <span>llama-server 可执行文件路径</span>
-            <input type="text" class="ch-input" id="ch-lc-bin" value="${esc(lc.binPath || '')}" placeholder="例如 D:\\llama.cpp\\llama-server.exe" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-lc-bin" value="${esc(lc.binPath || '')}" placeholder="例如 D:\\llama.cpp\\llama-server.exe" />
+              ${chPickBtn('file', 'ch-lc-bin', '选择 llama-server 可执行文件', 'exe')}
+            </div>
           </label>
           <label class="ch-field ch-field-wide">
             <span>GGUF 模型目录（保存后自动扫描 .gguf，也是商店直下默认目录）</span>
-            <input type="text" class="ch-input" id="ch-lc-dir" value="${esc(lc.modelsDir || '')}" placeholder="例如 D:\\Models\\GGUF" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-lc-dir" value="${esc(lc.modelsDir || '')}" placeholder="例如 D:\\Models\\GGUF" />
+              ${chPickBtn('folder', 'ch-lc-dir', '选择 GGUF 模型目录')}
+            </div>
           </label>
           <label class="ch-field ch-field-wide">
             <span>选择 GGUF 模型（已发现 ${ggufs.length} 个）</span>
@@ -1077,7 +1091,10 @@
           </label>
           <label class="ch-field">
             <span>视觉投影文件 (--mmproj，多模态识图)</span>
-            <input type="text" class="ch-input" id="ch-lc-mmproj" value="${esc(lc.mmprojPath || '')}" placeholder="相对模型目录名或绝对路径" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-lc-mmproj" value="${esc(lc.mmprojPath || '')}" placeholder="相对模型目录名或绝对路径" />
+              ${chPickBtn('file', 'ch-lc-mmproj', '选择视觉投影文件 (.gguf)', 'gguf')}
+            </div>
           </label>
           <div class="ch-field ch-field-wide" style="flex-direction:row;gap:18px;flex-wrap:wrap;align-items:center;">
             <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--text,#ededed);"><input type="checkbox" id="ch-lc-jinja" ${lc.jinja ? 'checked' : ''} /><span>--jinja (模板引擎)</span></label>
@@ -1144,11 +1161,17 @@
         <div class="ch-form-grid">
           <label class="ch-field ch-field-wide">
             <span>Strata 可执行文件路径</span>
-            <input type="text" class="ch-input" id="ch-sc-bin" value="${esc(sc.binPath || '')}" placeholder="例如 D:\\Strata\\strata.exe" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-sc-bin" value="${esc(sc.binPath || '')}" placeholder="例如 D:\\Strata\\strata.exe" />
+              ${chPickBtn('file', 'ch-sc-bin', '选择 Strata 可执行文件', 'exe')}
+            </div>
           </label>
           <label class="ch-field ch-field-wide">
             <span>Strata 模型目录（留空则自动共享 llama-server 的 GGUF 目录）</span>
-            <input type="text" class="ch-input" id="ch-sc-dir" value="${esc(sc.modelsDir || '')}" placeholder="留空共享上方 GGUF 目录，或填写独立模型目录" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-sc-dir" value="${esc(sc.modelsDir || '')}" placeholder="留空共享上方 GGUF 目录，或填写独立模型目录" />
+              ${chPickBtn('folder', 'ch-sc-dir', '选择 Strata 模型目录')}
+            </div>
           </label>
           <label class="ch-field ch-field-wide">
             <span>选择模型（已发现 ${strataModels.length} 个 .gguf / .strata）</span>
@@ -1262,7 +1285,10 @@
 
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:6px;border-top:1px solid var(--line,rgba(255,255,255,0.07));">
           <input type="text" class="ch-input" id="ch-cdir-label" style="width:160px;" placeholder="目录备注（如 SD 大模型）" />
-          <input type="text" class="ch-input" id="ch-cdir-path" style="flex:1;min-width:220px;" placeholder="输入任意盘符下的本地模型文件夹路径，例如 E:\\AI-Models" />
+          <div class="ch-input-row" style="flex:1;min-width:220px;width:auto;">
+            <input type="text" class="ch-input" id="ch-cdir-path" placeholder="输入任意盘符下的本地模型文件夹路径，例如 E:\\AI-Models" />
+            ${chPickBtn('folder', 'ch-cdir-path', '选择本地模型文件夹')}
+          </div>
           <button type="button" class="ch-btn primary" id="ch-cdir-add" ${state.busyAction ? 'disabled' : ''}>+ 添加模型目录</button>
         </div>
       </section>
@@ -1661,7 +1687,10 @@
           </label>
           <label class="ch-field ch-field-wide">
             <span>模型文件 / 名称</span>
-            <input type="text" class="ch-input" id="ch-fl-ed-model" list="ch-fl-model-datalist" value="${esc(ed.selectedModel || '')}" placeholder="下拉选择或手填 .gguf / .strata / Ollama 模型名" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-fl-ed-model" list="ch-fl-model-datalist" value="${esc(ed.selectedModel || '')}" placeholder="下拉选择或手填 .gguf / .strata / Ollama 模型名" />
+              ${chPickBtn('file', 'ch-fl-ed-model', '选择本地模型文件', 'gguf')}
+            </div>
             <datalist id="ch-fl-model-datalist">
               ${[...ggufs.map((g) => g.relPath), ...ollamaModels.map((m) => m.name)].map((v) => `<option value="${esc(v)}"></option>`).join('')}
             </datalist>
@@ -1676,7 +1705,10 @@
           </label>
           <label class="ch-field">
             <span>视觉投影 (--mmproj，可选)</span>
-            <input type="text" class="ch-input" id="ch-fl-ed-mmproj" value="${esc(ed.mmprojPath || '')}" placeholder="多模态识图选填" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-fl-ed-mmproj" value="${esc(ed.mmprojPath || '')}" placeholder="多模态识图选填" />
+              ${chPickBtn('file', 'ch-fl-ed-mmproj', '选择视觉投影文件 (.gguf)', 'gguf')}
+            </div>
           </label>
           <label class="ch-field">
             <span>空闲休眠 (分，0=常驻)</span>
@@ -1688,11 +1720,17 @@
           </label>
           <label class="ch-field">
             <span>独立程序路径（留空复用默认）</span>
-            <input type="text" class="ch-input" id="ch-fl-ed-bin" value="${esc(ed.binPath || '')}" placeholder="留空共享引擎配置" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-fl-ed-bin" value="${esc(ed.binPath || '')}" placeholder="留空共享引擎配置" />
+              ${chPickBtn('file', 'ch-fl-ed-bin', '选择引擎可执行文件', 'exe')}
+            </div>
           </label>
           <label class="ch-field ch-field-wide">
             <span>独立模型目录（留空复用默认）</span>
-            <input type="text" class="ch-input" id="ch-fl-ed-dir" value="${esc(ed.modelsDir || '')}" placeholder="留空共享 GGUF 目录" />
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-fl-ed-dir" value="${esc(ed.modelsDir || '')}" placeholder="留空共享 GGUF 目录" />
+              ${chPickBtn('folder', 'ch-fl-ed-dir', '选择独立模型目录')}
+            </div>
           </label>
           <label class="ch-field ch-field-wide">
             <span>自由 CLI 参数 & 环境变量</span>
@@ -1847,7 +1885,7 @@
                   ${s.selectedModel && !opts.some((o) => o.val === s.selectedModel) ? `<option value="${esc(s.selectedModel)}" selected>${esc(s.selectedModel)}</option>` : ''}
                   ${opts.map((o) => `<option value="${esc(o.val)}" ${s.selectedModel === o.val ? 'selected' : ''}>${esc(o.lbl)}</option>`).join('')}
                 </select>
-              ` : `<input type="text" class="ch-input ch-fl-compact-sel" data-fl-model="${esc(s.id)}" value="${esc(s.selectedModel || '')}" placeholder="模型文件名 / 路径" />`}
+              ` : `<div class="ch-input-row" style="flex:1;min-width:120px;"><input type="text" class="ch-input ch-fl-compact-sel" data-fl-model="${esc(s.id)}" value="${esc(s.selectedModel || '')}" placeholder="模型文件名 / 路径" />${s.engine !== 'ollama' ? chPickBtn('file', '', '选择本地模型文件', 'gguf') : ''}</div>`}
               ${s.engine !== 'ollama' ? `
                 <input type="number" class="ch-input ch-fl-num" data-fl-ctx="${esc(s.id)}" value="${esc(s.ctxSize || 8192)}" min="512" max="262144" step="512" title="上下文长度 (-c)" />
                 ${s.engine === 'llama' ? `
@@ -3862,7 +3900,7 @@
     } finally {
       if (epoch === overviewEpoch) overviewLoading = false;
     }
-    if (editingForm() || state.isDraggingUi) {
+    if (editingForm() || state.isDraggingUi || window.__agentChatPathPickerOpen) {
       updateLiveMetrics(state.overview, previous);
       return;
     }

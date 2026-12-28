@@ -20,7 +20,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { URL } from 'node:url';
 import { isPathWithinRoot, resolveModelSearchRoots, resolvePrimaryModelsRoot } from './comfy-client.js';
-import { updateLoraMeta, validateSafetensorsFile } from './lora-manager.js';
+import { readLoraMetaMap, updateLoraMeta, validateSafetensorsFile } from './lora-manager.js';
 import { fetchWithApiProxy } from '../platform-http-proxy.js';
 
 const CIVITAI_ORIGIN = 'https://civitai.com';
@@ -826,6 +826,55 @@ export function createCivitaiClient({
 
         job.status = 'completed';
         job.finishedAt = Date.now();
+        // Persist rich snapshot into civitai-saved.json so users can always inspect description & examples later
+        try {
+          const verImgs = (Array.isArray(verData?.images) ? verData.images : []).slice(0, 8).map((i) => ({
+            thumbUrl: sanitizeCivitaiPreviewUrl(i?.url || '', 450),
+            fullUrl: sanitizeCivitaiPreviewUrl(i?.url || '', 960),
+            prompt: stripControlChars(i?.meta?.prompt || '').slice(0, 1000),
+          })).filter((i) => i.thumbUrl);
+          let fullModelDesc = stripCivitaiHtml(verData?.model?.description || '', 1800);
+          let modelTags = Array.isArray(verData?.model?.tags) ? verData.model.tags : [];
+          let creatorName = stripControlChars(verData?.model?.creator?.username || '').slice(0, 60);
+          if (!fullModelDesc && modelId && /^\d+$/.test(modelId)) {
+            const mDetail = await fetchCivitaiJson(`/api/v1/models/${encodeURIComponent(modelId)}`).catch(() => null);
+            if (mDetail) {
+              fullModelDesc = stripCivitaiHtml(mDetail.description || '', 1800);
+              if (Array.isArray(mDetail.tags)) modelTags = mDetail.tags;
+              if (mDetail.creator?.username) creatorName = stripControlChars(mDetail.creator.username).slice(0, 60);
+            }
+          }
+          const verDesc = stripCivitaiHtml(verData?.description || '', 1200);
+          recordDownloadedSnapshot({
+            modelId,
+            versionId: cleanVerId,
+            name: cleanAlias || modelName,
+            versionName: stripControlChars(verData?.name || '').slice(0, 60),
+            creator: creatorName,
+            baseModel: baseModelStr,
+            family,
+            trainedWords,
+            filename: safeFilename,
+            sizeBytes: expectedBytes,
+            previewUrl: verImgs[0]?.thumbUrl || '',
+            images: verImgs,
+            description: fullModelDesc,
+            tags: modelTags,
+            modelUrl: modelId ? `https://civitai.com/models/${modelId}` : '',
+            versions: [{
+              versionId: cleanVerId,
+              versionName: stripControlChars(verData?.name || '').slice(0, 60),
+              baseModel: baseModelStr,
+              family,
+              trainedWords,
+              filename: safeFilename,
+              sizeBytes: expectedBytes,
+              previewUrl: verImgs[0]?.thumbUrl || '',
+              images: verImgs,
+              description: verDesc,
+            }],
+          });
+        } catch {}
         try { onImported?.(job); } catch {}
       } catch (err) {
         try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
@@ -852,6 +901,187 @@ export function createCivitaiClient({
         pendingVersionStarts.delete(cleanVerId);
       }
     }
+  }
+
+  const savedFilePath = dataDir ? path.join(dataDir, 'comfy-studio', 'civitai-saved.json') : '';
+
+  function readSavedStore() {
+    if (!savedFilePath) return { favorites: [], downloaded: [] };
+    try {
+      if (!fs.existsSync(savedFilePath)) return { favorites: [], downloaded: [] };
+      const parsed = JSON.parse(fs.readFileSync(savedFilePath, 'utf8'));
+      return {
+        favorites: Array.isArray(parsed?.favorites) ? parsed.favorites : [],
+        downloaded: Array.isArray(parsed?.downloaded) ? parsed.downloaded : [],
+      };
+    } catch {
+      return { favorites: [], downloaded: [] };
+    }
+  }
+
+  function writeSavedStore(store) {
+    if (!savedFilePath) return;
+    try {
+      fs.mkdirSync(path.dirname(savedFilePath), { recursive: true });
+      const tmp = `${savedFilePath}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({
+        favorites: Array.isArray(store?.favorites) ? store.favorites.slice(0, 300) : [],
+        downloaded: Array.isArray(store?.downloaded) ? store.downloaded.slice(0, 300) : [],
+      }, null, 2), 'utf8');
+      fs.renameSync(tmp, savedFilePath);
+    } catch {}
+  }
+
+  function sanitizeSavedSnapshot(raw = {}) {
+    const modelId = String(raw.modelId || '').trim().slice(0, 40);
+    const versionId = String(raw.versionId || '').trim().slice(0, 40);
+    if (!modelId && !versionId) return null;
+    const cleanImages = (Array.isArray(raw.images) ? raw.images : []).slice(0, 8).map((im) => ({
+      thumbUrl: sanitizeCivitaiPreviewUrl(im?.thumbUrl || im?.url || '', 450),
+      fullUrl: sanitizeCivitaiPreviewUrl(im?.fullUrl || im?.url || im?.thumbUrl || '', 960),
+      prompt: stripControlChars(im?.prompt || '').slice(0, 1000),
+    })).filter((im) => im.thumbUrl);
+    const cleanVersions = (Array.isArray(raw.versions) ? raw.versions : []).slice(0, 12).map((v) => ({
+      versionId: String(v?.versionId || '').trim().slice(0, 40),
+      versionName: stripControlChars(v?.versionName || '').slice(0, 60),
+      baseModel: stripControlChars(v?.baseModel || '').slice(0, 60),
+      family: stripControlChars(v?.family || '').slice(0, 40),
+      trainedWords: Array.isArray(v?.trainedWords) ? v.trainedWords.map((w) => stripControlChars(w).slice(0, 120)).filter(Boolean).slice(0, 16) : [],
+      filename: stripControlChars(v?.filename || '').slice(0, 160),
+      sizeBytes: Math.max(0, Number(v?.sizeBytes) || 0),
+      previewUrl: sanitizeCivitaiPreviewUrl(v?.previewUrl || '', 450),
+      images: (Array.isArray(v?.images) ? v.images : []).slice(0, 8).map((im) => ({
+        thumbUrl: sanitizeCivitaiPreviewUrl(im?.thumbUrl || im?.url || '', 450),
+        fullUrl: sanitizeCivitaiPreviewUrl(im?.fullUrl || im?.url || im?.thumbUrl || '', 960),
+        prompt: stripControlChars(im?.prompt || '').slice(0, 1000),
+      })).filter((im) => im.thumbUrl),
+      description: String(v?.description || '').slice(0, 1400),
+    })).filter((v) => v.versionId);
+    const filename = stripControlChars(raw.filename || cleanVersions[0]?.filename || '').slice(0, 160);
+    return {
+      modelId: modelId || `v_${versionId}`,
+      versionId: versionId || cleanVersions[0]?.versionId || '',
+      name: stripControlChars(raw.name || filename || 'Unnamed LoRA').slice(0, 120),
+      versionName: stripControlChars(raw.versionName || cleanVersions[0]?.versionName || '').slice(0, 60),
+      creator: stripControlChars(raw.creator || '').slice(0, 60),
+      baseModel: stripControlChars(raw.baseModel || cleanVersions[0]?.baseModel || '').slice(0, 60),
+      family: stripControlChars(raw.family || cleanVersions[0]?.family || '').slice(0, 40),
+      trainedWords: Array.isArray(raw.trainedWords) ? raw.trainedWords.map((w) => stripControlChars(w).slice(0, 120)).filter(Boolean).slice(0, 16) : [],
+      filename,
+      sizeBytes: Math.max(0, Number(raw.sizeBytes) || 0),
+      previewUrl: sanitizeCivitaiPreviewUrl(raw.previewUrl || cleanImages[0]?.thumbUrl || '', 450),
+      images: cleanImages,
+      description: String(raw.description || '').slice(0, 2000),
+      tags: (Array.isArray(raw.tags) ? raw.tags : []).map((t) => stripControlChars(t).slice(0, 40)).filter(Boolean).slice(0, 12),
+      downloads: Number(raw.downloads || 0),
+      likes: Number(raw.likes || 0),
+      modelUrl: modelId && /^\d+$/.test(modelId) ? `https://civitai.com/models/${modelId}` : String(raw.modelUrl || ''),
+      versions: cleanVersions,
+      savedAt: Number(raw.savedAt || Date.now()),
+    };
+  }
+
+  function recordDownloadedSnapshot(snap) {
+    const clean = sanitizeSavedSnapshot(snap);
+    if (!clean) return;
+    const store = readSavedStore();
+    const rest = store.downloaded.filter((x) => !(x.versionId === clean.versionId || (clean.modelId && x.modelId === clean.modelId)));
+    store.downloaded = [{ ...clean, downloadedAt: Date.now() }, ...rest].slice(0, 300);
+    writeSavedStore(store);
+  }
+
+  function toggleFavorite(rawItem = {}) {
+    const clean = sanitizeSavedSnapshot(rawItem);
+    if (!clean || !clean.modelId) throw Object.assign(new Error('缺少模型信息'), { status: 400 });
+    const store = readSavedStore();
+    const exists = store.favorites.some((x) => x.modelId === clean.modelId);
+    if (exists) {
+      store.favorites = store.favorites.filter((x) => x.modelId !== clean.modelId);
+    } else {
+      store.favorites = [{ ...clean, savedAt: Date.now() }, ...store.favorites].slice(0, 300);
+    }
+    writeSavedStore(store);
+    return { favorited: !exists, favorites: hydrateSavedList(store.favorites) };
+  }
+
+  function hydrateSavedList(list = []) {
+    return (Array.isArray(list) ? list : []).map((it) => {
+      const vers = Array.isArray(it.versions) && it.versions.length
+        ? it.versions.map((v) => ({ ...v, alreadyInstalled: isFilenameInstalled(v.filename) }))
+        : [{
+            versionId: it.versionId,
+            versionName: it.versionName || '',
+            baseModel: it.baseModel || '',
+            family: it.family || '',
+            trainedWords: it.trainedWords || [],
+            filename: it.filename || '',
+            sizeBytes: it.sizeBytes || 0,
+            previewUrl: it.previewUrl || '',
+            images: it.images || [],
+            description: '',
+            alreadyInstalled: isFilenameInstalled(it.filename),
+          }];
+      return {
+        ...it,
+        alreadyInstalled: isFilenameInstalled(it.filename) || vers.some((v) => v.alreadyInstalled),
+        versions: vers,
+      };
+    });
+  }
+
+  function getSavedLists() {
+    const store = readSavedStore();
+    const downloaded = [...store.downloaded];
+    const seenModels = new Set(downloaded.map((x) => String(x.modelId || '')));
+    const seenFiles = new Set(downloaded.map((x) => String(x.filename || '').toLowerCase()).filter(Boolean));
+    // Backfill legacy Civitai imports from lora-meta.json so previously downloaded LoRAs appear immediately
+    if (dataDir) {
+      try {
+        const metaMap = readLoraMetaMap(dataDir);
+        const legacy = [];
+        for (const [relName, meta] of Object.entries(metaMap || {})) {
+          if (!meta || meta.source !== 'civitai') continue;
+          const m = /Civitai\s+#(\d+)\s+v(\d+)(?:\s*\(([^)]+)\))?/i.exec(String(meta.notes || ''));
+          const fname = path.posix.basename(String(relName || ''));
+          if (seenFiles.has(fname.toLowerCase())) continue;
+          const modelId = m ? m[1] : '';
+          const versionId = m ? m[2] : '';
+          if (modelId && seenModels.has(modelId)) continue;
+          if (!modelId && !versionId) continue;
+          seenModels.add(modelId);
+          seenFiles.add(fname.toLowerCase());
+          legacy.push({
+            modelId,
+            versionId,
+            name: String(meta.aliases || fname).split(/[,，]/)[0].trim() || fname,
+            versionName: versionId ? `v${versionId}` : '',
+            creator: '',
+            baseModel: m?.[3] || meta.family || '',
+            family: meta.family || '',
+            trainedWords: String(meta.triggerWords || '').split(',').map((s) => s.trim()).filter(Boolean),
+            filename: fname,
+            sizeBytes: 0,
+            previewUrl: '',
+            images: [],
+            description: '',
+            tags: [],
+            downloads: 0,
+            likes: 0,
+            modelUrl: modelId ? `https://civitai.com/models/${modelId}` : '',
+            versions: [],
+            downloadedAt: Number(meta.importedAt || meta.updatedAt || 0),
+            needsHydrate: true,
+          });
+        }
+        legacy.sort((a, b) => (b.downloadedAt || 0) - (a.downloadedAt || 0));
+        downloaded.push(...legacy);
+      } catch {}
+    }
+    downloaded.sort((a, b) => Number(b.downloadedAt || b.savedAt || 0) - Number(a.downloadedAt || a.savedAt || 0));
+    return {
+      favorites: hydrateSavedList(store.favorites),
+      downloaded: hydrateSavedList(downloaded),
+    };
   }
 
   function hasActiveImports() {
@@ -966,5 +1196,8 @@ export function createCivitaiClient({
     cancelImport,
     hasActiveImports,
     translateTextToZh,
+    getSavedLists,
+    toggleFavorite,
+    recordDownloadedSnapshot,
   };
 }

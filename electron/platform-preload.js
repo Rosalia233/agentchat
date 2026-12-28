@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('AgentChatDesktop', {
   setWindowCompact: (compact) => ipcRenderer.invoke('agentchat:set-window-compact', Boolean(compact)),
   collabBridge: () => ipcRenderer.invoke('agentchat:collab-bridge'),
   chooseCollabWorkspace: () => ipcRenderer.invoke('agentchat:choose-collab-workspace'),
+  pickPath: (options) => ipcRenderer.invoke('agentchat:pick-path', options || {}),
   checkUpdate: (options) => ipcRenderer.invoke('agentchat:check-update', options),
   installUpdate: (info) => ipcRenderer.invoke('agentchat:install-update', info),
   openDownload: (url) => ipcRenderer.invoke('agentchat:open-download', url),

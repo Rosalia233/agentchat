@@ -2405,13 +2405,24 @@
     }
   }
 
-  async function pickFolderInto(inputEl) {
-    if (!inputEl || typeof window.AgentChatDesktop?.chooseCollabWorkspace !== 'function') return;
+  async function pickFolderInto(inputEl, title = '选择文件夹') {
+    if (!inputEl) return;
+    const picker = window.AgentChatPickPath;
+    if (picker?.canPick?.('folder')) {
+      try {
+        await picker.pickInto(inputEl, { mode: 'folder', title });
+      } catch (err) {
+        showToast('无法打开文件夹选择器：' + err.message, 'warn');
+      }
+      return;
+    }
+    if (typeof window.AgentChatDesktop?.chooseCollabWorkspace !== 'function') return;
     try {
       const selected = await window.AgentChatDesktop.chooseCollabWorkspace();
       if (selected && inputEl.isConnected) {
         inputEl.value = selected;
         inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
       }
     } catch (err) {
       showToast('无法打开文件夹选择器：' + err.message, 'warn');
@@ -2419,6 +2430,18 @@
   }
 
   async function chooseDownloadFolder(currentDir = '') {
+    if (window.AgentChatPickPath?.canPick?.('folder')) {
+      try {
+        return await window.AgentChatPickPath.pick({
+          mode: 'folder',
+          title: '选择成品下载文件夹',
+          defaultPath: String(currentDir || '').trim(),
+        });
+      } catch (err) {
+        showToast('无法打开文件夹选择器：' + err.message, 'warn');
+        return '';
+      }
+    }
     if (typeof window.AgentChatDesktop?.chooseCollabWorkspace === 'function') {
       try {
         const selected = await window.AgentChatDesktop.chooseCollabWorkspace();
@@ -12988,13 +13011,31 @@
           ${hasNativePicker ? `<button type="button" class="cs-btn sm" id="cs-cfg-pick-models-dir">${csIcon('folder', 13)}<span>浏览</span></button>` : ''}
         </div>
       </div>
-      <div class="cs-field"><label>自定义本地润色 GGUF 模型路径（选填，支持任意已下载的 .gguf 文件）</label><input id="cs-cfg-pol-model" type="text" value="${esc(cfg.polisherModelPath || '')}" placeholder="例如 D:\\models\\qwen3-4b-q4_k_m.gguf"></div>
-      <div class="cs-field"><label>自定义 llama-server.exe 路径（选填，使用本地 GGUF 润色时若自动探测不到可手动指定）</label><input id="cs-cfg-pol-llama" type="text" value="${esc(cfg.polisherLlamaPath || '')}" placeholder="例如 D:\\llama.cpp\\llama-server.exe"></div>
+      <div class="cs-field">
+        <label>自定义本地润色 GGUF 模型路径（选填，支持任意已下载的 .gguf 文件）</label>
+        <div class="cs-input-row">
+          <input id="cs-cfg-pol-model" type="text" value="${esc(cfg.polisherModelPath || '')}" placeholder="例如 D:\\models\\qwen3-4b-q4_k_m.gguf">
+          ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', target: 'cs-cfg-pol-model', title: '选择本地润色 GGUF 模型文件', filter: 'gguf', label: '选择文件', cls: 'cs-btn sm' }) || ''}
+        </div>
+      </div>
+      <div class="cs-field">
+        <label>自定义 llama-server.exe 路径（选填，使用本地 GGUF 润色时若自动探测不到可手动指定）</label>
+        <div class="cs-input-row">
+          <input id="cs-cfg-pol-llama" type="text" value="${esc(cfg.polisherLlamaPath || '')}" placeholder="例如 D:\\llama.cpp\\llama-server.exe">
+          ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', target: 'cs-cfg-pol-llama', title: '选择 llama-server.exe', filter: 'exe', label: '选择文件', cls: 'cs-btn sm' }) || ''}
+        </div>
+      </div>
       <div class="cs-row-2">
         <div class="cs-field"><label>Ollama 本机地址（选填，有 Ollama 无需 llama-server）</label><input id="cs-cfg-pol-ollama-url" type="text" value="${esc(cfg.polisherOllamaUrl || 'http://127.0.0.1:11434')}" placeholder="http://127.0.0.1:11434"></div>
         <div class="cs-field"><label>Ollama 润色模型名（选填）</label><input id="cs-cfg-pol-ollama-model" type="text" value="${esc(cfg.polisherOllamaModel || '')}" placeholder="例如 qwen3:8b"></div>
       </div>
-      <div class="cs-field"><label>Python 可执行文件路径（留空则自动探测嵌入式/系统 Python）</label><input id="cs-cfg-py" type="text" value="${esc(cfg.comfyPythonPath || '')}" placeholder="例如 D:\\Program Files\\Python311\\python.exe"></div>
+      <div class="cs-field">
+        <label>Python 可执行文件路径（留空则自动探测嵌入式/系统 Python）</label>
+        <div class="cs-input-row">
+          <input id="cs-cfg-py" type="text" value="${esc(cfg.comfyPythonPath || '')}" placeholder="例如 D:\\Program Files\\Python311\\python.exe">
+          ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', target: 'cs-cfg-py', title: '选择 Python 可执行文件', filter: 'exe', label: '选择文件', cls: 'cs-btn sm' }) || ''}
+        </div>
+      </div>
       <div class="cs-field">
         <label>Civitai API Key（选填，用于一键下载需要登录或抢先体验的 LoRA；留空保持不变，输入 CLEAR 可清除）</label>
         <input id="cs-cfg-civitai-key" type="password" value="" autocomplete="off" placeholder="${cfg.civitaiApiKeyConfigured ? '已配置 Civitai API Key（留空保持不变）' : '留空可搜索与下载公开 LoRA'}">
@@ -13529,7 +13570,11 @@
     const selectedVersionByModel = new Map();
     const translatedTextCache = new Map();
     const showTranslatedKeys = new Set();
+    let civTab = 'search'; // 'search' | 'favorites' | 'downloaded'
+    let savedFavorites = [];
+    let savedDownloaded = [];
     let detailModelId = '';
+    let detailHydrating = false;
     let detailImgIdx = 0;
     let savedListScroll = 0;
 
@@ -13545,6 +13590,14 @@
     const optStyle = 'background:var(--airy-surface-solid,#23262b);color:var(--airy-ink,#e5e7eb);';
 
     showModal('Civitai LoRA 搜索与一键导入', `
+      <div id="cs-civ-nav-bar" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div class="cs-dir-chip-group" style="flex-wrap:wrap;">
+          <button type="button" class="cs-seg-chip active" data-civ-tab="search" id="cs-civ-tab-search">🔍 市场搜索</button>
+          <button type="button" class="cs-seg-chip" data-civ-tab="favorites" id="cs-civ-tab-fav">★ 收藏 (0)</button>
+          <button type="button" class="cs-seg-chip" data-civ-tab="downloaded" id="cs-civ-tab-dl">✓ 已下载 (0)</button>
+        </div>
+        <button type="button" class="cs-btn sm ${state.bootstrap?.config?.civitaiApiKeyConfigured ? '' : 'lavender'}" id="cs-civ-key-toggle" style="height:30px;padding:0 11px;" title="配置 Civitai 账号 API Key，解锁需登录的模型下载">${state.bootstrap?.config?.civitaiApiKeyConfigured ? '✓ C站已配' : '🔑 配置C站'}</button>
+      </div>
       <div id="cs-civ-search-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
         <input id="cs-civ-q" type="text" placeholder="搜关键词、#标签、@作者，或直接贴 Civitai 链接 / 模型 ID…" style="${ctrlStyle}flex:1;min-width:220px;">
         <select id="cs-civ-base" style="${ctrlStyle}width:136px;cursor:pointer;">
@@ -13570,7 +13623,6 @@
         </select>
         <label class="cs-check is-compact" style="font-size:12px;padding:0 4px;"><input type="checkbox" id="cs-civ-nsfw"><span>含 R18</span></label>
         <button type="button" class="cs-btn sm primary" id="cs-civ-go" style="height:34px;padding:0 16px;">搜索</button>
-        <button type="button" class="cs-btn sm ${state.bootstrap?.config?.civitaiApiKeyConfigured ? '' : 'lavender'}" id="cs-civ-key-toggle" style="height:34px;padding:0 11px;" title="配置 Civitai 账号 API Key，解锁需登录的模型下载">${state.bootstrap?.config?.civitaiApiKeyConfigured ? '✓ C站已配' : '🔑 配置C站'}</button>
       </div>
       <div id="cs-civ-key-panel" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:10px;background:var(--airy-surface-subtle,rgba(124,106,247,0.08));border:1px solid var(--airy-hairline,rgba(124,106,247,0.28));">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
@@ -13689,8 +13741,98 @@
       };
       keyClearBtn.onclick = () => saveCivitaiKey('CLEAR');
 
+      const findAnyModelById = (mid) => {
+        const id = String(mid || '');
+        if (!id) return null;
+        return items.find((x) => x.modelId === id)
+          || savedFavorites.find((x) => x.modelId === id)
+          || savedDownloaded.find((x) => x.modelId === id)
+          || null;
+      };
+
+      const isModelFavorited = (mid) => savedFavorites.some((x) => x.modelId === String(mid || ''));
+
+      const syncCivTabs = () => {
+        const favBtn = $('#cs-civ-tab-fav', modal);
+        const dlBtn = $('#cs-civ-tab-dl', modal);
+        if (favBtn) favBtn.textContent = `★ 收藏 (${savedFavorites.length})`;
+        if (dlBtn) dlBtn.textContent = `✓ 已下载 (${savedDownloaded.length})`;
+        modal.querySelectorAll('[data-civ-tab]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.civTab === civTab);
+        });
+        if (!detailModelId) {
+          searchBarEl.style.display = civTab === 'search' ? 'flex' : 'none';
+        }
+      };
+
+      const refreshSaved = async () => {
+        try {
+          const res = await comfyApi('/api/collab/comfy/civitai/saved');
+          if (Array.isArray(res?.favorites)) savedFavorites = res.favorites;
+          if (Array.isArray(res?.downloaded)) savedDownloaded = res.downloaded;
+          syncCivTabs();
+          if (civTab !== 'search' || detailModelId) {
+            renderList();
+            if (detailModelId) renderDetail();
+          }
+        } catch {}
+      };
+
+      const toggleFavoriteModel = async (itemObj) => {
+        if (!itemObj?.modelId) return;
+        try {
+          const res = await comfyApi('/api/collab/comfy/civitai/favorite', {
+            method: 'POST',
+            body: JSON.stringify({ item: itemObj }),
+          });
+          if (Array.isArray(res?.favorites)) savedFavorites = res.favorites;
+          syncCivTabs();
+          renderList();
+          if (detailModelId) renderDetail();
+          showToast(res?.favorited ? `已收藏「${itemObj.name}」` : `已取消收藏「${itemObj.name}」`, 'ok', 2200);
+        } catch (err) {
+          showToast(err?.message || '收藏操作失败', 'error', 3000);
+        }
+      };
+
+      const openModelDetail = async (modelId) => {
+        savedListScroll = listEl.scrollTop;
+        detailModelId = String(modelId || '');
+        detailImgIdx = 0;
+        const found = findAnyModelById(detailModelId);
+        renderDetail();
+        if (found && (found.needsHydrate || (!found.description && !(found.images || []).length)) && /^\d+$/.test(detailModelId)) {
+          detailHydrating = true;
+          renderDetail();
+          try {
+            const res = await comfyApi(`/api/collab/comfy/civitai/search?q=${encodeURIComponent(detailModelId)}&nsfw=1&limit=1`);
+            const fresh = Array.isArray(res?.items) ? res.items[0] : null;
+            if (fresh) {
+              Object.assign(found, fresh, {
+                alreadyInstalled: found.alreadyInstalled || fresh.alreadyInstalled,
+                needsHydrate: false,
+              });
+            }
+          } catch {} finally {
+            detailHydrating = false;
+            if (detailModelId === String(modelId || '')) renderDetail();
+          }
+        }
+      };
+
+      modal.querySelectorAll('[data-civ-tab]').forEach((btn) => {
+        btn.onclick = () => {
+          civTab = btn.dataset.civTab || 'search';
+          detailModelId = '';
+          detailHydrating = false;
+          renderDetail();
+          syncCivTabs();
+          renderList();
+        };
+      });
+
       const startImportVersion = async (verId, modelId, btnEl) => {
-        const item = items.find((x) => x.modelId === modelId) || items.find((x) => x.versionId === verId);
+        const item = findAnyModelById(modelId) || items.find((x) => x.versionId === verId) || savedFavorites.find((x) => x.versionId === verId) || savedDownloaded.find((x) => x.versionId === verId);
         if (btnEl) {
           btnEl.disabled = true;
           btnEl.textContent = '准备下载…';
@@ -13715,13 +13857,13 @@
       };
 
       const renderDetail = () => {
-        const it = detailModelId ? items.find((x) => x.modelId === detailModelId) : null;
+        const it = detailModelId ? findAnyModelById(detailModelId) : null;
         if (!it) {
           detailModelId = '';
-          searchBarEl.style.display = 'flex';
+          searchBarEl.style.display = civTab === 'search' ? 'flex' : 'none';
           listEl.style.display = 'grid';
           detailEl.style.display = 'none';
-          moreBtn.style.display = (!hasMore || loading) ? 'none' : '';
+          moreBtn.style.display = (civTab !== 'search' || !hasMore || loading) ? 'none' : '';
           return;
         }
         searchBarEl.style.display = 'none';
@@ -13767,8 +13909,12 @@
                 </div>
               </div>
             </div>
-            <a href="${esc(it.modelUrl)}" target="_blank" rel="noopener noreferrer" class="cs-btn sm" style="display:inline-flex;align-items:center;gap:4px;">Civitai 原页 ↗</a>
+            <div style="display:flex;gap:6px;align-items:center;flex-shrink:0;">
+              <button type="button" class="cs-btn sm ${isModelFavorited(it.modelId) ? 'lavender' : ''}" id="cs-civ-detail-fav" style="height:28px;${isModelFavorited(it.modelId) ? 'color:#fbbf24;border-color:rgba(245,158,11,0.45);' : ''}">${isModelFavorited(it.modelId) ? '★ 已收藏' : '☆ 收藏'}</button>
+              <a href="${esc(it.modelUrl)}" target="_blank" rel="noopener noreferrer" class="cs-btn sm" style="height:28px;display:inline-flex;align-items:center;gap:4px;">Civitai 原页 ↗</a>
+            </div>
           </div>
+          ${detailHydrating ? '<div class="cs-muted" style="font-size:12px;margin-bottom:10px;">正在从 Civitai 补全完整例图与作者简介…</div>' : ''}
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;align-items:start;">
             <div style="display:flex;flex-direction:column;gap:8px;">
               <div style="position:relative;min-height:260px;max-height:46vh;border-radius:10px;background:#14161a;border:1px solid var(--airy-hairline,rgba(255,255,255,0.1));display:flex;align-items:center;justify-content:center;overflow:hidden;">
@@ -13850,9 +13996,13 @@
 
         $('#cs-civ-back', detailEl).onclick = () => {
           detailModelId = '';
+          detailHydrating = false;
           renderDetail();
           listEl.scrollTop = savedListScroll;
         };
+        $('#cs-civ-detail-fav', detailEl)?.addEventListener('click', () => {
+          toggleFavoriteModel(it);
+        });
         $('#cs-civ-prev-img', detailEl)?.addEventListener('click', () => {
           detailImgIdx = (detailImgIdx - 1 + imgs.length) % imgs.length;
           renderDetail();
@@ -13919,7 +14069,10 @@
         });
         detailEl.querySelectorAll('[data-civ-tag]').forEach((tb) => {
           tb.onclick = () => {
+            civTab = 'search';
             detailModelId = '';
+            detailHydrating = false;
+            syncCivTabs();
             renderDetail();
             $('#cs-civ-q', modal).value = `#${tb.dataset.civTag}`;
             doSearch(false);
@@ -13987,12 +14140,15 @@
       };
 
       const renderList = () => {
-        moreBtn.style.display = (detailModelId || !hasMore || loading) ? 'none' : '';
-        if (loading && !items.length) {
+        const activeList = civTab === 'favorites'
+          ? savedFavorites
+          : (civTab === 'downloaded' ? savedDownloaded : items);
+        moreBtn.style.display = (detailModelId || civTab !== 'search' || !hasMore || loading) ? 'none' : '';
+        if (civTab === 'search' && loading && !items.length) {
           listEl.innerHTML = '<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;">正在搜索 Civitai…</div>';
           return;
         }
-        if (lastError && !items.length) {
+        if (civTab === 'search' && lastError && !items.length) {
           listEl.innerHTML = `<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;display:flex;flex-direction:column;align-items:center;gap:10px;">
             <div style="color:#f87171;">${esc(lastError)}</div>
             <button type="button" class="cs-btn sm primary" id="cs-civ-retry">重新搜索</button>
@@ -14000,17 +14156,23 @@
           $('#cs-civ-retry', listEl)?.addEventListener('click', () => doSearch(false));
           return;
         }
-        if (!items.length) {
-          listEl.innerHTML = '<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;">未找到匹配的 SafeTensor LoRA，可试试英文关键词、#标签，或直接粘贴 Civitai 详情页链接</div>';
+        if (!activeList.length) {
+          const emptyMsg = civTab === 'favorites'
+            ? '还没有收藏的 Civitai LoRA，在搜索结果里点「☆」即可收藏到这里方便随时回看。'
+            : civTab === 'downloaded'
+              ? '还没有通过 Civitai 下载过 LoRA，下载后会自动保存在这里，随时可以点图回看例图与汉化简介。'
+              : '未找到匹配的 SafeTensor LoRA，可试试英文关键词、#标签，或直接粘贴 Civitai 详情页链接';
+          listEl.innerHTML = `<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;">${emptyMsg}</div>`;
           return;
         }
-        listEl.innerHTML = items.map((it) => {
+        listEl.innerHTML = activeList.map((it) => {
           const vers = Array.isArray(it.versions) && it.versions.length ? it.versions : [it];
           const chosenVid = selectedVersionByModel.get(it.modelId) || it.versionId;
           const cur = vers.find((v) => v.versionId === chosenVid) || vers[0];
           const runningJob = activeImports.find((j) => j.versionId === cur.versionId && ['downloading', 'verifying'].includes(j.status));
           const doneJob = activeImports.find((j) => j.versionId === cur.versionId && j.status === 'completed');
           const installed = cur.alreadyInstalled || Boolean(doneJob);
+          const faved = isModelFavorited(it.modelId);
           const trigStr = (cur.trainedWords || []).slice(0, 4).join(', ');
           const btnLabel = runningJob
             ? `下载中 ${runningJob.percent}%`
@@ -14021,7 +14183,7 @@
             <div data-civ-detail="${esc(it.modelId)}" title="点击查看完整例图、简介与全部触发词" style="position:relative;height:164px;flex-shrink:0;background:#181a1e;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;">
               ${cur.previewUrl
                 ? `<img src="${esc(cur.previewUrl)}" alt="${esc(it.name)}" referrerpolicy="no-referrer" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none'">`
-                : '<span class="cs-muted" style="font-size:12px;">无预览图</span>'}
+                : `<span class="cs-muted" style="font-size:12px;">${it.needsHydrate ? '点击加载完整例图与简介' : '无预览图'}</span>`}
               <div style="position:absolute;inset:0;background:linear-gradient(to bottom,rgba(0,0,0,0.35) 0%,transparent 35%,transparent 65%,rgba(0,0,0,0.45) 100%);pointer-events:none;"></div>
               <span style="position:absolute;top:7px;left:7px;padding:2px 7px;border-radius:6px;background:rgba(20,22,26,0.82);border:1px solid rgba(255,255,255,0.12);color:#e5e7eb;font-size:10.5px;font-weight:500;">${esc(cur.baseModel || cur.family || 'LoRA')}</span>
               <span style="position:absolute;top:7px;right:7px;padding:2px 7px;border-radius:6px;background:rgba(20,22,26,0.82);border:1px solid rgba(255,255,255,0.12);color:#cbd5e1;font-size:10.5px;">${esc(fmtMb(cur.sizeBytes))}</span>
@@ -14037,6 +14199,7 @@
               <div class="cs-muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(trigStr)}">${trigStr ? `触发词：${esc(trigStr)}` : '无固定触发词'}</div>
               <div style="margin-top:auto;display:flex;gap:6px;align-items:center;padding-top:4px;">
                 <button type="button" class="cs-btn sm ${installed ? '' : 'primary'}" style="flex:1;height:30px;" data-civ-import="${esc(cur.versionId)}" data-civ-model="${esc(it.modelId)}" ${installed || runningJob ? 'disabled' : ''}>${esc(btnLabel)}</button>
+                <button type="button" class="cs-btn sm" style="height:30px;padding:0 9px;${faved ? 'color:#fbbf24;border-color:rgba(245,158,11,0.45);' : ''}" data-civ-fav="${esc(it.modelId)}" title="${faved ? '取消收藏' : '收藏这个 LoRA'}">${faved ? '★' : '☆'}</button>
                 <a href="${esc(it.modelUrl)}" target="_blank" rel="noopener noreferrer" class="cs-btn sm" style="height:30px;display:inline-flex;align-items:center;" title="在 Civitai 打开详情页">↗</a>
               </div>
             </div>
@@ -14044,11 +14207,12 @@
         }).join('');
 
         listEl.querySelectorAll('[data-civ-detail]').forEach((el) => {
-          el.onclick = () => {
-            savedListScroll = listEl.scrollTop;
-            detailModelId = el.dataset.civDetail || '';
-            detailImgIdx = 0;
-            renderDetail();
+          el.onclick = () => openModelDetail(el.dataset.civDetail);
+        });
+        listEl.querySelectorAll('[data-civ-fav]').forEach((b) => {
+          b.onclick = () => {
+            const target = findAnyModelById(b.dataset.civFav);
+            if (target) toggleFavoriteModel(target);
           };
         });
         listEl.querySelectorAll('[data-civ-ver-model]').forEach((sel) => {
@@ -14078,6 +14242,7 @@
           if (detailModelId) renderDetail();
           if (newlyDone) {
             showToast('Civitai LoRA 已导入完成！已标为 NEW 并置顶到角色库「最新」', 'ok', 3600);
+            refreshSaved();
             comfyApi('/api/collab/comfy/loras?limit=300').then((fresh) => {
               if (Array.isArray(fresh?.items)) state.lorasCache = fresh.items;
               if (state.viewTab === 'loras') renderBody();
@@ -14125,6 +14290,7 @@
       $('#cs-civ-nsfw', modal).onchange = () => doSearch(false);
       moreBtn.onclick = () => doSearch(true);
 
+      refreshSaved();
       refreshImports();
       doSearch(false);
       pollTimer = setInterval(() => {
@@ -14139,7 +14305,13 @@
   function openImportLoraModal(wf) {
     showModal('安全导入外部 LoRA (.safetensors)', `
       <p class="cs-muted" style="margin:0;">仅支持安全的 <code>.safetensors</code> 文件（会自动校验文件头并复制到 ComfyUI <code>models/loras/agentchat-external/</code> 目录）。大于 64MB 的文件建议直接粘贴本机路径导入。</p>
-      <div class="cs-field"><label>方式 A：本机 LoRA 文件完整路径（推荐，支持最大 2GB）</label><input id="cs-lora-path" type="text" placeholder="例如 D:\\Downloads\\my_style.safetensors"></div>
+      <div class="cs-field">
+        <label>方式 A：本机 LoRA 文件完整路径（推荐，支持最大 2GB）</label>
+        <div class="cs-input-row">
+          <input id="cs-lora-path" type="text" placeholder="例如 D:\\Downloads\\my_style.safetensors">
+          ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', target: 'cs-lora-path', title: '选择 LoRA 模型文件 (.safetensors)', filter: 'safetensors', label: '选择文件', cls: 'cs-btn sm' }) || ''}
+        </div>
+      </div>
       <div class="cs-field"><label>方式 B：或选择文件上传（≤ 64MB）</label><input id="cs-lora-file" type="file" accept=".safetensors"></div>
       <div class="cs-row-2">
         <div class="cs-field"><label>LoRA 分区定位</label><select id="cs-lora-cat"><option value="style">🎨 画风 / 通用 LoRA（每次常驻）</option><option value="character">👤 角色卡 LoRA（仅点名时调用）</option></select></div>

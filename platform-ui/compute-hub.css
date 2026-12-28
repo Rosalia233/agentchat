@@ -802,6 +802,26 @@ html[data-theme="light"] .ch-bar-track {
   border-color: rgba(70, 191, 114, 0.5);
 }
 
+.ch-input-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+.ch-input-row > .ch-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.ch-input-row > .ch-pick-btn {
+  flex-shrink: 0;
+  height: 34px;
+  padding: 0 11px;
+  white-space: nowrap;
+}
+
 .ch-switch-row {
   display: flex;
   align-items: center;

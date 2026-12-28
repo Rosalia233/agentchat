@@ -466,7 +466,10 @@
           </label>
           <label class="cbm-field">
             <span>工作目录 (cwd)</span>
-            <input class="cbm-input" id="cbm-cwd" value="" placeholder="留空默认用户主目录（选历史会话会自动带出）">
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input class="cbm-input" id="cbm-cwd" style="flex:1;min-width:0;" value="" placeholder="留空默认用户主目录（选历史会话会自动带出）">
+              ${window.AgentChatPickPath?.btnHtml?.({ mode: 'folder', target: 'cbm-cwd', title: '选择 Bot 工作目录', label: '选择', cls: 'cbm-btn' }) || ''}
+            </div>
           </label>
           <label class="cbm-field">
             <span>工具执行权限</span>
@@ -502,7 +505,10 @@
           <div class="cbm-two" style="margin-top:8px;">
             <label class="cbm-field">
               <span>可执行文件路径 / 命令</span>
-              <input class="cbm-input" id="cbm-command" value="${escHtml(selected.command || '')}" placeholder="自动探测或手填绝对路径">
+              <div style="display:flex;gap:6px;align-items:center;">
+                <input class="cbm-input" id="cbm-command" style="flex:1;min-width:0;" value="${escHtml(selected.command || '')}" placeholder="自动探测或手填绝对路径">
+                ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', target: 'cbm-command', title: '选择 CLI 可执行文件', filter: 'exe', label: '选择', cls: 'cbm-btn' }) || ''}
+              </div>
             </label>
             <label class="cbm-field">
               <span>额外 CLI 参数（可选）</span>
@@ -851,7 +857,10 @@
                   </label>
                   <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;grid-column:1 / -1;">
                     <span style="opacity:.75;">工作目录 (cwd)</span>
-                    <input class="cbm-input" data-ed-cwd value="${escHtml(bot.cwd || '')}" placeholder="留空默认用户主目录">
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <input class="cbm-input" data-ed-cwd style="flex:1;min-width:0;" value="${escHtml(bot.cwd || '')}" placeholder="留空默认用户主目录">
+                      ${window.AgentChatPickPath?.btnHtml?.({ mode: 'folder', title: '选择 Bot 工作目录', label: '选择', cls: 'cbm-btn' }) || ''}
+                    </div>
                   </label>
                   <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
                     <span style="opacity:.75;">执行权限</span>
@@ -870,7 +879,10 @@
                   </label>
                   <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
                     <span style="opacity:.75;">CLI 命令路径</span>
-                    <input class="cbm-input" data-ed-cmd value="${escHtml(bot.command || '')}" placeholder="自动探测或填绝对路径">
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <input class="cbm-input" data-ed-cmd style="flex:1;min-width:0;" value="${escHtml(bot.command || '')}" placeholder="自动探测或填绝对路径">
+                      ${window.AgentChatPickPath?.btnHtml?.({ mode: 'file', title: '选择 CLI 可执行文件', filter: 'exe', label: '选择', cls: 'cbm-btn' }) || ''}
+                    </div>
                   </label>
                   <label style="display:flex;flex-direction:column;gap:3px;font-size:11.5px;">
                     <span style="opacity:.75;">附加参数 (extraArgs)</span>
