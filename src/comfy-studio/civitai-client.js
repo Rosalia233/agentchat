@@ -804,16 +804,24 @@ export function createCivitaiClient({
         const strength = Number.isFinite(Number(recommendedStrength))
           ? Math.max(-2, Math.min(2, Number(recommendedStrength)))
           : 0.75;
+        const civTagsStr = Array.isArray(verData?.model?.tags) ? verData.model.tags.join(' ') : '';
+        const autoCat = category || (
+          /(?:^|[\s_\-\[\(（【])(?:style|画风|质感|lighting|aesthetic|concept|background|3d|watercolor)(?:$|[\s_\-\]\)）】])/i.test(`${modelName} ${civTagsStr}`)
+            ? 'style'
+            : (/(?:character|角色)/i.test(`${modelName} ${civTagsStr}`) ? 'character' : undefined)
+        );
         updateLoraMeta({
           dataDir,
           loraName: job.relativePath,
           triggerWords: trainedWords.join(', '),
           aliases: cleanAlias,
-          category: category || undefined,
+          category: autoCat,
           recommendedStrength: strength,
           family,
           notes: `Civitai #${modelId} v${cleanVerId} (${baseModelStr || family})`,
           source: 'civitai',
+          isNew: true,
+          importedAt: Date.now(),
         });
 
         job.status = 'completed';

@@ -6318,6 +6318,7 @@
 
     const charCount = localLoras.filter((l) => l.category === 'character').length;
     const styleCount = localLoras.length - charCount;
+    const newCount = localLoras.filter((l) => l.isNew).length;
     const families = [...new Set(localLoras.map((l) => String(l.family || '').trim()).filter(Boolean))];
 
     const filtered = localLoras.filter((item) => {
@@ -6332,6 +6333,16 @@
       }
       return true;
     }).sort((a, b) => {
+      const an = a.isNew ? 0 : 1;
+      const bn = b.isNew ? 0 : 1;
+      if (an !== bn) return an - bn;
+      if (filter === 'newest') {
+        const tsDiff = (Number(b.importedAt || b.updatedAt || 0)) - (Number(a.importedAt || a.updatedAt || 0));
+        if (tsDiff !== 0) return tsDiff;
+      } else if (a.isNew && b.isNew) {
+        const impDiff = (Number(b.importedAt || 0)) - (Number(a.importedAt || 0));
+        if (impDiff !== 0) return impDiff;
+      }
       const am = mountedByName.has(a.name) ? 0 : 1;
       const bm = mountedByName.has(b.name) ? 0 : 1;
       if (am !== bm) return am - bm;
@@ -6351,11 +6362,12 @@
       const strength = Number(mInfo?.l?.strengthModel ?? item.recommendedStrength ?? 0.75);
       const actMode = mInfo?.l?.activationMode === 'always' ? 'always' : 'mention';
       return `
-        <article class="cs-lora-lib-card ${isMounted ? 'is-mounted' : ''} ${isPack ? 'is-pack' : ''}" data-lib-lora="${esc(item.name)}">
+        <article class="cs-lora-lib-card ${isMounted ? 'is-mounted' : ''} ${isPack ? 'is-pack' : ''} ${item.isNew ? 'is-new' : ''}" data-lib-lora="${esc(item.name)}" ${item.isNew ? 'style="border-color:rgba(245,158,11,0.55);box-shadow:0 0 0 1px rgba(245,158,11,0.22);"' : ''}>
           <div class="cs-lora-lib-card-head">
             <div style="min-width:0;flex:1;">
               <div class="cs-lora-lib-title">
                 ${isChar ? '👤 ' : '🎨 '}${esc(primaryAlias || item.name)}
+                ${item.isNew ? `<span class="cs-mini-tag" style="margin-left:5px;background:rgba(245,158,11,0.22);color:#fbbf24;border:1px solid rgba(245,158,11,0.48);font-weight:700;" title="新导入尚未整理：编辑并保存资料或切换分类后自动取消 NEW 标记">NEW</span>` : ''}
                 ${item.family ? `<span class="cs-mini-tag is-bound" style="margin-left:5px;">${esc(item.family)}</span>` : ''}
                 ${isPack ? `<span class="cs-mini-tag" style="margin-left:4px;">含 ${roster.length} 位角色</span>` : ''}
               </div>
@@ -6393,7 +6405,8 @@
             <button type="button" class="cs-btn sm" data-lib-fixed>${(item.fixedPrompt || item.fixedNegative) ? '已固定 · 编辑' : '固定提示词'}</button>
             <input type="text" class="cs-lora-meta-input cs-lib-look-in" value="${esc(item.appearance || '')}" placeholder="固定形象（英文标签，选填）" title="这个角色默认的发型、眼睛、服装。润色提示词时会自动带上；你在提示词里说要换衣服时，以你说的为准">
           </div>` : ''}
-<div class="cs-meta-actions">              <button type="button" class="cs-btn sm" data-lib-toggle-cat="${esc(item.name)}" data-next-cat="${isChar ? 'style' : 'character'}" title="切换分类：角色卡 / 画风通用">${isChar ? '改画风' : '设角色'}</button>
+<div class="cs-meta-actions">              <button type="button" class="cs-btn sm primary" data-lib-save-meta="${esc(item.name)}" title="保存当前修改并清除 NEW 标记">保存修改</button>
+              <button type="button" class="cs-btn sm" data-lib-toggle-cat="${esc(item.name)}" data-next-cat="${isChar ? 'style' : 'character'}" title="切换分类：角色卡 / 画风通用">${isChar ? '改画风' : '设角色'}</button>
               ${/^agentchat-external\//i.test(String(item.name || '').replace(/\\/g, '/')) ? `<button type="button" class="cs-btn sm icon-only cs-lib-del-btn" data-lib-delete="${esc(item.name)}" title="从 LoRA 库删除（需要确认）">${csIcon('trash', 13)}</button>` : ''}</div>
           </div></details>
 
@@ -6461,6 +6474,7 @@
           <div class="cs-lora-lib-filter-row">
             <input type="search" id="cs-lib-search" class="cs-lora-lib-search" value="${esc(state.loraLibQuery || '')}" placeholder="搜索角色中文名（如：椿花、芙宁娜、今汐、守岸人、花火）或文件名…">
             <div class="cs-dir-chip-group" style="flex-wrap:wrap;">
+              <button type="button" class="cs-seg-chip ${filter === 'newest' ? 'active' : ''}" data-lib-filter="newest" title="优先把刚导入带 NEW 的 LoRA 与最近新增的排在最前面"${newCount && filter !== 'newest' ? ' style="border-color:rgba(245,158,11,0.5);color:#fbbf24;"' : ''}>✨ 最新${newCount ? ` (${newCount})` : ''}</button>
               <button type="button" class="cs-seg-chip ${filter === 'character' ? 'active' : ''}" data-lib-filter="character">👤 角色卡 (${charCount})</button>
               <button type="button" class="cs-seg-chip ${filter === 'mounted' ? 'active' : ''}" data-lib-filter="mounted">✓ 当前已挂载 (${mountedList.length})</button>
               <button type="button" class="cs-seg-chip ${filter === 'style' ? 'active' : ''}" data-lib-filter="style">🎨 画风/工具 (${styleCount})</button>
@@ -6794,12 +6808,14 @@
           triggerWords: trigIn?.value ?? '',
           ...(lookIn ? { appearance: lookIn.value } : {}),
         });
-        showToast('已保存中文备注与触发词', 'ok');
+        showToast('已保存资料并同步', 'ok');
+        renderLoraLibraryView(container);
       };
       aliasIn?.addEventListener('change', saveRow);
       famIn?.addEventListener('change', saveRow);
       trigIn?.addEventListener('change', saveRow);
       lookIn?.addEventListener('change', saveRow);
+      card.querySelector('[data-lib-save-meta]')?.addEventListener('click', saveRow);
       const sl = card.querySelector('.cs-lib-strength');
       const sv = card.querySelector('.cs-lib-strength-val');
       if (sl) {
@@ -13930,12 +13946,27 @@
               <div class="cs-muted" style="font-size:11.5px;">${esc(statusTxt)}</div>
             </div>
             <div style="display:flex;gap:6px;flex-shrink:0;">
+              ${j.status === 'completed' ? `<button type="button" class="cs-btn sm lavender" data-civ-view-newest="1">去最新查看</button>` : ''}
               ${needsAuth ? `<button type="button" class="cs-btn sm lavender" data-civ-open-key="1">去配置 Key</button>` : ''}
               ${j.status === 'failed' && j.versionId ? `<button type="button" class="cs-btn sm" data-civ-retry-ver="${esc(j.versionId)}" data-civ-retry-name="${esc(j.name || '')}">重试</button>` : ''}
               ${isRunning ? `<button type="button" class="cs-btn sm" data-civ-cancel="${esc(j.id)}">取消</button>` : ''}
             </div>
           </div>`;
         }).join('');
+        jobsEl.querySelectorAll('[data-civ-view-newest]').forEach((b) => {
+          b.onclick = async () => {
+            close();
+            state.viewTab = 'loras';
+            state.loraLibFilter = 'newest';
+            state.loraLibFamily = 'all';
+            state.loraLibQuery = '';
+            try {
+              const fresh = await comfyApi('/api/collab/comfy/loras?limit=300');
+              if (Array.isArray(fresh?.items)) state.lorasCache = fresh.items;
+            } catch {}
+            renderBody();
+          };
+        });
         jobsEl.querySelectorAll('[data-civ-open-key]').forEach((b) => {
           b.onclick = () => {
             keyPanelEl.style.display = 'block';
@@ -14046,7 +14077,11 @@
           renderList();
           if (detailModelId) renderDetail();
           if (newlyDone) {
-            showToast('Civitai LoRA 已导入完成并写入触发词！', 'ok', 3200);
+            showToast('Civitai LoRA 已导入完成！已标为 NEW 并置顶到角色库「最新」', 'ok', 3600);
+            comfyApi('/api/collab/comfy/loras?limit=300').then((fresh) => {
+              if (Array.isArray(fresh?.items)) state.lorasCache = fresh.items;
+              if (state.viewTab === 'loras') renderBody();
+            }).catch(() => {});
             loadBootstrap(true).catch(() => {});
           }
         } catch {}

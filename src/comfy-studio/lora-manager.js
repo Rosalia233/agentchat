@@ -890,6 +890,8 @@ export function updateLoraMeta({
   appearance = undefined,
   source = '',
   suppressAliases = undefined,
+  isNew = undefined,
+  importedAt = undefined,
 } = {}) {
   const key = normalizeRelPosix(loraName);
   if (!key) throw new Error('缺少 LoRA 名称');
@@ -903,6 +905,10 @@ export function updateLoraMeta({
   }
   const nextStrength = Number(recommendedStrength ?? prev.recommendedStrength ?? 0.7);
   const explicitCat = category !== undefined ? normalizeLoraCategory(category) : normalizeLoraCategory(prev.category);
+  const nextImportedAt = Number.isFinite(Number(importedAt)) && Number(importedAt) > 0
+    ? Number(importedAt)
+    : Number(prev.importedAt || 0);
+  const nextIsNew = isNew !== undefined ? Boolean(isNew) : false;
   const entry = {
     ...prev,
     name: key,
@@ -920,6 +926,8 @@ export function updateLoraMeta({
     // 反向别名：提示词命中这些词时跳过该 LoRA（如白丝 LoRA 遇到「薄白丝」）
     suppressAliases: String(suppressAliases ?? prev.suppressAliases ?? '').trim().slice(0, 800),
     source: String(source || prev.source || 'local'),
+    isNew: nextIsNew,
+    ...(nextImportedAt ? { importedAt: nextImportedAt } : {}),
     updatedAt: Date.now(),
   };
   map[key] = entry;
@@ -1021,7 +1029,9 @@ export function listLoras({
       appearance: meta.appearance || '',
       notes: meta.notes || '',
       source: meta.source || (name.startsWith('agentchat-external/') ? 'external' : 'local'),
-      importedAt: meta.importedAt || 0,
+      isNew: Boolean(meta.isNew),
+      importedAt: Number(meta.importedAt || 0),
+      updatedAt: Number(meta.updatedAt || 0),
     });
   }
 
@@ -1745,11 +1755,10 @@ export function importExternalLora({
           family: resolveLoraFamily({ filePath: destPath, metaFamily: meta?.family, name: finalFilename }),
           notes: meta?.notes || '',
           source: 'external',
+          isNew: true,
+          importedAt: Date.now(),
         });
-        const map = readLoraMetaMap(dataDir);
-        map[relativePath].importedAt = Date.now();
-        writeLoraMetaMap(dataDir, map);
-        return map[relativePath];
+        return entry;
       })()
     : null;
 
