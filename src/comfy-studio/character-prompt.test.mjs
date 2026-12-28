@@ -98,3 +98,53 @@ test('comfy-action loraMeta plans and applies character fixedPrompt via applyCom
   assert.equal(listLoras({ dataDir, inventory: { loras: [loraName] } }).items[0].fixedPrompt, '');
   assert.equal(listLoras({ dataDir, inventory: { loras: [loraName] } }).items[0].fixedNegative, '');
 });
+
+test('single-char alias 心 never misfires over strong trigger or common words, and other cards never strip full body / blonde hair', async (t) => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ac-char-guard-'));
+  t.after(() => fs.rm(dataDir, { recursive: true, force: true, maxRetries: 4 }));
+  const gratia = 'agentchat-external/gratia_sp_anima_v1.safetensors';
+  const xin = 'xin_v1-000008.safetensors';
+  const norma = 'norma_hollowell_v1.safetensors';
+  const velina = 'velina.safetensors';
+  updateLoraMeta({ dataDir, loraName: gratia, category: 'character', aliases: '肥兔子, 库拉蒂, Gratia', triggerWords: 'gratiasp', appearance: 'white leotard, blue necktie', family: 'anima' });
+  updateLoraMeta({ dataDir, loraName: xin, category: 'character', aliases: '心(单卡), 鸣潮心, 心月狐', triggerWords: 'hsin (wuthering waves)', appearance: 'long white hair, fox ears', family: 'anima' });
+  updateLoraMeta({ dataDir, loraName: norma, category: 'character', aliases: '诺玛', triggerWords: 'norma hollowell', appearance: 'full body, blue coat, open mouth', family: 'anima' });
+  updateLoraMeta({ dataDir, loraName: velina, category: 'character', aliases: '维里奈', triggerWords: 'velina', appearance: 'blonde hair, long blonde hair', family: 'anima' });
+  const wf = {
+    loaderFamily: 'anima',
+    loras: [
+      { name: gratia, enabled: true, category: 'character', activationMode: 'on_mention' },
+      { name: xin, enabled: true, category: 'character', activationMode: 'on_mention' },
+      { name: norma, enabled: true, category: 'character', activationMode: 'on_mention' },
+      { name: velina, enabled: true, category: 'character', activationMode: 'on_mention' },
+    ],
+  };
+  const pos = 'full body, wide shot, gratiasp, blonde hair, silver plate armor';
+  // Even when promptHint contains 心 (e.g. 不要背心 / 放心), explicit gratiasp wins and 心 must NOT load;
+  // and norma's `full body` / velina's `blonde hair` must NOT be stripped!
+  const sel = selectWorkflowLorasForExecution({
+    workflow: wf,
+    dataDir,
+    promptTexts: [pos, '改成盔甲，不要背心，放心画全身'],
+    basePositive: pos,
+  });
+  assert.deepEqual(sel.matchedCharacters.map((c) => c.name), [gratia]);
+  assert.equal(sel.otherCharacterTerms.includes('full body'), false);
+  assert.equal(sel.otherCharacterTerms.includes('blonde hair'), false);
+
+  // Pure standalone 「心穿礼服」 with no other strong trigger still matches 心
+  const selXin = selectWorkflowLorasForExecution({
+    workflow: wf,
+    dataDir,
+    promptTexts: ['1girl, white dress', '心穿礼服'],
+  });
+  assert.deepEqual(selXin.matchedCharacters.map((c) => c.name), [xin]);
+
+  // Common compound word 「穿背心」 alone must NOT misfire 心
+  const selCompound = selectWorkflowLorasForExecution({
+    workflow: wf,
+    dataDir,
+    promptTexts: ['1girl, tank top', '穿白色背心'],
+  });
+  assert.deepEqual(selCompound.matchedCharacters.map((c) => c.name), []);
+});

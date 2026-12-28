@@ -79,18 +79,41 @@ export function mapCivitaiBaseModelToFamily(baseModel = '') {
   return 'general';
 }
 
-export function sanitizeCivitaiPreviewUrl(rawUrl = '') {
+export function sanitizeCivitaiPreviewUrl(rawUrl = '', width = 450) {
   const raw = String(rawUrl || '').trim();
   if (!raw) return '';
   try {
     const u = new URL(raw);
     if (u.protocol !== 'https:' || u.hostname.toLowerCase() !== CIVITAI_IMAGE_HOST) return '';
-    // Use lightweight width=450 thumbnail transform instead of multi-megabyte original=true
-    u.pathname = u.pathname.replace(/\/original=true\//i, '/width=450/');
+    const w = Math.max(200, Math.min(1200, Math.round(Number(width) || 450)));
+    // Use lightweight width transform instead of multi-megabyte original=true
+    u.pathname = u.pathname.replace(/\/original=true\//i, `/width=${w}/`);
     return u.toString();
   } catch {
     return '';
   }
+}
+
+function stripCivitaiHtml(raw = '', maxLen = 1600) {
+  const s = String(raw || '');
+  if (!s.trim()) return '';
+  const cleaned = s
+    .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '• ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\r/g, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return cleaned.slice(0, maxLen);
 }
 
 export function sanitizeCivitaiFilename(rawName = '', fallbackVersionId = '') {
@@ -421,8 +444,16 @@ export function createCivitaiClient({
             ? v.trainedWords.map((w) => stripControlChars(w).slice(0, 120)).filter(Boolean).slice(0, 12)
             : [];
           const imgs = Array.isArray(v.images) ? v.images : [];
-          const safeImg = imgs.find((i) => !allowNsfw ? (Number(i?.nsfwLevel || 1) <= 1) : true) || imgs[0];
-          const previewUrl = sanitizeCivitaiPreviewUrl(safeImg?.url || '');
+          const filteredImgs = imgs.filter((i) => i && (!allowNsfw ? (Number(i?.nsfwLevel || 1) <= 1) : true));
+          const displayImgs = (filteredImgs.length ? filteredImgs : imgs.slice(0, 1))
+            .map((i) => ({
+              thumbUrl: sanitizeCivitaiPreviewUrl(i?.url || '', 450),
+              fullUrl: sanitizeCivitaiPreviewUrl(i?.url || '', 960),
+              prompt: stripControlChars(i?.meta?.prompt || '').slice(0, 1000),
+            }))
+            .filter((i) => i.thumbUrl)
+            .slice(0, 8);
+          const previewUrl = displayImgs[0]?.thumbUrl || '';
           const baseModelStr = stripControlChars(v.baseModel || '').slice(0, 60);
           const sha = String(f?.hashes?.SHA256 || '').trim().toLowerCase();
           validVersions.push({
@@ -435,6 +466,8 @@ export function createCivitaiClient({
             sizeBytes: Math.max(0, Math.round(Number(f.sizeKB || 0) * 1024)),
             sha256: SHA256_HEX_RE.test(sha) ? sha : '',
             previewUrl,
+            images: displayImgs,
+            description: stripCivitaiHtml(v.description || '', 1200),
             alreadyInstalled: isFilenameInstalled(safeFile),
           });
           if (validVersions.length >= 12) break;
@@ -459,8 +492,12 @@ export function createCivitaiClient({
         sizeBytes: chosen.sizeBytes,
         sha256: chosen.sha256,
         previewUrl: chosen.previewUrl,
+        images: chosen.images || [],
+        description: stripCivitaiHtml(m.description || '', 1800),
+        tags: (Array.isArray(m.tags) ? m.tags : []).map((t) => stripControlChars(t).slice(0, 40)).filter(Boolean).slice(0, 12),
         nsfw: Boolean(m.nsfw),
         downloads: Number(m?.stats?.downloadCount || 0),
+        likes: Number(m?.stats?.thumbsUpCount || m?.stats?.favoriteCount || 0),
         modelUrl: `https://civitai.com/models/${encodeURIComponent(String(m.id || ''))}`,
         alreadyInstalled: chosen.alreadyInstalled,
         versions: validVersions,

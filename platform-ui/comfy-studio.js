@@ -13511,14 +13511,23 @@
     let pollTimer = null;
     const completedIds = new Set();
     const selectedVersionByModel = new Map();
+    let detailModelId = '';
+    let detailImgIdx = 0;
+    let savedListScroll = 0;
 
     const fmtMb = (bytes) => bytes > 0 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : '未知大小';
+    const fmtNum = (n) => {
+      const v = Number(n) || 0;
+      if (v >= 10000) return `${(v / 10000).toFixed(1)}w`;
+      if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+      return String(v);
+    };
 
     const ctrlStyle = 'background:var(--airy-surface-subtle,#23262b);color:var(--airy-ink,#e5e7eb);border:1px solid var(--airy-hairline,rgba(255,255,255,0.12));border-radius:8px;padding:7px 10px;font-size:12.5px;outline:none;height:34px;box-sizing:border-box;';
     const optStyle = 'background:var(--airy-surface-solid,#23262b);color:var(--airy-ink,#e5e7eb);';
 
     showModal('Civitai LoRA 搜索与一键导入', `
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
+      <div id="cs-civ-search-bar" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px;">
         <input id="cs-civ-q" type="text" placeholder="搜关键词、#标签、@作者，或直接贴 Civitai 链接 / 模型 ID…" style="${ctrlStyle}flex:1;min-width:220px;">
         <select id="cs-civ-base" style="${ctrlStyle}width:136px;cursor:pointer;">
           <option value="" style="${optStyle}">全部底模</option>
@@ -13546,8 +13555,9 @@
       </div>
       <div id="cs-civ-jobs" style="margin-bottom:8px;"></div>
       <div id="cs-civ-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));grid-auto-rows:max-content;align-content:start;gap:12px;max-height:58vh;overflow-y:auto;padding:2px 4px 4px 2px;"></div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08);gap:10px;flex-wrap:wrap;">
-        <span class="cs-muted" style="font-size:11.5px;">支持 LORA / LoCon / DoRA 安全 .safetensors、直接贴 C 站链接/ID，并自动写入触发词。</span>
+      <div id="cs-civ-detail" style="display:none;max-height:66vh;overflow-y:auto;padding:2px 4px 4px 2px;"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid var(--airy-hairline,rgba(255,255,255,0.08));gap:10px;flex-wrap:wrap;">
+        <span class="cs-muted" style="font-size:11.5px;">支持 LORA / LoCon / DoRA 安全 .safetensors、点击预览图可看完整例图与简介。</span>
         <div style="display:flex;gap:8px;flex-shrink:0;">
           <button type="button" class="cs-btn sm" id="cs-civ-more" style="display:none;">加载更多</button>
           <button type="button" class="cs-btn sm" id="cs-civ-close">关闭</button>
@@ -13556,8 +13566,8 @@
     `, (modal, origClose) => {
       const dialogBox = $('.cs-modal', modal);
       if (dialogBox) {
-        dialogBox.style.width = 'min(900px, 92vw)';
-        dialogBox.style.maxWidth = '92vw';
+        dialogBox.style.width = 'min(940px, 94vw)';
+        dialogBox.style.maxWidth = '94vw';
       }
       const close = () => {
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
@@ -13567,9 +13577,203 @@
       $('#cs-civ-close', modal).onclick = close;
       modal.onclick = (e) => { if (e.target === modal) close(); };
 
+      const searchBarEl = $('#cs-civ-search-bar', modal);
       const listEl = $('#cs-civ-list', modal);
+      const detailEl = $('#cs-civ-detail', modal);
       const jobsEl = $('#cs-civ-jobs', modal);
       const moreBtn = $('#cs-civ-more', modal);
+
+      const startImportVersion = async (verId, modelId, btnEl) => {
+        const item = items.find((x) => x.modelId === modelId) || items.find((x) => x.versionId === verId);
+        if (btnEl) {
+          btnEl.disabled = true;
+          btnEl.textContent = '准备下载…';
+        }
+        try {
+          await comfyApi('/api/collab/comfy/civitai/import', {
+            method: 'POST',
+            body: JSON.stringify({
+              versionId: verId,
+              aliases: item?.name || '',
+            }),
+          });
+          showToast(`已开始下载导入「${item?.name || verId}」`, 'ok', 2800);
+          await refreshImports();
+        } catch (err) {
+          if (btnEl) {
+            btnEl.disabled = false;
+            btnEl.textContent = '一键下载导入';
+          }
+          showToast(err.message || '启动导入失败', 'error', 4000);
+        }
+      };
+
+      const renderDetail = () => {
+        const it = detailModelId ? items.find((x) => x.modelId === detailModelId) : null;
+        if (!it) {
+          detailModelId = '';
+          searchBarEl.style.display = 'flex';
+          listEl.style.display = 'grid';
+          detailEl.style.display = 'none';
+          moreBtn.style.display = (!hasMore || loading) ? 'none' : '';
+          return;
+        }
+        searchBarEl.style.display = 'none';
+        listEl.style.display = 'none';
+        detailEl.style.display = 'block';
+        moreBtn.style.display = 'none';
+
+        const vers = Array.isArray(it.versions) && it.versions.length ? it.versions : [it];
+        const chosenVid = selectedVersionByModel.get(it.modelId) || it.versionId;
+        const cur = vers.find((v) => v.versionId === chosenVid) || vers[0];
+        const imgs = Array.isArray(cur.images) && cur.images.length
+          ? cur.images
+          : (cur.previewUrl ? [{ thumbUrl: cur.previewUrl, fullUrl: cur.previewUrl, prompt: '' }] : []);
+        if (detailImgIdx >= imgs.length) detailImgIdx = 0;
+        const activeImg = imgs[detailImgIdx] || null;
+        const runningJob = activeImports.find((j) => j.versionId === cur.versionId && ['downloading', 'verifying'].includes(j.status));
+        const doneJob = activeImports.find((j) => j.versionId === cur.versionId && j.status === 'completed');
+        const installed = cur.alreadyInstalled || Boolean(doneJob);
+        const btnLabel = runningJob ? `下载中 ${runningJob.percent}%` : installed ? '已安装 ✓' : '一键下载导入';
+        const allTrigs = (cur.trainedWords || []).join(', ');
+        const descBlocks = [
+          cur.description ? `【版本说明】\n${cur.description}` : '',
+          it.description ? `【模型简介】\n${it.description}` : '',
+        ].filter(Boolean).join('\n\n');
+
+        detailEl.innerHTML = `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--airy-hairline,rgba(255,255,255,0.08));">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+              <button type="button" class="cs-btn sm" id="cs-civ-back">← 返回列表</button>
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:700;font-size:15px;color:var(--airy-ink,#f1f5f9);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(it.name)}">${esc(it.name)}</div>
+                <div class="cs-muted" style="font-size:11.5px;display:flex;gap:10px;flex-wrap:wrap;margin-top:2px;">
+                  ${it.creator ? `<span>作者 @${esc(it.creator)}</span>` : ''}
+                  ${it.downloads ? `<span>下载 ${esc(fmtNum(it.downloads))}</span>` : ''}
+                  ${it.likes ? `<span>点赞 ${esc(fmtNum(it.likes))}</span>` : ''}
+                </div>
+              </div>
+            </div>
+            <a href="${esc(it.modelUrl)}" target="_blank" rel="noopener noreferrer" class="cs-btn sm" style="display:inline-flex;align-items:center;gap:4px;">Civitai 原页 ↗</a>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;align-items:start;">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div style="position:relative;min-height:260px;max-height:46vh;border-radius:10px;background:#14161a;border:1px solid var(--airy-hairline,rgba(255,255,255,0.1));display:flex;align-items:center;justify-content:center;overflow:hidden;">
+                ${activeImg
+                  ? `<img src="${esc(activeImg.fullUrl || activeImg.thumbUrl)}" alt="${esc(it.name)}" referrerpolicy="no-referrer" style="max-width:100%;max-height:46vh;object-fit:contain;display:block;">`
+                  : '<span class="cs-muted" style="font-size:12px;">暂无预览图</span>'}
+                ${imgs.length > 1 ? `
+                  <button type="button" id="cs-civ-prev-img" class="cs-btn sm" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);background:rgba(15,17,22,0.78);color:#fff;border-color:rgba(255,255,255,0.2);padding:4px 9px;">‹</button>
+                  <button type="button" id="cs-civ-next-img" class="cs-btn sm" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:rgba(15,17,22,0.78);color:#fff;border-color:rgba(255,255,255,0.2);padding:4px 9px;">›</button>
+                  <span style="position:absolute;bottom:8px;right:8px;padding:2px 8px;border-radius:999px;background:rgba(15,17,22,0.78);color:#e5e7eb;font-size:11px;">${detailImgIdx + 1} / ${imgs.length}</span>
+                ` : ''}
+              </div>
+              ${imgs.length > 1 ? `
+                <div style="display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;">
+                  ${imgs.map((im, i) => `
+                    <button type="button" data-civ-thumb="${i}" style="padding:0;border:2px solid ${i === detailImgIdx ? 'var(--airy-accent,#7c6af7)' : 'transparent'};border-radius:6px;overflow:hidden;width:54px;height:54px;flex-shrink:0;background:#181a1e;cursor:pointer;">
+                      <img src="${esc(im.thumbUrl)}" referrerpolicy="no-referrer" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block;">
+                    </button>
+                  `).join('')}
+                </div>
+              ` : ''}
+              ${activeImg?.prompt ? `
+                <div style="padding:8px 10px;border-radius:8px;background:var(--airy-surface-subtle,rgba(255,255,255,0.04));border:1px solid var(--airy-hairline,rgba(255,255,255,0.08));">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+                    <span class="cs-muted" style="font-size:11px;font-weight:600;">该例图提示词</span>
+                    <button type="button" class="cs-btn sm" id="cs-civ-copy-img-prompt" style="height:24px;font-size:11px;padding:0 8px;">复制</button>
+                  </div>
+                  <div class="cs-muted" style="font-size:11.5px;line-height:1.45;max-height:74px;overflow-y:auto;word-break:break-word;">${esc(activeImg.prompt)}</div>
+                </div>
+              ` : ''}
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              ${vers.length > 1 ? `
+                <div>
+                  <div class="cs-muted" style="font-size:11.5px;margin-bottom:4px;">选择版本（共 ${vers.length} 个）</div>
+                  <select id="cs-civ-detail-ver" style="${ctrlStyle}width:100%;cursor:pointer;">
+                    ${vers.map((v) => `<option value="${esc(v.versionId)}" ${v.versionId === cur.versionId ? 'selected' : ''} style="${optStyle}">${esc(v.versionName || v.versionId)} · ${esc(v.baseModel || 'LoRA')} · ${esc(fmtMb(v.sizeBytes))}</option>`).join('')}
+                  </select>
+                </div>
+              ` : ''}
+              <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11.5px;">
+                <span style="padding:3px 8px;border-radius:6px;background:var(--airy-surface-subtle,rgba(255,255,255,0.06));border:1px solid var(--airy-hairline,rgba(255,255,255,0.1));">底模：${esc(cur.baseModel || cur.family || 'LoRA')}</span>
+                <span style="padding:3px 8px;border-radius:6px;background:var(--airy-surface-subtle,rgba(255,255,255,0.06));border:1px solid var(--airy-hairline,rgba(255,255,255,0.1));">大小：${esc(fmtMb(cur.sizeBytes))}</span>
+                ${cur.filename ? `<span class="cs-muted" style="padding:3px 8px;border-radius:6px;background:var(--airy-surface-subtle,rgba(255,255,255,0.04));border:1px solid var(--airy-hairline,rgba(255,255,255,0.08));max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(cur.filename)}">${esc(cur.filename)}</span>` : ''}
+              </div>
+
+              <div style="padding:9px 10px;border-radius:8px;background:var(--airy-surface-subtle,rgba(255,255,255,0.04));border:1px solid var(--airy-hairline,rgba(255,255,255,0.09));">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+                  <span style="font-size:12px;font-weight:600;">触发词</span>
+                  ${allTrigs ? `<button type="button" class="cs-btn sm" id="cs-civ-copy-trig" style="height:24px;font-size:11px;padding:0 8px;">复制触发词</button>` : ''}
+                </div>
+                <div style="font-size:12px;line-height:1.5;word-break:break-word;color:var(--airy-ink,#e5e7eb);">${allTrigs ? esc(allTrigs) : '<span class="cs-muted">作者未填写固定触发词</span>'}</div>
+              </div>
+
+              <button type="button" class="cs-btn ${installed ? '' : 'primary'}" id="cs-civ-detail-import" style="height:36px;width:100%;font-weight:600;" ${installed || runningJob ? 'disabled' : ''}>${esc(btnLabel)}</button>
+
+              ${descBlocks ? `
+                <div style="padding:9px 10px;border-radius:8px;background:var(--airy-surface-subtle,rgba(255,255,255,0.03));border:1px solid var(--airy-hairline,rgba(255,255,255,0.08));">
+                  <div class="cs-muted" style="font-size:11.5px;font-weight:600;margin-bottom:5px;">作者介绍与使用说明</div>
+                  <div style="font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word;max-height:180px;overflow-y:auto;color:var(--airy-ink,#d1d5db);">${esc(descBlocks)}</div>
+                </div>
+              ` : ''}
+
+              ${Array.isArray(it.tags) && it.tags.length ? `
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                  ${it.tags.map((t) => `<button type="button" class="cs-btn sm" data-civ-tag="${esc(t)}" style="height:24px;font-size:11px;padding:0 8px;" title="点击按 #${esc(t)} 搜索">#${esc(t)}</button>`).join('')}
+                </div>
+              ` : ''}
+            </div>
+          </div>
+        `;
+
+        $('#cs-civ-back', detailEl).onclick = () => {
+          detailModelId = '';
+          renderDetail();
+          listEl.scrollTop = savedListScroll;
+        };
+        $('#cs-civ-prev-img', detailEl)?.addEventListener('click', () => {
+          detailImgIdx = (detailImgIdx - 1 + imgs.length) % imgs.length;
+          renderDetail();
+        });
+        $('#cs-civ-next-img', detailEl)?.addEventListener('click', () => {
+          detailImgIdx = (detailImgIdx + 1) % imgs.length;
+          renderDetail();
+        });
+        detailEl.querySelectorAll('[data-civ-thumb]').forEach((tb) => {
+          tb.onclick = () => {
+            detailImgIdx = Number(tb.dataset.civThumb) || 0;
+            renderDetail();
+          };
+        });
+        $('#cs-civ-detail-ver', detailEl)?.addEventListener('change', (ev) => {
+          selectedVersionByModel.set(it.modelId, ev.target.value);
+          detailImgIdx = 0;
+          renderDetail();
+          renderList();
+        });
+        $('#cs-civ-detail-import', detailEl)?.addEventListener('click', (ev) => {
+          startImportVersion(cur.versionId, it.modelId, ev.currentTarget);
+        });
+        $('#cs-civ-copy-trig', detailEl)?.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(allTrigs); showToast('已复制触发词', 'ok'); }
+          catch { showToast('复制失败', 'error'); }
+        });
+        $('#cs-civ-copy-img-prompt', detailEl)?.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(activeImg.prompt); showToast('已复制该例图提示词', 'ok'); }
+          catch { showToast('复制失败', 'error'); }
+        });
+        detailEl.querySelectorAll('[data-civ-tag]').forEach((tb) => {
+          tb.onclick = () => {
+            detailModelId = '';
+            renderDetail();
+            $('#cs-civ-q', modal).value = `#${tb.dataset.civTag}`;
+            doSearch(false);
+          };
+        });
+      };
 
       const renderJobs = () => {
         const visible = activeImports.filter((j) => ['downloading', 'verifying', 'failed', 'completed'].includes(j.status)).slice(0, 4);
@@ -13602,7 +13806,7 @@
       };
 
       const renderList = () => {
-        moreBtn.style.display = (!hasMore || loading) ? 'none' : '';
+        moreBtn.style.display = (detailModelId || !hasMore || loading) ? 'none' : '';
         if (loading && !items.length) {
           listEl.innerHTML = '<div class="cs-empty-box" style="grid-column:1/-1;padding:28px;">正在搜索 Civitai…</div>';
           return;
@@ -13633,16 +13837,17 @@
               ? '已安装 ✓'
               : '一键下载导入';
           return `<div style="display:flex;flex-direction:column;border-radius:10px;overflow:hidden;border:1px solid rgba(255,255,255,0.09);background:#22252a;min-height:268px;">
-            <div style="position:relative;height:164px;flex-shrink:0;background:#181a1e;display:flex;align-items:center;justify-content:center;overflow:hidden;">
+            <div data-civ-detail="${esc(it.modelId)}" title="点击查看完整例图、简介与全部触发词" style="position:relative;height:164px;flex-shrink:0;background:#181a1e;display:flex;align-items:center;justify-content:center;overflow:hidden;cursor:pointer;">
               ${cur.previewUrl
                 ? `<img src="${esc(cur.previewUrl)}" alt="${esc(it.name)}" referrerpolicy="no-referrer" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block;" onerror="this.style.display='none'">`
                 : '<span class="cs-muted" style="font-size:12px;">无预览图</span>'}
               <div style="position:absolute;inset:0;background:linear-gradient(to bottom,rgba(0,0,0,0.35) 0%,transparent 35%,transparent 65%,rgba(0,0,0,0.45) 100%);pointer-events:none;"></div>
               <span style="position:absolute;top:7px;left:7px;padding:2px 7px;border-radius:6px;background:rgba(20,22,26,0.82);border:1px solid rgba(255,255,255,0.12);color:#e5e7eb;font-size:10.5px;font-weight:500;">${esc(cur.baseModel || cur.family || 'LoRA')}</span>
               <span style="position:absolute;top:7px;right:7px;padding:2px 7px;border-radius:6px;background:rgba(20,22,26,0.82);border:1px solid rgba(255,255,255,0.12);color:#cbd5e1;font-size:10.5px;">${esc(fmtMb(cur.sizeBytes))}</span>
+              ${Array.isArray(cur.images) && cur.images.length > 1 ? `<span style="position:absolute;bottom:6px;right:7px;padding:1px 6px;border-radius:5px;background:rgba(20,22,26,0.78);color:#e5e7eb;font-size:10px;">${cur.images.length} 图 · 详情</span>` : '<span style="position:absolute;bottom:6px;right:7px;padding:1px 6px;border-radius:5px;background:rgba(20,22,26,0.72);color:#cbd5e1;font-size:10px;">点图看详情</span>'}
             </div>
             <div style="padding:10px;display:flex;flex-direction:column;gap:6px;flex:1;">
-              <div style="font-weight:600;font-size:12.5px;color:#f1f5f9;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:34px;" title="${esc(it.name)}">${esc(it.name)}</div>
+              <div data-civ-detail="${esc(it.modelId)}" style="font-weight:600;font-size:12.5px;color:#f1f5f9;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:34px;cursor:pointer;" title="${esc(it.name)}（点击查看详情）">${esc(it.name)}</div>
               ${vers.length > 1 ? `
                 <select data-civ-ver-model="${esc(it.modelId)}" style="background:#1b1e23;color:#cbd5e1;border:1px solid rgba(255,255,255,0.1);border-radius:6px;padding:3px 6px;font-size:11px;width:100%;outline:none;">
                   ${vers.map((v) => `<option value="${esc(v.versionId)}" ${v.versionId === cur.versionId ? 'selected' : ''} style="background:#1b1e23;color:#e5e7eb;">${esc(v.versionName || v.versionId)} (${esc(v.baseModel || 'LoRA')})</option>`).join('')}
@@ -13657,6 +13862,14 @@
           </div>`;
         }).join('');
 
+        listEl.querySelectorAll('[data-civ-detail]').forEach((el) => {
+          el.onclick = () => {
+            savedListScroll = listEl.scrollTop;
+            detailModelId = el.dataset.civDetail || '';
+            detailImgIdx = 0;
+            renderDetail();
+          };
+        });
         listEl.querySelectorAll('[data-civ-ver-model]').forEach((sel) => {
           sel.onchange = () => {
             selectedVersionByModel.set(sel.dataset.civVerModel, sel.value);
@@ -13664,27 +13877,7 @@
           };
         });
         listEl.querySelectorAll('[data-civ-import]').forEach((b) => {
-          b.onclick = async () => {
-            const verId = b.dataset.civImport;
-            const item = items.find((x) => x.modelId === b.dataset.civModel) || items.find((x) => x.versionId === verId);
-            b.disabled = true;
-            b.textContent = '准备下载…';
-            try {
-              await comfyApi('/api/collab/comfy/civitai/import', {
-                method: 'POST',
-                body: JSON.stringify({
-                  versionId: verId,
-                  aliases: item?.name || '',
-                }),
-              });
-              showToast(`已开始下载导入「${item?.name || verId}」`, 'ok', 2800);
-              await refreshImports();
-            } catch (err) {
-              b.disabled = false;
-              b.textContent = '一键下载导入';
-              showToast(err.message || '启动导入失败', 'error', 4000);
-            }
-          };
+          b.onclick = () => startImportVersion(b.dataset.civImport, b.dataset.civModel, b);
         });
       };
 
@@ -13701,6 +13894,7 @@
           }
           renderJobs();
           renderList();
+          if (detailModelId) renderDetail();
           if (newlyDone) {
             showToast('Civitai LoRA 已导入完成并写入触发词！', 'ok', 3200);
             loadBootstrap(true).catch(() => {});

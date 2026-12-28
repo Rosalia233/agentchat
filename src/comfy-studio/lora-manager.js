@@ -835,6 +835,9 @@ export function doesPromptMatchLora(entry = {}, ...promptTexts) {
  * names must not be fired by one shared character). So "椿花" names 椿花's own card without also
  * firing a pack that merely lists "椿", while "心穿礼服" still finds 心's own card.
  */
+// 常见含「心」的日常中文双字词：防止「背心/小心/核心/重心/放心/开心」等普通词误触发单字角色别名「心」。
+const COMMON_XIN_COMPOUNDS_RE = /(?:背心|小心|开心|放心|担心|核心|中心|安心|爱心|耐心|专心|细心|贴心|诚心|真心|狠心|伤心|关心|留心|顺心|省心|随心|舒心|甜心|动心|分心|用心|居心|良心|内心|重心|心理|心态|心情|心意|心里|心中|心跳|心动|心脏|掌心|手心|脚心|眉心|点心|空心|实心|偏心|操心|费心|粗心|灰心|寒心|黑心|红心|同心|齐心|全心|一心|花心|变心|走心|上心|交心|谈心|知心|暖心|揪心|痛心|恶心|善心|野心|雄心|决心|信心|恒心|童心|私心|热心|好心|虚心|忠心|苦心|痴心|多心|疑心|戒心|死心|甘心|忍心|违心|初心|本心)/g;
+
 export function selectMentionedCharacters(entries = [], ...promptTexts) {
   const list = (Array.isArray(entries) ? entries : []).filter(Boolean);
   const strong = list.filter((e) => doesPromptMatchLora(e, ...promptTexts));
@@ -854,13 +857,14 @@ export function selectMentionedCharacters(entries = [], ...promptTexts) {
   }
   const combined = promptTexts.map((t) => String(t || '').trim()).filter(Boolean).join('\n').toLowerCase();
   if (!combined) return [];
+  const scrubbedForSingle = combined.replace(COMMON_XIN_COMPOUNDS_RE, ' ');
   return list.filter((e) => {
     const terms = tokenizeMatcherTerms(e?.aliases, { isAlias: true }).map((a) => stripAliasNotes(a)).filter(Boolean);
     const singles = terms.filter((a) => isSingleCjkAlias(a));
     if (!singles.length) return false;
     // Roster packs (many names on one card, or an explicit "全角色" label) must not be fired by one shared character.
     if (terms.some((a) => isRosterLabel(a)) || terms.length >= ROSTER_MIN_TERMS) return false;
-    return singles.some((a) => textMatchesTerm(combined, a, { isAlias: true }));
+    return singles.some((a) => textMatchesTerm(a === '心' ? scrubbedForSingle : combined, a, { isAlias: true }));
   });
 }
 
@@ -1049,8 +1053,22 @@ export function listLoras({
  */
 function resolveMentionedCharacterSet(onMention = [], promptTexts = [], userAddedText = '') {
   if (!onMention.length) return new Set();
-  const userMentioned = selectMentionedCharacters(onMention, String(promptTexts?.[1] || ''), userAddedText);
-  const mentioned = new Set(userMentioned.length ? userMentioned : selectMentionedCharacters(onMention, ...promptTexts));
+  // 1. 优先看用户输入中的强匹配（触发词或多字别名），避免单字别名压过明确角色触发词。
+  const userStrong = onMention.filter((e) => doesPromptMatchLora(e, String(promptTexts?.[1] || ''), userAddedText));
+  let picked = userStrong.length
+    ? selectMentionedCharacters(onMention, String(promptTexts?.[1] || ''), userAddedText)
+    : [];
+  // 2. 用户输入无强匹配时，再看全文的强匹配（例如 positive 里已明确写了 gratiasp）。
+  if (!picked.length) {
+    const allStrong = onMention.filter((e) => doesPromptMatchLora(e, ...promptTexts));
+    if (allStrong.length) picked = selectMentionedCharacters(onMention, ...promptTexts);
+  }
+  // 3. 只有全文没有任何强匹配时，才允许退回单字中文别名（如「心穿礼服」）。
+  if (!picked.length) {
+    const userSingle = selectMentionedCharacters(onMention, String(promptTexts?.[1] || ''), userAddedText);
+    picked = userSingle.length ? userSingle : selectMentionedCharacters(onMention, ...promptTexts);
+  }
+  const mentioned = new Set(picked);
   if (mentioned.size > 1) {
     const combined = promptTexts.map((t) => String(t || '').trim()).filter(Boolean).join('\n').toLowerCase();
     const byAlias = (e) => tokenizeMatcherTerms(e.aliases || '', { isAlias: true })
@@ -1350,31 +1368,40 @@ export function selectWorkflowLorasForExecution({
 
   // ---- 第一步：先算要剔除的词，再用剔除后的文本做最终匹配 ----
   // 否则白丝 LoRA 会在剔除前就被默认提示词里的 "white stockings" 匹配上，剔掉词它却还挂在链里。
+  const NEVER_STRIP_UNIVERSAL_TAG_RE = /^(?:masterpiece|best quality|highres|absurdres|full body|wide shot|long shot|medium shot|cowboy shot|upper body|lower body|portrait|close-?up|from above|from below|from side|from behind|solo|1girl|1boy|2girls|multiple girls|standing|sitting|lying|walking|looking at viewer|open mouth|closed mouth|closed eyes|smile|blush|breasts?|large breasts|medium breasts|small breasts|huge breasts|flat chest|bare shoulders|cleavage|dress|skirt|gloves|white gloves|black gloves|long hair|short hair|very long hair|hair ornament|jewelry|earrings)$/i;
   const otherCharacterTerms = [];
   if (mentioned.size > 0) {
-    // 2026-12-23 关键修复：构建「当前出场角色自有的触发词与外观白名单」，绝不允许把未出场角色与当前角色共有的发色/瞳色/发型/服饰（如 pink hair / blue eyes / twintails）误删！
+    // 2026-12-23 关键修复：构建「当前出场角色自有的触发词、外观与用户微调固定词白名单」，绝不允许误删！
     const ownProtectedTerms = new Set();
     for (const m of [...named, ...alwaysOn]) {
       for (const tok of tokenizeMatcherTerms(m.triggerWords || '', { isAlias: false })) {
         const low = String(tok || '').trim().toLowerCase();
         if (low) ownProtectedTerms.add(low);
       }
-      for (const tok of String(m.appearance || '').split(',')) {
+      for (const tok of [...String(m.appearance || '').split(','), ...promptParts(m.fixedPrompt || '')]) {
         const low = tok.trim().toLowerCase();
         if (low) ownProtectedTerms.add(low);
       }
     }
-    // 需要剔除描述的「其他角色」= 未被点名的 on_mention 卡 + 预判阶段就归为未出场的卡
+    const baseAndPosText = `${String(basePositive || '')}\n${positiveText}`;
+    // 需要剔除描述的「其他角色」= 未被点名的 on_mention 卡
     const others = onMention.filter((e) => !mentioned.has(e));
     for (const e of others) {
       for (const tok of tokenizeMatcherTerms(e.triggerWords || '', { isAlias: false })) {
         const low = String(tok || '').trim().toLowerCase();
         if (low && !ownProtectedTerms.has(low)) otherCharacterTerms.push(tok);
       }
-      for (const tok of String(e.appearance || '').split(',')) {
-        const t = tok.trim();
-        const low = t.toLowerCase();
-        if (t && !ownProtectedTerms.has(low)) otherCharacterTerms.push(t);
+      // 只有当该未出场角色确实曾残留在当前/基准提示词里（命中触发词或强别名）时，才剔除其外观标签；
+      // 绝不用毫不相干角色卡里的 blonde hair / full body 去误杀当前角色的头发和构图！
+      const leakedFromOther = doesPromptMatchLora(e, baseAndPosText);
+      if (leakedFromOther) {
+        for (const tok of String(e.appearance || '').split(',')) {
+          const t = tok.trim();
+          const low = t.toLowerCase();
+          if (t && !ownProtectedTerms.has(low) && !NEVER_STRIP_UNIVERSAL_TAG_RE.test(low) && !LEADING_FRAMING_TAG_RE.test(low)) {
+            otherCharacterTerms.push(t);
+          }
+        }
       }
     }
     // 2026-12-22 用户要求：被点名的角色卡自带服装不是白丝时，不要强行套白丝。
