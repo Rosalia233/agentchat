@@ -9,12 +9,13 @@ const ui=path.resolve('platform-ui');
 const edge=['ProgramFiles(x86)','ProgramFiles'].map(k=>path.join(process.env[k]||'','Microsoft','Edge','Application','msedge.exe')).find(fs.existsSync);
 const fixture=fs.readFileSync('electron/site-ui.test.mjs','utf8').split('function setup()')[1].split('async function exercise')[0].trim().replace(/    if \(url\.origin===location\.origin.+?return nativeFetch\(input, options\);/,'').replace("groups: [], friends", "kbs:[], bindings:{groupIds:{},roomIds:{}}, groups: [], friends");
 const html=fs.readFileSync(path.join(ui,'index.html'),'utf8').replace(/<head[^>]*>/i,tag=>tag+'<script>localStorage.setItem("collab-guide-seen-v2","1");localStorage.setItem("agent-chat-onboarding-v2",JSON.stringify({status:"skipped",version:"2.5.31-20261129-v2"}));(function()'+fixture+')()</script>');
-export async function openWorkspace(t,width,theme,height=800) {
+export async function openWorkspace(t,width,theme,height=800,{studioHandler}={}) {
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-ux-edge-'));
  const server=http.createServer((req,res)=>{
   const p=new URL(req.url,'http://localhost').pathname;
   res.setHeader('Content-Security-Policy',"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; form-action 'none'");
   if(p==='/app'){res.setHeader('Content-Type','text/html;charset=utf-8');return res.end(html);}
+  if(studioHandler && p.startsWith('/studio/'))return studioHandler(req,res,p);
   const file=path.resolve(ui,'.'+p);
   if(file.startsWith(ui+path.sep)&&/\.(js|css|svg|webp|png|woff2?)$/.test(file)&&fs.existsSync(file)){
    res.setHeader('Content-Type',({'.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'})[path.extname(file)]||'application/octet-stream');

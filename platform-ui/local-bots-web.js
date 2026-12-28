@@ -48,9 +48,111 @@
     const r=await original('/api/me',{headers:{authorization:'Bearer '+token},cache:'no-store'}),d=await r.json();
     const id=r.ok?d.user?.id||'':'';ownerCache={token,id,at:Date.now()};return id;
   }
-  window.fetch=async(input,options={})=>{
-    if(typeof input!=='string'||!binding?.enabled)return original(input,options);
+  // Device assistants have their own ID namespace. Route the entire conversation,
+  // including SSE and cancellation, through the authenticated per-account service.
+  const onComputer=host=>['127.0.0.1','localhost','[::1]'].includes(host);
+  const loopback=value=>{try{return onComputer(new URL(value).hostname);}catch{return false;}};
+  const isDeviceId=id=>/^ab_pc[a-f0-9]{16}$/.test(id);
+  const deviceError=error=>Response.json({error},{status:409});
+  const unpack=s=>Uint8Array.from(atob(s||''),ch=>ch.charCodeAt(0));
+  function pack(text){
+    const bytes=new TextEncoder().encode(text);
+    let s='';
+    for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    return btoa(s);
+  }
+  async function deviceRequest(path,options,provision=false){
+    const desktop=window.AgentChatDesktop;
+    if(!desktop?.localBotRequest)return deviceError('请用运行模型的电脑打开本机助手');
+    const token=localStorage.getItem('agent-chat-token')||localStorage.getItem('qqa-platform-token');
+    if(!token)return deviceError('请先登录再使用本机助手');
+    const signal=options.signal;
+    signal?.throwIfAborted();
+    const requestId=crypto.randomUUID();
+    let unsubscribe,ended=false,stream;
+    const cleanup=()=>{ended=true;unsubscribe?.();signal?.removeEventListener('abort',cancel);};
+    function cancel(){
+      if(ended)return;
+      cleanup();
+      desktop.localBotCancel(requestId);
+      stream?.error(new DOMException('Aborted','AbortError'));
+    }
+    signal?.addEventListener('abort',cancel,{once:true});
+    try{
+      const headers=new Headers(options.headers);
+      if(options.body!=null&&typeof options.body!=='string')return deviceError('本机助手只支持发送 JSON 请求');
+      const response=await desktop.localBotRequest({requestId,path,token,method:options.method||'GET',
+        deviceModel:provision,headers:{'content-type':headers.get('content-type')||'application/json',accept:headers.get('accept')||'*/*'},
+        bodyBase64:options.body?pack(options.body):undefined});
+      signal?.throwIfAborted();
+      if(!response?.ok)return deviceError(response?.error||'本机助手无响应，请重新打开客户端');
+      if(response.status===401)return deviceError('本机授权已失效，请重新连接本机助手');
+      const init={status:response.status,headers:response.headers};
+      if(!response.streamId)return new Response([204,205,304].includes(response.status)?null:unpack(response.bodyBase64),init);
+      const id=response.streamId;
+      return new Response(new ReadableStream({
+        start(controller){
+          stream=controller;
+          unsubscribe=desktop.onLocalBotStream(msg=>{
+            if(ended||msg.id!==id)return;
+            if(msg.error||msg.done){
+              cleanup();
+              if(msg.error)controller.error(new Error(msg.error));else controller.close();
+            }else if(msg.chunk)controller.enqueue(unpack(msg.chunk));
+          });
+          desktop.localBotStreamStart(id);
+        },
+        cancel(){stream=null;cancel();}
+      }),init);
+    }catch(e){
+      if(signal?.aborted)throw e;
+      return deviceError('本机助手服务连接失败，请检查客户端是否仍在运行');
+    }finally{if(!stream)cleanup();}
+  }
+  async function combinedList(input,options){
+    const [cloud,local]=await Promise.all([original(input,options),deviceRequest('/api/apibots',options)]);
+    if(!cloud.ok||!local.ok)return cloud;
+    const data=await local.json();
+    const extra=(data.bots||[]).filter(b=>isDeviceId(b.id));
+    if(!extra.length)return cloud;
+    const listing=await cloud.json(),ids=new Set(extra.map(b=>b.id));
+    const headers=new Headers(cloud.headers);
+    for(const h of ['content-length','content-encoding','etag'])headers.delete(h);
+    return Response.json({...listing,bots:[...extra,...(listing.bots||[]).filter(b=>!ids.has(b.id))]},{headers});
+  }
+  const routeBotRequest=async(input,options={})=>{
+    if(typeof input!=='string')return original(input,options);
     const url=new URL(input,location.href);
+    const path=url.pathname;
+    if(url.origin===location.origin&&(path==='/api/api-profiles/models'||/^\/api\/apibots(?:\/|$)/.test(path))){
+      const method=String(options.method||'GET').toUpperCase();
+      const native=!binding?.enabled&&!onComputer(location.hostname);
+      const id=path.split('/')[3];
+      if(native&&isDeviceId(id))return deviceRequest(path+url.search,options);
+      if(native&&window.AgentChatDesktop?.localBotRequest&&path==='/api/apibots'&&method==='GET')
+        return combinedList(input,options);
+      if((method==='POST'&&(path==='/api/apibots'||path==='/api/api-profiles/models'))||
+          (method==='PATCH'&&/^\/api\/apibots\/[^/]+$/.test(path))){
+        let data;
+        try{data=JSON.parse(options.body);}catch{}
+        if(loopback(data?.baseUrl)){
+          if(native&&method==='PATCH')return deviceError('这个助手保存在云端，请在 AI 指挥舱点「在本机新建副本」');
+          if(!native&&binding?.enabled&&path==='/api/api-profiles/models'){
+            input='/api/apibots/local-models';
+            url.pathname=input;
+          }
+          if(native){
+            if(!window.AgentChatDesktop?.localBotRequest)return deviceError('本机模型请使用电脑客户端接入，网页无法访问你的电脑');
+            const creating=path==='/api/apibots';
+            if(creating)data.deviceModel=true;
+            return deviceRequest(creating?path:'/api/apibots/local-models',{...options,body:JSON.stringify(data)},true);
+          }
+          if(path==='/api/apibots'&&method==='POST'&&!data.apiKey&&!data.sourceBotId&&!data.apiProfileId)
+            options={...options,body:JSON.stringify({...data,apiKey:'local'})};
+        }
+      }
+    }
+    if(!binding?.enabled)return original(input,options);
     // #2（12-07）：心情面板请求 /api/local-mood/*，以前白名单漏了它 → 官网源下 404「读取失败」。
     //   心情接口只在本机服务上存在，和 /api/apibots 一样总是走本机，不受「当前是否在 AI 页」限制。
     if(url.origin!==location.origin||!/^\/(?:api\/(?:apibots|local-mood|external-memory|media|files|stickers)|media|files|stickers)(?:\/|$)/.test(url.pathname))return original(input,options);
@@ -114,7 +216,13 @@
     if(r.status===401)return new Response(JSON.stringify({error:'本机授权已失效，请回到 Windows 客户端重新连接本机 Bot'}),{status:409,headers:{'content-type':'application/json'}});
     return r;
   };
+  window.fetch=routeBotRequest;
   window.AgentChatLocalBots={
+    createLocalModel(options){
+      const data=JSON.parse(options.body);
+      if(options.method!=='POST'||!loopback(data.baseUrl))throw Error('请使用本机算力页显示的模型地址');
+      return routeBotRequest('/api/apibots',options);
+    },
     enabled:()=>!!binding?.enabled,
     mediaSource:()=>binding?.enabled ? 'http://127.0.0.1:3322' : location.origin,
     /** 设置/读取远程地址（手机通过隧道连电脑时用） */

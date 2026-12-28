@@ -157,6 +157,22 @@ async function loadApiProfiles() {
   }
 }
 
+function apiBotPlacement(bot) {
+  let loopback = false;
+  try { loopback = ['127.0.0.1','localhost','[::1]'].includes(new URL(bot.baseUrl).hostname); } catch {}
+  const localStore = !!(bot.localNative || bot.deviceModel || window.AgentChatLocalBots?.enabled?.() ||
+    ['127.0.0.1','localhost','[::1]'].includes(location.hostname));
+  const misplaced = loopback && !localStore;
+  const label = misplaced ? '待接入本机' : localStore ? '本机' : '云端';
+  const hint = misplaced ? '云端无法通过本机地址连接你的电脑' : localStore ? '需要电脑开机并保持服务运行' : '保存在服务器';
+  return { loopback, localStore, misplaced, label, hint };
+}
+
+function apiBotBadge(bot, tag) {
+  const p = apiBotPlacement(bot);
+  return `<${tag} class="apibot-where ${p.localStore || p.misplaced ? 'local' : 'cloud'}" title="${p.hint}">${p.label}</${tag}>`;
+}
+
 function renderApiBotList() {
   const box = $('apibot-list');
   if (!box) return;
@@ -173,10 +189,7 @@ function renderApiBotList() {
     const row = document.createElement('button');
     row.type = 'button';
     row.className = 'apibot-item' + (!apiBotState.selectedCliBotId && bot.id === apiBotState.currentId ? ' active' : '');
-    // 本机 Bot 依赖电脑开机；云端 Bot 存服务器，手机随时能用。
-    const where = bot.localNative
-      ? '<i class="apibot-where local" title="依赖这台电脑，关机后不能用">本机</i>'
-      : '<i class="apibot-where cloud" title="存在服务器，手机随时能用">云端</i>';
+    const where = apiBotBadge(bot,'i');
     row.innerHTML = `<span class="apibot-item-avatar">${avatarImg(bot.avatar, bot.name)}</span><span class="apibot-item-copy"><b>${esc(bot.name)}${where}</b><small>${esc(bot.model)}</small></span>`;
     row.oncontextmenu = event => showContextMenu(event, [{label:'打开详情面板',onClick:()=>openBotDataPanel('api',bot.id,bot.name)}]);
     row.onclick = () => { apiBotState.selectedCliBotId = ''; selectApiBot(bot.id); };
@@ -381,20 +394,21 @@ function renderApiBotPanel() {
   // #3（12-07）AI 指挥舱：驾驶舱头图（头像 / 模型 / 可用状态 / 快捷私聊与拉群）+ 人设 / 记忆 / 技能关键配置 + 高对比遥测卡
   const host = (() => { try { return new URL(bot.baseUrl).host; } catch { return String(bot.baseUrl || ''); } })();
   const mem = bot.memoryEngine || {};
+  const placement = apiBotPlacement(bot);
+  const copy = placement.misplaced && apiBotState.bots.find(item=>item.deviceModel && item.baseUrl===bot.baseUrl && item.model===bot.model);
+  const canCopy = placement.misplaced && !!window.AgentChatDesktop?.localBotRequest && !!window.AgentChatLocalBots?.createLocalModel;
   const persona = String(bot.systemPrompt || '').replace(/\s+/g, ' ').trim();
   panel.innerHTML = `
     <header class="apibot-head ck-head">
       <div class="apibot-head-main ck-id">
         <div class="apibot-avatar ck-avatar">${avatarImg(bot.avatar, bot.name)}</div>
         <div class="ck-copy">
-          <div class="ck-name-row"><h2>${esc(bot.name)}</h2>${bot.localNative
-            ? '<span class="apibot-where local" title="依赖这台电脑，关机后不能用">本机</span>'
-            : '<span class="apibot-where cloud" title="存在服务器，手机随时能用">云端</span>'}<span class="ck-status" id="apibot-ck-status" data-status="${esc(bot.status || 'unverified')}">${esc(({ ready: '可用', error: '连接失败', busy: '回复中', unverified: '待验证' })[bot.status] || '待验证')}</span></div>
+          <div class="ck-name-row"><h2>${esc(bot.name)}</h2>${apiBotBadge(bot,'span')}<span class="ck-status" id="apibot-ck-status" data-status="${esc(bot.status || 'unverified')}">${esc(({ ready: '可用', error: '连接失败', busy: '回复中', unverified: '待验证' })[bot.status] || '待验证')}</span></div>
           <div class="ck-chips">
             <span class="ck-chip ck-model" title="模型">${esc(bot.model)}</span>
             <span class="ck-chip" title="接口地址">${esc(host)}</span>
-            <span class="ck-chip" title="密钥">${bot.localNative && bot.localModel ? '本机模型 · 无需密钥' : '密钥 ' + esc(bot.keyMask || '未设置')}</span>
-            <span class="ck-chip">${bot.localNative ? '电脑需开机' : '手机随时能用'}</span>
+            <span class="ck-chip" title="密钥">${placement.loopback ? '本机模型' : '密钥 ' + esc(bot.keyMask || '未设置')}</span>
+            <span class="ck-chip">${placement.misplaced ? '需在电脑接入' : placement.localStore ? '电脑需开机' : '手机随时能用'}</span>
           </div>
         </div>
       </div>
@@ -406,6 +420,11 @@ function renderApiBotPanel() {
         <button type="button" class="danger-text" id="apibot-delete">删除</button>
       </div>
     </header>
+    ${placement.loopback ? `<div class="ck-chips" id="apibot-device-help" role="status">
+      <span>${placement.misplaced ? '这个助手存在云端，无法连接你的电脑。' + (canCopy ? '可复制配置到本机，原对话保留，密钥需重新填写。' : '请在电脑客户端接入。') : '请确认算力页的模型已在线，端口与这里一致。'}</span>
+      ${canCopy ? `<button type="button" id="apibot-device-copy" class="primary">${copy ? '打开本机助手' : '在本机新建副本'}</button>` : ''}
+      ${window.AgentChatComputeHub && (window.AgentChatDesktop || placement.localStore) ? '<button type="button" id="apibot-device-settings">查看框架设置</button>' : ''}
+    </div>` : ''}
     <div class="ck-config" role="group" aria-label="关键配置">
       <button type="button" class="ck-cfg ck-cfg-persona" data-ck-goto="edit"><span>人设</span><b>${persona ? esc(persona.slice(0, 80)) + (persona.length > 80 ? '…' : '') : '未设置人设（点这里写一段）'}</b></button>
       <button type="button" class="ck-cfg" data-ck-goto="memory"><span>记忆</span><b>${mem.layered === false ? '已关闭' : '分层记忆'} · ${mem.autoCapture ? '自动记' : '只记手动'}${mem.recall === false ? ' · 不召回' : ''}</b></button>
@@ -420,6 +439,27 @@ function renderApiBotPanel() {
     <div id="apibot-body" class="apibot-body"></div>
   `;
   renderApiBotTelemetry(bot);
+  $('apibot-device-settings')?.addEventListener('click',()=>window.AgentChatComputeHub?.openSettings?.());
+  $('apibot-device-copy')?.addEventListener('click',async event=>{
+    if (copy) return selectApiBot(copy.id);
+    const btn=event.currentTarget;
+    btn.disabled=true;
+    try {
+      const payload={name:('本机 · '+bot.name).slice(0,40),baseUrl:bot.baseUrl,model:bot.model,apiType:bot.apiType,
+        systemPrompt:bot.systemPrompt,temperature:bot.temperature,maxTokens:bot.maxTokens,contextWindowTokens:bot.contextWindowTokens};
+      const response=await window.AgentChatLocalBots.createLocalModel({method:'POST',body:JSON.stringify(payload)});
+      const data=await response.json();
+      if(!response.ok) throw Error(data.error || '本机助手创建失败');
+      if (!data.bot?.deviceModel) throw Error('未连接到本机服务，请更新电脑客户端');
+      await loadApiBots();
+      await selectApiBot(data.bot.id);
+    } catch (error) {
+      if(btn.isConnected) {
+        btn.disabled=false;
+        $('apibot-device-help').querySelector('span').textContent=error.message;
+      }
+    }
+  });
   $('apibot-quick-chat').onclick = () => (typeof window.openApiBotConversation === 'function' ? window.openApiBotConversation(bot.id) : null);
   $('apibot-quick-group').onclick = () => { apiBotState.tab = 'groups'; renderApiBotPanel(); };
   panel.querySelectorAll('[data-ck-goto]').forEach((b) => {

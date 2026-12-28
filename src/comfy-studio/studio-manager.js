@@ -87,6 +87,7 @@ import {
   normalizeLoraCategory,
   resolveWorkflowLoraContext,
   selectWorkflowLorasForExecution,
+  applyFixedCharacterPrompts,
   stockingsGuardNegative,
   stripTermsFromPositive,
   readLoraMetaMap,
@@ -1580,7 +1581,7 @@ async function polishForStudio(ownerId,wf,input) {
     getComfyModelsDir: () => config.comfyModelsDir,
     getMirror: () => config.downloadMirror || 'hf-mirror',
     statfsFn,
-    onComplete: () => { cachedObjectInfo = null; },
+    onComplete: () => { cachedObjectInfo = null; cachedDiskScan = null; },
     ...(downloaderOptions || {}),
   });
   const civitaiClient = createCivitaiClient({
@@ -5463,6 +5464,14 @@ async function polishForStudio(ownerId,wf,input) {
         extraModelsDir: config.comfyModelsDir,
       });
       working.loras = kept;
+      // The caller already selected the cast (e.g. comic panels). Respect it
+      // without running alias matching a second time or trusting client text.
+      if (working.params && kept.length) {
+        const metadata = readLoraMetaMap(dataDir);
+        const cards = kept.filter(l => (l.category || metadata[l.name]?.category) === 'character')
+          .map(l => metadata[l.name]).filter(Boolean);
+        working.params.positive = applyFixedCharacterPrompts(working.params.positive, cards);
+      }
       return {
         workingWf: working,
         matchedCharacters: [],
@@ -5494,6 +5503,7 @@ async function polishForStudio(ownerId,wf,input) {
         ? `${sel.missingCharacterTriggers.join(', ')}, ${basePos}`
         : sel.missingCharacterTriggers.join(', ');
     }
+    if (working.params) working.params.positive = applyFixedCharacterPrompts(working.params.positive, sel.matchedCharacters);
     if (working.params && working.mode === 'preset') {
       // 有丝袜时把脚留在丝袜里（默认提示词的 detailed toes 会把脚趾往裸露推）
       const guard = stockingsGuardNegative(working.params.positive);
@@ -5736,6 +5746,9 @@ async function polishForStudio(ownerId,wf,input) {
       const check = () => {
         const j = findOwnerJob(ownerId, jobId);
         if (!j) return { done: true, err: new Error('任务不存在') };
+        // The room mirror selects completed jobs, so status is persisted before the
+        // final copy. Do not release dependent tools while that copy is in flight.
+        if (j.status === 'completed' && activeJobId === j.id && !disposed) return { done: false };
         if (['completed', 'failed', 'cancelled'].includes(j.status)) return { done: true, job: j };
         return { done: false };
       };
@@ -6585,9 +6598,22 @@ async function polishForStudio(ownerId,wf,input) {
       if (route === '/api/collab/comfy/bootstrap' && req.method === 'GET') {
         const env = await inspectEnvironment({ refreshObjectInfo: url.searchParams.get('refresh') === '1' });
         const catalog = matchCatalogToEnvironment(env.hardware, env.inventory, { style: 'all' });
+        const rescan = url.searchParams.get('refresh') === '1';
         const ownerWorkflows = workflows
           .filter((w) => String(w.ownerId) === String(ownerId))
-          .map((w) => sanitizeWorkflowForViewer(w, { isLocal, comfyDir: config.comfyDir }));
+          .map(w => {
+            // Re-evaluate the saved graph against the new inventory without changing
+            // its revision, parameters, user trust or the on-disk workflow record.
+            const graph = w.graph || w.rawGraph;
+            const known = env.inventory.hasLiveObjectInfo || env.inventory.hasDiskScan;
+            const snapshot = graph && known && (rescan || !w.lastValidation || w.lastValidation.missingModels?.length)
+              ? { ...w, lastValidation: validateWorkflowGraph(graph, {
+                  objectInfo: env.objectInfo, inventory: env.inventory, hardware: env.hardware,
+                  allowUntrustedNodes: Boolean(w.allowUntrustedNodes), trustedGraphHash: String(w.trustedGraphHash || ''),
+                }) }
+              : w;
+            return sanitizeWorkflowForViewer(snapshot, { isLocal, comfyDir: config.comfyDir });
+          });
         const ownerJobs = listOwnerJobsForViewer(ownerId, { isLocal, limit: 200 });
         json(res, 200, {
           ok: true,
@@ -7564,9 +7590,10 @@ async function polishForStudio(ownerId,wf,input) {
           triggerWords: input?.triggerWords,
           aliases: input?.aliases,
           category: input?.category,
-          recommendedStrength: input?.recommendedStrength ?? 0.75,
-          family: input?.family || '',
-          notes: input?.notes || '',
+          recommendedStrength: input?.recommendedStrength,
+          family: input?.family,
+          notes: input?.notes,
+          fixedPrompt: input?.fixedPrompt,
           appearance: input?.appearance,
           suppressAliases: input?.suppressAliases,
         });
@@ -8366,6 +8393,7 @@ async function polishForStudio(ownerId,wf,input) {
             ? `${loraSel.missingCharacterTriggers.join(', ')}, ${workingWf.params.positive}`
             : loraSel.missingCharacterTriggers.join(', ');
         }
+        if (workingWf.params) workingWf.params.positive = applyFixedCharacterPrompts(workingWf.params.positive, loraSel.matchedCharacters);
         {
           const guard = stockingsGuardNegative(workingWf.params.positive);
           if (guard && !String(workingWf.params.negative || '').includes('barefoot')) {

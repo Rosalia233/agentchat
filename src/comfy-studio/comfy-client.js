@@ -375,6 +375,7 @@ export function buildInventory({ comfyDir = '', objectInfo = null, diskScan = nu
 
   const checkpoints = mergeUniqueNames(
     extractComboList(obj, 'CheckpointLoaderSimple', 'ckpt_name'),
+    extractComboList(obj, 'CheckpointLoader', 'ckpt_name'),
     disk.checkpoints,
   );
   const diffusionModels = mergeUniqueNames(
@@ -391,6 +392,8 @@ export function buildInventory({ comfyDir = '', objectInfo = null, diskScan = nu
     extractComboList(obj, 'CLIPLoaderGGUF', 'clip_name'),
     extractComboList(obj, 'DualCLIPLoader', 'clip_name1'),
     extractComboList(obj, 'DualCLIPLoader', 'clip_name2'),
+    ...['DualCLIPLoaderGGUF', 'TripleCLIPLoader', 'TripleCLIPLoaderGGUF'].flatMap(cls =>
+      ['clip_name1','clip_name2','clip_name3'].map(key => extractComboList(obj, cls, key))),
     disk.clips,
     disk.textEncoders,
   );
@@ -405,6 +408,7 @@ export function buildInventory({ comfyDir = '', objectInfo = null, diskScan = nu
   );
   const controlnets = mergeUniqueNames(
     extractComboList(obj, 'ControlNetLoader', 'control_net_name'),
+    extractComboList(obj, 'DiffControlNetLoader', 'control_net_name'),
     disk.controlnets,
   );
   const upscalers = mergeUniqueNames(

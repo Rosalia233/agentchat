@@ -5159,3 +5159,27 @@ html[data-theme="light"] #workspace-comfy .cs-hw-banner h3 { color: var(--airy-i
   #workspace-comfy .cs-first-step p{flex-basis:100%}
   #workspace-comfy .cs-topbar-right .cs-tab{min-height:34px}
 }
+
+/* Keep missing-file actions readable in the workbench, inspector and narrow dialogs. */
+.cs-workflow-issue, .cs-repair { display:grid; gap:10px; min-width:0; overflow-wrap:anywhere; }
+.cs-workflow-issue { flex-shrink:0; max-height:32vh; overflow:auto; }
+.cs-repair p, .cs-repair-error { margin:0; line-height:1.6; }
+.cs-repair-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; min-width:0; }
+.cs-repair-actions .cs-btn { max-width:100%; height:auto; min-height:30px; white-space:normal; }
+.cs-repair-list { max-height:36dvh; overflow:auto; min-width:0; }
+.cs-repair-file { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px; padding:10px 0; border-block-end:1px solid var(--airy-line,currentColor); }
+.cs-repair-file strong { font-size:13px; font-weight:550; user-select:text; }
+.cs-repair-file small { grid-column:1/-1; color:var(--airy-ink-muted,inherit); }
+.cs-repair label { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.cs-repair a { color:inherit; text-decoration:underline; }
+.cs-repair-error:empty { display:none; }
+.cs-cp-repair { overflow-wrap:anywhere; font-size:12px; line-height:1.5; }
+
+.cs-fixed-editor { display: grid; gap: 14px; min-width: 0; }
+.cs-fixed-editor .cs-field { min-width: 0; gap: 6px; }
+.cs-fixed-editor :is(select, textarea) { box-sizing: border-box; max-width: 100%; width: 100%; }
+.cs-fixed-editor textarea { resize: vertical; line-height: 1.55; }
+.cs-fixed-editor .cs-muted { overflow-wrap: anywhere; line-height: 1.5; }
+.cs-fixed-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.cs-fixed-actions .primary { margin-left: auto; }
+.cs-pol-char-bar [data-cs-fixed] { font-size: 11px; }

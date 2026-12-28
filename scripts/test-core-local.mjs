@@ -23,13 +23,16 @@ const tests = [
   "electron/compute-ui.test.mjs",
   "electron/platform-desktop-regressions.test.mjs"
 ];
-if (extended) tests.push('src/comfy-studio/fleet-console.test.mjs','src/platform-async-io.test.mjs',
+if (extended) tests.push('electron/mobile-studio-entry.test.mjs','src/desktop-continuity.test.mjs','src/comfy-studio/character-prompt.test.mjs',
+  'src/comfy-studio/model-recovery.test.mjs','electron/studio-recovery.test.mjs',
+  'src/comfy-studio/fleet-console.test.mjs','src/platform-async-io.test.mjs',
   'src/collab/personal-assistant.test.mjs','src/collab/member-sessions.test.mjs','src/platform-image.test.mjs','src/platform-file-extract.test.mjs','src/comfy-studio/lifecycle-downloader.test.mjs',
+  'src/comfy-studio/lora-trainer.test.mjs',
   'electron/workspace-scroll.test.mjs','electron/ui-throughput.test.mjs','src/platform-collab-tools.test.mjs', 'src/collab/long-run.test.mjs', 'electron/site-ui.test.mjs',
   'src/local-knowledge/knowledge-hub.test.mjs','src/local-knowledge/knowledge-v2.test.mjs',
   'src/local-mcp/model-tools.test.mjs','src/local-automation/mcp-automation.test.mjs',
   'src/local-automation/automation-v2.test.mjs','src/local-characters/character-card.test.mjs');
-const out = path.join(root, 'evidence', extended ? 'perf-v3059' : 'core-local');
+const out = path.join(root, 'evidence', extended ? 'mobile-studio-recovery' : 'core-local');
 fs.mkdirSync(out, { recursive: true });
 const temp = fs.mkdtempSync(path.join(out, 'run-'));
 const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp,
@@ -53,9 +56,10 @@ try {
     .map(([, name, amount]) => [name, Number(amount)]));
   const failures = [];
   for (const line of tap.split(/^not ok /m).slice(1)) {
-    const location = line.match(/^\s+location: (.+)$/m)?.[1]?.replaceAll('\\', '/') || '';
-    const test = tests.find(file => location.includes(file));
-    failures.push(test ? test + (location.match(/:\d+:\d+/)?.[0] || '') : 'case ' + (line.match(/^\d+/)?.[0] || '?'));
+    const location = line.match(/^\s+location: (.+)$/m)?.[1]?.replace(/\\+/g, '/') || '';
+    const test = tests.find(file => location.includes(file) || location.includes(path.basename(file)));
+    const stackLine = test && line.split('stack:').slice(1).join('').split(path.basename(test))[1]?.match(/^:\d+:\d+/)?.[0];
+    failures.push(test ? test + (stackLine || location.match(/:\d+:\d+/)?.[0] || '') : 'case ' + (line.match(/^\d+/)?.[0] || '?'));
   }
   const passed = result.status === 0 && !result.error && counts.tests >= tests.length &&
     counts.pass === counts.tests && ['fail','cancelled','skipped','todo'].every(k => counts[k] === 0);

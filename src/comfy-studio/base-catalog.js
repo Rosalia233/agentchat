@@ -5980,16 +5980,19 @@ function matchRequirementAgainstInventory(presetId, req, inventory, tierId) {
     }
   }
   const patterns = req.patternsByTier?.[tierId] || req.patterns || [];
-  let matched = null;
+  const dlSpec = resolveRequirementDownloadSpec(presetId, req, tierId);
+  const expected = dlSpec?.filename;
+  let matched = expected && pool.find(p => String(p.name).split(/[\\/]/).pop().toLowerCase() === expected.toLowerCase());
   for (const pat of patterns) {
+    if (matched) break;
     const hit = pool.find((p) => pat.test(p.name));
     if (hit) {
       matched = hit;
       break;
     }
   }
-  const recommendedFilename = req.recommendedFilenames?.[tierId] || req.recommendedFilename || '';
-  const dlSpec = resolveRequirementDownloadSpec(presetId, req, tierId);
+  // The workflow must request the very same filename that will land on disk.
+  const recommendedFilename = dlSpec?.filename || req.recommendedFilenames?.[tierId] || req.recommendedFilename || '';
   return {
     slot: req.slot,
     label: req.label,
@@ -6555,8 +6558,9 @@ export function evaluateEnhancersAgainstInventory(inventory, hardware) {
   const items = COMMUNITY_ENHANCERS.map((entry) => {
     const fileChecks = (entry.files || []).map((f) => {
       const pool = Array.isArray(inventory?.[f.inventoryKey]) ? inventory[f.inventoryKey] : [];
-      let matched = '';
+      let matched = pool.find(name => String(name).split(/[\\/]/).pop().toLowerCase() === f.filename.toLowerCase()) || '';
       for (const pat of f.patterns || []) {
+        if (matched) break;
         const hit = pool.find((name) => pat.test(String(name)));
         if (hit) { matched = String(hit); break; }
       }
@@ -6605,4 +6609,40 @@ export function evaluateEnhancersAgainstInventory(inventory, hardware) {
       supportsNativeFp8: Boolean(arch?.supportsNativeFp8),
     },
   };
+}
+
+// Only advertise an automatic repair for an exact catalog filename in the
+// correct loader family. Never take a URL or destination from imported JSON.
+const loaderFolders = {
+  checkpoints: 'checkpoints', unets: 'unet', diffusionModels: 'diffusion_models',
+  clips: 'clip', vaes: 'vae', loras: 'loras', controlnets: 'controlnet', upscalers: 'upscale_models',
+};
+let repairIndex;
+function indexRepairs() {
+  const index = new Map();
+  const add = (spec) => {
+    if (!spec.filename || !spec.expectedBytes || !/^[a-f0-9]{64}$/.test(spec.sha256)) return;
+    const key = spec.targetSubdir + '/' + spec.filename.toLowerCase();
+    if (!index.has(key)) index.set(key, spec);
+    else if (index.get(key)?.sha256 !== spec.sha256) index.set(key, null);
+  };
+  for (const preset of BASE_MODEL_CATALOG) {
+    for (const tier of VRAM_TIER_DEFS) resolveCatalogDownloadSpecs(preset.id, tier.id).forEach(add);
+  }
+  for (const item of COMMUNITY_ENHANCERS) resolveEnhancerDownloadSpecs(item.id).forEach(add);
+  return index;
+}
+
+export function describeMissingModel(slot, file) {
+  const folder = Object.hasOwn(loaderFolders, slot) ? loaderFolders[slot] : '';
+  if (!folder) return {};
+  const fallback = { targetDir: 'models/' + folder };
+  if (typeof file !== 'string' || !file || /[\\/:?\0\r\n]/.test(file)) return fallback;
+  repairIndex ??= indexRepairs();
+  const lower = file.toLowerCase();
+  const spec = repairIndex.get(folder + '/' + lower)
+    ?? (slot === 'clips' && !repairIndex.has(folder + '/' + lower) ? repairIndex.get('text_encoders/' + lower) : null);
+  if (!spec) return fallback;
+  const { presetId, tier, slot: downloadSlot, expectedBytes, targetSubdir } = spec;
+  return { targetDir: 'models/' + targetSubdir, download: { presetId, tier, slot: downloadSlot, expectedBytes } };
 }

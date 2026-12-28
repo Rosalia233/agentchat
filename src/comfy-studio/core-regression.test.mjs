@@ -541,3 +541,58 @@ test('创作优先下无独显或目标卡缺失时，保留 Ollama 和托管模
     assert.equal(requests.includes('/api/generate'), false);
   }
 });
+
+test('launcher distinguishes real child state, loading 503, ready, exit and intentional stop during delayed telemetry',async t=>{
+  let ready=false, release;
+  const blocked=new Promise(resolve=>{release=resolve;});
+  t.after(()=>release());
+  const model='C:/Glimmer Coder 393/模型.gguf';
+  const {hub,config,children}=gpuFixture(t,{
+    systemMonitor:{getSnapshot:async()=>{await blocked;return {gpus:[]};}},
+    fetchImpl:async url=>{
+      const p=new URL(url);
+      if(p.port!=='19426')return Response.json({});
+      if(p.pathname==='/health')return Response.json({status:ready?'ok':'loading'},{status:ready?200:503});
+      return Response.json({data:[{id:model}]});
+    },
+  });
+  const sample=async()=> (await hub.getOverview({force:true,rescan:false})).engines.llama;
+  await hub.startLlamaServer({...config,ctxSize:262144});
+  const first=await sample();
+  assert.equal(first.online,false);
+  assert.equal(first.managedRunning,true);
+  assert.equal(first.status,'starting');
+  assert.equal(first.openaiUrl,'http://127.0.0.1:19426/v1');
+  release();ready=true;
+  for(let i=0;i<8&&!((await sample()).online);i++)await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal((await sample()).activeModel,model);
+  ready=false;
+  children[0].exitCode=1;
+  children[0].emit('exit',1);
+  const failed=await sample();
+  assert.equal(failed.managedRunning,false);
+  assert.equal(failed.online,false);
+  assert.match(failed.failure,/已退出/);
+  assert.equal(failed.status,'offline');
+  await hub.startLlamaServer(config);
+  await hub.stopLlamaServer();
+  const stopped=await sample();
+  assert.equal(stopped.failure,'');
+  assert.equal(stopped.managedRunning,false);
+});
+
+test('an occupied local model port is reported without spawning a second engine',async t=>{
+  const listener=http.createServer();
+  await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));
+  t.after(()=>listener.close());
+  const dir=temp(t);
+  const file='模型.gguf';
+  fs.writeFileSync(path.join(dir,file),'fake model');
+  const binPath=path.join(dir,'empty.exe');
+  fs.writeFileSync(binPath,'');
+  const hub=createComputeHub({dataDir:dir,systemMonitor:{getSnapshot:async()=>({gpus:[]})},
+    fetchImpl:async()=>Response.json({}),execFileFn:async()=>({stdout:''})});
+  t.after(()=>hub.dispose());
+  await assert.rejects(hub.startLlamaServer({binPath,modelsDir:dir,selectedModel:file,port:listener.address().port}),/端口.*占用/);
+  assert.equal(listener.listening,true);
+});

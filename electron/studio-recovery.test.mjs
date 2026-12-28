@@ -1,0 +1,315 @@
+import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { openWorkspace } from './edge-workspace-fixture.mjs';
+
+async function start(t,width,theme) {
+  const {js}=await openWorkspace(t,width,theme,width===360?780:800);
+  await js(`
+    await AgentChatCollab.openRoom('r');
+    AgentChatCollab.close({immediate:true,fromPopstate:true});
+    const original=window.fetch;
+    window.repairCalls=[];
+    window.streams=[];
+    window.gpuItems=[];
+    window.getOne=s=>document.querySelector(s);
+    window.nap=ms=>new Promise(r=>setTimeout(r,ms));
+    window.fakeWf={id:'example',name:'测试工作流',revision:1,mode:'raw',kind:'image',
+      params:{width:512,height:512,steps:20},loras:[],graph:{},
+      lastValidation:{executable:false,errors:['本机缺少工作流引用的模型文件：test'],missingModels:[
+        {file:'qwen-image-Q6_K.gguf',slot:'unets',targetDir:'models/unet',download:{presetId:'qwen-image',slot:'unet',tier:'high_vram',expectedBytes:1048576}},
+        {file:'qwen-image-Q6_K.gguf',slot:'unets',targetDir:'models/unet',download:{presetId:'qwen-image',slot:'unet',tier:'high_vram',expectedBytes:1048576}},
+        {file:'unknown_'+'x'.repeat(120)+'.safetensors',slot:'loras',targetDir:'models/loras'}
+      ]}};
+    window.bootSample={ok:true,localExecution:true,config:{comfyModelsDir:'D:/测试 模型',workspaceConfirmed:true,downloadMirror:'hf-mirror'},
+      health:{online:true},workflows:[fakeWf,{...fakeWf,id:'other',name:'另一个工作流'}],
+      downloads:{tasks:[]},hardware:{gpus:[],vramTier:'mid_vram'},catalog:{items:[],effectiveTier:'mid_vram'},jobs:[],inventory:{source:'disk'}};
+    window.fetch=async(input,init={})=>{
+      const p=new URL(input.url||input,location.href).pathname;
+      if(p.endsWith('/comfy/bootstrap')){
+        if(window.delayBoot) return new Promise(done=>{window.releaseBoot=()=>done(Response.json(delayBoot));});
+        return Response.json(bootSample);
+      }
+      if(p.endsWith('/comfy/config')){
+        repairCalls.push({method:init.method,part:'config',mirror:JSON.parse(init.body).downloadMirror});
+        return Response.json({ok:init.method==='PUT'},{status:init.method==='PUT'?200:404});
+      }
+      if(p.endsWith('/comfy/downloads')){
+        if(init.method==='POST'){
+          const item=JSON.parse(init.body);
+          repairCalls.push(item);
+          bootSample.downloads.tasks=[{...item,id:'one-file',slot:'unet',filename:'test.gguf',status:'downloading'}];
+        }
+        return Response.json({ok:true,...bootSample.downloads});
+      }
+      if(p.includes('/downloads/') && p.endsWith('/cancel')){
+        if(window.rejectCancel)return Response.json({ok:false,error:'busy'},{status:409});
+        const task=bootSample.downloads.tasks[0];
+        task.status='cancelled';
+        return Response.json({ok:true,task,...bootSample.downloads});
+      }
+      if(p.includes('/jobs/') && p.endsWith('/events')){
+        const entry={id:p.split('/').at(-2),aborted:false};
+        streams.push(entry);
+        return new Response(new ReadableStream({start(c){
+          init.signal?.addEventListener('abort',()=>{entry.aborted=true;c.close();},{once:true});
+        }}));
+      }
+      if(p.endsWith('/compute/overview'))return Response.json({ok:true,overview:{
+        profile:'balanced',hardware:{gpus:[]},engines:{},logs:[],profiles:[],ggufModels:gpuItems,
+        curatedOllamaModels:[{id:'hf.co/test/repo',name:'test',label:'test',sizeGB:1,cat:'general'}],modelFleet:[]}});
+      if(p.endsWith('/compute/models/files'))return new Promise(done=>{window.finishPick=()=>done(Response.json({ok:true,repo:'test/repo',files:[]}));});
+      return original(input,init);
+    };
+  `);
+  return js;
+}
+
+for (const [w,theme] of [[360,'light'],[1280,'dark']]) {
+  test('Edge '+w+' missing files, directory-only setup, source selection, pause and retry',async t=>{
+    const js=await start(t,w,theme);
+    await js("await AgentChatComfyStudio.openWorkflow('example');await nap(200)");
+    assert.equal(await js("return !!getOne('#cs-wb-dl-missing-btn')"),true,'workbench action');
+    const modal=await js(`
+      getOne('#cs-wb-dl-missing-btn').click();
+      const el=getOne('.cs-repair');
+      return {files:el.querySelectorAll('.cs-repair-file').length,
+        guide:el.innerText.includes('models/loras') && !!el.querySelector('[data-repair-lora]'),
+        before:repairCalls.length,overflow:Math.max(0,el.scrollWidth-el.clientWidth,document.documentElement.scrollWidth-innerWidth)};
+    `);
+    assert.deepEqual(modal,{files:2,guide:true,before:0,overflow:0},'model guide');
+    const submitted=await js(`
+      getOne('#cs-repair-source').value='huggingface';
+      getOne('[data-repair-start]').click();await nap(120);
+      return repairCalls;
+    `);
+    assert.deepEqual(submitted,[{presetId:'qwen-image',tier:'high_vram',slots:['unet'],mirror:'huggingface'}]);
+    await js(`
+      if(!getOne('#cs-dl-switch-mirror-btn'))getOne('#cs-dl-dock-toggle')?.click();
+      getOne('#cs-dl-switch-mirror-btn')?.click();
+      await nap(150);
+    `);
+    assert.equal(await js("return repairCalls.some(i=>i.part==='config' && i.method==='PUT')"),true,'mirror button method');
+    assert.equal(await js("return repairCalls.find(i=>i.part==='config')?.mirror"),'hf-mirror','must switch away from the actual task source');
+    assert.equal(await js("return repairCalls.at(-1)?.mirror"),'hf-mirror','requeued task uses chosen mirror');
+    const result=await js(`
+      bootSample.downloads.tasks[0].status='failed';
+      await nap(1700);
+      const toast=getOne('#cs-toast');
+      return {failed:toast.classList.contains('danger'),success:toast.textContent.includes('下载已完成')};
+    `);
+    assert.deepEqual(result,{failed:true,success:false},'failed download must not report successful completion');
+    await js(`
+      getOne('[data-dl-resume-preset]').click();await nap(100);
+      bootSample.downloads.tasks[0].status='cancelled';
+      await nap(1700);
+    `);
+    assert.equal(await js("return getOne('#cs-toast').textContent.includes('暂停') && !!getOne('[data-dl-resume-preset]')"),true,'paused tasks may resume');
+    await js(`
+      getOne('[data-dl-resume-preset]').click();await nap(100);
+      bootSample.downloads.tasks[0].status='completed';
+      fakeWf.lastValidation={executable:true,errors:[],missingModels:[]};
+      await nap(1650);
+    `);
+    assert.equal(await js("return !getOne('#cs-wb-dl-missing-btn') && getOne('#cs-toast').classList.contains('ok')"),true,'clears after successful rescan');
+    await js("AgentChatComfyStudio.close()");
+    assert.equal(await js('return fixtureErrors.length'),0);
+  });
+}
+
+test('Edge mobile opens the account studio with a single current script and stylesheet',async t=>{
+  const js=await start(t,360,'light');
+  const result=await js(`
+    let opened=0,desktopRequests=0;
+    const previous=window.fetch;
+    window.fetch=(...args)=>{if(String(args[0]).includes('/comfy/bootstrap'))desktopRequests++;return previous(...args);};
+    window.ACStudioAccount={ready:()=>true,open:()=>{opened++}};
+    await AgentChatComfyStudio.open();
+    return {opened,desktopRequests,assets:[...document.querySelectorAll('link[href*="/comfy-studio.css"],script[src*="/comfy-studio.min.js"]')].map(e=>e.getAttribute('href')||e.getAttribute('src'))};
+  `);
+  assert.equal(result.opened,1);
+  assert.equal(result.desktopRequests,0);
+  assert.equal(result.assets.length,2);
+  for(const name of ['comfy-studio.min.js','comfy-studio.css']){
+    const hash=createHash('sha256').update(readFileSync('platform-ui/'+name)).digest('hex');
+    const tag=result.assets.find(v=>v.startsWith('/'+name+'?v=h'))?.split('?v=h')[1];
+    assert.ok(tag && tag.length>=8 && hash.startsWith(tag),name+' stale version');
+  }
+  assert.equal(await js('return fixtureErrors.length'),0);
+});
+
+test('Edge missing directory and remote host give installation instructions without starting downloads',async t=>{
+  const js=await start(t,360,'light');
+  for (const local of [true,false]) {
+    const state=await js(`
+      bootSample.localExecution=${local};
+      bootSample.config.comfyModelsDir='';
+      await AgentChatComfyStudio.openWorkflow('example');await nap(160);
+      getOne('#cs-wb-dl-missing-btn')?.click();
+      const el=getOne('.cs-repair');
+      const result={guide:!!el,config:!!getOne('[data-repair-config]'),submit:!!getOne('[data-repair-start]'),calls:repairCalls.length};
+      getOne('#cs-modal-x')?.click();
+      AgentChatComfyStudio.close();await nap(100);
+      return result;
+    `);
+    assert.deepEqual(state,{guide:true,config:local,submit:false,calls:0});
+  }
+  assert.equal(await js('return fixtureErrors.length'),0);
+});
+
+test('Edge failed cancellation never duplicates the old download or reports success',async t=>{
+  const js=await start(t,1280,'dark');
+  const result=await js(`
+    window.rejectCancel=true;
+    bootSample.downloads.tasks=[{id:'active',status:'downloading',presetId:'qwen-image',slot:'unet',mirror:'hf-mirror',filename:'test.gguf'}];
+    await AgentChatComfyStudio.openWorkflow('example');await nap(160);
+    if(!getOne('#cs-dl-switch-mirror-btn'))getOne('#cs-dl-dock-toggle')?.click();
+    getOne('#cs-dl-switch-mirror-btn').click();await nap(150);
+    const info={calls:repairCalls.length,warning:getOne('#cs-toast').innerText.includes('未能切换')};
+    AgentChatComfyStudio.close();
+    return info;
+  `);
+  assert.deepEqual(result,{calls:1,warning:true});
+  assert.equal(await js('return fixtureErrors.length'),0);
+});
+
+test('Edge collaboration panel follows bound job, ignores delayed rooms and detaches streams',async t=>{
+  const js=await start(t,1280,'dark');
+  const ids=await js(`
+    const el=document.createElement('div');
+    document.body.append(el);
+    window.panel=el;
+    window.mountTest=(id,wf)=>AgentChatComfyStudio.mountCollabPanel(el,{
+      room:{id,name:id,comfyStudioEnabled:true,comfyWorkflowId:wf,comfyWorkflowIds:[wf]},
+      onOpenStudio:id=>{window.openedWf=id;}
+    });
+    bootSample.jobs=[{id:'elsewhere',workflowId:'other',status:'running'},{id:'mine',workflowId:'example',status:'queued'}];
+    mountTest('A','example');await nap(120);
+    getOne('#cs-cp-repair')?.click();
+    return {subscribed:streams.map(x=>x.id),repair:window.openedWf};
+  `);
+  assert.deepEqual(ids,{subscribed:['mine'],repair:'example'});
+  const switched=await js(`
+    mountTest('B','other');await nap(100);
+    return streams;
+  `);
+  assert.deepEqual(switched,[{id:'mine',aborted:true},{id:'elsewhere',aborted:false}]);
+  const result=await js(`
+    window.delayBoot=structuredClone(bootSample);
+    mountTest('C','example');await nap(50);
+    AgentChatComfyStudio.unmountCollabPanel();panel.textContent='普通协作室';
+    releaseBoot();await nap(100);
+    return [panel.textContent,streams.length,streams.every(x=>x.aborted),fixtureErrors.length];
+  `);
+  assert.deepEqual(result,['普通协作室',2,true,0]);
+});
+
+test('Edge compute store stays closed after stale results and reveals models beyond the first 24',async t=>{
+  const js=await start(t,1280,'dark');
+  await js(`AgentChatComputeHub.open();await nap(300);getOne('[data-ch-tab=engines]').click();await nap(80);`);
+  assert.equal(await js('return !!getOne("#ch-open-store")'),true);
+  await js("getOne('#ch-open-store').click();await nap(80)");
+  assert.equal(await js("return !!getOne('[data-ch-gguf-pick]')"),true,'download picker');
+  const closed=await js(`
+    getOne('[data-ch-gguf-pick]').click();await nap(80);
+    getOne('#ch-gguf-picker-close').click();finishPick();await nap(80);
+    return !getOne('#ch-gguf-picker-close');
+  `);
+  assert.ok(closed);
+  const pool=await js(`
+    window.gpuItems=Array.from({length:27},(_,i)=>({relPath:'m'+i+'.gguf',sizeMB:20}));
+    await AgentChatComputeHub.refresh();await nap(80);
+    const box=getOne('.ch-fleet-pool');box.scrollTop=75;
+    const top=box.scrollTop;getOne('#ch-more-models').click();
+    return {wasScrolled:top>0,kept:top===getOne('.ch-fleet-pool').scrollTop,
+      rows:document.querySelectorAll('[data-ch-fl-quick-add]').length,errors:fixtureErrors.length};
+  `);
+  assert.deepEqual(pool,{wasScrolled:true,kept:true,rows:27,errors:0});
+});
+
+for (const [width,theme] of [[1280,'dark'],[360,'light']]) {
+  test('Edge '+width+' role card pin, edit draft, persist, retry, clear',async t=>{
+    const js=await start(t,width,theme);
+    const entry=await js(`
+      const original=window.fetch;
+      const cards=['小雨','星光'].map((aliases,i)=>({name:'card'+i+'.safetensors',aliases,category:'character',triggerWords:'hero'+i,enabled:true}));
+      fakeWf.loras=cards; fakeWf.params.positive='long hair, sunset';
+      window.writes=[];
+      window.fetch=async(input,init={})=>{
+        const p=new URL(input.url||input,location.href).pathname;
+        if(p.endsWith('/comfy/loras')) return Response.json({ok:true,items:cards});
+        if(p.endsWith('/comfy/loras/meta')){
+          const b=JSON.parse(init.body);
+          if(window.rejectFixed)return Response.json({ok:false,error:'retry'},{status:500});
+          writes.push([init.method,b.loraName,b.fixedPrompt,Object.keys(b).length]);
+          const meta=cards.find(c=>c.name===b.loraName);
+          meta.fixedPrompt=b.fixedPrompt;
+          return Response.json({ok:true,meta});
+        }
+        return original(input,init);
+      };
+      await AgentChatComfyStudio.openWorkflow('example');await nap(240);
+      getOne('[data-prompt-mode="collab_ai"]')?.click();await nap(100);
+      return !!getOne('#cs-ai-char-bar [data-cs-fixed]');
+    `);
+    assert.equal(entry,true,'assistant entry');
+    const result=await js(`
+      getOne('[data-pol-char-insert="星光"]').click();
+      getOne('#cs-ai-char-bar [data-cs-fixed]').click();await nap(80);
+      getOne('#cs-fixed-take').click();
+      const field=getOne('#cs-fixed-text'), modal=getOne('.cs-fixed-editor');
+      const out=[field.value,getOne('#cs-fixed-card').value,modal.scrollWidth-modal.clientWidth];
+      field.value='(long hair:1.2)';field.dispatchEvent(new Event('input'));
+      window.rejectFixed=true;getOne('#cs-fixed-save').click();await nap(90);
+      out.push(field.isConnected,!getOne('#cs-fixed-save').disabled);
+      window.rejectFixed=false;getOne('#cs-fixed-save').click();await nap(90);
+      out.push(!field.isConnected,getOne('#cs-ai-prompt').value.includes('星光'));
+      return out;
+    `);
+    assert.deepEqual(result,['long hair, sunset','card1.safetensors',0,true,true,true,true]);
+    const saved=await js(`
+      getOne('[data-prompt-mode="direct"]').click();await nap(100);
+      getOne('#cs-direct-char-bar [data-cs-fixed]').click();await nap(50);
+      const el=getOne('#cs-fixed-card');
+      el.value='card1.safetensors';el.dispatchEvent(new Event('change'));await nap(60);
+      const value=getOne('#cs-fixed-text').value;
+      getOne('#cs-fixed-clear').click();getOne('#cs-fixed-save').click();await nap(90);
+      return [value,...writes];
+    `);
+    assert.deepEqual(saved,['(long hair:1.2)',['PATCH','card1.safetensors','(long hair:1.2)',2],['PATCH','card1.safetensors','',2]]);
+  });
+}
+
+test('Edge compute opens settings from assistant and updates launch state even with an unsaved form',async t=>{
+  const js=await start(t,1280,'dark');
+  const initial=await js(`
+    const original=window.fetch;
+    window.llama={online:false,status:'starting',managedRunning:true,openaiUrl:'http://127.0.0.1:8090/v1'};
+    window.fetch=async(input,init={})=>{
+      const response=await original(input,init);
+      if(!new URL(input.url||input,location.href).pathname.endsWith('/compute/overview'))return response;
+      const data=await response.json();
+      data.overview.engines={llama};
+      data.overview.llamaConfig={ctxSize:262144,port:8090};
+      data.overview.llamaLogs=['loading',llama.status];
+      return Response.json(data);
+    };
+    await AgentChatComputeHub.openSettings();await nap(300);
+    return [getOne('#ch-lc-state')?.textContent,getOne('#ch-lc-stop')?.disabled,getOne('#ch-lc-bot')?.hidden];
+  `);
+  assert.deepEqual(initial,['加载中…',false,true]);
+  const live=await js(`
+    const input=getOne('#ch-lc-dir');input.value='My Files';input.focus();
+    Object.assign(llama,{online:true,activeModel:'C:/My Files/测试.gguf',status:'ok'});
+    await AgentChatComputeHub.refresh();
+    const out=[document.activeElement===input,input.value,getOne('#ch-lc-bot').hidden,
+      getOne('#ch-lc-bot').dataset.chInjectBot,getOne('#ch-lc-state').textContent];
+    Object.assign(llama,{online:false,managedRunning:false,status:'offline',failure:'模型进程已退出'});
+    await AgentChatComputeHub.refresh();
+    out.push(getOne('#ch-lc-hint').textContent,getOne('#ch-lc-bot').hidden,getOne('#ch-lc-log').textContent);
+    getOne('#ch-lc-smaller').click();out.push(getOne('#ch-lc-ctx').value,input.isConnected);
+    return out;
+  `);
+  assert.deepEqual(live,[true,'My Files',false,'http://127.0.0.1:8090/v1','在线 · 测试.gguf','模型进程已退出',true,'loading\noffline','8192',true]);
+});

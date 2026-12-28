@@ -6357,6 +6357,7 @@ export function createCollabRoutes({
   benchmarkIsolation = null,
   benchmarkIsolationModule = process.env.AGENTCHAT_BENCHMARK_ISOLATION_MODULE,
   cliHeartbeatIntervalMs = 5000,
+  relayHeartbeatIntervalMs = 25000,
   cliWaitingOutputThresholdMs = 10000,
   minCliTimeoutMs = 15000,
   cliExitPipeGraceMs = 5000,
@@ -22009,6 +22010,7 @@ export function createCollabRoutes({
   }
 
   const relayBridge = createCollabRelayBridge({
+    heartbeatIntervalMs: relayHeartbeatIntervalMs,
     relayBaseUrl: relayConfig.enabled ? relayConfig.relayBaseUrl : '',
     getAuthToken: () => relayConfig.authToken,
     hostUserId: relayConfig.hostUserId,

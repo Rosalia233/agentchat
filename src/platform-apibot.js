@@ -2091,8 +2091,9 @@ export class ApiBotStore {
   #public(bot, stats, { slim = false } = {}) {
     return {
       id: bot.id,
-      localNative: !!bot.localProfile,
-      localModel: !!bot.localProfile && isLoopbackApiUrl(bot.baseUrl),
+      localNative: !!bot.localProfile || bot.deviceModel === true,
+      deviceModel: bot.deviceModel === true,
+      localModel: isLoopbackApiUrl(bot.baseUrl),
       name: bot.name,
       memoryEngine: memoryConfig(bot.memoryEngine, !!bot.localProfile),
       sessionAnchor: sessionAnchorConfig(bot.sessionAnchor),
@@ -2149,8 +2150,10 @@ export class ApiBotStore {
   }
 
   create(ownerId, input) {
-    const id = nowId();
     const baseUrl = String(input.baseUrl || '').trim();
+    const deviceModel = input.deviceModel === true && isLoopbackApiUrl(baseUrl) && !input.localProfile;
+    // Distinct IDs keep device chat requests off the cloud even before list hydration.
+    const id = deviceModel ? nowId().replace(/^ab_/, 'ab_pc') : nowId();
     // localProfile 表示数据目录，不能用它判断模型是否在本机。
     const isLocal = String(input.localProfile || '').trim().length > 0;
     if (isLocal) {
@@ -2158,7 +2161,7 @@ export class ApiBotStore {
     } else {
       validateApiUrl(baseUrl);
     }
-    const apiKey = String(input.apiKey || '').trim();
+    const apiKey = String(input.apiKey || '').trim() || (deviceModel ? 'local' : '');
     // 本机直通不需要 API Key
     if (!apiKey && !(isLocal && isLoopbackApiUrl(baseUrl))) throw new Error('请填写 API Key');
     const model = String(input.model || '').trim() || DEFAULT_MODEL;
@@ -2186,6 +2189,7 @@ export class ApiBotStore {
         : { enabled: input.moodEnabled === true },
       systemPrompt: String(input.systemPrompt || '').slice(0, isLocal ? 128000 : 20000),
       localNative: input.localNative === true,
+      deviceModel,
       // localProfile = 本机 QQ Agent 数据目录。
       // 技能/插件/媒体从这个目录读；模型调用方式由 baseUrl 决定。
       localProfile: String(input.localProfile || '').slice(0, 500),
@@ -2235,6 +2239,7 @@ export class ApiBotStore {
     if (this.busy.has(id)) throw new Error('请等待当前回复完成后修改');
     const bot = this.bots.get(id);
     if (!bot || bot.ownerId !== ownerId) throw new Error('Bot 不存在');
+    if (bot.deviceModel && patch.baseUrl !== undefined && !isLoopbackApiUrl(patch.baseUrl)) throw Error('本机助手只能连接本机模型。要连接云端，请新建助手。');
     if (patch.name !== undefined) bot.name = String(patch.name).trim().slice(0, 40) || bot.name;
     if (patch.avatar !== undefined) bot.avatar = String(patch.avatar).slice(0, 1000);
     if (patch.baseUrl !== undefined) {

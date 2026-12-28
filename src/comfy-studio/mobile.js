@@ -4,11 +4,11 @@ let data,tab='compose',limit=12,timer,toastTimer,busy=false,loading=false,reques
 function session(){const t=localStorage.getItem('agent-chat-token')||localStorage.getItem('qqa-platform-token')||'';return parent!==window&&parent.ACStudioAccount?.matches(t)?t:''}
 const initial=session(),urls=new Set();
 let ended=false;
-function finish(){
+function finish(reason){
  if(ended)return;
  ended=true;mediaCache.clear();clearTimeout(timer);clearInterval(watch);
  for(const u of urls)URL.revokeObjectURL(u);
- if(parent!==window)parent.postMessage('ac-studio-close',location.origin);
+ if(parent!==window)parent.postMessage(reason==='expired'?'ac-studio-expired':'ac-studio-close',location.origin);
  document.body.replaceChildren(el('p','请在 AC 中登录机主账号，再打开创作台。'));
 }
 const watch=setInterval(()=>{if(session()!==initial)finish()},500);
@@ -18,7 +18,8 @@ async function acFetch(path,options={}){
  const url=new URL(path,location.href);
  if(ended||!initial||initial!==session()||url.origin!==location.origin||!url.pathname.startsWith('/studio/')){finish();throw Error('账号已变更')}
  const r=await fetch(url,{...options,credentials:'omit',redirect:'error',cache:'no-store',headers:{...options.headers,Authorization:'Bearer '+initial}});
- if(session()!==initial||r.status===401)finish();
+ if(session()!==initial)finish();
+ else if(r.status===401)finish('expired');
  return r;
 }
 const mediaCache=new Map(),requests=new Map();
@@ -429,17 +430,25 @@ function loadPreset(){
 }
 const stamp=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
 const names={queued:'排队中',running:'生成中',starting:'启动中',pending:'等待中',completed:'已完成',failed:'失败，请在电脑检查',cancelled:'已停止'};
+let requestedWorkflow=window.frameElement?.dataset.workflowId||'';
 function render(){
  const workflows=data.workflows,ids=JSON.stringify(workflows.map(x=>[x.id,x.name]));
  if($('workflow').dataset.ids!==ids){
+  const requested=requestedWorkflow;
+  requestedWorkflow='';
   const prev=$('workflow').value;$('workflow').replaceChildren(...workflows.map(w=>new Option((w.kind==='video'?'视频 · ':'生图 · ')+w.name,w.id)));
   $('workflow').dataset.ids=ids;
-  if(workflows.some(w=>w.id===prev))$('workflow').value=prev;
+  if(requested&&workflows.some(w=>w.id===requested)){
+   $('workflow').value=requested;loadPreset();
+  }else if(requested&&workflows.length){
+   const blank=new Option('请选择工作流','');blank.disabled=true;$('workflow').add(blank,0);$('workflow').value='';
+   $('hint').textContent='当前电脑找不到这个工作流，请重新选择。';
+  }else if(workflows.some(w=>w.id===prev))$('workflow').value=prev;
   else{$('workflow').value=(workflows.find(w=>w.kind==='image')||workflows[0])?.id||'';loadPreset()}
  }
  if(!workflows.length)$('hint').textContent='请先在电脑创作台添加生图或视频预设。';
  if(tab==='rooms'&&!rid&&!roomLoading)syncRoom({list:true});
- $('run').disabled=busy||!workflows.length||!!data.training;
+ $('run').disabled=busy||!workflow()||!!data.training;
  modelOptions();
  $('status').className='ok';
  const jobs=data.tasks.filter(j=>['running','queued','starting','pending'].includes(j.status));
@@ -481,13 +490,19 @@ $('files').append(card);
 async function refresh(){
  if(loading){refreshPending=true;return}loading=true;clearTimeout(timer);
  try{
-  data=await api('state');connected=true;$('app').hidden=false;$('refresh').textContent='刷新';render();
+  const result=await api('state');
+  if(ended)return;
+  if(![result.workflows,result.outputs,result.tasks].every(Array.isArray))throw Error('创作台数据未就绪');
+  data=result;connected=true;$('app').hidden=false;$('refresh').textContent='刷新';render();
  }catch(e){
+  if(ended)return;
   connected=false;if(data)modelOptions();$('status').className='';$('run').disabled=true;$('refresh').textContent='重新连接';
-  $('status').textContent=e.status===401?e.message:'电脑暂时离线 · 请确认电脑已开机、联网且 AC 服务在运行';
+  $('status').textContent=e.status===403?'请确认手机和电脑登录同一账号，且电脑已开启同账号访问。':
+   e.status===404?'当前服务没有手机版创作台入口，请检查服务器和版本。':
+   '电脑暂时离线 · 请确认电脑已开机、联网且 AC 服务在运行';
   if(e.status===401||e.status===403){release($('files'));mediaCache.clear();cachedBytes=0;$('app').hidden=true;$('viewer').close();data=null;$('files').replaceChildren();signature='';return}
  }finally{
-  loading=false;if(!document.hidden&&(data||refreshPending||!$('app').hidden||$('status').textContent.startsWith('电脑暂时离线')))timer=setTimeout(refresh,refreshPending?50:!connected?12000:data?.tasks.some(j=>['running','queued'].includes(j.status))||data?.training?3000:10000);refreshPending=false;
+  loading=false;if(!ended&&!document.hidden&&(data||refreshPending||!$('app').hidden||$('status').textContent.startsWith('电脑暂时离线')))timer=setTimeout(refresh,refreshPending?50:!connected?12000:data?.tasks.some(j=>['running','queued'].includes(j.status))||data?.training?3000:10000);refreshPending=false;
  }
 }
 $('editor').oninput=e=>{
@@ -499,14 +514,14 @@ $('editor').addEventListener('invalid',e=>{
  if(e.target.closest('.adapter')){$('searchLora').value='';$('searchLora').oninput()}
 },true);
 $('editor').onsubmit=async e=>{
- e.preventDefault();if(busy||pending||!connected||data?.polishing||data?.training)return;
+ e.preventDefault();if(busy||pending||!connected||!workflow()||data?.polishing||data?.training)return;
  const values=Object.fromEntries(fields.map(f=>[f,['positive','negative'].includes(f)?$(f).value:Number($(f).value)]));
  requestId||=crypto.randomUUID();busy=true;$('run').disabled=true;$('run').textContent='正在提交…';
  try{await api('run',{id:requestId,workflow:$('workflow').value,...values,...extra()});requestId='';tell('已提交给电脑');switchTab('queue');await refresh()}
  catch(e){tell(e.status?e.message:'尚未确认提交结果，原参数重试不会重复创建任务')}
- finally{busy=false;$('run').disabled=!connected||pending||!!data?.polishing||!!data?.training||!data?.workflows?.length;$('run').textContent='提交给电脑'}
+ finally{busy=false;$('run').disabled=!connected||pending||!!data?.polishing||!!data?.training||!workflow();$('run').textContent='提交给电脑'}
 };
-$('workflow').onchange=()=>{saveDraft();loadPreset()};$('swap').onclick=()=>{[$('width').value,$('height').value]=[$('height').value,$('width').value];requestId='';markSize()};
+$('workflow').onchange=()=>{saveDraft();loadPreset();$('run').disabled=!connected||!workflow()||busy||pending||!!data.training||!!data.polishing};$('swap').onclick=()=>{[$('width').value,$('height').value]=[$('height').value,$('width').value];requestId='';markSize()};
 $('more').onclick=()=>{limit+=12;gallery()};$('close').onclick=()=>$('viewer').close();$('viewer').onclose=()=>{loadVisible();for(const k of ['onpointerup','onpointerdown','onpointermove','onpointercancel'])$('preview')[k]=null;release($('preview'));$('preview').replaceChildren()};
 $('refresh').onclick=refresh;$('leave').onclick=()=>{if(parent===window)location.replace('/');else finish()};
 for(const b of document.querySelectorAll('[data-tab]'))b.onclick=()=>switchTab(b.dataset.tab);

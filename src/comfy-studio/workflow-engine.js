@@ -11,7 +11,7 @@
  */
 
 import crypto from 'node:crypto';
-import { BASE_MODEL_CATALOG, matchCatalogToEnvironment } from './base-catalog.js';
+import { BASE_MODEL_CATALOG, matchCatalogToEnvironment, describeMissingModel } from './base-catalog.js';
 import { DEFAULT_WORKFLOW_LOADER_FAMILY } from './lora-manager.js';
 import { matchModelInList } from './comfy-client.js';
 
@@ -650,11 +650,11 @@ export function buildPresetWorkflow(presetId, {
   name = '',
   overrides = {},
 } = {}) {
-  const catalog = matchCatalogToEnvironment(hardware, inventory, { style: 'all' });
+  const catalog = matchCatalogToEnvironment(hardware, inventory, { style: 'all', tier: overrides?.vramTier });
   const item = catalog.items.find((x) => x.id === presetId) || BASE_MODEL_CATALOG.find((x) => x.id === presetId);
   if (!item) throw new Error(`未知工作流预设模板：${presetId}`);
 
-  const tierId = hardware?.vramTier && hardware.vramTier !== 'cpu_or_unknown' ? hardware.vramTier : 'mid_vram';
+  const tierId = catalog.effectiveTier;
   const tierParams = item.tierParams || item.tiers?.[tierId] || item.tiers?.mid_vram || {};
   const matched = item.matchedModels || {};
 
@@ -2166,26 +2166,23 @@ export function validateWorkflowGraph(graph, {
 
     // Check model asset existence if inventory is available
     if (inventory && (inventory.hasLiveObjectInfo || inventory.hasDiskScan)) {
-      if (cls === 'CheckpointLoaderSimple' && inputs.ckpt_name && !matchModelInList(inventory.checkpoints, inputs.ckpt_name)) {
-        missingModels.push({ nodeId: id, slot: 'checkpoints', file: String(inputs.ckpt_name) });
-      } else if ((cls === 'UnetLoaderGGUF' || cls === 'UNETLoaderGGUF') && inputs.unet_name && !matchModelInList(inventory.unets, inputs.unet_name)) {
-        missingModels.push({ nodeId: id, slot: 'unets', file: String(inputs.unet_name) });
-      } else if (cls === 'UNETLoader' && inputs.unet_name && !matchModelInList(inventory.diffusionModels, inputs.unet_name)) {
-        missingModels.push({ nodeId: id, slot: 'diffusionModels', file: String(inputs.unet_name) });
-      } else if ((cls === 'CLIPLoader' || cls === 'CLIPLoaderGGUF') && inputs.clip_name && !matchModelInList(inventory.clips, inputs.clip_name)) {
-        missingModels.push({ nodeId: id, slot: 'clips', file: String(inputs.clip_name) });
-      } else if (cls === 'DualCLIPLoader') {
-        if (inputs.clip_name1 && !matchModelInList(inventory.clips, inputs.clip_name1)) {
-          missingModels.push({ nodeId: id, slot: 'clips', file: String(inputs.clip_name1) });
-        }
-        if (inputs.clip_name2 && !matchModelInList(inventory.clips, inputs.clip_name2)) {
-          missingModels.push({ nodeId: id, slot: 'clips', file: String(inputs.clip_name2) });
-        }
-      } else if (cls === 'VAELoader' && inputs.vae_name && !matchModelInList(inventory.vaes, inputs.vae_name)) {
-        missingModels.push({ nodeId: id, slot: 'vaes', file: String(inputs.vae_name) });
-      } else if (LORA_LOADER_CLASSES.has(cls) && inputs.lora_name && !matchModelInList(inventory.loras, inputs.lora_name)) {
-        missingModels.push({ nodeId: id, slot: 'loras', file: String(inputs.lora_name) });
-      }
+      const check = (slot, name) => {
+        // Links such as [nodeId, outputIndex] do not represent missing filenames.
+        if (typeof name !== 'string' || !name.trim() || matchModelInList(inventory[slot], name)) return;
+        missingModels.push({ nodeId: id, slot, file: name, ...describeMissingModel(slot, name) });
+      };
+      if (cls === 'CheckpointLoaderSimple' || cls === 'CheckpointLoader') check('checkpoints', inputs.ckpt_name);
+      else if (cls === 'UnetLoaderGGUF' || cls === 'UNETLoaderGGUF') check('unets', inputs.unet_name);
+      else if (cls === 'UNETLoader') check('diffusionModels', inputs.unet_name);
+      else if (cls === 'CLIPLoader' || cls === 'CLIPLoaderGGUF') check('clips', inputs.clip_name);
+      else if (/^(Dual|Triple)CLIPLoader(GGUF)?$/.test(cls)) {
+        check('clips', inputs.clip_name1);
+        check('clips', inputs.clip_name2);
+        if (cls.startsWith('Triple')) check('clips', inputs.clip_name3);
+      } else if (cls === 'VAELoader' && !['pixel_space', 'pixel_space_rgb'].includes(inputs.vae_name)) check('vaes', inputs.vae_name);
+      else if (LORA_LOADER_CLASSES.has(cls)) check('loras', inputs.lora_name);
+      else if (cls === 'UpscaleModelLoader') check('upscalers', inputs.model_name);
+      else if (cls === 'ControlNetLoader' || cls === 'DiffControlNetLoader') check('controlnets', inputs.control_net_name);
     }
 
     // Turing architecture warning on fp8 weight_dtype

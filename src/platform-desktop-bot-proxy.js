@@ -1,4 +1,18 @@
 import crypto from 'node:crypto';
+
+function localModelProvisioning(candidate, method, input) {
+  if(method!=='POST' || !['/api/apibots','/api/apibots/local-models'].includes(candidate.pathname))return false;
+  if(!input.deviceModel)return false;
+  if(typeof input.bodyBase64!=='string'||input.bodyBase64.length>1500000)throw Error('本机模型配置无效');
+  let data, url;
+  try {
+    data=JSON.parse(Buffer.from(input.bodyBase64,'base64').toString('utf8'));
+    url=new URL(data.baseUrl);
+  } catch { throw Error('请检查本机模型地址'); }
+  if(!['http:','https:'].includes(url.protocol)||!['127.0.0.1','localhost','[::1]'].includes(url.hostname)||
+      url.username||url.password||url.search||url.hash||data.localProfile||data.qqaDir)throw Error('请使用本机算力页显示的模型接口地址');
+  return true;
+}
 export class DesktopBotProxy {
   constructor({services,fetcher=fetch}){this.services=services;this.fetcher=fetcher;this.requests=new Map();this.streams=new Map();}
   async request(client,input){
@@ -9,7 +23,12 @@ export class DesktopBotProxy {
     if(candidate.origin!=='http://local.invalid'||!/^\/(?:api\/(?:apibots|media|files|stickers)|media|files|stickers)(?:\/|$)/.test(candidate.pathname)||candidate.pathname==='/api/apibots/import-qqa')throw Error('此本机连接仅开放 Bot 与私有媒体接口');
     const controller=new AbortController();this.requests.set(key,controller);let streaming=false;
     try{
-      const binding=await this.services.requestBinding(input.token,{create:false});if(!binding)throw Error('尚未接入本机 QQ Agent');
+      const create=localModelProvisioning(candidate,method,input);
+      const binding=await this.services.requestBinding(input.token,{create});
+      if(!binding){
+        if(method==='GET'&&candidate.pathname==='/api/apibots')return {ok:true,status:200,headers:{'content-type':'application/json'},bodyBase64:Buffer.from('{"bots":[]}').toString('base64')};
+        throw Error('本机助手服务未就绪，请在 AI 指挥舱重新连接');
+      }
       if(controller.signal.aborted)throw new DOMException('Aborted','AbortError');
       const headers={authorization:'Bearer '+binding.token,...(!binding.direct?{origin:binding.cloudOrigin}:{})};
       for(const name of ['content-type','accept','range'])if(typeof input.headers?.[name]==='string')headers[name]=input.headers[name];

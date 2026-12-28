@@ -1425,6 +1425,7 @@ export function createModelDownloader({
     }
     if ((!Array.isArray(specs) || !specs.length) && rawPresetId.startsWith('enhancer:')) {
       specs = resolveEnhancerDownloadSpecs(rawPresetId);
+      if (explicitSlots) specs = specs.filter(spec => slots.includes(spec.slot));
     }
     if (!specs.length) {
       throw Object.assign(new Error('未找到对应的白名单推荐模型下载项'), { status: 400 });

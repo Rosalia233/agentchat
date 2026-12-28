@@ -4475,6 +4475,7 @@ export function createCollabRelayBridge({
   getSharedRoomIds = () => [],
   getUsageSummary = null,
   usagePushIntervalMs = 10 * 60 * 1000,
+  heartbeatIntervalMs = 25000,
   onConnected = null,
   onCoCommand = null,
   onPullSummary = null,
@@ -4858,7 +4859,7 @@ export function createCollabRelayBridge({
       reconnectAttempt = 0;
       stopped = false;
       if (heartbeatTimer) clearInterval(heartbeatTimer);
-      heartbeatTimer = setInterval(sendHeartbeat, 25000);
+      heartbeatTimer = setInterval(sendHeartbeat, Math.max(250, Number(heartbeatIntervalMs) || 25000));
       heartbeatTimer.unref?.();
       connectLoop();
     },

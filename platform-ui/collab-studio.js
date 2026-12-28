@@ -1408,6 +1408,7 @@
       || (isMobile && !preserveWorkspaceSelection && history.state?.chatOpen)
     );
     studio.open = false;
+    window.AgentChatComfyStudio?.unmountCollabPanel?.();
     document.getElementById('collab-guide-modal')?.remove();
     studio.loadSeq++;
     studio.switchSeq++;
@@ -12281,6 +12282,7 @@
     if (!body) return;
     delete body.__syncHarnesses;
     const r = studio.currentRoom;
+    if (studio.activeTab !== 'comfy' || !isCreativeRoom(r)) window.AgentChatComfyStudio?.unmountCollabPanel?.();
     const countEl = $('#collab-members-count');
     if (countEl) countEl.textContent = String((r?.members || []).length);
 
@@ -18524,12 +18526,13 @@
       if (!document.querySelector('link[href*="comfy-studio.css"]')) {
         const link = document.createElement('link');
         link.rel = 'stylesheet';
-        link.href = '/comfy-studio.css?v=h17338945';
+        // Legacy shells without index tags must revalidate instead of pinning an old hash.
+        link.href = '/comfy-studio.css';
         document.head.appendChild(link);
       }
       if (!window.__agentChatComfyStudioLoaded && !document.querySelector('script[src*="comfy-studio.js"],script[src*="comfy-studio.min.js"]')) {
         const script = document.createElement('script');
-        script.src = '/comfy-studio.min.js?v=hb473e07a';
+        script.src = '/comfy-studio.min.js';
         script.defer = true;
         document.head.appendChild(script);
       }

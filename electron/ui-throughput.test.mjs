@@ -80,11 +80,12 @@ for(const [width,theme] of [[360,'light'],[1280,'dark']])test('UI workload '+wid
    window.perfCalls={};
    await Promise.all([AgentChatComfyStudio.open(),AgentChatComfyStudio.open(),AgentChatComfyStudio.open()]);
    const calls=perfCalls['/api/collab/comfy/bootstrap']||0;
+   const initialWorkbench=document.querySelector('#cs-tab-workbench').classList.contains('active');
    document.querySelector('#cs-tab-catalog').click();AgentChatComfyStudio.close();
    await AgentChatComfyStudio.open();
    const restored=document.querySelector('#cs-tab-catalog').classList.contains('active');
    AgentChatComfyStudio.close();
-   return {calls,restored};
+   return {calls,initialWorkbench,restored};
  `);
  await js('AgentChatComputeHub.open()');
  await delay(350);
@@ -114,5 +115,6 @@ for(const [width,theme] of [[360,'light'],[1280,'dark']])test('UI workload '+wid
  assert.ok(chat.inserted<=2 && chat.same===300 && chat.selected);
  assert.ok(chat.reads<=16 && chat.writes<=1);
  assert.ok(collab.lists===1 && collab.detail===1 && studio.calls===1 && studio.restored);
+ assert.ok(studio.initialWorkbench,'default to image workbench before an explicit tab choice');
  assert.ok(compute.replaced===0 && compute.changedStamp);
 });

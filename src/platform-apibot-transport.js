@@ -73,9 +73,13 @@ export function apiEndpoint(bot) {
   return base + (url.pathname.replace(/\/+$/, '') ? '/chat/completions' : '/v1/chat/completions');
 }
 
-function connectionError(error) {
+function connectionError(error, endpoint) {
   if (error.name === 'AbortError' || error.name === 'TimeoutError') return error;
   const code = error.cause?.code || error.code;
+  if (isLoopbackApiUrl(endpoint) && ['ECONNREFUSED','ECONNRESET','UND_ERR_SOCKET'].includes(code)) {
+    const target = new URL(endpoint);
+    return Object.assign(new Error(`本机模型 ${target.host} 未连接。请在「算力 → 框架设置」启动模型，确认端口一致，等显示在线后重试。`), { code });
+  }
   const reasons = {ENOTFOUND:'API 域名无法解析',EAI_AGAIN:'API 域名解析暂时失败',ECONNREFUSED:'API 服务器拒绝连接',ETIMEDOUT:'连接 API 服务器超时',UND_ERR_CONNECT_TIMEOUT:'连接 API 服务器超时',ECONNRESET:'API 服务器中断连接',CERT_HAS_EXPIRED:'API 服务器证书已过期',DEPTH_ZERO_SELF_SIGNED_CERT:'API 服务器证书不受信任',UNABLE_TO_VERIFY_LEAF_SIGNATURE:'API 服务器证书链验证失败',ERR_TLS_CERT_ALTNAME_INVALID:'API 服务器证书与域名不匹配'};
   if (error.cause?.message === 'API 地址不能指向内部网络') return new Error('API 域名解析到了内部网络，平台服务器无法访问该地址');
   return Object.assign(new Error(reasons[code] || '平台服务器无法连接 API，请检查地址、网络和服务器访问权限'), { code, cause: error });
@@ -511,11 +515,14 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
   const send = async () => {
     activity('headers');
     try { const response = await fetchWithApiProxy(endpoint,{method:'POST',headers:anthropic?{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01'}:{'content-type':'application/json',authorization:'Bearer '+key},body:JSON.stringify(payload),signal,redirect:'error'}); activity(); return response; }
-    catch(error) { throw connectionError(error); }
+    catch(error) { throw connectionError(error,endpoint); }
   };
   let response=await send();
   if (response.status >= 500) {
     await response.body?.cancel().catch(() => {});
+    if (response.status === 503 && isLoopbackApiUrl(endpoint)) {
+      throw Object.assign(new Error('本机模型还在加载或暂时繁忙，请在算力页确认在线后重试。'), {status:503,providerStatus:503});
+    }
     throw Object.assign(new Error(publicError(response.status, '', key)), { status: response.status, providerStatus: response.status });
   }
   const buildStatusErr = (resp, message, errCode = '') => {

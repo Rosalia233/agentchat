@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+import {localPaths} from '../platform-local-paths.js';
 import {LoraTrainer,progress} from './lora-trainer.js';
 import {execFileSync} from 'node:child_process';
 const rootDir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-lora-test-'));
@@ -12,7 +13,7 @@ test('任务持久化和路径限制',()=>{
  assert.throws(()=>t.getJob('../oops'));assert.throws(()=>t.createJob({kind:'style',name:'../../'}));
 });
 test('解码和验证尺寸、标注与删除',async()=>{
- const img=size=>({dataBase64:execFileSync('D:/Program Files/Python311/python.exe',['-c','import sys;from PIL import Image;Image.new("RGB",('+size+',400)).save(sys.stdout.buffer,"PNG")']).toString('base64')});
+ const img=size=>({dataBase64:execFileSync(localPaths.python,['-c','import sys;from PIL import Image;Image.new("RGB",('+size+',400)).save(sys.stdout.buffer,"PNG")']).toString('base64')});
  const {id}=t.createJob({kind:'character',name:'two'});
  await assert.rejects(t.addImages(id,[img(767)]),/768/);
  await assert.rejects(t.addImages(id,[{dataBase64:'aGVsbG8='}]));
@@ -46,6 +47,7 @@ test('抢占和错误阶段被拒绝，重启后恢复中断任务',()=>{
 });
 test('已完成版本支持预览，预览文件清理并保留原件，安装透传固定形象',async()=>{
  const temp=path.join(rootDir,'comfy');
+ fs.mkdirSync(path.join(temp,'models'),{recursive:true});
  let payload;
  const x=new LoraTrainer({rootDir,comfyDir:()=>temp,preview:async({name,strength})=>{
    assert.equal(strength,.8);assert.ok(fs.existsSync(path.join(temp,'models','loras',name)));

@@ -140,7 +140,9 @@ test('真双号双机全链路验收：好友配对 + 中继同步 + 安全沙�
     accounts,
     json: writeJson,
     body: readJsonBody,
-    heartbeatTimeoutMs: 350,
+    // Scale both clocks. With a 25s heartbeat the old 350ms expiry marked a
+    // connected host offline in the middle of the fixture's 450ms response.
+    heartbeatTimeoutMs: 1800,
     rateBytesPerSec: 10 * 1024 * 1024,
   });
 
@@ -181,7 +183,7 @@ test('真双号双机全链路验收：好友配对 + 中继同步 + 安全沙�
   // 3. 启动两台彼此完全隔离的本地协作引擎（电脑 A & 电脑 B）
   const startLocalEngine = async (dataDir, accountUser) => {
     const apiBots = { list: () => [], get: () => null };
-    const collabHandler = createCollabRoutes({ dataDir, apiBots, json: writeJson, body: readJsonBody, isLocal: true });
+    const collabHandler = createCollabRoutes({ dataDir, apiBots, json: writeJson, body: readJsonBody, isLocal: true, relayHeartbeatIntervalMs: 300 });
     const srv = http.createServer(async (req, res) => {
       const url = new URL(req.url || '/', 'http://127.0.0.1');
       if (url.pathname.startsWith('/api/collab/')) {
@@ -502,11 +504,13 @@ test('真双号双机全链路验收：好友配对 + 中继同步 + 安全沙�
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ enabled: false }),
     });
-    await new Promise((r) => setTimeout(r, 420));
-
-    const offlineSnap = await fetch(`${relayUrl}/api/collab-relay/rooms/${roomAId}/snapshot`, {
-      headers: { authorization: `Bearer ${tokB}` },
-    }).then((r) => r.json());
+    // A heartbeat sent immediately before disabling the relay can still be in flight.
+    const offlineSnap = await waitFor(async () => {
+      const snapshot = await fetch(`${relayUrl}/api/collab-relay/rooms/${roomAId}/snapshot`, {
+        headers: { authorization: `Bearer ${tokB}` },
+      }).then((r) => r.json());
+      return snapshot.meta?.hostOnline === false && snapshot;
+    }, { timeoutMs: 5000, label: 'relay observes host disconnect' });
     assert.equal(offlineSnap.meta.hostOnline, false);
 
     const offlineCmd = await fetch(`${relayUrl}/api/collab-relay/rooms/${roomAId}/command`, {

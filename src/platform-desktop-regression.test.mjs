@@ -70,13 +70,19 @@ test('Windows patcher reads the same package version as the desktop after replac
   assert.equal(currentVersion(), '2.5.32');
   const checkUpdate = desktopFunction('checkUpdate', {
     currentAppVersion: currentVersion, pendingUpdate: null,
+    OFFICIAL_SERVER: 'https://official.invalid',
+    compareSemver: desktopFunction('compareSemver', {}),
     apiBase: () => 'https://example.invalid',
     fetchJson: async url => {
       assert.equal(new URL(url).searchParams.get('current'), '2.5.32');
       return { available: true, latest: '2.5.32' };
     },
   });
-  assert.equal((await checkUpdate()).available, false);
+  const result = await checkUpdate();
+  assert.equal(result.ok, true);
+  assert.equal(result.current, '2.5.32');
+  assert.equal(result.latest, result.current);
+  assert.equal(result.available, false);
   assert.deepEqual(fs.readFileSync(asar + '.bak'), archive('2.5.31'));
   assert.equal(fs.readFileSync(path.join(resources, 'app', 'package.json'), 'utf8'), '{"version":"2.5.1"}');
 });
@@ -161,6 +167,10 @@ test('silent boot skips the renderer and every native dialog until the user requ
       context.window = {};
     },
     dialog: Object.fromEntries(methods.map(method => [method, () => calls.push(method)])),
+    process: { env: {} },
+    notifyPendingPatchFailure: desktopFunction('notifyPendingPatchFailure', {
+      consumePendingPatchFailure: () => null,
+    }),
     tidyPatchLeftovers() {}, defaultServer: () => '',
     startDaemon: async () => ({ ok: true }),
     fs: { writeFileSync() {} }, path, os, currentAppVersion: () => '2.5.32',

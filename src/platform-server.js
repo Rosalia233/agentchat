@@ -364,7 +364,7 @@ function injectApiProfileKey(ownerId, payload) {
   if (!String(payload.apiType || '').trim() && cred.apiType) payload.apiType = cred.apiType;
 }
 function rememberSavedApiBotProfile(ownerId, bot, payload) {
-  if (!bot || payload?.localProfile) return;
+  if (!bot || payload?.localProfile || bot.deviceModel) return;
   const rawKey = String(payload?.apiKey || '').trim();
   if (rawKey) {
     try {
@@ -399,7 +399,10 @@ const isDesktopLocalProcess = process.env.QQA_DESKTOP_APP === '1'
   || Boolean(process.versions?.electron)
   || process.env.ELECTRON_RUN_AS_NODE === '1'
   || Boolean(process.env.QQA_DAEMON_PORT);
-const collabRoutes = createCollabRoutes({
+// Creating routes recovers interrupted rooms and writes rooms.json. An import
+// or a failed bind must never recover the rooms of the still-running owner.
+let collabRoutes;
+const initCollabRoutes = () => createCollabRoutes({
   dataDir: DATA_DIR, apiBots, json, body, isLocal: (req) => localOnly(req) || process.env.QQA_COLLAB_OPEN_LOCAL === '1',
   autoStartCliBots: isDesktopLocalProcess,
   benchmarkPackPath: process.env.AGENTCHAT_BENCHMARK_PACK,
@@ -3966,7 +3969,7 @@ async function handle(req, res) {
 
     try { version = fs.readFileSync(path.join(UI_OVERRIDE_DIR, '.version'), 'utf8').trim(); } catch { /* 没覆盖 */ }
 
-    return json(res, 200, { ok: true, version, service: 'agentchat', ...(isLocalRequest(req) ? { dir: UI_OVERRIDE_DIR } : {}) });
+    return json(res, 200, { ok: true, version, service: 'agentchat', ...(isLocalRequest(req) ? { dir: UI_OVERRIDE_DIR, busy: collabRoutes.getRunningCount() > 0 || apiBots.busy.size > 0 } : {}) });
 
   }
 
@@ -4676,7 +4679,7 @@ async function handle(req, res) {
     return json(res, 200, { ok: true, profiles: listOwnerApiProfiles(me.id) });
   }
 
-  if (route === '/api/api-profiles/models' && req.method === 'POST') {
+  if ((route === '/api/api-profiles/models' || route === '/api/apibots/local-models') && req.method === 'POST') {
     const me = user(); if (!me) return json(res, 401, { error: '请先登录' });
     try {
       const input = await body(req, 64 * 1024);
@@ -4689,6 +4692,9 @@ async function handle(req, res) {
       const baseUrl = normalizeProfileUrl(input?.baseUrl || cred?.baseUrl || '');
       if (!baseUrl) return json(res, 400, { error: '请先填写 API 地址' });
       validateApiUrl(baseUrl);
+      if (route === '/api/apibots/local-models' && (!isLocalRequest(req) || !isLoopbackApiUrl(baseUrl))) {
+        return json(res,403,{ error:'请从电脑客户端获取本机模型' });
+      }
       const apiType = String(input?.apiType || cred?.apiType || 'openai').trim();
       const explicitKey = String(input?.apiKey || '').trim();
       const apiKey = explicitKey || cred?.apiKey || '';
@@ -4761,6 +4767,9 @@ async function handle(req, res) {
 
       }
 
+      if (input.deviceModel === true && (!isLocalRequest(req) || !isLoopbackApiUrl(input.baseUrl) || input.localProfile)) {
+        return json(res,403,{error:'请在运行模型的电脑上创建本机助手'});
+      }
       const bot = apiBots.create(me.id, input);
       rememberSavedApiBotProfile(me.id, bot, input);
 
@@ -8927,6 +8936,13 @@ export function startPlatformServer(opts = {}) {
     // EADDRINUSE 后会尝试下一个端口，失败尝试的回调不能在成功时再次触发。
     const onListening = () => {
       server.off('error', onListenError);
+      try {
+        collabRoutes ??= initCollabRoutes();
+      } catch (error) {
+        server.close();
+        reject(error);
+        return;
+      }
       server.once('close', () => { nativeGroupRelays?.stop(); flushStoresForShutdown(); });
 
       console.log(`Agent Chat 自有聊天平台：${SCHEME}://${HOST}:${listenPort}${TLS_ON ? '（TLS 已启用）' : ''}`);

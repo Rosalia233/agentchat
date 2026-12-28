@@ -26,6 +26,7 @@
     benchByKey: {},
     powerDraftByGpu: {},
     storeExpanded: false,
+    poolLimit: 24,
     storeMode: 'curated', // 'curated' | 'hf'
     storeSort: 'popular', // 'popular' | 'fit'
     storeCat: 'all',
@@ -520,7 +521,7 @@
               <article class="ch-engine-card">
                 <div class="ch-engine-head">
                   <span class="ch-engine-name">llama-server</span>
-                  <span class="ch-status-chip ${llama.online ? 'online' : ''}">${llama.online ? '在线' : (llama.managedRunning ? '启动中' : '未运行')}</span>
+                  <span class="ch-status-chip ${llama.online ? 'online' : ''}">${llama.online ? '在线' : llama.failure ? '启动失败' : (llama.managedRunning || llama.status === 'starting') ? '加载中…' : '未运行'}</span>
                 </div>
                 <div class="ch-engine-body">
                   <div>地址 <b>${esc(llama.url || 'http://127.0.0.1:8080')}</b></div>
@@ -892,7 +893,6 @@
     const sc = ov?.strataConfig || { binPath: '', modelsDir: '', selectedModel: '', port: 8081, ctxSize: 16384, extraArgs: '', envVars: '', presets: [] };
     const ggufs = Array.isArray(ov?.ggufModels) ? ov.ggufModels : [];
     const strataModels = Array.isArray(ov?.strataModels) ? ov.strataModels : [];
-    const llamaLogs = Array.isArray(ov?.llamaLogs) ? ov.llamaLogs : [];
     const strataLogs = Array.isArray(ov?.strataLogs) ? ov.strataLogs : [];
     const llamaBench = state.benchByKey['llama'];
     const strataBench = state.benchByKey['strata'];
@@ -954,13 +954,13 @@
           <div class="ch-gpu-name-wrap">
             <span class="ch-gpu-idx">LLAMA.CPP</span>
             <span class="ch-gpu-name">llama-server 硬核启动器（全参数 & 多卡/MoE 调优）</span>
-            <span class="ch-status-chip ${llama.online ? 'online' : ''}">${llama.online ? `在线 · ${esc(llama.activeModel || '运行中')}` : (llama.managedRunning ? '启动中…' : '未运行')}</span>
+            <span id="ch-lc-state" class="ch-status-chip" role="status"></span>
             ${llamaBench ? `<span class="ch-status-chip online">⚡ ${llamaBench.tokensPerSec} tok/s · ${llamaBench.ttftMs}ms</span>` : ''}
           </div>
           <div class="ch-engine-foot">
-            ${llama.online ? `<button type="button" class="ch-btn sm" id="ch-llama-bench" ${state.busyAction ? 'disabled' : ''}>⚡ 测速</button>` : ''}
-            ${llama.online ? `<button type="button" class="ch-btn sm primary" data-ch-inject-bot="${esc(llama.openaiUrl || 'http://127.0.0.1:8080/v1')}" data-ch-inject-model="${esc(llama.activeModel || 'local')}">一键建 Bot</button>` : ''}
-            ${llama.online ? `<button type="button" class="ch-btn sm" data-ch-copy-endpoint="${esc(llama.openaiUrl || 'http://127.0.0.1:8080/v1')}" data-ch-copy-model="${esc(llama.activeModel || 'local')}">复制配置</button>` : ''}
+            <button hidden type="button" class="ch-btn sm" id="ch-llama-bench">⚡ 测速</button>
+            <button hidden type="button" class="ch-btn sm primary" id="ch-lc-bot" data-ch-inject-bot="">一键建 Bot</button>
+            <button hidden type="button" class="ch-btn sm" id="ch-lc-copy" data-ch-copy-endpoint="">复制配置</button>
           </div>
         </div>
 
@@ -1105,7 +1105,10 @@
           <button type="button" class="ch-btn" id="ch-lc-stop" ${state.busyAction || !llama.managedRunning ? 'disabled' : ''}>■ 停止</button>
         </div>
 
-        ${llamaLogs.length ? `<div class="ch-console">${esc(llamaLogs.join('\n'))}</div>` : ''}
+        <div class="ch-muted" role="status"><span id="ch-lc-hint"></span>
+          <button type="button" class="ch-btn sm" id="ch-lc-smaller" hidden>先试 8192</button>
+        </div>
+        <div class="ch-console" id="ch-lc-log" hidden></div>
       </section>
 
       <section class="ch-card">
@@ -1582,7 +1585,7 @@
           </div>
           ${ov?.modelsScanning && !localPool.length ? '<div class="ch-empty">正在查找本机模型…</div>' : localPool.length ? `
             <div class="ch-fleet-pool">
-              ${localPool.slice(0, 24).map((m) => `
+              ${localPool.slice(0, state.poolLimit).map((m) => `
                 <div class="ch-fleet-pool-row">
                   <div style="min-width:0;overflow:hidden;">
                     <div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(m.name)}">${esc(m.name)}</div>
@@ -1591,8 +1594,9 @@
                   <button type="button" class="ch-btn xs primary" data-ch-fl-quick-add="${esc(m.engine)}|${esc(m.name)}" ${state.busyAction ? 'disabled' : ''}>+ 建实例</button>
                 </div>
               `).join('')}
+              ${localPool.length > state.poolLimit ? `<button type="button" class="ch-btn sm" id="ch-more-models">加载更多（还有 ${localPool.length-state.poolLimit} 个）</button>` : ''}
             </div>
-          ` : '<div class="ch-empty" style="padding:14px;">在下方商店下载模型，或在磁盘管理中添加已有目录。</div>'}
+          ` : '<div class="ch-empty" style="padding:14px;">还没有找到本地模型。<button type="button" class="ch-btn sm primary" id="ch-open-store">去模型商店下载</button> <button type="button" class="ch-btn sm" data-ch-tab-jump="engines" data-ch-section="storage">添加已有目录</button></div>'}
         </div>
       ${renderStore(ov)}
       ${renderStorage(ov)}
@@ -2129,9 +2133,52 @@
     </section>`;
   }
 
+  function syncLlamaLive(ov, previousTop) {
+    const get = id => state.root.querySelector('#ch-lc-' + id);
+    const chip = get('state');
+    if (!chip) return;
+    const engine = ov?.engines?.llama || {};
+    const online = !!engine.online;
+    const loading = !online && !engine.failure && (engine.status === 'starting' || engine.managedRunning);
+    const active = engine.activeModel || '';
+    const label = active.split(/[\\/]/).pop();
+    chip.classList.toggle('online',online);
+    chip.title = engine.failure || active;
+    chip.style.maxWidth = '100%';
+    chip.style.overflow = 'hidden';
+    chip.style.textOverflow = 'ellipsis';
+    chip.textContent = online ? '在线 · ' + (label || '运行中') : loading ? '加载中…' : engine.failure ? '启动失败' : '未运行';
+    get('start').disabled = !!(state.busyAction || engine.managedRunning || loading);
+    get('stop').disabled = !!state.busyAction || !engine.managedRunning;
+    const longContext = Number(get('ctx').value) >= 131072;
+    const busy = loading || online;
+    get('hint').textContent = loading ? '模型正在加载，显示在线后再开始对话。' :
+      engine.failure || (!online && longContext ? '上下文较长，占用更多内存和显存。如果启动失败，可先调小再试。' : '');
+    const display = (el, show) => { el.hidden = !show; el.style.display = show ? '' : 'none'; };
+    display(get('smaller'),!busy && longContext);
+    const bot = get('bot'), copy = get('copy');
+    const endpoint = engine.openaiUrl || (engine.url ? engine.url + '/v1' : '');
+    for (const el of [bot,copy,state.root.querySelector('#ch-llama-bench')]) {
+      display(el,online && !!endpoint);
+      el.disabled = !online || !!state.busyAction;
+    }
+    bot.dataset.chInjectBot = copy.dataset.chCopyEndpoint = endpoint;
+    bot.dataset.chInjectModel = copy.dataset.chCopyModel = active || 'local';
+    const log = get('log');
+    const text = (ov?.llamaLogs || []).join('\n');
+    display(log,!!text);
+    if (log.textContent !== text) {
+      const top = previousTop ?? (log.scrollHeight-log.clientHeight-log.scrollTop < 4 ? Infinity : log.scrollTop);
+      log.textContent = text;
+      log.scrollTop = Math.min(top,log.scrollHeight);
+    }
+  }
+
   function render() {
     if (!state.root) return;
     const prevScrollTop = state.root.scrollTop;
+    const oldLog = state.root.querySelector('#ch-lc-log');
+    const logTop = oldLog && oldLog.scrollHeight-oldLog.clientHeight-oldLog.scrollTop >= 4 ? oldLog.scrollTop : Infinity;
     const pool = state.root.querySelector('.ch-fleet-pool');
     const poolTop = pool?.scrollTop || 0;
     // A toggle event is queued by the browser and may arrive after a refresh.
@@ -2231,6 +2278,7 @@
     }
     const nextPool = state.root.querySelector('.ch-fleet-pool');
     if (nextPool && poolTop) nextPool.scrollTop = poolTop;
+    if (state.activeTab === 'settings') syncLlamaLive(ov,logTop);
     state.root.scrollTop = prevScrollTop;
     renderedOverview = overviewSignature(ov);
     bindEvents();
@@ -2300,6 +2348,16 @@
     }
   }
 
+  function createComputeBot(baseUrl, options) {
+    const local = ['127.0.0.1','localhost','[::1]'];
+    if (!local.includes(location.hostname)) {
+      if (!local.includes(new URL(baseUrl).hostname) || !window.AgentChatLocalBots?.createLocalModel)
+        throw Error('请更新电脑客户端，在本机算力页创建助手');
+      return window.AgentChatLocalBots.createLocalModel(options);
+    }
+    return fetch('/api/apibots',options);
+  }
+
   function bindEvents() {
     if (!state.root) return;
     state.root.querySelector('#ch-refresh-btn')?.addEventListener('click', () => loadOverview(true, true));
@@ -2322,8 +2380,8 @@
           state.activeTab = next;
           if (next === 'ledger' && !state.ledger.data) loadLedger();
           else render();
-        if (btn.dataset.chSection === 'storage') state.root.querySelector('#ch-storage')?.scrollIntoView({block:'start'});
         }
+        if (btn.dataset.chSection === 'storage') state.root.querySelector('#ch-storage')?.scrollIntoView({block:'start'});
       });
     });
     state.root.querySelector('#ch-storage-rescan')?.addEventListener('click', () => {
@@ -2370,15 +2428,18 @@
       btn.addEventListener('click', async () => {
         const repo = btn.getAttribute('data-ch-gguf-pick') || '';
         if (!repo) return;
-        state.ggufPicker = { repo, loading: true, error: '', files: [], mirror: state.overview?.hfMirrorUrl || '' };
+        const request = state.ggufPicker = { repo, loading: true, error: '', files: [], mirror: state.overview?.hfMirrorUrl || '' };
         render();
+        state.root.querySelector('.ch-gguf-picker')?.scrollIntoView({block:'nearest'});
         try {
           const res = await computeApi(`/api/collab/comfy/compute/models/files?repo=${encodeURIComponent(repo)}`);
+          if (state.ggufPicker !== request) return;
           state.ggufPicker = { repo: res.repo || repo, loading: false, error: '', files: Array.isArray(res.files) ? res.files : [], mirror: res.mirror || '' };
         } catch (err) {
+          if (state.ggufPicker !== request) return;
           state.ggufPicker = { repo, loading: false, error: err?.message || '获取仓库文件列表失败', files: [], mirror: '' };
         }
-        render();
+        if (state.open && state.activeTab === 'engines') render();
       });
     });
     state.root.querySelectorAll('[data-ch-gguf-dl]').forEach((btn) => {
@@ -2525,9 +2586,9 @@
           showToast('当前为免登录预览模式：已复制接入参数，在正式客户端内点此按钮将直接创建聊天 Bot！');
           return;
         }
-        const botName = `本地 ${model}`.slice(0, 32);
+        const botName = `本地 ${model.split(/[\\/]/).pop()}`.slice(0, 32);
         runAction(async () => {
-          const resp = await fetch('/api/apibots', {
+          const resp = await createComputeBot(baseUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
             body: JSON.stringify({
@@ -2606,7 +2667,7 @@
         }
         const botName = `DIY组·${gname}`.slice(0, 32);
         runAction(async () => {
-          const resp = await fetch('/api/apibots', {
+          const resp = await createComputeBot(baseUrl, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${userToken}` },
             body: JSON.stringify({
@@ -3454,12 +3515,21 @@
         body: JSON.stringify({ llamaConfig }),
       }), '配置已保存并完成 GGUF 扫描');
     });
-    state.root.querySelector('#ch-lc-start')?.addEventListener('click', () => {
+    state.root.querySelector('#ch-lc-ctx')?.addEventListener('input',()=>syncLlamaLive(state.overview));
+    state.root.querySelector('#ch-lc-smaller')?.addEventListener('click',()=>{
+      const ctx=state.root.querySelector('#ch-lc-ctx');
+      ctx.value='8192';
+      ctx.dispatchEvent(new Event('input',{bubbles:true}));
+      showToast('上下文已调到 8192，点启动后生效');
+    });
+    state.root.querySelector('#ch-lc-start')?.addEventListener('click', async () => {
       const llamaConfig = readLlamaForm();
-      runAction(() => computeApi('/api/collab/comfy/compute/llama/start', {
+      const result = await runAction(() => computeApi('/api/collab/comfy/compute/llama/start', {
         method: 'POST',
         body: JSON.stringify(llamaConfig),
-      }), '已启动托管 llama-server');
+      }));
+      const engine = result?.overview?.engines?.llama;
+      if (engine) showToast(engine.failure || (engine.online ? '模型已在线' : '已提交启动，请等模型在线后再对话'), !!engine.failure);
     });
     state.root.querySelector('#ch-lc-stop')?.addEventListener('click', () => {
       runAction(() => computeApi('/api/collab/comfy/compute/llama/stop', {
@@ -3627,6 +3697,15 @@
         render();
       }
     };
+    state.root.querySelector('#ch-more-models')?.addEventListener('click', () => {
+      state.poolLimit += 48;
+      render();
+    });
+    state.root.querySelector('#ch-open-store')?.addEventListener('click', () => {
+      state.storeExpanded = true;
+      render();
+      state.root.querySelector('#ch-store-toggle')?.scrollIntoView({block:'start'});
+    });
     state.root.querySelector('#ch-store-toggle')?.addEventListener('click', () => {
       state.storeExpanded = !state.storeExpanded;
       render();
@@ -3752,6 +3831,7 @@
   }
 
   function updateLiveMetrics(ov, previous) {
+    if (state.activeTab === 'settings') syncLlamaLive(ov);
     const stamp = state.root.querySelector('#ch-stamp');
     if (stamp && ov) stamp.textContent = '上次刷新 ' + fmtTime(ov.sampledAt);
     if (state.activeTab !== 'overview') return;
@@ -3840,6 +3920,11 @@
 
   window.AgentChatComputeHub = {
     open: () => window.AiryShell?.open?.('compute'),
+    openSettings: async () => {
+      await window.AiryShell?.open?.('compute');
+      state.root?.querySelector('[data-ch-tab="settings"]')?.click();
+      state.root?.querySelector('#ch-lc-state')?.scrollIntoView({block:'start'});
+    },
     close: () => window.AiryShell?.close?.(),
     refresh: () => loadOverview(false, true),
   };

@@ -968,6 +968,26 @@ test('character-card LoRA partition separates style vs character and only activa
   assert.deepEqual(done3.matchedCharacters, ['小柚']);
   assert.deepEqual(extractLoadedLoras(submittedGraphs[2]), ['style-bg.safetensors', 'xiaoyou.safetensors']);
 
+  // Use the same saved workflow after tuning. Inspect what the mock ComfyUI
+  // actually receives, including explicit cast overrides and a cleared card.
+  const original = mgr.findOwnerWorkflow('owner-1', wf.id).params.positive;
+  const card = 'ch-v3-e8.safetensors';
+  const pin = '(silver ribbon:1.15)';
+  updateLoraMeta({dataDir, loraName:card, fixedPrompt:pin+', soft light'});
+  const checkGraph = async (positive, expected, lorasOverride = null) => {
+    const job = await mgr.enqueueJob('owner-1', wf.id, { overrides:{ positive }, lorasOverride });
+    assert.equal((await mgr.waitForJob('owner-1', job.id)).status, 'completed');
+    const text = extractPositive(submittedGraphs.at(-1));
+    assert.equal(text.split(pin).length - 1, expected);
+    assert.equal(text.split('soft light').length - 1, 1);
+    assert.equal(mgr.findOwnerWorkflow('owner-1', wf.id).params.positive, original);
+  };
+  await checkGraph('椿花, soft light', 1);
+  await checkGraph('小柚, soft light', 0);
+  await checkGraph('soft light', 1, [wfMock.loras[1]]);
+  updateLoraMeta({dataDir, loraName:card, fixedPrompt:''});
+  await checkGraph('椿花, soft light', 0);
+
   // Comic buildPanelLoras disables character-category LoRA not active in current panel
   const panelStack = buildPanelLoras(wfMock.loras, [{ id: 'c2', loraName: 'xiaoyou.safetensors', loraStrength: 0.7 }], []);
   assert.equal(panelStack.find((x) => x.name === 'style-bg.safetensors')?.enabled, true);

@@ -2774,11 +2774,10 @@
         state.selectedWorkflowId = '';
       }
       if (!refresh) {
-        const hasVisited = safeStorageGet('agent-chat-comfy-visited') === '1';
         const previous=window.AgentChatUX?.read('studio.view.'+state.studioMode);
         if (!preferWorkbench && (['catalog','loras'].includes(previous) || previous==='workbench' && modeWfs.length)) {
           state.viewTab=previous;
-        } else if (modeWfs.length > 0 && (preferWorkbench || hasVisited)) {
+        } else if (modeWfs.length > 0) {
           state.viewTab = 'workbench';
         } else {
           state.viewTab = 'catalog';
@@ -6226,7 +6225,7 @@
     const activationMode = category === 'character'
       ? (l?.activationMode === 'always' ? 'always' : 'on_mention')
       : 'always';
-    return { name, cacheMeta, triggerWords, aliases, category, activationMode };
+    return { name, cacheMeta, triggerWords, aliases, category, activationMode, fixedPrompt: cacheMeta?.fixedPrompt || '' };
   }
 
   function escapeCharRegExp(str = '') {
@@ -6378,6 +6377,7 @@
             <input type="text" class="cs-lora-meta-input cs-lib-trig-in" value="${esc(item.triggerWords || '')}" placeholder="触发词（英文 Tag）" title="调用此 LoRA 时自动注入的触发词">
 </div>
           ${isChar ? `<div class="cs-lora-meta-row" style="gap:6px;">
+            <button type="button" class="cs-btn sm" data-lib-fixed>${item.fixedPrompt ? '已固定 · 编辑' : '固定提示词'}</button>
             <input type="text" class="cs-lora-meta-input cs-lib-look-in" value="${esc(item.appearance || '')}" placeholder="固定形象（英文标签，选填）" title="这个角色默认的发型、眼睛、服装。润色提示词时会自动带上；你在提示词里说要换衣服时，以你说的为准">
           </div>` : ''}
 <div class="cs-meta-actions">              <button type="button" class="cs-btn sm" data-lib-toggle-cat="${esc(item.name)}" data-next-cat="${isChar ? 'style' : 'character'}" title="切换分类：角色卡 / 画风通用">${isChar ? '改画风' : '设角色'}</button>
@@ -6770,6 +6770,10 @@
       const famIn = card.querySelector('.cs-lib-family-in');
       const trigIn = card.querySelector('.cs-lib-trig-in');
       const lookIn = card.querySelector('.cs-lib-look-in');
+      const fixed = card.querySelector('[data-lib-fixed]');
+      if (fixed) fixed.onclick = () => openFixedPrompt(wf, [resolveLoraMetaForEntry({ name })], name, (value) => {
+        fixed.textContent = value ? '已固定 · 编辑' : '固定提示词';
+      });
       const saveRow = async () => {
         await saveLibMeta(name, {
           aliases: aliasIn?.value ?? '',
@@ -6857,6 +6861,105 @@
     });
   }
 
+  function fixedPromptButton(sorted) {
+    const card = sorted.find((entry) => entry.matched)?.m || sorted[0].m;
+    return `<button type="button" class="cs-link-btn" data-cs-fixed="${esc(card.name)}">固定提示词</button>`;
+  }
+
+  function openFixedPrompt(wf, cards, selected, onSaved) {
+    const options = cards.map((c) => {
+      const label = c.aliases || c.triggerWords || c.name;
+      return `<option value="${esc(c.name)}" ${c.name === selected ? 'selected' : ''}>${esc(label)}${c.fixedPrompt ? ' · 已固定' : ''}</option>`;
+    }).join('');
+    if (!options) return;
+    const positive = String($('#cs-direct-pos')?.value ?? getDirectPromptDraft(wf).pos).trim();
+    showModal('角色卡 · 固定提示词', `
+      <div class="cs-fixed-editor">
+        <div class="cs-field"><label for="cs-fixed-card">保存到角色</label>
+          <select id="cs-fixed-card">${options}</select>
+          <small class="cs-muted" id="cs-fixed-path"></small>
+        </div>
+        <div class="cs-field"><label for="cs-fixed-text">点名出图时自动加入正向提示词</label>
+          <textarea id="cs-fixed-text" maxlength="4000" rows="6" placeholder="如 (silver hair:1.15), blue ribbon, soft light"></textarea>
+          <small class="cs-muted">同一张 LoRA 卡跨工作流共用。只保留想复用的部分，场景和动作可以删掉。</small>
+        </div>
+        <div class="cs-fixed-actions">
+          <button type="button" class="cs-btn sm" id="cs-fixed-take" ${positive ? '' : 'disabled'}>取当前正向词</button>
+          <button type="button" class="cs-btn sm" id="cs-fixed-clear">清空</button>
+          <button type="button" class="cs-btn primary" id="cs-fixed-save">保存</button>
+        </div>
+        <span class="cs-muted" role="status" id="cs-fixed-status"></span>
+      </div>`, (modal, close) => {
+      const select = $('#cs-fixed-card', modal);
+      const field = $('#cs-fixed-text', modal);
+      const status = $('#cs-fixed-status', modal);
+      const save = $('#cs-fixed-save', modal);
+      const take = $('#cs-fixed-take', modal);
+      const clear = $('#cs-fixed-clear', modal);
+      let active = '', initial = '';
+      const sync = () => {
+        const dirty = initial !== field.value.trim();
+        save.disabled = !dirty || field.value.length > 4000;
+        select.disabled = dirty;
+        clear.disabled = !field.value;
+        save.textContent = field.value.trim() ? '保存' : '取消固定';
+        status.textContent = field.value.length > 4000 ? '超过 4000 字，请精简后保存' :
+          (dirty ? '保存后生效，关闭可放弃修改' : initial ? '已固定，清空后保存即可取消' : '这张角色卡还没有固定词');
+      };
+      select.onchange = async () => {
+        active = select.value;
+        $('#cs-fixed-path', modal).textContent = active;
+        const card = cards.find((c) => c.name === active);
+        let meta = card?.cacheMeta;
+        if (!meta) {
+          // 工作流可能引用列表前 300 条以外的角色，先读回旧值，避免误覆盖。
+          select.disabled = field.disabled = take.disabled = clear.disabled = save.disabled = true;
+          status.textContent = '正在读取角色卡…';
+          try {
+            const data = await comfyApi('/api/collab/comfy/loras?q=' + encodeURIComponent(active));
+            meta = data.items?.find((item) => item.name === active);
+            if (!meta) throw new Error();
+          } catch {
+            status.textContent = '未能读取这张卡，请在角色库确认文件后重试';
+            select.disabled = false;
+            return;
+          }
+        }
+        field.disabled = false;
+        take.disabled = !positive;
+        initial = field.value = meta.fixedPrompt || '';
+        sync();
+      };
+      field.oninput = sync;
+      take.onclick = () => { field.value = positive; sync(); field.focus(); };
+      clear.onclick = () => { field.value = ''; sync(); field.focus(); };
+      save.onclick = async () => {
+        const fixedPrompt = field.value.trim();
+        select.disabled = field.disabled = take.disabled = clear.disabled = save.disabled = true;
+        status.textContent = '正在保存…';
+        try {
+          const result = await comfyApi('/api/collab/comfy/loras/meta', {
+            method: 'PATCH', body: JSON.stringify({ loraName: active, fixedPrompt }),
+          });
+          if (result?.meta?.fixedPrompt !== fixedPrompt) throw new Error('本机创作服务未确认保存，请更新客户端后重试');
+          const cached = state.lorasCache.find((item) => item.name === active);
+          if (cached) cached.fixedPrompt = fixedPrompt;
+          else state.lorasCache.push(result.meta);
+        } catch (err) {
+          field.disabled = false;
+          take.disabled = !positive;
+          sync();
+          status.textContent = err?.message || '没有保存成功，请检查本机连接后重试';
+          return;
+        }
+        close();
+        showToast(fixedPrompt ? '已固定，下次点名出图自动带上' : '已取消固定提示词', 'ok');
+        onSaved?.(fixedPrompt);
+      };
+      select.onchange();
+    });
+  }
+
   function renderPolisherCharBarInnerHtml(wf, draftText = '') {
     const charEntries = (Array.isArray(wf?.loras) ? wf.loras : [])
       .filter((l) => l && l.enabled !== false)
@@ -6879,12 +6982,12 @@
         : (matched
           ? `已点名激活：本次会加载「${m.name}」并注入 ${m.triggerWords || dispName}`
           : `待命中（未点名不加载）：点击插入「${insertTok}」即可调用`);
-      return `<button type="button" class="cs-mini-tag cs-char-pill ${matched ? 'is-char-matched' : 'is-char-standby'}" data-pol-char-insert="${esc(insertTok)}" title="${esc(tip)}">${matched ? '✓' : '○'} ${esc(dispName)}</button>`;
+      return `<button type="button" class="cs-mini-tag cs-char-pill ${matched ? 'is-char-matched' : 'is-char-standby'}" data-pol-char-insert="${esc(insertTok)}" title="${esc(tip)}">${matched ? '✓' : '○'} ${esc(dispName)}${m.fixedPrompt ? ' · 固' : ''}</button>`;
     }).join(' ');
     const moreBtn = hiddenCnt > 0
       ? `<button type="button" class="cs-link-btn" data-toggle-char-bar="1" style="font-size:11px;">+${hiddenCnt} 展开</button>`
       : (sorted.length > 6 ? '<button type="button" class="cs-link-btn" data-toggle-char-bar="1" style="font-size:11px;">收起</button>' : '');
-    return `<span class="cs-muted">角色卡(${sorted.length})：${pills} ${moreBtn} <button type="button" class="cs-link-btn" data-open-lora-lib="1" style="font-size:11px;">进角色库→</button></span>`;
+    return `<span class="cs-muted">角色卡(${sorted.length})：${pills} ${moreBtn} ${fixedPromptButton(sorted)} <button type="button" class="cs-link-btn" data-open-lora-lib="1" style="font-size:11px;">进角色库→</button></span>`;
   }
 
   function renderDirectCharBarInnerHtml(wf, posText = '') {
@@ -6905,6 +7008,7 @@
         <span class="cs-muted" style="font-size:10.5px;">角色 · ${sorted.length}</span>
         <div style="display:flex;gap:8px;align-items:center;">
           ${hiddenCnt > 0 ? `<button type="button" class="cs-link-btn" data-toggle-char-bar="1" style="font-size:11px;">展开全部 (+${hiddenCnt})</button>` : (sorted.length > 8 ? '<button type="button" class="cs-link-btn" data-toggle-char-bar="1" style="font-size:11px;">收起</button>' : '')}
+          ${fixedPromptButton(sorted)}
           <button type="button" class="cs-link-btn" data-open-lora-lib="1" style="font-size:11px;">独立角色库→</button>
         </div>
       </div>
@@ -6912,7 +7016,7 @@
         ${shown.map(({ m, matched }) => {
           const disp = (m.aliases || '').split(/[,，、/|;\s]+/).find(Boolean) || m.triggerWords || m.name;
           const trig = m.triggerWords || disp;
-          return `<button type="button" class="cs-tag-chip is-char-chip ${matched ? 'is-on' : ''}" data-direct-tag="${esc(trig)}" title="${esc(matched ? `已点名：本次会加载 ${m.name}` : `点击插入 ${trig} 并调用 ${m.name}`)}">${matched ? '✓ ' : '○ '}${esc(disp)}</button>`;
+          return `<button type="button" class="cs-tag-chip is-char-chip ${matched ? 'is-on' : ''}" data-direct-tag="${esc(trig)}" title="${esc(matched ? `已点名：本次会加载 ${m.name}` : `点击插入 ${trig} 并调用 ${m.name}`)}">${matched ? '✓ ' : '○ '}${esc(disp)}${m.fixedPrompt ? ' · 固' : ''}</button>`;
         }).join('')}
       </div>
     `;
@@ -8369,19 +8473,34 @@
   }
 
   function bindInspectorEvents(root, wf) {
-    root.querySelectorAll('[data-open-lora-lib]').forEach((btn) => {
-      btn.onclick = () => {
-        state.viewTab = 'loras';
-        updateHeaderPills();
-        renderBody();
-      };
-    });
-    root.querySelectorAll('[data-toggle-char-bar]').forEach((btn) => {
-      btn.onclick = () => {
-        state.charBarExpanded = !state.charBarExpanded;
-        renderBody();
-      };
-    });
+    const bindCharActions = (scope) => {
+      scope.querySelectorAll('[data-cs-fixed]').forEach((btn) => {
+        btn.onclick = () => {
+          const cards = (wf.loras || []).filter((l) => l && l.enabled !== false)
+            .map(resolveLoraMetaForEntry).filter((card) => card.category === 'character');
+          openFixedPrompt(wf, cards, btn.dataset.csFixed, () => {
+            if (!root.isConnected) return;
+            refreshAiCharBar();
+            refreshPolCharBar();
+            syncDirectChipsActive(directPosTa?.value ?? getDirectPromptDraft(wf).pos);
+          });
+        };
+      });
+      scope.querySelectorAll('[data-open-lora-lib]').forEach((btn) => {
+        btn.onclick = () => {
+          state.viewTab = 'loras';
+          updateHeaderPills();
+          renderBody();
+        };
+      });
+      scope.querySelectorAll('[data-toggle-char-bar]').forEach((btn) => {
+        btn.onclick = () => {
+          state.charBarExpanded = !state.charBarExpanded;
+          renderBody();
+        };
+      });
+    };
+    bindCharActions(root);
     galleryObserver?.disconnect();
     // Hydrate output cards in right column and enable click-to-zoom lightbox or multi-select toggle
     root.querySelectorAll('.cs-output-card[data-out-url]').forEach(async (card) => {
@@ -9023,6 +9142,7 @@
       if (charBar) {
         charBar.innerHTML = renderDirectCharBarInnerHtml(wf, posVal);
         bindDirectTagChips(charBar);
+        bindCharActions(charBar);
       }
       root.querySelectorAll('[data-direct-tag]').forEach((chip) => {
         if (chip.classList.contains('is-char-chip')) return;
@@ -9122,6 +9242,7 @@
       if (!bar) return;
       bar.innerHTML = renderPolisherCharBarInnerHtml(wf, polTa ? polTa.value : state.polisherDraft);
       bindPolCharBarClicks(bar);
+      bindCharActions(bar);
     };
     const bindPolCharBarClicks = (scopeRoot) => {
       (scopeRoot || root).querySelectorAll('[data-pol-char-insert]').forEach((btn) => {
@@ -9146,6 +9267,7 @@
       if (!bar) return;
       bar.innerHTML = renderPolisherCharBarInnerHtml(wf, aiTaForBar ? aiTaForBar.value : state.aiPromptDraft);
       bindAiCharBarClicks(bar);
+      bindCharActions(bar);
     };
     const bindAiCharBarClicks = (scopeRoot) => {
       (scopeRoot || root).querySelectorAll('[data-pol-char-insert]').forEach((btn) => {
@@ -15008,8 +15130,13 @@
   }
 
   function openStudio({ workflowId = '' } = {}) {
-    if (!workflowId && window.ACStudioAccount?.ready?.()) {
-      window.ACStudioAccount.open();
+    const account = window.ACStudioAccount;
+    if (account?.shouldUse?.() || account?.ready?.()) {
+      return Promise.resolve(account.open({workflowId}));
+    }
+    // A partially refreshed WebView may still have the old entry script.
+    if (window.AgentChatBridge || /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent)) {
+      if (window.confirm('手机版创作台入口还没加载好，重新加载页面后再连接？')) location.reload();
       return Promise.resolve();
     }
     // Repeated navigation taps share only the current open. Closing or changing workflow invalidates it.
@@ -15048,7 +15175,6 @@
     window.AiryUI?.syncCompactHome?.();
 
     if (!sec?.querySelector('.cs-shell')) renderShell();
-    const hasVisited = safeStorageGet('agent-chat-comfy-visited') === '1';
     if (workflowId) {
       state.selectedWorkflowId = workflowId;
       safeStorageSet('agent-chat-comfy-last-wf', workflowId);
@@ -15056,9 +15182,11 @@
     } else {
       state.studioMode = 'image';
       safeStorageSet('agent-chat-comfy-studio-mode', 'image');
-      if (hasVisited) state.viewTab = 'workbench';
+      state.viewTab = 'workbench';
     }
-    await loadBootstrap(false, { preferWorkbench: true });
+    // A direct link selects its workflow. A normal visit starts in Image and
+    // restores the user's last explicit tab only if it is still available.
+    await loadBootstrap(false, { preferWorkbench: Boolean(workflowId) });
   }
 
   function stopDirectorPolling() {
@@ -15771,22 +15899,27 @@
         return;
       }
       if (!state.open) await openStudio();
+      if (!state.open) return;
       setTimeout(() => toggleHardwareMonitorPopover($('#cs-monitor-btn')), 80);
     },
     openCivitaiSearch: async () => {
       if (!state.open) await openStudio();
+      if (!state.open) return;
       setTimeout(() => openCivitaiSearchModal(), 80);
     },
     openExtensionsCenter: async () => {
       if (!state.open) await openStudio();
+      if (!state.open) return;
       setTimeout(() => openExtensionsCenterModal(), 80);
     },
     openMasonryGallery: async () => {
       if (!state.open) await openStudio();
+      if (!state.open) return;
       setTimeout(() => openMasonryGalleryModal(), 80);
     },
     applySharedRecipe: async ({ positive = '', negative = '', seed = '' } = {}) => {
       if (!state.open) await openStudio();
+      if (!state.open) return;
       state.viewTab = 'workbench';
       renderBody();
       setTimeout(() => {
@@ -15812,6 +15945,7 @@
       const clean = String(rawPrompt || '').trim();
       if (!clean) return;
       if (!state.open) await openStudio();
+      if (!state.open) return;
       state.viewTab = 'workbench';
       renderBody();
       setTimeout(() => {
@@ -15843,6 +15977,7 @@
     },
     openConfig: async () => {
       if (!state.open) await openStudio();
+      if (!state.open) return;
       setTimeout(() => openConfigModal(), 80);
     },
     freeVram: async () => {
@@ -15872,6 +16007,7 @@
       const clean = String(rawText || '').trim();
       if (!clean) return;
       if (!state.open) await openStudio();
+      if (!state.open) return;
       state.activeTab = 'workbench';
       renderBody();
       setTimeout(() => {

@@ -764,7 +764,15 @@ test('model-downloader supports 206 resume, rejects corrupt 206/HTML/SHA256, han
 
     const recordedOpts = [];
     let mode = 'pause_half'; // 'pause_half' | 'bad_etag_206' | 'resume_206' | 'reset_200' | '416' | 'html_200' | 'bad_sha'
-    let abortCtrl = null;
+    const partPath = path.join(comfyDir, 'models', 'vae', 'new_ae.safetensors.agentchat.part');
+    // Cancel after Windows has flushed the first chunk, not after an arbitrary delay.
+    const waitForPartialSize = async size => {
+      for (let i = 0; i < 200; i++) {
+        if (fs.statSync(partPath, { throwIfNoEntry: false })?.size === size) return;
+        await new Promise(resolve => setTimeout(resolve, 15));
+      }
+      assert.fail('expected partial download size ' + String(size));
+    };
     const dl = createModelDownloader({
       dataDir,
       getComfyDir: () => comfyDir,
@@ -787,7 +795,6 @@ test('model-downloader supports 206 resume, rejects corrupt 206/HTML/SHA256, han
         if (mode === 'pause_half') {
           const rs = new Readable({ read() {} });
           rs.push(payload.subarray(0, splitAt));
-          setTimeout(() => abortCtrl?.(), 20);
           return {
             statusCode: 200,
             headers: { 'content-length': String(payload.length), etag: '"strong-etag-v1"' },
@@ -850,10 +857,10 @@ test('model-downloader supports 206 resume, rejects corrupt 206/HTML/SHA256, han
     const [tDup] = dl.enqueueCatalogDownloads({ presetId: 'preset-b', tier: 'mid_vram', slots: ['vae'] });
     assert.equal(tDup.id, t1.id, 'must deduplicate concurrent tasks targeting the same file path');
 
-    await new Promise((resolve) => { abortCtrl = () => { dl.cancelDownload(t1.id, { cleanupPart: false }); resolve(); }; });
+    await waitForPartialSize(splitAt);
+    dl.cancelDownload(t1.id, { cleanupPart: false });
     const pausedTask = await waitTask(t1.id);
     assert.equal(pausedTask.status, 'cancelled');
-    const partPath = path.join(comfyDir, 'models', 'vae', 'new_ae.safetensors.agentchat.part');
     assert.equal(fs.statSync(partPath).size, splitAt);
     assert.equal(dl.listState({ isLocal: false }).partCaches.length, 0, 'remote view must hide partCaches');
 
@@ -886,17 +893,13 @@ test('model-downloader supports 206 resume, rejects corrupt 206/HTML/SHA256, han
     fs.unlinkSync(finalPath);
     mode = 'pause_half';
     const [tCleanAbort] = dl.enqueueCatalogDownloads({ presetId: 'preset-a', tier: 'mid_vram', slots: ['vae'] });
-    await new Promise((resolve) => {
-      abortCtrl = () => {
-        const resCancel = dl.cancelDownload(tCleanAbort.id, { cleanupPart: true });
-        assert.match(resCancel.error, /清理未完成缓存/);
-        resolve();
-      };
-    });
+    await waitForPartialSize(splitAt);
+    const resCancel = dl.cancelDownload(tCleanAbort.id, { cleanupPart: true });
+    assert.match(resCancel.error, /清理未完成缓存/);
     const doneCleanAbort = await waitTask(tCleanAbort.id);
     assert.equal(doneCleanAbort.status, 'cancelled');
     assert.match(doneCleanAbort.error, /清理未完成缓存/);
-    await new Promise((r) => setTimeout(r, 40));
+    await waitForPartialSize(undefined);
     assert.equal(fs.existsSync(partPath), false);
 
     // E. 416 retry + HTML reject + SHA256 mismatch
@@ -1757,6 +1760,62 @@ test('model-downloader retries transient 502/503 and falls back to alternate mir
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('switching a running model download changes host and never sends old partial headers to the new mirror', async t => {
+  const tmp = makeTempDir('comfy-switch-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }));
+  const dir = path.join(tmp, 'models', 'polisher');
+  fs.mkdirSync(dir, { recursive: true });
+  const payload = makeValidGgufBuffer(3, 4096);
+  const split = Math.floor(payload.length / 2);
+  const spec = {
+    modelKey: 'switch:polisher', presetId: 'switch', slot: 'polisher', tier: 'balanced',
+    label: 'switch', repo: 'unsloth/Qwen3.5-2B-GGUF', revision: '9'.repeat(40),
+    filePath: 'switch.gguf', filename: 'switch.gguf', targetSubdir: 'polisher',
+    expectedBytes: payload.length, sha256: sha256Hex(payload),
+  };
+  const target = path.join(dir, spec.filename);
+  const requests = [];
+  const dl = createModelDownloader({
+    dataDir: path.join(tmp, 'data'), getComfyDir: () => tmp,
+    minFreeHeadroomBytes: 1024, parallelSegments: 1, transientRetryDelaysMs: [],
+    statfsFn: () => ({ bavail: 100000, bsize: 4096 }),
+    dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+    resolveSpecsFn: () => [spec],
+    httpsModule: createFakeHttpsModule(opts => {
+      requests.push({host: opts.hostname, range: opts.headers.Range, validator: opts.headers['If-Range']});
+      if (requests.length === 1) {
+        const stream = new Readable({ read() {} });
+        stream.push(payload.subarray(0, split));
+        return { statusCode: 200, headers: { 'content-length': String(payload.length), etag: '"first"' }, stream };
+      }
+      return { statusCode: 200, headers: { 'content-length': String(payload.length), etag: '"second"' }, body: payload };
+    }),
+  });
+  const start = mirror => dl.enqueueCatalogDownloads({ presetId: 'switch', tier: 'balanced', slots: ['polisher'], mirror })[0];
+  const until = async check => {
+    for (let i = 0; i < 200; i++) {
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve, 15));
+    }
+    assert.fail('download did not reach expected state');
+  };
+  const first = start('huggingface');
+  try {
+    await until(() => fs.statSync(target + '.agentchat.part', { throwIfNoEntry: false })?.size === split);
+  } finally {
+    dl.cancelDownload(first.id);
+  }
+  const next = start('hf-mirror');
+  assert.notEqual(next.id, first.id);
+  await until(() => dl.listState({ isLocal: true }).tasks.some(row => row.id === next.id && row.status === 'completed'));
+  assert.deepEqual(requests, [
+    { host: 'huggingface.co', range: undefined, validator: undefined },
+    { host: 'hf-mirror.com', range: undefined, validator: undefined },
+  ]);
+  assert.equal(sha256Hex(fs.readFileSync(target)), spec.sha256);
+  assert.equal(fs.existsSync(target + '.agentchat.part'), false);
 });
 
 test('model-downloader runs 4-segment parallel Range download, resumes partial segments, and verifies exact SHA-256', async () => {

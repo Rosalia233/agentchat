@@ -878,9 +878,10 @@ export function updateLoraMeta({
   triggerWords = undefined,
   aliases = undefined,
   category = undefined,
-  recommendedStrength = 0.7,
-  family = '',
-  notes = '',
+  recommendedStrength = undefined,
+  family = undefined,
+  notes = undefined,
+  fixedPrompt = undefined,
   appearance = undefined,
   source = '',
   suppressAliases = undefined,
@@ -889,7 +890,10 @@ export function updateLoraMeta({
   if (!key) throw new Error('缺少 LoRA 名称');
   const map = readLoraMetaMap(dataDir);
   const prev = map[key] || {};
-  const nextStrength = Number(recommendedStrength);
+  if (fixedPrompt !== undefined && (typeof fixedPrompt !== 'string' || fixedPrompt.length > 4000)) {
+    throw new Error('固定提示词最多可保存 4000 个字符，请精简后重试');
+  }
+  const nextStrength = Number(recommendedStrength ?? prev.recommendedStrength ?? 0.7);
   const explicitCat = category !== undefined ? normalizeLoraCategory(category) : normalizeLoraCategory(prev.category);
   const entry = {
     ...prev,
@@ -902,6 +906,7 @@ export function updateLoraMeta({
       : (prev.recommendedStrength ?? 0.7),
     family: String(family ?? prev.family ?? '').trim().slice(0, 60),
     notes: String(notes ?? prev.notes ?? '').trim().slice(0, 4000),
+    fixedPrompt: String(fixedPrompt ?? prev.fixedPrompt ?? '').trim(),
     appearance: String(appearance ?? prev.appearance ?? '').trim().slice(0, 1200),
     // 反向别名：提示词命中这些词时跳过该 LoRA（如白丝 LoRA 遇到「薄白丝」）
     suppressAliases: String(suppressAliases ?? prev.suppressAliases ?? '').trim().slice(0, 800),
@@ -1002,6 +1007,7 @@ export function listLoras({
       aliases,
       suppressAliases: meta.suppressAliases || '',
       recommendedStrength: meta.recommendedStrength ?? 0.7,
+      fixedPrompt: meta.fixedPrompt || '',
       appearance: meta.appearance || '',
       notes: meta.notes || '',
       source: meta.source || (name.startsWith('agentchat-external/') ? 'external' : 'local'),
@@ -1059,6 +1065,39 @@ function computeUserAddedText(positiveText, basePositive, promptTexts) {
   if (typeof basePositive !== 'string' || !basePositive.trim()) return String(promptTexts?.[2] || promptTexts?.[1] || '');
   const baseSegs = new Set(basePositive.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
   return String(positiveText || '').split(',').map((s) => s.trim()).filter((s) => s && !baseSegs.has(s.toLowerCase())).join(', ');
+}
+
+// 固定词只在出图时加入，不写回工作流，也不参与识别角色。保留带权重短语中的逗号。
+function promptParts(value) {
+  const text = String(value || '');
+  const result = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') { i++; continue; }
+    if ('([{'.includes(text[i])) depth++;
+    else if (')]}'.includes(text[i])) depth = Math.max(0, depth - 1);
+    else if (!depth && ',，\n'.includes(text[i])) {
+      result.push(text.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  result.push(text.slice(start).trim());
+  return result.filter(Boolean);
+}
+
+export function applyFixedCharacterPrompts(positive, matchedCharacters = []) {
+  if (!matchedCharacters.some((card) => card.fixedPrompt)) return positive;
+  const norm = (tag) => tag.toLowerCase().replace(/\s+/g, ' ');
+  const seen = new Set(promptParts(positive).map(norm));
+  const additions = [];
+  for (const card of matchedCharacters) {
+    for (const tag of promptParts(card.fixedPrompt)) {
+      if (seen.has(norm(tag))) continue;
+      additions.push(tag);
+      seen.add(norm(tag));
+    }
+  }
+  return additions.length ? [...additions, positive].filter(Boolean).join(', ') : positive;
 }
 
 export function selectWorkflowLorasForExecution({
@@ -1164,6 +1203,7 @@ export function selectWorkflowLorasForExecution({
       triggerWords,
       suppressAliases,
       notes: String(meta.notes || '').trim(),
+      fixedPrompt: String(meta.fixedPrompt || '').trim(),
       appearance: String(meta.appearance || '').trim(),
     };
     characterEntries.push(effective);

@@ -1922,7 +1922,7 @@
     const version=jumpVersion;
     const chapter=chapters[topic];
     const room=topic==='collab';
-    const mobileStudio=topic==='comfy' && window.ACStudioAccount?.ready?.();
+    const mobileStudio=topic==='comfy' && (window.ACStudioAccount?.shouldUse?.() || window.ACStudioAccount?.ready?.());
     const key=topic==='chat'?(index===2?'memory':'apibots'):chapter.rail;
     const workspace=()=>document.getElementById('workspace-'+key);
     const selectTab=el=>{

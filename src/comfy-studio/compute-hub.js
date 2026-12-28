@@ -10,6 +10,7 @@ import { runLocalToolChat, hasPrivateMarker } from '../local-mcp/model-tools.js'
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import net from 'node:net';
 import { createScanCache, dirSizeBytes, probeDrives, scanGgufModels, scanStrataModels, within } from './compute-inventory.js';
 export { scanLocalModelFiles, scanGgufModels, scanStrataModels } from './compute-inventory.js';
 import { randomUUID } from 'node:crypto';
@@ -339,6 +340,16 @@ export function computeVramBreakdown(gpus = [], { comfyVramMB = 0, ollamaVramMB 
   });
 }
 
+async function checkLaunchPort(port) {
+  await new Promise((resolve,reject)=>{
+    const socket=net.createServer();
+    socket.once('error', err=>reject(new Error(err.code==='EADDRINUSE'
+      ? `端口 ${port} 已被占用，请更换监听端口，或直接使用已在线的服务。`
+      : `无法使用端口 ${port}，请检查端口设置。`)));
+    socket.listen({port,host:'127.0.0.1',exclusive:true},()=>socket.close(resolve));
+  });
+}
+
 export function createComputeHub({
   dataDir,
   systemMonitor,
@@ -431,6 +442,37 @@ export function createComputeHub({
   let managedLlamaModel = '';
   let managedLlamaStartedAt = 0;
   let llamaStarting = false;
+  let llamaEpoch = 0;
+  let llamaSample = null;
+  let llamaFault = '';
+  function invalidateLlama() {
+    llamaEpoch++;
+    cachedEngines = null;
+    llamaSample = null;
+  }
+  function llamaSnapshot() {
+    const running = Boolean(managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed);
+    const url = running ? `http://127.0.0.1:${managedConfig.port}`
+      : validateLoopbackUrl(state.llamaUrl, `http://127.0.0.1:${state.llamaConfig?.port || 8080}`);
+    const current = llamaSample?.url === url ? llamaSample : null;
+    return {
+      id:'llama', name:'llama-server', url, openaiUrl:`${url}/v1`, vramMB:0,
+      online:Boolean(current?.online), activeModel:current?.activeModel || (running ? managedLlamaModel : ''),
+      status:current?.online ? current.status : running || (!llamaFault && current?.status==='starting') ? 'starting' : 'offline',
+      managedRunning:running, startedAt:running ? managedLlamaStartedAt : 0,
+      failure:!running && !current?.online ? llamaFault : '',
+    };
+  }
+  function llamaExitReason(code) {
+    const tail=llamaLogs.slice(-20).filter(line => !line.includes('启动命令:')).join(' ');
+    const prefix=`模型进程已退出（${code ?? '未知原因'}）。`;
+    if (/out of memory|not enough memory|failed to allocate|cannot allocate|cudaMalloc failed|insufficient memory/i.test(tail))
+      return prefix+'内存或显存不足，请先把上下文降到 8192，再减少 GPU 卸载层数重试。';
+    if (/address already in use|bind failed|failed to bind/i.test(tail)) return prefix+'端口被占用，请更换监听端口。';
+    if (/invalid argument|unknown (option|argument)|unrecognized (option|argument)/i.test(tail)) return prefix+'启动参数不受支持，请检查高级参数或更换引擎版本。';
+    if (/failed to load.*(?:mmproj|projector)|invalid mmproj/i.test(tail)) return prefix+'请检查视觉投影文件是否与主模型匹配。';
+    return prefix+'请查看下方日志末尾，检查模型路径、运行库和启动参数。';
+  }
   let managedStrataProc = null;
   let managedStrataModel = '';
   let managedStrataStartedAt = 0;
@@ -795,13 +837,17 @@ export function createComputeHub({
 
   loadState();
 
-  async function fetchJsonQuick(url, opts = {}) {
+  async function fetchJsonQuick(url, opts = {}, onStatus) {
     const resp = await fetchImpl(url, {
       redirect: 'error',
       signal: AbortSignal.timeout(opts.timeoutMs || ENGINE_PROBE_TIMEOUT_MS),
       ...opts,
     });
-    if (!resp.ok) return null;
+    onStatus?.(resp.status);
+    if (!resp.ok) {
+      try { await resp.body?.cancel?.(); } catch {}
+      return null;
+    }
     return resp.json().catch(() => null);
   }
 
@@ -893,55 +939,22 @@ export function createComputeHub({
   }
 
   async function probeLlamaServer() {
-    const port = state.llamaConfig?.port || 8080;
-    const url = validateLoopbackUrl(state.llamaUrl || `http://127.0.0.1:${port}`, `http://127.0.0.1:${port}`);
-    const managedRunning = Boolean(managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed);
-    try {
-      const [health, models] = await Promise.all([
-        fetchJsonQuick(`${url}/health`).catch(() => null),
-        fetchJsonQuick(`${url}/v1/models`).catch(() => null),
-      ]);
-      if (!health && !models) {
-        return {
-          id: 'llama',
-          name: 'llama-server',
-          online: false,
-          url,
-          openaiUrl: `${url}/v1`,
-          vramMB: 0,
-          activeModel: managedRunning ? managedLlamaModel : '',
-          status: managedRunning ? 'starting' : 'offline',
-          managedRunning,
-          startedAt: managedRunning ? managedLlamaStartedAt : 0,
-        };
-      }
-      const firstModel = Array.isArray(models?.data) && models.data[0]?.id ? String(models.data[0].id).slice(0, 96) : managedLlamaModel;
-      return {
-        id: 'llama',
-        name: 'llama-server',
-        online: true,
-        url,
-        openaiUrl: `${url}/v1`,
-        vramMB: 0,
-        activeModel: firstModel || '',
-        status: String(health?.status || 'ok').slice(0, 32),
-        managedRunning,
-        startedAt: managedRunning ? managedLlamaStartedAt : 0,
-      };
-    } catch {
-      return {
-        id: 'llama',
-        name: 'llama-server',
-        online: false,
-        url,
-        openaiUrl: `${url}/v1`,
-        vramMB: 0,
-        activeModel: managedRunning ? managedLlamaModel : '',
-        status: managedRunning ? 'starting' : 'offline',
-        managedRunning,
-        startedAt: managedRunning ? managedLlamaStartedAt : 0,
-      };
+    const epoch=llamaEpoch;
+    const {url}=llamaSnapshot();
+    let loading=false;
+    const [health,models]=await Promise.all([
+      fetchJsonQuick(`${url}/health`, {}, status => { loading = status === 503; }).catch(() => null),
+      fetchJsonQuick(`${url}/v1/models`).catch(()=>null),
+    ]);
+    if (epoch===llamaEpoch && url===llamaSnapshot().url) {
+      const status=String(health?.status||'').slice(0,32);
+      const id=models?.data?.[0]?.id;
+      loading ||= /loading|starting/i.test(status);
+      const online=!loading && (status==='ok' || status==='ready' || !!id);
+      llamaSample={url,online,activeModel:online && id ? String(id).slice(0,512) : '',
+        status:online ? status||'ok' : loading ? 'starting' : 'offline'};
     }
+    return llamaSnapshot();
   }
 
   async function probeStrataServer() {
@@ -1007,13 +1020,13 @@ export function createComputeHub({
       if (probeInFlight) return probeInFlight;
     }
     probeInFlight = (async () => {
-      const [comfy, ollama, llama, strata] = await Promise.all([
+      const [comfy, ollama, , strata] = await Promise.all([
         probeComfy(),
         probeOllama(),
         probeLlamaServer(),
         probeStrataServer(),
       ]);
-      cachedEngines = { comfy, ollama, llama, strata };
+      cachedEngines = { comfy, ollama, llama: llamaSnapshot(), strata };
       cachedEnginesAt = nowFn();
       return cachedEngines;
     })();
@@ -2101,7 +2114,9 @@ export function createComputeHub({
       const extraEnv = parseSafeEnvVars(cfg.envVars);
       const envKeys = Object.keys(extraEnv);
 
+      if (spawnImpl === spawn) await checkLaunchPort(port);
       llamaLogs.length = 0;
+      llamaFault = '';
       pushLlamaLog(`${envKeys.length ? `环境变量: ${envKeys.map((k) => `${k}=${extraEnv[k]}`).join(' ')} | ` : ''}启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
       const child = spawnImpl(binPath, args, {
         cwd: path.dirname(binPath),
@@ -2110,17 +2125,21 @@ export function createComputeHub({
         env: await buildEngineSpawnEnv(binPath, extraEnv),
       });
       managedLlamaProc = child;
-      managedConfig = { ...cfg };
+      managedConfig = { ...cfg, port };
+      invalidateLlama();
       managedLlamaModel = path.basename(modelAbs);
       managedLlamaStartedAt = nowFn();
       state.llamaUrl = `http://127.0.0.1:${port}`;
       saveState();
 
-      child.stdout?.on('data', (d) => pushLlamaLog(d.toString('utf8')));
-      child.stderr?.on('data', (d) => pushLlamaLog(d.toString('utf8')));
+      const logChunk=d=>{ if(managedLlamaProc===child) pushLlamaLog(d.toString('utf8')); };
+      child.stdout?.on('data', logChunk);
+      child.stderr?.on('data', logChunk);
       child.on('exit', (code, signal) => {
-        pushLlamaLog(`llama-server 已退出 (code=${code}, signal=${signal || 'none'})`);
         if (managedLlamaProc === child) {
+          pushLlamaLog(`llama-server 已退出 (code=${code}, signal=${signal || 'none'})`);
+          llamaFault = child.killed ? '' : llamaExitReason(code ?? signal);
+          invalidateLlama();
           managedLlamaProc = null;
           managedLlamaModel = '';
           managedLlamaStartedAt = 0;
@@ -2128,8 +2147,10 @@ export function createComputeHub({
         }
       });
       child.on('error', (err) => {
-        pushLlamaLog(`llama-server 进程出错: ${err?.message || err}`);
         if (managedLlamaProc === child) {
+          pushLlamaLog(`llama-server 进程出错: ${err?.message || err}`);
+          llamaFault = llamaExitReason(err?.code);
+          invalidateLlama();
           managedLlamaProc = null;
           managedLlamaModel = '';
           managedLlamaStartedAt = 0;
@@ -2162,6 +2183,8 @@ export function createComputeHub({
       return { ok: true, wasRunning: false };
     }
     const stoppedModel = managedLlamaModel;
+    llamaFault = '';
+    invalidateLlama();
     await new Promise((resolve) => {
       let done = false;
       const finish = () => {
@@ -3933,10 +3956,13 @@ export function createComputeHub({
     await within(Promise.all(waits),125);
     const collecting = Boolean(pendingTelemetry);
     deliveredTelemetry = lastTelemetry;
-    const {hardware, engines, gpuExt, portMatrix, fleetProbe} = lastTelemetry || {
+    const {hardware, engines: sampledEngines, gpuExt, portMatrix, fleetProbe} = lastTelemetry || {
       hardware:null, engines:{comfy:{},ollama:{},llama:{},strata:{}},
       gpuExt:{powerRanges:{},processes:[]},portMatrix:[],fleetProbe:{slots:[],discovered:[]},
     };
+    // Hardware sampling can outlive a launch or exit. Never display a previous
+    // process as ready while the current one is loading or already gone.
+    const engines = { ...sampledEngines, llama: llamaSnapshot() };
     const storage = storageView(disk);
     const {ggufModels,strataModels} = models.value || {ggufModels:[],strataModels:[]};
     const vramBreakdown = computeVramBreakdown(hardware?.gpus || [], {

@@ -3321,7 +3321,12 @@
       }
     };
     const openComfyWhenReady = (btn) => {
-      if(window.ACStudioAccount?.ready()){closePop();window.ACStudioAccount.open();return}
+      if (window.ACStudioAccount?.shouldUse?.() || window.ACStudioAccount?.ready?.()) {
+        pendingOpenComfy = false;
+        closePop();
+        window.ACStudioAccount.open();
+        return;
+      }
       closePop();
       pendingOpenCollab = false;
       if (typeof window.AgentChatComfyStudio?.open === 'function') {
@@ -4002,56 +4007,205 @@
   }
 })();
 
-;// AC test build: authorization checked by the signed-in AC service on every request.
-(()=>{
- if(window.ACStudioAccount)return;
- let visible=false,frame=null,last='',checking=false,next=0;
- function session(){
-   const t=localStorage.getItem('agent-chat-token')||localStorage.getItem('qqa-platform-token')||'';
-   return typeof state!=='undefined'&&state.myId&&state.token===t?t:'';
- }
- const local=()=>!!(window.AgentChatDesktop&&window.AgentChatComfyStudio);
- function close(){frame?.remove();frame=null}
- function apply(ok){
-   visible=ok;
-   if(!ok)close();
-   const btn=document.querySelector('.v6-rail-btn[data-key="comfy"]');
-   if(btn&&!local())btn.hidden=!ok;
-   let b=document.getElementById('ac-mobile-studio');
-   if(!b&&ok){
-     b=document.createElement('button');b.id='ac-mobile-studio';b.type='button';b.textContent='创作台';b.onclick=open;
-     b.style.cssText='position:fixed;right:14px;bottom:calc(76px + env(safe-area-inset-bottom));padding:10px 15px;background:#263932;color:#a6f5d3;border:1px solid #568772;border-radius:24px;z-index:1001';
-     document.body.append(b);
-   }
-   if(b)b.hidden=!ok||local()||(!matchMedia('(max-width:760px)').matches&&!!btn?.getClientRects().length);
- }
- async function check(){
-   const token=session();
-   if(last!==token){last=token;next=0;apply(false)}
-   if(!token||local()||checking||document.hidden||Date.now()<next)return;
-   checking=true;next=Date.now()+30000;
-   try{
-    const r=await fetch('/studio/available',{headers:{authorization:'Bearer '+token},cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
-    const ok=r.ok&&(await r.json()).accountOnly===true;
-    if(session()===token)apply(ok);
-   }catch{next=Date.now()+8000}finally{checking=false}
- }
- function open(){
-   if(!visible||session()!==last||!last)return;
-   close();frame=document.createElement('iframe');frame.src='/studio/';frame.title='随身创作台';
-   frame.style.cssText='position:fixed;inset:0;width:100%;height:100dvh;background:#101214;border:0;z-index:2147483600';document.body.append(frame);
- }
- window.addEventListener('message',e=>{if(e.origin===location.origin&&frame&&e.source===frame.contentWindow&&e.data==='ac-studio-close')close()});
- window.addEventListener('storage',check);window.addEventListener('agent-chat-login',()=>{next=0;check()});
- window.addEventListener('pagehide',close);document.addEventListener('visibilitychange',check);
- window.ACStudioAccount={ready:()=>visible&&!local(),matches:t=>!!t&&t===session(),open,close};let refreshTimer;
- function scheduleCheck(){
-   clearTimeout(refreshTimer);
-   if(document.hidden)return;
-   void check().finally(()=>{if(!document.hidden){clearTimeout(refreshTimer);refreshTimer=setTimeout(scheduleCheck,Math.max(5000,Math.min(30000,next-Date.now())))}})
- }
- window.addEventListener('pagehide',()=>clearTimeout(refreshTimer));
- window.addEventListener('pageshow',scheduleCheck);
- document.addEventListener('visibilitychange',scheduleCheck);
- scheduleCheck();
+;
+// Discoverability is cached. An explicit mobile open must never fall through to desktop bootstrap.
+(() => {
+  if (window.ACStudioAccount) return;
+  let visible = false, last = '', next = 0, pending, timer;
+  let host, frame, loadTimer, attempt = 0, returning = false, queuedOpen = null;
+  const phone = () => !!window.AgentChatBridge || navigator.userAgentData?.mobile === true ||
+    /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent) ||
+    (!window.AgentChatDesktop && matchMedia('(pointer: coarse) and (max-width: 1024px)').matches);
+  const local = () => !phone() && !!window.AgentChatDesktop;
+  function session() {
+    const token = localStorage.getItem('agent-chat-token') || localStorage.getItem('qqa-platform-token') || '';
+    return typeof state !== 'undefined' && state.myId && state.token === token ? token : '';
+  }
+  const ready = () => visible && !local() && !!last && session() === last;
+  const shouldUse = () => phone() || ready();
+
+  function removeFrame() {
+    clearTimeout(loadTimer);
+    frame?.remove();
+    frame = null;
+  }
+  function close(pop = false) {
+    if (!host) return;
+    attempt++;
+    removeFrame();
+    host.remove();
+    host = null;
+    if (!pop && history.state?.acStudio) {
+      returning = true;
+      history.back();
+    }
+  }
+  window.addEventListener('popstate', e => {
+    if (!host && !returning) return;
+    if (e.state?.acStudio) return;
+    returning = false;
+    e.stopImmediatePropagation();
+    close(true);
+    const queued = queuedOpen;
+    queuedOpen = null;
+    if (queued && queued.token === session()) open({workflowId:queued.workflowId});
+  }, true);
+
+  function renderEntry() {
+    const btn = document.querySelector('.v6-rail-btn[data-key="comfy"]');
+    if (btn && !local()) btn.hidden = !ready();
+    let shortcut = document.getElementById('ac-mobile-studio');
+    if (!shortcut && ready()) {
+      shortcut = document.createElement('button');
+      shortcut.id = 'ac-mobile-studio';
+      shortcut.type = 'button';
+      shortcut.textContent = '创作台';
+      shortcut.onclick = () => open();
+      document.body.append(shortcut);
+    }
+    if (shortcut) shortcut.hidden = !ready() || (!matchMedia('(max-width:760px)').matches && !!btn?.getClientRects().length);
+  }
+  function updateSession() {
+    const token = session();
+    if (token !== last) {
+      if (last) close();
+      pending?.controller.abort();
+      pending = null;
+      last = token;
+      visible = false;
+      next = 0;
+      renderEntry();
+    }
+    return token;
+  }
+  const reason = code => ({
+    401: '登录已失效，请返回 Agent Chat 重新登录。',
+    403: '请确认手机和电脑登录同一账号，并在电脑创作台开启同账号访问。',
+    404: '这个服务器还没有手机版创作台入口，请检查连接的服务器和版本。',
+    503: '电脑暂时没有响应。请确认电脑已联网、没有休眠，且 Agent Chat 正在运行。',
+    504: '电脑连接超时，请检查电脑和手机的网络，再试一次。',
+    0: '网络连接中断，请检查手机网络，再试一次。'
+  })[code] || '服务暂时不可用，请稍后重新连接。';
+
+  // One request per session, shared by login, foreground refresh and repeated taps.
+  function check(force = false) {
+    const token = updateSession();
+    if (!token || local()) return Promise.resolve(401);
+    if (pending) return pending.promise;
+    if (!force && (document.hidden || Date.now() < next)) return Promise.resolve();
+    const entry = { controller: new AbortController() };
+    pending = entry;
+    entry.promise = (async () => {
+      const timeout = setTimeout(() => entry.controller.abort(), 8000);
+      let code;
+      try {
+        const res = await fetch('/studio/available', {
+          headers: { authorization: 'Bearer ' + token }, cache: 'no-store',
+          redirect: 'error', signal: entry.controller.signal,
+        });
+        const data = res.ok ? await res.json().catch(() => null) : null;
+        code = res.ok ? (data?.accountOnly === true ? 200 : 404) : res.status;
+      } catch { code = entry.controller.signal.aborted ? 504 : 0; }
+      finally { clearTimeout(timeout); }
+      if (pending !== entry) return 401;
+      pending = null;
+      if (session() !== token) return 401;
+      next = Date.now() + (code === 200 ? 30000 : 8000);
+      if (code === 200 || [401,403,404].includes(code)) {
+        visible = code === 200;
+        renderEntry();
+        if (!visible && frame) showStatus(code);
+      }
+      return code;
+    })();
+    return entry.promise;
+  }
+
+  function showStatus(code) {
+    removeFrame();
+    const box = host.querySelector('.ac-studio-connect');
+    box.hidden = false;
+    box.querySelector('[role="status"]').textContent = code == null ? '正在连接同账号电脑…' : reason(code);
+    box.querySelector('[data-studio-retry]').hidden = code == null;
+  }
+  async function connect(workflowId) {
+    const turn = ++attempt;
+    showStatus();
+    // On cold launch the native login can still be restoring the account.
+    for (let i=0; i<20 && !session(); i++) {
+      await new Promise(resolve => setTimeout(resolve,100));
+      if (turn !== attempt) return;
+    }
+    const code = ready() && Date.now() < next ? 200 : await check(true);
+    if (!host || turn !== attempt) return;
+    if (code !== 200 || !ready()) return showStatus(code === 200 ? 401 : code);
+    const child = document.createElement('iframe');
+    frame = child;
+    child.title = '随身创作台';
+    child.dataset.workflowId = workflowId;
+    child.src = '/studio/';
+    child.hidden = true;
+    const fail = () => { if (frame === child) { next = 0; showStatus(504); } };
+    child.onerror = fail;
+    child.onload = () => {
+      if (frame !== child) return;
+      const doc = child.contentDocument;
+      if (!ready() || !doc?.getElementById('refresh')?.onclick) return fail();
+      clearTimeout(loadTimer);
+      host.querySelector('.ac-studio-connect').hidden = true;
+      child.hidden = false;
+    };
+    loadTimer = setTimeout(fail, 12000);
+    host.append(child);
+  }
+  function open({workflowId = ''} = {}) {
+    if (local()) return;
+    const token = updateSession();
+    // history.back() completes asynchronously. Do not push a second entry or pop the chat underneath.
+    if (returning) { queuedOpen = {workflowId,token}; return; }
+    if (host && host.dataset.workflowId === workflowId) return;
+    if (!host) {
+      host = document.createElement('dialog');
+      host.id = 'ac-studio-host';
+      host.setAttribute('aria-label','随身创作台');
+      host.innerHTML = '<section class="ac-studio-connect"><h2>随身创作台</h2><p role="status"></p><button type="button" data-studio-close>返回</button><button type="button" data-studio-retry hidden>重新连接</button></section>';
+      host.querySelector('[data-studio-close]').onclick = () => close();
+      host.querySelector('[data-studio-retry]').onclick = () => { next = 0; void connect(host.dataset.workflowId); };
+      host.addEventListener('cancel', e => { e.preventDefault(); close(); });
+      document.body.append(host);
+      if (host.showModal) host.showModal();
+      else host.setAttribute('open','');
+      if (!history.state?.acStudio) history.pushState({...history.state,acStudio:true},'');
+    }
+    host.dataset.workflowId = workflowId;
+    return connect(workflowId);
+  }
+  window.addEventListener('message', e => {
+    if (e.origin !== location.origin || !frame || e.source !== frame.contentWindow) return;
+    if (e.data === 'ac-studio-close') close();
+    if (e.data === 'ac-studio-expired') { visible = false; next = 0; renderEntry(); showStatus(401); }
+  });
+  window.ACStudioAccount = { ready, shouldUse, matches: token => !!token && token === session(), open, close: () => close() };
+  function scheduleCheck() {
+    clearTimeout(timer);
+    if (document.hidden) return;
+    void check().finally(() => {
+      clearTimeout(timer);
+      if (!document.hidden) timer = setTimeout(scheduleCheck,Math.max(5000, Math.min(30000,next-Date.now())));
+    });
+  }
+  window.addEventListener('storage', scheduleCheck);
+  window.addEventListener('agent-chat-login', () => { next = 0; scheduleCheck(); });
+  window.addEventListener('online', () => { next = 0; scheduleCheck(); });
+  window.addEventListener('pagehide', () => {
+    clearTimeout(timer);
+    pending?.controller.abort();
+    pending = null;
+    queuedOpen = null;
+    returning = false;
+    close(true);
+  });
+  window.addEventListener('pageshow', scheduleCheck);
+  document.addEventListener('visibilitychange', scheduleCheck);
+  scheduleCheck();
 })();

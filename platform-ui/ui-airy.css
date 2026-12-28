@@ -3554,3 +3554,21 @@ html.airy-v6-on .v3-xws {
   border-color: var(--ink-line, #303030);
   color: var(--ink-t1, #ededed);
 }
+
+#ac-mobile-studio {
+  position: fixed; right: 14px; bottom: calc(76px + env(safe-area-inset-bottom));
+  padding: 10px 16px; background: var(--accent, #6354b7); color: var(--airy-bubble-out-ink, #fff);
+  border: 1px solid var(--airy-hairline, transparent); border-radius: 24px; z-index: 1001;
+}
+#ac-studio-host {
+  position: fixed; inset: 0; padding: 0; margin: 0; width: 100%; height: 100%; height: 100dvh;
+  max-width: none; max-height: none; border: 0; border-radius: 0; overflow: hidden;
+  background: var(--airy-app-bg, Canvas); color: var(--airy-ink, CanvasText); z-index: 2147483600;
+}
+#ac-studio-host iframe { width: 100%; height: 100%; border: none; }
+#ac-studio-host [hidden], #ac-mobile-studio[hidden] { display: none !important; }
+.ac-studio-connect { margin: 22vh auto 0; padding: 20px; max-width: 28rem; line-height: 1.6; }
+.ac-studio-connect h2 { font-size: 20px; margin: 0; }
+.ac-studio-connect p { margin: 10px 0 20px; }
+.ac-studio-connect button { min-height: 44px; border-radius: 12px; margin-right: 10px; padding: 0 18px; color: inherit; background: var(--airy-surface-subtle, transparent); border: 1px solid var(--airy-hairline, currentColor); }
+.ac-studio-connect [data-studio-retry] { background: var(--accent, #6354b7); color: var(--airy-bubble-out-ink, white); }

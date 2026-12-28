@@ -13,7 +13,7 @@ import { PluginRuntime } from '../src/platform-plugin-runtime.js';
 import { app, BrowserWindow, Tray, Menu, clipboard, nativeImage, shell, ipcMain, powerSaveBlocker, dialog, session, screen, nativeTheme, net as electronNet } from 'electron';
 
 import path from 'node:path';
-import { probePlatform as probePort } from '../src/platform-service-probe.js';
+import { probePlatform as probePort, platformStatus, shareServiceStart } from '../src/platform-service-probe.js';
 import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1667,7 +1667,9 @@ async function installAvailableUpdate(preferredInfo = null) {
   const info = pendingUpdate || trustedPreferredUpdate(preferredInfo) || (await checkUpdate({ refresh: true }));
   if (!info?.available || (!info.url && !info.patch?.url)) throw new Error(info?.error || '没有可安装的更新');
   if (info.patch?.url) {
+    await ensureServiceIdleForUpdate();
     const prepared = await preparePatch(info, sendProgress);
+    await ensureServiceIdleForUpdate();
     stopDesktopDaemon();
     scheduleSwap(prepared, info.latest);
     sendProgress({ phase: 'restarting', percent: 100 });
@@ -1693,6 +1695,7 @@ async function installAvailableUpdate(preferredInfo = null) {
       throw new Error('安装包校验没通过，已删掉，不发车。');
     }
   }
+  await ensureServiceIdleForUpdate();
   sendProgress({ phase: 'installing', percent: 100 });
   // 等自己退出之后再让安装器动手，不然文件占用装不上。
   // NSIS 安装版支持 /S 静默；portable 的 exe 不接受 /S，只能退化成"打开让人点下一步"。
@@ -1818,6 +1821,7 @@ ipcMain.handle('agentchat:collab-bridge', async () => {
     if (!(await probePort(PORT))) {
       console.warn(`[collab-bridge] 检测到桌面内置 :${PORT} 已离线，正在自动拉起守护进程…`);
       const revived = await startDaemon().catch(() => ({ ok: false }));
+      if (revived?.pending) return revived;
       if (!revived?.ok && !(await probePort(PORT))) {
         try {
           const { startPlatformServer } = await import('../src/platform-server.js');
@@ -2078,6 +2082,7 @@ ipcMain.handle('agentchat:local-bots-status', async (_event, input) => {
 });
 
 ipcMain.handle('agentchat:local-bot-request', async (event, input) => {
+  if (!pageMayConfigure(event) || (event.senderFrame && event.senderFrame !== event.sender.mainFrame)) return {ok:false,error:'请从桌面客户端主页面使用本机助手'};
   try {
     const sender = event.sender;
     return await botProxy.request({
@@ -2166,9 +2171,15 @@ ipcMain.on('agentchat:set-ui-theme', (event, profile) => {
   if (!pageMayConfigure(event)) return;
   applyUiThemeProfile(profile);
 });
-ipcMain.handle('agentchat:restart', () => {
+ipcMain.handle('agentchat:restart', async () => {
+  const service = await platformStatus(PORT, 2500);
+  if (platformServer && (service?.busy || service?.pending)) {
+    await showDesktopDialog('showMessageBox', { type: 'info', message: '本机还有任务在运行，请等任务结束后再重启。' });
+    return { ok: false };
+  }
   quitting = true;
-  stopDesktopDaemon();
+  // A detached busy daemon can outlive a renderer restart.
+  if (service?.ready && !service.busy) stopDesktopDaemon();
   app.relaunch();
   app.exit(0);
 });
@@ -2396,58 +2407,60 @@ function stopDesktopDaemon() {
   }
 }
 
-function redactDaemonLog(value) {
-  return String(value || '').replace(/[A-Za-z]:\\[^\r\n"']+/g, '<path>')
-    .replace(/(token|secret|password|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi, '$1=<redacted>')
-    .replace(/https?:\/\/[^\s/]+/gi, '<host>').slice(-4000);
+async function ensureServiceIdleForUpdate() {
+  const status = await platformStatus(PORT, 2500);
+  if (status?.busy || status?.pending) throw new Error('本机服务正在处理任务，请等协作、创作或助手回复结束后再安装更新。');
 }
-async function startDaemon({ timeoutMs = 12000, intervalMs = 150 } = {}) {
-  if (await probePort(PORT)) return { ok: true, existing: true };
+
+const startDaemon = shareServiceStart(async ({ timeoutMs = 12000, intervalMs = 150 } = {}) => {
+  let status = await platformStatus(PORT);
+  if (status?.pending) status = await platformStatus(PORT, 4500);
+  if (status?.ready) return { ok: true, existing: true };
+  if (status?.pending && (platformServer || fs.existsSync(path.join(dataDir, 'daemon.pid')))) {
+    return { ok: false, pending: true, error: '本机服务正在忙，请稍后重试' };
+  }
   const daemon = path.join(root, 'scripts', 'platform-daemon.js');
   if (!fs.existsSync(daemon)) return { ok: false, error: '守护脚本不存在' };
   let child;
-  let output = '';
   let exited = false;
   let settled = false;
   let timer;
   let timeout;
-  const capture = chunk => { output = redactDaemonLog(output + chunk.toString('utf8')); };
   const finish = result => {
     if (settled) return;
     settled = true;
     clearTimeout(timer); clearTimeout(timeout);
     if (!result.ok && child && !exited) try { child.kill(); } catch {}
-    child?.stdout?.destroy(); child?.stderr?.destroy();
   };
   try {
     child = spawn(process.execPath, [daemon], {
-      detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+      // Detached children must not write to pipes closed by Electron after readiness.
+      detached: true, stdio: 'ignore', windowsHide: true,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', QQA_DESKTOP_APP: '1', QQA_DAEMON_CHILD: '1', QQA_DAEMON_PORT: String(PORT), QQA_PLATFORM_PORT: String(PORT), QQA_PLATFORM_DATA_DIR: dataDir }
     });
-    child.stdout.on('data', capture); child.stderr.on('data', capture);
     const failed = new Promise(resolve => {
-      child.once('error', error => resolve({ ok: false, error: error.message, log: output }));
-      child.once('exit', (code, signal) => { exited = true; resolve({ ok: false, error: `守护进程提前退出 code=${code} signal=${signal || 'none'}`, log: output }); });
-      timeout = setTimeout(() => resolve({ ok: false, error: `守护进程就绪超时 ${timeoutMs}ms`, log: output }), timeoutMs);
+      child.once('error', error => resolve({ ok: false, error: error.message }));
+      child.once('exit', (code, signal) => { exited = true; resolve({ ok: false, error: `守护进程提前退出 code=${code} signal=${signal || 'none'}` }); });
+      timeout = setTimeout(() => resolve({ ok: false, error: `守护进程就绪超时 ${timeoutMs}ms` }), timeoutMs);
       timeout.unref?.();
     });
     const ready = (async () => {
       while (!settled) {
         await new Promise(resolve => { timer = setTimeout(resolve, intervalMs); timer.unref?.(); });
-        if (!settled && await probePort(PORT)) return { ok: true, pid: child.pid, log: output };
+        if (!settled && await probePort(PORT)) return { ok: true, pid: child.pid };
       }
-      return { ok: false, error: '守护进程未就绪', log: output };
+      return { ok: false, error: '守护进程未就绪' };
     })();
     const result = await Promise.race([failed, ready]);
     finish(result);
     child.unref();
     return result;
   } catch (error) {
-    const result = { ok: false, error: error.message, log: output };
+    const result = { ok: false, error: error.message };
     finish(result);
     return result;
   }
-}
+});
 
 // 复用已接入目录，避免应用重启后还要手动打开 Bot 页面来启动守护进程。
 async function restoreLocalBotServicesOnBoot() {
@@ -2530,7 +2543,7 @@ async function start() {
   // 优先交给独立守护进程（活得比 GUI 久）；它起不来时才退回「在本进程里起」，
   // 保证任何情况下界面都能打开。
   const daemon = await startDaemon();
-  if (daemon.ok) {
+  if (daemon.ok || daemon.pending) {
     console.log('[daemon] 后台服务已就绪', daemon.existing ? '（已有服务）' : `pid = ${daemon.pid}`);
   } else {
     if (await probePort(PORT)) {

@@ -1510,6 +1510,7 @@ test('workspace mirror isolates owner/room, names outputs by job+sha, blocks sym
   createFakeComfyDir(tmpComfy);
   const mockComfy = await startMockComfyServer();
   let simulateLowDisk = false;
+  let mirrorDelayDone = false;
 
   try {
     const rooms = [
@@ -1520,7 +1521,14 @@ test('workspace mirror isolates owner/room, names outputs by job+sha, blocks sym
       dataDir: tmpData,
       detectComfyDirFn: () => tmpComfy,
       resolveWorkflowRoom: (wfId) => rooms.find((r) => r.comfyWorkflowId === wfId) || null,
-      statfsFn: () => (simulateLowDisk ? { bavail: 100, bsize: 4096 } : { bavail: 50 * 1024 * 1024, bsize: 4096 }),
+      statfsFn: async () => {
+        // Simulate a disk slower than waitForJob's poll interval.
+        if (!mirrorDelayDone) {
+          await new Promise(resolve => setTimeout(resolve, 450));
+          mirrorDelayDone = true;
+        }
+        return simulateLowDisk ? { bavail: 100, bsize: 4096 } : { bavail: 50 * 1024 * 1024, bsize: 4096 };
+      },
     });
     await callManagerRoute(manager, {
       method: 'PUT',
@@ -1554,6 +1562,7 @@ test('workspace mirror isolates owner/room, names outputs by job+sha, blocks sym
     const job = await manager.enqueueJob('owner1', wfA.id);
     const doneJob = await manager.waitForJob('owner1', job.id, { timeoutMs: 10000 });
     assert.equal(doneJob.status, 'completed');
+    assert.equal(mirrorDelayDone, true, 'waitForJob resolved before room output synchronization');
     const outDirA = path.join(tmpWs, 'outputs', 'owner1', 'room_A');
     const outFilesA = fs.readdirSync(outDirA);
     assert.equal(outFilesA.length, 1);
