@@ -6410,7 +6410,7 @@
             ${isMounted ? `              <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
                 <span class="cs-muted" style="font-size:11px;">权重</span>
                 <input type="range" class="cs-lib-strength" min="-1.5" max="1.8" step="0.05" value="${strength}" style="width:74px;">
-                <span class="cs-lib-strength-val" style="width:32px;font-size:11px;text-align:right;font-variant-numeric:tabular-nums;">${strength.toFixed(2)}</span>
+                <input type="number" class="cs-lib-strength-val" min="-2" max="2" step="0.05" value="${strength.toFixed(2)}" title="直接输入权重数值（如 0.85），回车或失焦生效" style="width:52px;height:24px;padding:0 5px;border-radius:6px;border:1px solid var(--cs-border,rgba(255,255,255,0.14));background:var(--cs-input,rgba(0,0,0,0.25));color:inherit;font-size:11.5px;text-align:center;font-variant-numeric:tabular-nums;">
               </div>
               ${isChar ? `<button type="button" class="cs-btn sm" data-lib-act="${esc(item.name)}" title="切换触发方式：按点名 / 始终锁死">${actMode === 'always' ? '锁死中' : '按点名'}</button>` : ''}
             ` : ''}
@@ -6841,14 +6841,30 @@
       card.querySelector('[data-lib-save-meta]')?.addEventListener('click', saveRow);
       const sl = card.querySelector('.cs-lib-strength');
       const sv = card.querySelector('.cs-lib-strength-val');
+      const commitLibStrength = async (rawVal) => {
+        if (!wf) return;
+        const parsed = Number(rawVal);
+        if (!Number.isFinite(parsed)) {
+          if (sv && sl) sv.value = Number(sl.value).toFixed(2);
+          return;
+        }
+        const v = Math.round(Math.max(-2, Math.min(2, parsed)) * 100) / 100;
+        if (sl) sl.value = String(Math.max(-1.5, Math.min(1.8, v)));
+        if (sv) sv.value = v.toFixed(2);
+        const next = (wf.loras || []).map((x) => (x.name === name ? { ...x, strengthModel: v, strengthClip: v } : x));
+        await saveWfLoras(next, `权重已调为 ${v.toFixed(2)}`);
+      };
       if (sl) {
-        sl.addEventListener('input', () => { if (sv) sv.textContent = Number(sl.value).toFixed(2); });
-        sl.addEventListener('change', async () => {
-          if (!wf) return;
-          const v = Number(sl.value);
-          const next = (wf.loras || []).map((x) => (x.name === name ? { ...x, strengthModel: v, strengthClip: v } : x));
-          await saveWfLoras(next, `权重已调为 ${v.toFixed(2)}`);
+        sl.addEventListener('input', () => { if (sv) sv.value = Number(sl.value).toFixed(2); });
+        sl.addEventListener('change', () => commitLibStrength(sl.value));
+      }
+      if (sv) {
+        sv.addEventListener('input', () => {
+          const n = Number(sv.value);
+          if (sl && Number.isFinite(n)) sl.value = String(Math.max(-1.5, Math.min(1.8, n)));
         });
+        sv.addEventListener('change', () => commitLibStrength(sv.value));
+        sv.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sv.blur(); } });
       }
       const rSearch = card.querySelector('.cs-lib-roster-search');
       if (rSearch) {
@@ -7987,7 +8003,7 @@
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="cs-muted">权重</span>
               <input type="range" class="cs-lora-slider" min="-1.5" max="1.8" step="0.05" value="${Number(l.strengthModel ?? 0.75)}">
-              <span class="cs-lora-val" style="width:36px;text-align:right;font-variant-numeric:tabular-nums;">${Number(l.strengthModel ?? 0.75).toFixed(2)}</span>
+              <input type="number" class="cs-lora-val" min="-2" max="2" step="0.05" value="${Number(l.strengthModel ?? 0.75).toFixed(2)}" title="直接输入权重数值（如 0.85），回车或失焦生效" style="width:56px;height:26px;padding:0 6px;border-radius:6px;border:1px solid var(--cs-border,rgba(255,255,255,0.14));background:var(--cs-input,rgba(0,0,0,0.25));color:inherit;font-size:12px;text-align:center;font-variant-numeric:tabular-nums;">
             </div>
             <div class="cs-lora-meta-row">
               <input type="text" class="cs-lora-meta-input cs-lora-alias-in" value="${esc(effAlias)}" placeholder="${isCharSection ? '角色名/别名(如:椿花, 小椿)' : '中文别名(选填)'}" title="${isCharSection ? '写角色中文名，只有提示词提到这些名字或触发词时才会调用此角色卡' : '画风或概念中文别名'}">
@@ -10861,17 +10877,32 @@
         if (next[idx]) next[idx].enabled = toggle.checked;
         saveLoras(next);
       });
-      slider?.addEventListener('input', () => {
-        if (valEl) valEl.textContent = Number(slider.value).toFixed(2);
-      });
-      slider?.addEventListener('change', () => {
+      const commitRowStrength = (rawVal) => {
+        const parsed = Number(rawVal);
+        if (!Number.isFinite(parsed)) {
+          if (valEl && slider) valEl.value = Number(slider.value).toFixed(2);
+          return;
+        }
+        const v = Math.round(Math.max(-2, Math.min(2, parsed)) * 100) / 100;
+        if (slider) slider.value = String(Math.max(-1.5, Math.min(1.8, v)));
+        if (valEl) valEl.value = v.toFixed(2);
         const next = JSON.parse(JSON.stringify(wf.loras || []));
         if (next[idx]) {
-          next[idx].strengthModel = Number(slider.value);
-          next[idx].strengthClip = Number(slider.value);
+          next[idx].strengthModel = v;
+          next[idx].strengthClip = v;
         }
         saveLoras(next);
+      };
+      slider?.addEventListener('input', () => {
+        if (valEl) valEl.value = Number(slider.value).toFixed(2);
       });
+      slider?.addEventListener('change', () => commitRowStrength(slider.value));
+      valEl?.addEventListener('input', () => {
+        const n = Number(valEl.value);
+        if (slider && Number.isFinite(n)) slider.value = String(Math.max(-1.5, Math.min(1.8, n)));
+      });
+      valEl?.addEventListener('change', () => commitRowStrength(valEl.value));
+      valEl?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); valEl.blur(); } });
       const saveLoraMetaFields = () => {
         const next = JSON.parse(JSON.stringify(wf.loras || []));
         const item = next[idx];

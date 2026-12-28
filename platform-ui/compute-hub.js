@@ -32,6 +32,10 @@
     storeCat: 'all',
     storeQuery: '',
     llamaAdvExpanded: false,
+    llamaImportOpen: false,
+    llamaImportText: '',
+    strataImportOpen: false,
+    strataImportText: '',
     fleetEditor: null, // null | { isNew, ...slotFields }
     fleetOpenLogs: {}, // slotId -> boolean
     activeGroupId: '', // '' = 独立/全部, or group/squad id for group-switched DIY
@@ -85,6 +89,230 @@
     label: '选择',
     cls: 'ch-btn sm ch-pick-btn',
   }) || '';
+
+  const CH_KNOWN_KV_TYPES = new Set(['f16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl']);
+  function tokenizeCliUi(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return [];
+    const out = [];
+    let cur = '';
+    let quote = '';
+    for (let i = 0; i < s.length; i += 1) {
+      const ch = s[i];
+      if (quote) {
+        if (ch === quote) quote = '';
+        else if (ch === '\\' && quote === '"' && i + 1 < s.length && s[i + 1] === '"') { i += 1; cur += s[i]; }
+        else cur += ch;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (/\s/.test(ch)) {
+        if (cur) { out.push(cur); cur = ''; }
+      } else {
+        cur += ch;
+      }
+    }
+    if (quote) throw new Error('命令中存在未闭合的引号');
+    if (cur) out.push(cur);
+    return out.slice(0, 120);
+  }
+  function parseEngineCliCommandUi(raw, engine = 'llama') {
+    const input = String(raw || '').trim();
+    if (!input) throw new Error('请先粘贴完整启动命令或 models.ini 片段');
+    const rawLines = input.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const nonCommentLines = rawLines.filter((l) => !l.startsWith('#') && !l.startsWith(';') && !(l.startsWith('[') && l.endsWith(']')));
+    const iniKvCount = nonCommentLines.filter((l) => /^[a-zA-Z0-9_-]+\s*=\s*.+$/.test(l)).length;
+    const looksLikeIni = iniKvCount >= 2 && !/^(?:["']?[^"'\s]*(?:llama-server|strata)(?:\.exe)?["']?\s+)?-/i.test(nonCommentLines[0] || '');
+
+    let tokens = [];
+    if (looksLikeIni) {
+      for (const line of nonCommentLines) {
+        const m = /^([a-zA-Z0-9_-]+)\s*=\s*(.+)$/.exec(line);
+        if (!m) continue;
+        const key = m[1].trim().toLowerCase();
+        let val = m[2].trim();
+        if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) val = val.slice(1, -1);
+        if (val.toLowerCase() === 'true') {
+          if (key === 'flash-attn' || key === 'fa') tokens.push('--flash-attn', 'on');
+          else if (key === 'reasoning') tokens.push('--reasoning', 'on');
+          else tokens.push(`--${key}`);
+        } else if (val.toLowerCase() === 'false') {
+          if (key === 'flash-attn' || key === 'fa') tokens.push('--flash-attn', 'off');
+          else if (key === 'reasoning') tokens.push('--reasoning', 'off');
+        } else {
+          tokens.push(`--${key}`, val);
+        }
+      }
+    } else {
+      const joined = input.replace(/\s*[\\^`]\s*\r?\n\s*/g, ' ').replace(/\r?\n+/g, ' ').trim();
+      tokens = tokenizeCliUi(joined);
+    }
+    if (!tokens.length) throw new Error('未能解析出任何有效启动参数');
+
+    const envPairs = [];
+    let idx = 0;
+    while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+      envPairs.push(tokens[idx]);
+      idx += 1;
+    }
+    let binPath;
+    if (idx < tokens.length && !tokens[idx].startsWith('-')) {
+      const first = tokens[idx];
+      if (/(?:llama-server|strata)(?:\.exe)?$/i.test(first) || /[\\/]/.test(first)) {
+        if (/[\\/]/.test(first)) binPath = first;
+        idx += 1;
+      }
+    }
+    const expanded = [];
+    for (; idx < tokens.length; idx += 1) {
+      const t = tokens[idx];
+      if (/^--?[a-zA-Z0-9_-]+=/.test(t)) {
+        const eq = t.indexOf('=');
+        expanded.push(t.slice(0, eq), t.slice(eq + 1));
+      } else {
+        expanded.push(t);
+      }
+    }
+    const splitModelPath = (val) => {
+      const s = String(val || '').trim();
+      const sep = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+      return sep > 0 ? { dir: s.slice(0, sep), file: s.slice(sep + 1) } : { dir: '', file: s };
+    };
+    const quoteArg = (a) => (/\s/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+    const extraTokens = [];
+
+    if (engine === 'strata') {
+      const patch = {
+        port: 8081,
+        ctxSize: 0,
+        extraArgs: '',
+        ...(envPairs.length ? { envVars: envPairs.join(' ') } : {}),
+        ...(binPath ? { binPath } : {}),
+      };
+      let mappedCount = binPath ? 1 : 0;
+      for (let i = 0; i < expanded.length; i += 1) {
+        const flag = expanded[i];
+        const next = i + 1 < expanded.length ? expanded[i + 1] : '';
+        const hasVal = next !== '' && !next.startsWith('-');
+        if ((flag === '-m' || flag === '--model') && hasVal) {
+          const sp = splitModelPath(next);
+          if (sp.dir) patch.modelsDir = sp.dir;
+          if (sp.file) patch.selectedModel = sp.file;
+          mappedCount += 1; i += 1;
+        } else if (flag === '--port' && hasVal && Number.isFinite(Number(next))) {
+          patch.port = Math.max(1024, Math.min(65535, Math.round(Number(next))));
+          mappedCount += 1; i += 1;
+        } else if ((flag === '-c' || flag === '--ctx-size') && hasVal && Number.isFinite(Number(next))) {
+          patch.ctxSize = Math.max(0, Math.min(262144, Math.round(Number(next))));
+          mappedCount += 1; i += 1;
+        } else if (flag === '--host' && hasVal && /^(?:127\.0\.0\.1|localhost)$/i.test(next)) {
+          i += 1;
+        } else {
+          extraTokens.push(quoteArg(flag));
+        }
+      }
+      patch.extraArgs = extraTokens.join(' ').slice(0, 2000);
+      return { patch, mappedCount, extraCount: extraTokens.length, fromIni: looksLikeIni };
+    }
+
+    const patch = {
+      modelsPresetPath: '',
+      mmprojPath: '',
+      port: 8080,
+      ngl: 99,
+      ctxSize: 8192,
+      disableThinking: false,
+      flashAttn: '',
+      cacheTypeK: '',
+      cacheTypeV: '',
+      batchSize: 0,
+      ubatchSize: 0,
+      parallel: 0,
+      threads: 0,
+      nCpuMoe: 0,
+      splitMode: '',
+      tensorSplit: '',
+      mainGpu: '',
+      jinja: false,
+      mlock: false,
+      noMmap: false,
+      extraArgs: '',
+      ...(envPairs.length ? { envVars: envPairs.join(' ') } : {}),
+      ...(binPath ? { binPath } : {}),
+    };
+    let mappedCount = binPath ? 1 : 0;
+    for (let i = 0; i < expanded.length; i += 1) {
+      const flag = expanded[i];
+      const next = i + 1 < expanded.length ? expanded[i + 1] : '';
+      const hasVal = next !== '' && !next.startsWith('-');
+      if (flag === '--models-preset' && hasVal) {
+        patch.modelsPresetPath = next; mappedCount += 1; i += 1;
+      } else if ((flag === '-m' || flag === '--model') && hasVal) {
+        const sp = splitModelPath(next);
+        if (sp.dir) patch.modelsDir = sp.dir;
+        if (sp.file) patch.selectedModel = sp.file;
+        mappedCount += 1; i += 1;
+      } else if ((flag === '--mmproj' || flag === '-mm') && hasVal) {
+        patch.mmprojPath = next; mappedCount += 1; i += 1;
+      } else if (flag === '--port' && hasVal && Number.isFinite(Number(next))) {
+        patch.port = Math.max(1024, Math.min(65535, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if ((flag === '-ngl' || flag === '--gpu-layers' || flag === '--n-gpu-layers') && hasVal && Number.isFinite(Number(next))) {
+        patch.ngl = Math.max(0, Math.min(999, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if ((flag === '-c' || flag === '--ctx-size') && hasVal && Number.isFinite(Number(next))) {
+        patch.ctxSize = Math.max(512, Math.min(262144, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if (flag === '-fa' || flag === '--flash-attn') {
+        if (hasVal && /^(?:on|off|auto|1|0|true|false)$/i.test(next)) {
+          const v = next.toLowerCase();
+          patch.flashAttn = (v === '1' || v === 'true') ? 'on' : ((v === '0' || v === 'false') ? 'off' : v);
+          i += 1;
+        } else {
+          patch.flashAttn = 'on';
+        }
+        mappedCount += 1;
+      } else if ((flag === '-ctk' || flag === '--cache-type-k') && hasVal && CH_KNOWN_KV_TYPES.has(next.toLowerCase())) {
+        patch.cacheTypeK = next.toLowerCase(); mappedCount += 1; i += 1;
+      } else if ((flag === '-ctv' || flag === '--cache-type-v') && hasVal && CH_KNOWN_KV_TYPES.has(next.toLowerCase())) {
+        patch.cacheTypeV = next.toLowerCase(); mappedCount += 1; i += 1;
+      } else if ((flag === '-b' || flag === '--batch-size') && hasVal && Number.isFinite(Number(next))) {
+        patch.batchSize = Math.max(0, Math.min(32768, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if ((flag === '-ub' || flag === '--ubatch-size') && hasVal && Number.isFinite(Number(next))) {
+        patch.ubatchSize = Math.max(0, Math.min(32768, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if ((flag === '-np' || flag === '--parallel') && hasVal && Number.isFinite(Number(next))) {
+        patch.parallel = Math.max(0, Math.min(64, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if ((flag === '-t' || flag === '--threads') && hasVal && Number.isFinite(Number(next))) {
+        patch.threads = Math.max(0, Math.min(256, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if (flag === '--n-cpu-moe' && hasVal && Number.isFinite(Number(next))) {
+        patch.nCpuMoe = Math.max(0, Math.min(256, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if ((flag === '-sm' || flag === '--split-mode') && hasVal && ['layer', 'row', 'none'].includes(next.toLowerCase())) {
+        patch.splitMode = next.toLowerCase(); mappedCount += 1; i += 1;
+      } else if ((flag === '-ts' || flag === '--tensor-split') && hasVal) {
+        patch.tensorSplit = next; mappedCount += 1; i += 1;
+      } else if ((flag === '-mg' || flag === '--main-gpu') && hasVal && Number.isFinite(Number(next))) {
+        patch.mainGpu = String(Math.round(Number(next))); mappedCount += 1; i += 1;
+      } else if (flag === '--jinja') {
+        patch.jinja = true; mappedCount += 1;
+      } else if (flag === '--mlock') {
+        patch.mlock = true; mappedCount += 1;
+      } else if (flag === '--no-mmap') {
+        patch.noMmap = true; mappedCount += 1;
+      } else if (flag === '--reasoning-budget' && hasVal && Number(next) === 0) {
+        patch.disableThinking = true; mappedCount += 1; i += 1;
+      } else if (flag === '--host' && hasVal && /^(?:127\.0\.0\.1|localhost)$/i.test(next)) {
+        i += 1;
+      } else {
+        extraTokens.push(quoteArg(flag));
+      }
+    }
+    patch.extraArgs = extraTokens.join(' ').slice(0, 2000);
+    return { patch, mappedCount, extraCount: extraTokens.length, fromIni: looksLikeIni };
+  }
 
   function fmtGB(mb) {
     const n = Number(mb);
@@ -979,9 +1207,23 @@
           </select>
           <button type="button" class="ch-btn sm" id="ch-lc-preset-load" ${!lcPresets.length ? 'disabled' : ''}>载入预设</button>
           <button type="button" class="ch-btn sm" id="ch-lc-preset-del" ${!lcPresets.length ? 'disabled' : ''}>删除</button>
+          <button type="button" class="ch-btn sm primary" id="ch-lc-import-toggle">${state.llamaImportOpen ? '收起导入' : '📋 粘贴命令 / INI 导入'}</button>
           <input type="text" class="ch-input" id="ch-lc-preset-name" style="height:28px;width:160px;margin-left:auto;" placeholder="新预设名（如 双卡MoE）" />
           <button type="button" class="ch-btn sm" id="ch-lc-preset-save" ${state.busyAction ? 'disabled' : ''}>+ 存为预设</button>
         </div>
+
+        ${state.llamaImportOpen ? `
+          <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;border:1px solid rgba(70,191,114,0.35);background:rgba(70,191,114,0.06);">
+            <div style="font-size:12px;color:var(--text,#ededed);line-height:1.5;">
+              <b>一键粘贴导入</b>：直接贴整条 <code>llama-server ...</code> 命令（支持多行）或 <code>models.ini</code> 配置片段，自动拆填下方各栏，表单外的所有魔改/自定义参数会<b>原样无损保留</b>到「自由附加 CLI 参数」。
+            </div>
+            <textarea id="ch-lc-import-text" class="ch-input" rows="4" style="height:auto;padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:12px;resize:vertical;" placeholder="例如：llama-server.exe -m D:\\AI\\models\\gemma.gguf --port 9950 -ngl 99 -c 8192 -fa on --moe-cache-fit ...&#10;或直接粘贴 models.ini 里的 key = value 段落">${esc(state.llamaImportText || '')}</textarea>
+            <div style="display:flex;gap:8px;justify-content:flex-end;">
+              <button type="button" class="ch-btn sm" id="ch-lc-import-cancel">取消</button>
+              <button type="button" class="ch-btn sm primary" id="ch-lc-import-apply" ${state.busyAction ? 'disabled' : ''}>✨ 解析并保存配置</button>
+            </div>
+          </div>
+        ` : ''}
 
         <div class="ch-form-grid">
           <label class="ch-field ch-field-wide">
@@ -990,6 +1232,15 @@
               <input type="text" class="ch-input" id="ch-lc-bin" value="${esc(lc.binPath || '')}" placeholder="例如 D:\\llama.cpp\\llama-server.exe" />
               ${chPickBtn('file', 'ch-lc-bin', '选择 llama-server 可执行文件', 'exe')}
             </div>
+          </label>
+          <label class="ch-field ch-field-wide">
+            <span>models.ini 预设文件（选填，选后直接 <code>--models-preset</code> 启动，无需逐格填模型与单参数）</span>
+            <div class="ch-input-row">
+              <input type="text" class="ch-input" id="ch-lc-preset-file" value="${esc(lc.modelsPresetPath || '')}" placeholder="例如 D:\\AI\\models.ini（留空则使用下方单模型模式）" />
+              ${chPickBtn('file', 'ch-lc-preset-file', '选择 models.ini 预设文件', 'ini')}
+              ${lc.modelsPresetPath ? '<button type="button" class="ch-btn sm ch-pick-btn" id="ch-lc-preset-clear">清除</button>' : ''}
+            </div>
+            ${lc.modelsPresetPath ? '<span style="font-size:11.5px;color:#5fd38d;">✓ 已启用 --models-preset 模式：启动时将直接加载该 INI 文件 + 端口 + 附加 CLI 参数</span>' : ''}
           </label>
           <label class="ch-field ch-field-wide">
             <span>GGUF 模型目录（保存后自动扫描 .gguf，也是商店直下默认目录）</span>
@@ -1002,6 +1253,7 @@
             <span>选择 GGUF 模型（已发现 ${ggufs.length} 个）</span>
             <select class="ch-select" id="ch-lc-model">
               <option value="">-- 请选择 .gguf 模型 --</option>
+              ${lc.selectedModel && !ggufs.some((g) => g.relPath === lc.selectedModel) ? `<option value="${esc(lc.selectedModel)}" selected>${esc(lc.selectedModel)} (已指定)</option>` : ''}
               ${ggufs.map((g) => `<option value="${esc(g.relPath)}" ${lc.selectedModel === g.relPath ? 'selected' : ''}>${esc(g.relPath)} (${esc(fmtGB(g.sizeMB))})</option>`).join('')}
             </select>
           </label>
@@ -1154,9 +1406,23 @@
           </select>
           <button type="button" class="ch-btn sm" id="ch-sc-preset-load" ${!scPresets.length ? 'disabled' : ''}>载入预设</button>
           <button type="button" class="ch-btn sm" id="ch-sc-preset-del" ${!scPresets.length ? 'disabled' : ''}>删除</button>
+          <button type="button" class="ch-btn sm primary" id="ch-sc-import-toggle">${state.strataImportOpen ? '收起导入' : '📋 粘贴命令导入'}</button>
           <input type="text" class="ch-input" id="ch-sc-preset-name" style="height:28px;width:160px;margin-left:auto;" placeholder="新预设名（如 5090特调）" />
           <button type="button" class="ch-btn sm" id="ch-sc-preset-save" ${state.busyAction ? 'disabled' : ''}>+ 存为预设</button>
         </div>
+
+        ${state.strataImportOpen ? `
+          <div style="display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:10px;border:1px solid rgba(91,156,246,0.35);background:rgba(91,156,246,0.06);">
+            <div style="font-size:12px;color:var(--text,#ededed);line-height:1.5;">
+              <b>一键粘贴 Strata 启动命令</b>：自动识别程序路径、模型、端口、上下文，其余全部参数无损填入「自由附加 CLI 参数」。
+            </div>
+            <textarea id="ch-sc-import-text" class="ch-input" rows="3" style="height:auto;padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:12px;resize:vertical;" placeholder="例如：strata.exe --model D:\\Models\\xxx.gguf --port 8081 --ctx-size 16384 ...">${esc(state.strataImportText || '')}</textarea>
+            <div style="display:flex;gap:8px;justify-content:flex-end;">
+              <button type="button" class="ch-btn sm" id="ch-sc-import-cancel">取消</button>
+              <button type="button" class="ch-btn sm primary" id="ch-sc-import-apply" ${state.busyAction ? 'disabled' : ''}>✨ 解析并保存配置</button>
+            </div>
+          </div>
+        ` : ''}
 
         <div class="ch-form-grid">
           <label class="ch-field ch-field-wide">
@@ -1177,6 +1443,7 @@
             <span>选择模型（已发现 ${strataModels.length} 个 .gguf / .strata）</span>
             <select class="ch-select" id="ch-sc-model">
               <option value="">-- 请选择模型（或通过下方自由参数指定） --</option>
+              ${sc.selectedModel && !strataModels.some((g) => g.relPath === sc.selectedModel) ? `<option value="${esc(sc.selectedModel)}" selected>${esc(sc.selectedModel)} (已指定)</option>` : ''}
               ${strataModels.map((g) => `<option value="${esc(g.relPath)}" ${sc.selectedModel === g.relPath ? 'selected' : ''}>${esc(g.relPath)} (${esc(fmtGB(g.sizeMB))})</option>`).join('')}
             </select>
           </label>
@@ -2326,6 +2593,7 @@
     if (!state.root) return {};
     return {
       binPath: state.root.querySelector('#ch-lc-bin')?.value?.trim() || '',
+      modelsPresetPath: state.root.querySelector('#ch-lc-preset-file')?.value?.trim() || '',
       modelsDir: state.root.querySelector('#ch-lc-dir')?.value?.trim() || '',
       selectedModel: state.root.querySelector('#ch-lc-model')?.value?.trim() || '',
       mmprojPath: state.root.querySelector('#ch-lc-mmproj')?.value?.trim() || '',
@@ -3511,10 +3779,55 @@
       }
     });
 
-    // Phase 2: llama-server controls (including advanced toggle & presets)
+    // Phase 2: llama-server controls (including advanced toggle, CLI/INI import & presets)
     state.root.querySelector('#ch-lc-adv-toggle')?.addEventListener('click', () => {
       state.llamaAdvExpanded = !state.llamaAdvExpanded;
       render();
+    });
+    state.root.querySelector('#ch-lc-import-toggle')?.addEventListener('click', () => {
+      state.llamaImportOpen = !state.llamaImportOpen;
+      render();
+    });
+    state.root.querySelector('#ch-lc-import-cancel')?.addEventListener('click', () => {
+      state.llamaImportOpen = false;
+      render();
+    });
+    state.root.querySelector('#ch-lc-import-apply')?.addEventListener('click', () => {
+      const raw = state.root.querySelector('#ch-lc-import-text')?.value || '';
+      state.llamaImportText = raw;
+      try {
+        const parsed = parseEngineCliCommandUi(raw, 'llama');
+        const current = readLlamaForm();
+        const merged = {
+          ...current,
+          ...parsed.patch,
+          binPath: parsed.patch.binPath || current.binPath || '',
+          modelsDir: parsed.patch.modelsDir || current.modelsDir || '',
+        };
+        state.llamaImportOpen = false;
+        state.llamaImportText = '';
+        if (parsed.patch.extraArgs || parsed.patch.mmprojPath || parsed.patch.flashAttn || parsed.patch.nCpuMoe || parsed.patch.ubatchSize) {
+          state.llamaAdvExpanded = true;
+        }
+        const tip = parsed.patch.modelsPresetPath
+          ? `✅ 已导入 --models-preset 预设配置（附加参数 ${parsed.extraCount} 项）`
+          : `✅ 已从${parsed.fromIni ? ' INI 片段' : '启动命令'}拆填 ${parsed.mappedCount} 项参数，其余 ${parsed.extraCount} 项无损保留至附加 CLI 参数`;
+        runAction(() => computeApi('/api/collab/comfy/compute/config', {
+          method: 'POST',
+          body: JSON.stringify({ llamaConfig: merged }),
+        }), tip);
+      } catch (err) {
+        showToast(err?.message || '解析命令失败', true);
+      }
+    });
+    state.root.querySelector('#ch-lc-preset-clear')?.addEventListener('click', () => {
+      const inp = state.root.querySelector('#ch-lc-preset-file');
+      if (inp) inp.value = '';
+      const llamaConfig = { ...readLlamaForm(), modelsPresetPath: '' };
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ llamaConfig }),
+      }), '已清除 models.ini 预设，切回单模型模式');
     });
     state.root.querySelector('#ch-lc-preset-save')?.addEventListener('click', () => {
       const name = state.root.querySelector('#ch-lc-preset-name')?.value?.trim() || '';
@@ -3587,7 +3900,37 @@
       }
     });
 
-    // Strata managed launcher controls & presets
+    // Strata managed launcher controls, CLI import & presets
+    state.root.querySelector('#ch-sc-import-toggle')?.addEventListener('click', () => {
+      state.strataImportOpen = !state.strataImportOpen;
+      render();
+    });
+    state.root.querySelector('#ch-sc-import-cancel')?.addEventListener('click', () => {
+      state.strataImportOpen = false;
+      render();
+    });
+    state.root.querySelector('#ch-sc-import-apply')?.addEventListener('click', () => {
+      const raw = state.root.querySelector('#ch-sc-import-text')?.value || '';
+      state.strataImportText = raw;
+      try {
+        const parsed = parseEngineCliCommandUi(raw, 'strata');
+        const current = readStrataForm();
+        const merged = {
+          ...current,
+          ...parsed.patch,
+          binPath: parsed.patch.binPath || current.binPath || '',
+          modelsDir: parsed.patch.modelsDir || current.modelsDir || '',
+        };
+        state.strataImportOpen = false;
+        state.strataImportText = '';
+        runAction(() => computeApi('/api/collab/comfy/compute/config', {
+          method: 'POST',
+          body: JSON.stringify({ strataConfig: merged }),
+        }), `✅ 已导入 Strata 命令（映射 ${parsed.mappedCount} 项，附加参数 ${parsed.extraCount} 项）`);
+      } catch (err) {
+        showToast(err?.message || '解析 Strata 命令失败', true);
+      }
+    });
     state.root.querySelector('#ch-sc-preset-save')?.addEventListener('click', () => {
       const name = state.root.querySelector('#ch-sc-preset-name')?.value?.trim() || '';
       if (!name) { showToast('请输入 Strata 预设名称', true); return; }

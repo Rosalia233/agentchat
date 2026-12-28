@@ -4009,6 +4009,10 @@ async function polishForStudio(ownerId,wf,input) {
     const wf = structuredClone(original);
     const env = await inspectEnvironment();
     let graphOrConfigMutated = false;
+    let structuralOrNodeMutated = false;
+    const prevUntrustedSig = wf.allowUntrustedNodes && wf.trustedGraphHash
+      ? (validateWorkflowGraph(wf.graph, { allowUntrustedNodes: false }).untrustedNodes || []).map((u) => `${u.id}:${u.classType}`).sort().join('|')
+      : '';
 
     if (patch.mode === 'preset' || patch.mode === 'raw') {
       if (wf.mode !== patch.mode) graphOrConfigMutated = true;
@@ -4075,6 +4079,7 @@ async function polishForStudio(ownerId,wf,input) {
       wf.rawGraph = sanitizeImportedGraphMeta(patch.rawGraph);
       wf.managedLoraNodeIds = [];
       graphOrConfigMutated = true;
+      structuralOrNodeMutated = true;
     }
     if (Array.isArray(patch.nodePatches) && patch.nodePatches.length) {
       const targetGraph = cloneGraph(wf.mode === 'raw' && wf.rawGraph ? wf.rawGraph : wf.graph);
@@ -4088,6 +4093,7 @@ async function polishForStudio(ownerId,wf,input) {
       if (wf.mode === 'raw') wf.rawGraph = targetGraph;
       else wf.graph = targetGraph;
       graphOrConfigMutated = true;
+      structuralOrNodeMutated = true;
     }
 
     if (wf.mode === 'preset' || wf.rawGraph) {
@@ -4125,12 +4131,24 @@ async function polishForStudio(ownerId,wf,input) {
         wf.managedLoraNodeIds = recompiled.managedLoraNodeIds;
       }
       graphOrConfigMutated = true;
+      structuralOrNodeMutated = true;
     }
 
     if (graphOrConfigMutated && !allowTrustFlagChange) {
-      // Any change to nodes, parameters, LoRAs, or wiring invalidates prior human trust consent.
-      wf.allowUntrustedNodes = false;
-      wf.trustedGraphHash = '';
+      if (structuralOrNodeMutated) {
+        // Any change to rawGraph, nodePatches, or hardware adaptation invalidates prior human trust consent.
+        wf.allowUntrustedNodes = false;
+        wf.trustedGraphHash = '';
+      } else if (wf.allowUntrustedNodes && wf.trustedGraphHash) {
+        // Safe param/LoRA edits preserve human trust as long as the exact set of untrusted custom nodes is unchanged.
+        const nextUntrustedSig = (validateWorkflowGraph(wf.graph, { allowUntrustedNodes: false }).untrustedNodes || []).map((u) => `${u.id}:${u.classType}`).sort().join('|');
+        if (nextUntrustedSig === prevUntrustedSig) {
+          wf.trustedGraphHash = computeWorkflowTrustFingerprint(wf.graph);
+        } else {
+          wf.allowUntrustedNodes = false;
+          wf.trustedGraphHash = '';
+        }
+      }
     }
     if (allowTrustFlagChange && typeof patch.allowUntrustedNodes === 'boolean') {
       if (patch.allowUntrustedNodes) {
@@ -4513,7 +4531,7 @@ async function polishForStudio(ownerId,wf,input) {
         inventory: env.inventory,
         hardware: env.hardware,
         allowUntrustedNodes: Boolean(wf.allowUntrustedNodes),
-        trustedGraphHash: String(wf.trustedGraphHash || ''),
+        trustedGraphHash: resolveCompiledTrustHash(wf, baseCompiled.graph),
       });
       job.vramEstimate = validation.vramEstimate;
       if (!validation.executable) {
@@ -4783,7 +4801,7 @@ async function polishForStudio(ownerId,wf,input) {
               if (attempt === 1 && b === 0 && segIdx === 0) {
                 await computeHub.prepareVramForComfy().catch(() => {});
               }
-              if (validation.untrustedNodes?.length && computeWorkflowTrustFingerprint(currentGraph) !== expectedTrustHash) {
+              if (validation.untrustedNodes?.length && !resolveCompiledTrustHash(wf, currentGraph)) {
                 throw new Error('实际提交图与已授权工作流不一致，请重新确认节点授权');
               }
               activeJobComfyDispatched = true;
@@ -5583,6 +5601,16 @@ async function polishForStudio(ownerId,wf,input) {
   }
 
 
+  function resolveCompiledTrustHash(wf, compiledGraph) {
+    const savedHash = String(wf?.trustedGraphHash || '');
+    if (!wf?.allowUntrustedNodes || !savedHash) return '';
+    if (computeWorkflowTrustFingerprint(wf.graph) !== savedHash) return '';
+    const sig = (g) => (validateWorkflowGraph(g, { allowUntrustedNodes: false }).untrustedNodes || [])
+      .map((u) => `${u.id}:${u.classType}`).sort().join('|');
+    if (sig(wf.graph) !== sig(compiledGraph)) return '';
+    return computeWorkflowTrustFingerprint(compiledGraph);
+  }
+
   function resolveWorkflowForRun(wfObj, { overrides = null, lorasOverride = null } = {}) {
     const working = JSON.parse(JSON.stringify(wfObj));
     const promptHint = typeof overrides?.promptHint === 'string' ? overrides.promptHint : '';
@@ -5770,7 +5798,7 @@ async function polishForStudio(ownerId,wf,input) {
         inventory: env.inventory,
         hardware: env.hardware,
         allowUntrustedNodes: Boolean(wf.allowUntrustedNodes),
-        trustedGraphHash: expectedTrustHash,
+        trustedGraphHash: resolveCompiledTrustHash(wf, compiled.graph),
       });
       if (!validation.executable) {
         const reason = validation.errors[0]
@@ -6470,7 +6498,7 @@ async function polishForStudio(ownerId,wf,input) {
           inventory: env.inventory,
           hardware: env.hardware,
           allowUntrustedNodes: Boolean(wf.allowUntrustedNodes),
-          trustedGraphHash: String(wf.trustedGraphHash || ''),
+          trustedGraphHash: resolveCompiledTrustHash(wf, compiled.graph),
         });
         return JSON.stringify({ ok: true, adapted: false, validation }, null, 2);
       }

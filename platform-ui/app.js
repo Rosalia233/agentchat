@@ -9792,6 +9792,7 @@ if (window.AgentChatDesktop?.getDownloadDir) refreshDownloadDir().catch(() => {}
     exe: [{ name: '可执行文件', extensions: ['exe', 'cmd', 'bat', 'com', 'sh', 'bin'] }],
     gguf: [{ name: 'GGUF / 本地模型', extensions: ['gguf', 'strata', 'bin'] }],
     safetensors: [{ name: 'LoRA 模型 (.safetensors)', extensions: ['safetensors'] }],
+    ini: [{ name: '预设配置文件 (.ini)', extensions: ['ini', 'cfg', 'conf', 'txt'] }],
     doc: [{ name: '文档与笔记', extensions: ['md', 'txt', 'pdf', 'json', 'csv', 'yaml', 'yml', 'docx', 'html'] }],
   };
   const helper = {

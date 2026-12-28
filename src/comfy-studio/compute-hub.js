@@ -183,7 +183,7 @@ export function tokenizeCliArgs(raw = '') {
   }
   if (quote) throw new Error('附加启动参数中存在未闭合的引号');
   if (cur) out.push(cur);
-  return out.slice(0, 80);
+  return out.slice(0, 120);
 }
 
 const BLOCKED_ENV_KEYS = new Set([
@@ -218,6 +218,14 @@ export function parseSafeEnvVars(raw = '') {
 
 export function buildLlamaLaunchArgs(cfg = {}, modelAbs = '') {
   const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 8080)));
+  const presetPath = String(cfg.modelsPresetPath || '').trim();
+  if (presetPath) {
+    const args = ['--models-preset', presetPath, '--host', '127.0.0.1', '--port', String(port)];
+    if (cfg.extraArgs) {
+      args.push(...tokenizeCliArgs(cfg.extraArgs));
+    }
+    return args;
+  }
   const ngl = Math.max(0, Math.min(999, Math.round(Number(cfg.ngl ?? 99))));
   const ctxSize = Math.max(512, Math.min(262144, Math.round(Number(cfg.ctxSize) || 8192)));
   const args = [
@@ -271,6 +279,221 @@ export function buildStrataLaunchArgs(cfg = {}, modelAbs = '') {
     args.push(...tokenizeCliArgs(cfg.extraArgs));
   }
   return args;
+}
+
+const KNOWN_KV_CACHE_TYPES = new Set(['f16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl']);
+
+export function parseEngineCliCommand(raw = '', { engine = 'llama' } = {}) {
+  const input = String(raw || '').trim();
+  if (!input) throw new Error('请先粘贴启动命令或 models.ini 片段');
+
+  // Detect raw INI block (e.g. copied from models.ini: key = value lines)
+  const rawLines = input.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const nonCommentLines = rawLines.filter((l) => !l.startsWith('#') && !l.startsWith(';') && !(l.startsWith('[') && l.endsWith(']')));
+  const iniKvCount = nonCommentLines.filter((l) => /^[a-zA-Z0-9_-]+\s*=\s*.+$/.test(l)).length;
+  const looksLikeIni = iniKvCount >= 2 && !/^(?:["']?[^"'\s]*(?:llama-server|strata)(?:\.exe)?["']?\s+)?-/i.test(nonCommentLines[0] || '');
+
+  let tokens = [];
+  if (looksLikeIni) {
+    for (const line of nonCommentLines) {
+      const m = /^([a-zA-Z0-9_-]+)\s*=\s*(.+)$/.exec(line);
+      if (!m) continue;
+      const key = m[1].trim().toLowerCase();
+      let val = m[2].trim();
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      if (val.toLowerCase() === 'true') {
+        if (key === 'flash-attn' || key === 'fa') tokens.push('--flash-attn', 'on');
+        else if (key === 'reasoning') tokens.push('--reasoning', 'on');
+        else tokens.push(`--${key}`);
+      } else if (val.toLowerCase() === 'false') {
+        if (key === 'flash-attn' || key === 'fa') tokens.push('--flash-attn', 'off');
+        else if (key === 'reasoning') tokens.push('--reasoning', 'off');
+      } else {
+        tokens.push(`--${key}`, val);
+      }
+    }
+  } else {
+    const joined = input
+      .replace(/\s*[\\^`]\s*\r?\n\s*/g, ' ')
+      .replace(/\r?\n+/g, ' ')
+      .trim();
+    tokens = tokenizeCliArgs(joined);
+  }
+
+  if (!tokens.length) throw new Error('未能解析出任何有效启动参数');
+
+  const envPairs = [];
+  let idx = 0;
+  while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) {
+    envPairs.push(tokens[idx]);
+    idx += 1;
+  }
+
+  let binPath;
+  if (idx < tokens.length && !tokens[idx].startsWith('-')) {
+    const first = tokens[idx];
+    if (/(?:llama-server|strata)(?:\.exe)?$/i.test(first) || /[\\/]/.test(first)) {
+      if (/[\\/]/.test(first)) binPath = first;
+      idx += 1;
+    }
+  }
+
+  // Expand --flag=value into [--flag, value]
+  const expanded = [];
+  for (; idx < tokens.length; idx += 1) {
+    const t = tokens[idx];
+    if (/^--?[a-zA-Z0-9_-]+=/.test(t)) {
+      const eq = t.indexOf('=');
+      expanded.push(t.slice(0, eq), t.slice(eq + 1));
+    } else {
+      expanded.push(t);
+    }
+  }
+
+  const splitModelPath = (val) => {
+    const s = String(val || '').trim();
+    const sep = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+    if (sep > 0) return { dir: s.slice(0, sep), file: s.slice(sep + 1) };
+    return { dir: '', file: s };
+  };
+  const quoteArg = (a) => (/\s/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+  const extraTokens = [];
+
+  if (engine === 'strata') {
+    const patch = {
+      port: 8081,
+      ctxSize: 0,
+      extraArgs: '',
+      ...(envPairs.length ? { envVars: envPairs.join(' ') } : {}),
+      ...(binPath ? { binPath } : {}),
+    };
+    let mappedCount = binPath ? 1 : 0;
+    for (let i = 0; i < expanded.length; i += 1) {
+      const flag = expanded[i];
+      const next = i + 1 < expanded.length ? expanded[i + 1] : '';
+      const hasVal = next !== '' && !next.startsWith('-');
+      if ((flag === '-m' || flag === '--model') && hasVal) {
+        const sp = splitModelPath(next);
+        if (sp.dir) patch.modelsDir = sp.dir;
+        if (sp.file) patch.selectedModel = sp.file;
+        mappedCount += 1; i += 1;
+      } else if (flag === '--port' && hasVal && Number.isFinite(Number(next))) {
+        patch.port = Math.max(1024, Math.min(65535, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if ((flag === '-c' || flag === '--ctx-size') && hasVal && Number.isFinite(Number(next))) {
+        patch.ctxSize = Math.max(0, Math.min(262144, Math.round(Number(next))));
+        mappedCount += 1; i += 1;
+      } else if (flag === '--host' && hasVal && /^(?:127\.0\.0\.1|localhost)$/i.test(next)) {
+        i += 1;
+      } else {
+        extraTokens.push(quoteArg(flag));
+      }
+    }
+    patch.extraArgs = extraTokens.join(' ').slice(0, 2000);
+    return { patch, mappedCount, extraCount: extraTokens.length, fromIni: looksLikeIni };
+  }
+
+  const patch = {
+    modelsPresetPath: '',
+    mmprojPath: '',
+    port: 8080,
+    ngl: 99,
+    ctxSize: 8192,
+    disableThinking: false,
+    flashAttn: '',
+    cacheTypeK: '',
+    cacheTypeV: '',
+    batchSize: 0,
+    ubatchSize: 0,
+    parallel: 0,
+    threads: 0,
+    nCpuMoe: 0,
+    splitMode: '',
+    tensorSplit: '',
+    mainGpu: '',
+    jinja: false,
+    mlock: false,
+    noMmap: false,
+    extraArgs: '',
+    ...(envPairs.length ? { envVars: envPairs.join(' ') } : {}),
+    ...(binPath ? { binPath } : {}),
+  };
+  let mappedCount = binPath ? 1 : 0;
+
+  for (let i = 0; i < expanded.length; i += 1) {
+    const flag = expanded[i];
+    const next = i + 1 < expanded.length ? expanded[i + 1] : '';
+    const hasVal = next !== '' && !next.startsWith('-');
+    if (flag === '--models-preset' && hasVal) {
+      patch.modelsPresetPath = next; mappedCount += 1; i += 1;
+    } else if ((flag === '-m' || flag === '--model') && hasVal) {
+      const sp = splitModelPath(next);
+      if (sp.dir) patch.modelsDir = sp.dir;
+      if (sp.file) patch.selectedModel = sp.file;
+      mappedCount += 1; i += 1;
+    } else if ((flag === '--mmproj' || flag === '-mm') && hasVal) {
+      patch.mmprojPath = next; mappedCount += 1; i += 1;
+    } else if (flag === '--port' && hasVal && Number.isFinite(Number(next))) {
+      patch.port = Math.max(1024, Math.min(65535, Math.round(Number(next))));
+      mappedCount += 1; i += 1;
+    } else if ((flag === '-ngl' || flag === '--gpu-layers' || flag === '--n-gpu-layers') && hasVal && Number.isFinite(Number(next))) {
+      patch.ngl = Math.max(0, Math.min(999, Math.round(Number(next))));
+      mappedCount += 1; i += 1;
+    } else if ((flag === '-c' || flag === '--ctx-size') && hasVal && Number.isFinite(Number(next))) {
+      patch.ctxSize = Math.max(512, Math.min(262144, Math.round(Number(next))));
+      mappedCount += 1; i += 1;
+    } else if (flag === '-fa' || flag === '--flash-attn') {
+      if (hasVal && /^(?:on|off|auto|1|0|true|false)$/i.test(next)) {
+        const v = next.toLowerCase();
+        patch.flashAttn = (v === '1' || v === 'true') ? 'on' : ((v === '0' || v === 'false') ? 'off' : v);
+        i += 1;
+      } else {
+        patch.flashAttn = 'on';
+      }
+      mappedCount += 1;
+    } else if ((flag === '-ctk' || flag === '--cache-type-k') && hasVal && KNOWN_KV_CACHE_TYPES.has(next.toLowerCase())) {
+      patch.cacheTypeK = next.toLowerCase(); mappedCount += 1; i += 1;
+    } else if ((flag === '-ctv' || flag === '--cache-type-v') && hasVal && KNOWN_KV_CACHE_TYPES.has(next.toLowerCase())) {
+      patch.cacheTypeV = next.toLowerCase(); mappedCount += 1; i += 1;
+    } else if ((flag === '-b' || flag === '--batch-size') && hasVal && Number.isFinite(Number(next))) {
+      patch.batchSize = Math.max(0, Math.min(32768, Math.round(Number(next))));
+      mappedCount += 1; i += 1;
+    } else if ((flag === '-ub' || flag === '--ubatch-size') && hasVal && Number.isFinite(Number(next))) {
+      patch.ubatchSize = Math.max(0, Math.min(32768, Math.round(Number(next))));
+      mappedCount += 1; i += 1;
+    } else if ((flag === '-np' || flag === '--parallel') && hasVal && Number.isFinite(Number(next))) {
+      patch.parallel = Math.max(0, Math.min(64, Math.round(Number(next))));
+      mappedCount += 1; i += 1;
+    } else if ((flag === '-t' || flag === '--threads') && hasVal && Number.isFinite(Number(next))) {
+      patch.threads = Math.max(0, Math.min(256, Math.round(Number(next))));
+      mappedCount += 1; i += 1;
+    } else if (flag === '--n-cpu-moe' && hasVal && Number.isFinite(Number(next))) {
+      patch.nCpuMoe = Math.max(0, Math.min(256, Math.round(Number(next))));
+      mappedCount += 1; i += 1;
+    } else if ((flag === '-sm' || flag === '--split-mode') && hasVal && ['layer', 'row', 'none'].includes(next.toLowerCase())) {
+      patch.splitMode = next.toLowerCase(); mappedCount += 1; i += 1;
+    } else if ((flag === '-ts' || flag === '--tensor-split') && hasVal) {
+      patch.tensorSplit = next; mappedCount += 1; i += 1;
+    } else if ((flag === '-mg' || flag === '--main-gpu') && hasVal && Number.isFinite(Number(next))) {
+      patch.mainGpu = String(Math.round(Number(next))); mappedCount += 1; i += 1;
+    } else if (flag === '--jinja') {
+      patch.jinja = true; mappedCount += 1;
+    } else if (flag === '--mlock') {
+      patch.mlock = true; mappedCount += 1;
+    } else if (flag === '--no-mmap') {
+      patch.noMmap = true; mappedCount += 1;
+    } else if (flag === '--reasoning-budget' && hasVal && Number(next) === 0) {
+      patch.disableThinking = true; mappedCount += 1; i += 1;
+    } else if (flag === '--host' && hasVal && /^(?:127\.0\.0\.1|localhost)$/i.test(next)) {
+      i += 1;
+    } else {
+      extraTokens.push(quoteArg(flag));
+    }
+  }
+  patch.extraArgs = extraTokens.join(' ').slice(0, 2000);
+  return { patch, mappedCount, extraCount: extraTokens.length, fromIni: looksLikeIni };
 }
 
 function validateLoopbackUrl(raw, fallback) {
@@ -373,6 +596,7 @@ export function createComputeHub({
     hfMirrorUrl: 'https://huggingface.co',
     llamaConfig: {
       binPath: '',
+      modelsPresetPath: '',
       modelsDir: '',
       selectedModel: '',
       mmprojPath: '',
@@ -591,6 +815,7 @@ export function createComputeHub({
     const out = {
       ...base,
       ...(lc.binPath !== undefined ? { binPath: String(lc.binPath || '').trim().slice(0, 320) } : {}),
+      ...(lc.modelsPresetPath !== undefined ? { modelsPresetPath: String(lc.modelsPresetPath || '').trim().slice(0, 360) } : {}),
       ...(lc.modelsDir !== undefined ? { modelsDir: String(lc.modelsDir || '').trim().slice(0, 320) } : {}),
       ...(lc.selectedModel !== undefined ? { selectedModel: String(lc.selectedModel || '').trim().slice(0, 200) } : {}),
       ...(lc.mmprojPath !== undefined ? { mmprojPath: String(lc.mmprojPath || '').trim().slice(0, 320) } : {}),
@@ -612,7 +837,7 @@ export function createComputeHub({
       ...(lc.jinja !== undefined ? { jinja: Boolean(lc.jinja) } : {}),
       ...(lc.mlock !== undefined ? { mlock: Boolean(lc.mlock) } : {}),
       ...(lc.noMmap !== undefined ? { noMmap: Boolean(lc.noMmap) } : {}),
-      ...(lc.extraArgs !== undefined ? { extraArgs: String(lc.extraArgs || '').trim().slice(0, 1000) } : {}),
+      ...(lc.extraArgs !== undefined ? { extraArgs: String(lc.extraArgs || '').trim().slice(0, 2000) } : {}),
       ...(lc.envVars !== undefined ? { envVars: String(lc.envVars || '').trim().slice(0, 1000) } : {}),
     };
     if (includePresets && lc.presets !== undefined) {
@@ -630,7 +855,7 @@ export function createComputeHub({
       ...(sc.selectedModel !== undefined ? { selectedModel: String(sc.selectedModel || '').trim().slice(0, 200) } : {}),
       ...(sc.port !== undefined ? { port: Math.max(1024, Math.min(65535, Math.round(Number(sc.port) || 8081))) } : {}),
       ...(sc.ctxSize !== undefined ? { ctxSize: Math.max(0, Math.min(262144, Math.round(Number(sc.ctxSize) || 0))) } : {}),
-      ...(sc.extraArgs !== undefined ? { extraArgs: String(sc.extraArgs || '').trim().slice(0, 1000) } : {}),
+      ...(sc.extraArgs !== undefined ? { extraArgs: String(sc.extraArgs || '').trim().slice(0, 2000) } : {}),
       ...(sc.envVars !== undefined ? { envVars: String(sc.envVars || '').trim().slice(0, 1000) } : {}),
     };
     if (includePresets && sc.presets !== undefined) {
@@ -2076,41 +2301,57 @@ export function createComputeHub({
     try {
       const cfg = { ...state.llamaConfig, ...override };
       const binPath = String(cfg.binPath || '').trim();
+      const modelsPresetPath = String(cfg.modelsPresetPath || '').trim();
       const modelsDir = String(cfg.modelsDir || '').trim();
       const selectedModel = String(cfg.selectedModel || '').trim();
       if (!binPath || !(await fs.promises.stat(binPath).catch(()=>null))?.isFile()) {
         throw new Error('请先配置有效的 llama-server 可执行文件路径');
       }
-      if (!modelsDir || !(await fs.promises.stat(modelsDir).catch(()=>null))?.isDirectory()) {
-        throw new Error('请先配置有效的 GGUF 模型目录');
-      }
-      if (!selectedModel || !selectedModel.toLowerCase().endsWith('.gguf')) {
-        throw new Error('请先选择一个 .gguf 模型文件');
-      }
-      const rootReal = await fs.promises.realpath(path.resolve(modelsDir));
-      const modelAbs = path.resolve(rootReal, selectedModel);
-      if (!await isInsideRoot(rootReal, modelAbs) || !(await fs.promises.stat(modelAbs)).isFile()) {
-        throw new Error('所选 GGUF 模型不存在或越出模型目录');
+      const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 8080)));
+      let modelAbs = '';
+      let mmprojAbs = '';
+      let resolvedPresetPath = '';
+      if (modelsPresetPath) {
+        resolvedPresetPath = path.resolve(modelsPresetPath);
+        if (!(await fs.promises.stat(resolvedPresetPath).catch(() => null))?.isFile()) {
+          throw new Error(`找不到 models.ini 预设文件：${resolvedPresetPath}`);
+        }
+      } else {
+        if (!modelsDir || !(await fs.promises.stat(modelsDir).catch(()=>null))?.isDirectory()) {
+          throw new Error('请先配置有效的 GGUF 模型目录（或在上方选择 models.ini 预设文件）');
+        }
+        if (!selectedModel || !selectedModel.toLowerCase().endsWith('.gguf')) {
+          throw new Error('请先选择一个 .gguf 模型文件（或选择 models.ini 预设文件）');
+        }
+        const rootReal = await fs.promises.realpath(path.resolve(modelsDir));
+        modelAbs = path.resolve(rootReal, selectedModel);
+        if (!await isInsideRoot(rootReal, modelAbs) || !(await fs.promises.stat(modelAbs)).isFile()) {
+          throw new Error('所选 GGUF 模型不存在或越出模型目录');
+        }
+        if (cfg.mmprojPath && String(cfg.mmprojPath).trim()) {
+          const rawMm = String(cfg.mmprojPath).trim();
+          const candidate = path.isAbsolute(rawMm) ? path.resolve(rawMm) : path.resolve(rootReal, rawMm);
+          if (!path.isAbsolute(rawMm) && !await isInsideRoot(rootReal, candidate)) {
+            throw new Error('mmproj 视觉投影文件路径越出模型目录');
+          }
+          if (!(await fs.promises.stat(candidate).catch(()=>null))?.isFile()) {
+            throw new Error(`找不到 mmproj 文件：${candidate}`);
+          }
+          mmprojAbs = candidate;
+        }
       }
 
-      const port = Math.max(1024, Math.min(65535, Math.round(Number(cfg.port) || 8080)));
       const ngl = Math.max(0, Math.min(999, Math.round(Number(cfg.ngl ?? 99))));
       const ctxSize = Math.max(512, Math.min(262144, Math.round(Number(cfg.ctxSize) || 8192)));
 
-      let mmprojAbs = '';
-      if (cfg.mmprojPath && String(cfg.mmprojPath).trim()) {
-        const rawMm = String(cfg.mmprojPath).trim();
-        const candidate = path.isAbsolute(rawMm) ? path.resolve(rawMm) : path.resolve(rootReal, rawMm);
-        if (!path.isAbsolute(rawMm) && !await isInsideRoot(rootReal, candidate)) {
-          throw new Error('mmproj 视觉投影文件路径越出模型目录');
-        }
-        if (!(await fs.promises.stat(candidate).catch(()=>null))?.isFile()) {
-          throw new Error(`找不到 mmproj 文件：${candidate}`);
-        }
-        mmprojAbs = candidate;
-      }
-
-      const args = buildLlamaLaunchArgs({ ...cfg, port, ngl, ctxSize, mmprojPath: mmprojAbs }, modelAbs);
+      const args = buildLlamaLaunchArgs({
+        ...cfg,
+        port,
+        ngl,
+        ctxSize,
+        modelsPresetPath: resolvedPresetPath,
+        mmprojPath: mmprojAbs,
+      }, modelAbs);
       const extraEnv = parseSafeEnvVars(cfg.envVars);
       const envKeys = Object.keys(extraEnv);
 
@@ -2127,7 +2368,7 @@ export function createComputeHub({
       managedLlamaProc = child;
       managedConfig = { ...cfg, port };
       invalidateLlama();
-      managedLlamaModel = path.basename(modelAbs);
+      managedLlamaModel = resolvedPresetPath ? path.basename(resolvedPresetPath) : path.basename(modelAbs);
       managedLlamaStartedAt = nowFn();
       state.llamaUrl = `http://127.0.0.1:${port}`;
       saveState();
