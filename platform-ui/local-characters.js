@@ -1558,11 +1558,18 @@
         if(!alive()||!bot||bot.id!==targetId||inFlightChats.has(targetId))return;
         const nextMsgs=Array.isArray(res?.bot?.messages)?res.bot.messages:null;
         if(!nextMsgs)return;
-        const prevMsgs=Array.isArray(bot.messages)?bot.messages:[];
-        const changed=nextMsgs.length!==prevMsgs.length
-          || (nextMsgs.at(-1)?.content!==prevMsgs.at(-1)?.content)
-          || (nextMsgs.at(-1)?.role!==prevMsgs.at(-1)?.role);
-        if(!changed)return;
+        const remotePending=res?.bot?.pending||null;
+        const displayMsgs=remotePending
+          ? [
+              ...nextMsgs,
+              ...(remotePending.userText?[{role:'user',content:remotePending.userText}]:[]),
+              {role:'assistant',content:remotePending.partial||'正在思考回复…',pending:true},
+            ]
+          : nextMsgs;
+        const prevKey=bot._syncSig||'';
+        const nextKey=`${nextMsgs.length}|${nextMsgs.at(-1)?.role||''}|${nextMsgs.at(-1)?.content?.slice(-64)||''}|${remotePending?remotePending.userText.slice(0,32)+':'+remotePending.partial.length:''}`;
+        if(prevKey===nextKey)return;
+        bot._syncSig=nextKey;
         const log=q('[data-messages]');
         const wasReading=log&&(log.scrollHeight-log.scrollTop-log.clientHeight>64);
         const oldTop=log?log.scrollTop:0;
@@ -1570,9 +1577,9 @@
         if(res.bot.more!=null)bot.more=res.bot.more;
         q('[data-earlier]').hidden=!bot.more;
         const contact=rows.find(b=>b.id===targetId);
-        if(contact){contact.updatedAt=Date.now();contact.preview=nextMsgs.at(-1)?.content.slice(0,70)||'';redraw();}
-        rememberChat({...bot,messages:nextMsgs});
-        history(nextMsgs);
+        if(contact){contact.updatedAt=Date.now();contact.preview=(remotePending?.partial||nextMsgs.at(-1)?.content||'').slice(0,70);redraw();}
+        rememberChat({...bot,messages:displayMsgs});
+        history(displayMsgs);
         if(wasReading&&log)log.scrollTop=oldTop;
       }catch{}finally{syncingBg=false;}
     }
