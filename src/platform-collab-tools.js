@@ -1364,6 +1364,20 @@ export async function executeCollabTool(rawName, rawArgs, { workspaceDir, signal
       return '错误：当前权限禁止重启服务或修改技能库。';
     }
     switch (normalizedName) {
+      case 'work_scope': {
+        const paths = items => Array.isArray(items) ? items.slice(0, 40).map(p => String(p).slice(0, 200)) : [];
+        return redactSecrets(JSON.stringify({ permissionMode, assigned: paths(taskAllowedFiles),
+          reservedByPeers: paths(blockedWritePaths), scratchWriteOnly, planApproval: Boolean(planScopeGuard),
+          note: '列表最多 40 项。未列出不代表获准写入，请按派单和权限操作。' }));
+      }
+      case 'find_skills': {
+        if (!skillRegistry?.listSkills) return '错误：技能系统未启用。';
+        const q = String(args.query || '').trim().toLowerCase().slice(0, 80);
+        const result = skillRegistry.listSkills(workspaceDir)
+          .filter(item => (item.name + ' ' + item.description).toLowerCase().includes(q))
+          .slice(0, 15).map(item => [item.name, String(item.description || '').slice(0, 160)]);
+        return redactSecrets(JSON.stringify(result));
+      }
       case 'work_receipts': return receipts?.read() || '本轮暂无操作记录。';
       case 'check_layout': {
         if (!args.path) return '错误：请指定工作区 HTML 文件。';
@@ -1409,6 +1423,9 @@ export async function executeCollabTool(rawName, rawArgs, { workspaceDir, signal
           return '错误：当前房间为「仅可查看」模式，禁止修改文件（请在顶部切换为「工作区内修改」或「完全权限」）';
         }
         const isEdit = normalizedName === 'edit_file';
+        if (typeof args[isEdit ? 'replacement' : 'content'] !== 'string') {
+          return '错误：请提供完整的 ' + (isEdit ? 'replacement' : 'content') + ' 字符串，未修改文件。';
+        }
         const runner = isEdit ? runEditFile : runWriteFile;
         if (scratchWriteOnly && !args.path) {
           return finalizeOut('错误：审查阶段工具权限受限，仅允许在 .collab-scratch/ 下写入临时验证脚本，禁止修改工作区源码或配置文件');
@@ -1789,7 +1806,7 @@ async function runObservedToolStep({ fnName, rawArgs, argPreview, execCtx, onToo
       status,
       durationMs: Math.max(0, Date.now() - startedAt),
       exitCode,
-      ...(fnName.endsWith('_file') ? { path: argsPath(rawArgs) } : {}),
+      ...(fnName.endsWith('_file') || ['run_tests', 'code_outline', 'check_layout'].includes(fnName) ? { path: argsPath(rawArgs) } : {}),
       outputPreview: String(toolOut || '').slice(0, 600),
       urls: extractLocalPreviewUrls(toolOut),
     });
@@ -1855,6 +1872,8 @@ export async function runOpenAiToolLoop({
     : (isolatedFilesOnly ? new Set(['list_dir', 'search_text', 'read_file', 'write_file', 'edit_file']) : null);
   const baseDefaultTools = COLLAB_OPENAI_TOOLS.filter(({ function: { name } }) => {
     if (allowedTools && !allowedTools.has(name)) return false;
+    if (['save_skill','load_skill','find_skills'].includes(name) && !skillRegistry) return false;
+    if (permissionMode === 'readonly' && ['propose_collab_memory','update_collab_memory'].includes(name)) return false;
     if (permissionMode === 'readonly' && ['write_file', 'edit_file', 'run_tests'].includes(name)) return false;
     if (['restart_service', 'save_skill'].includes(name) &&
         (scratchWriteOnly || isCoCommander || !allowRestart || ['readonly', 'plan'].includes(permissionMode))) return false;
@@ -2088,7 +2107,7 @@ export async function runOpenAiToolLoop({
     const isWriteTool = fnName === 'write_file' || fnName === 'edit_file';
     const isWriteErr = isWriteTool && BLOCKED_WRITE_OUTPUT_RE.test(outStr.trim());
     // Never infer replay safety from an empty diff or a shell command string.
-    if (!['read_file','list_dir','search_text','code_outline','find_references','work_receipts'].includes(fnName)) inspectedOnly = false;
+    if (!['read_file','list_dir','search_text','code_outline','find_references','work_receipts','work_scope','find_skills','check_layout'].includes(fnName)) inspectedOnly = false;
     if (feedbackFocus && isWriteTool && !isWriteErr) {
       const key = extractToolPathKey(rawArgs)?.key || '';
       if (key && !/(^|\/)\.collab-scratch(\/|$)/.test(key)) projectEdit = true;
@@ -2102,7 +2121,7 @@ export async function runOpenAiToolLoop({
         hadAnyNonReadCommand = true;
       }
     }
-    if (!isWriteTool && !['run_command','list_dir','read_file','search_text','read_collab_memory','search_collab_memory','load_skill'].includes(fnName)) hadAnyNonReadCommand = true;
+    if (!isWriteTool && !['run_command','list_dir','read_file','search_text','read_collab_memory','search_collab_memory','load_skill','work_scope','work_receipts','find_skills','code_outline','find_references','check_layout'].includes(fnName)) hadAnyNonReadCommand = true;
     if (isWriteTool && !isWriteErr) {
       stepsSinceLastWrite = 0;
       hadAnyWrite = true;
@@ -2432,7 +2451,13 @@ export async function runOpenAiToolLoop({
     }
 
     const rawText = String(res?.text || '');
-    if (parsed.calls.length && (!inlineMode || !parsed.cleanText)) {
+    if (parsed.calls.length && parsed.cleanText && inlineMode) {
+      if (repeatCount >= 2) throw new Error('模型多次把说明和调用混在一起，未执行。请更换模型或切换调用方式。');
+      messages.push({ role: 'assistant', content: rawText }, { role: 'user', content: '调用未执行。请单独返回工具标签，不要包含说明。' });
+      repeatCount++;
+      continue;
+    }
+    if (parsed.calls.length && !parsed.cleanText) {
       const sig = JSON.stringify(parsed.calls.map((c) => [c.name, c.arguments]));
       repeatCount = sig === lastSig ? repeatCount + 1 : 1;
       lastSig = sig;

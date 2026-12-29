@@ -13896,6 +13896,8 @@
                 <option value="native" ${m.toolProtocol === 'native' ? 'selected' : ''}>原生调用</option>
                 <option value="inline" ${m.toolProtocol === 'inline' ? 'selected' : ''}>文本兼容</option>
               </select></label>
+              ${m.kind === 'apibot' ? `<label class="collab-check"><input type="checkbox" class="cm-local-mcp" ${m.allowLocalMcp === true ? 'checked' : ''}> 允许本机扩展（MCP）</label>
+                <p>仅限本人独享、只用同一本地 Bot 的完全权限工作流。需先开启 Bot 命令模式，并在扩展中授权自动调用和本地私有数据。</p>` : ''}
               <p>绑定工作目录后点「测试」，用临时回执验证工具调用，不读取项目。仅支持文本的模型可选文本兼容。</p>
             </details>
           ` : ''}
@@ -14059,6 +14061,7 @@
           }
           if ($('.cm-tools', card)) m.enableTools = $('.cm-tools', card).checked;
           if ($('.cm-tool-protocol', card)) m.toolProtocol = $('.cm-tool-protocol', card).value;
+          if ($('.cm-local-mcp', card)) m.allowLocalMcp = $('.cm-local-mcp', card).checked;
           if ($('.cm-retries', card)) m.maxRetries = Number($('.cm-retries', card).value);
           if ($('.cm-spec', card)) m.specialty = $('.cm-spec', card).value;
           if ($('.cm-priority', card)) {
@@ -14495,7 +14498,7 @@
               showToast(`「${m.name}」✅ 连接正常：${res.reply}`, 'ok', 4500);
             }
           } catch (err) {
-            const msg = err?.name === 'TimeoutError' ? '测试超时（超过 95 秒未返回）' : err.message;
+            const msg = err?.name === 'TimeoutError' ? '测试超时（超过 140 秒未返回）' : err.message;
             showToast(`「${m.name}」测试失败：${msg}`, 'error', 5000);
           } finally {
             btn.disabled = false;

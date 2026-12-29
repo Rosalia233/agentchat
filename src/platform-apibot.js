@@ -3930,6 +3930,22 @@ export class ApiBotStore {
   /**
    * 协作室 / 编排引擎直调通道：按 ApiBot 配置解密密钥并直连模型端点，绝不向外暴露明文 Key。
    */
+  collabLocalSession(ownerId, id, signal) {
+    const bot = this.bots.get(id);
+    if (!bot || bot.ownerId !== String(ownerId)) return null;
+    const options = { signal };
+    const session = localBotToolSession(bot, options, this.#localMcpProvider);
+    if (!session) return null;
+    const url = bot.baseUrl;
+    session.authorized = name => {
+      const current = this.bots.get(id);
+      if (current !== bot || current.ownerId !== String(ownerId) || current.baseUrl !== url) return false;
+      const fresh = localBotToolSession(current, options, this.#localMcpProvider);
+      return !!fresh?.definitions.some(d => d.function.name === name);
+    };
+    return session;
+  }
+
   async callRaw(ownerId, id, messages, { signal, onDelta, maxTokens, temperature, model, reasoningEffort = '', onReasoningFallback, tools = null, toolChoice = 'auto' } = {}) {
     const bot = this.bots.get(id);
     if (!bot || bot.ownerId !== String(ownerId)) throw new Error('Bot 不存在');
@@ -3955,6 +3971,7 @@ export class ApiBotStore {
         onReasoningFallback,
         tools,
         toolChoice,
+        strictToolProtocol: true,
       });
       return {
         text: String(res?.text || ''),

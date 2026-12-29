@@ -461,7 +461,7 @@ function messagesContainImages(messages) {
   );
 }
 
-async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},tools=null,toolChoice='auto',reasoningEffort='',onReasoningFallback,collectStreamTools=false,responseFormat=null}={}) {
+async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},tools=null,toolChoice='auto',reasoningEffort='',onReasoningFallback,collectStreamTools=false,strictToolProtocol=false,responseFormat=null}={}) {
   const endpoint=apiEndpoint(bot),anthropic=bot.apiType==='anthropic',stream=typeof onDelta==='function';
   const classifyFailure = (message,code,detail) => collectStreamTools ? Object.assign(new Error(message), {code,...detail}) : new Error(message);
   const bufferToolDraft = collectStreamTools && Array.isArray(tools) && tools.length > 0;
@@ -493,7 +493,7 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
   if (Array.isArray(tools) && tools.length) {
     if (anthropic) {
       payload.tools = formatAnthropicTools(tools);
-      if (toolChoice && toolChoice !== 'auto') payload.tool_choice = toolChoice;
+      if (toolChoice && toolChoice !== 'auto') payload.tool_choice = toolChoice === 'required' ? { type: 'any' } : toolChoice;
     } else {
       payload.tools = tools;
       payload.tool_choice = toolChoice;
@@ -568,6 +568,14 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
       continue;
     }
     if ([400,422].includes(response.status) && payload.tools && /tools|tool_choice|function.?call|input_schema/i.test(message)) {
+      if (strictToolProtocol) {
+        // The collaboration loop must decide whether a protocol change is safe before replaying.
+        const detail = /tool_choice/i.test(message) ? 'tool_choice rejected'
+          : !/invalid schema|input_schema|context_length/i.test(message) &&
+            /unsupported|not support|not allowed|unknown (?:parameter|field)|unrecognized|不支持/i.test(message)
+            ? 'tools not supported' : 'tool schema rejected';
+        throw Object.assign(new Error(detail), { status: response.status, providerStatus: response.status });
+      }
       toolsRejected = true;
       delete payload.tools;
       delete payload.tool_choice;

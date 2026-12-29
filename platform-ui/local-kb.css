@@ -365,3 +365,16 @@ html[data-theme=light] #ac-characters{background:#fff;color:#242936}
 @media(max-width:600px){
  #workspace-plugins [data-mcp-tool-row] > div:first-child{flex-basis:100%!important}
 }
+#ac-characters .ac-status-block{margin:8px 0 4px;padding:8px 10px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:color-mix(in srgb,currentColor 5%,transparent);max-height:none;overflow:visible}
+#ac-characters .ac-status-block > summary{font-size:12px;font-weight:600;opacity:.88;user-select:none}
+#ac-characters .ac-status-block > pre{margin:6px 0 0;font:12px/1.55 inherit;white-space:pre-wrap;word-break:break-word;opacity:.92}
+#ac-characters .ac-msg-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding-top:6px;border-top:1px solid color-mix(in srgb,currentColor 10%,transparent)}
+#ac-characters .ac-act-btn{padding:3px 9px;border-radius:7px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);background:color-mix(in srgb,currentColor 6%,transparent);color:inherit;font-size:12px;line-height:1.4;cursor:pointer}
+#ac-characters .ac-act-btn:hover:not(:disabled){border-color:var(--accent,#9c82f5);background:color-mix(in srgb,var(--accent,#9c82f5) 16%,transparent)}
+#ac-characters .ac-act-count{font-size:12px;opacity:.78;font-variant-numeric:tabular-nums;padding:0 2px}
+#ac-characters .ac-choice-bar{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+#ac-characters .ac-choice-item{display:flex;align-items:stretch;gap:4px}
+#ac-characters .ac-choice-btn{flex:1;text-align:left;padding:7px 10px;border-radius:9px;border:1px solid color-mix(in srgb,var(--accent,#9c82f5) 40%,transparent);background:color-mix(in srgb,var(--accent,#9c82f5) 12%,transparent);color:inherit;font-size:13px;line-height:1.4;cursor:pointer}
+#ac-characters .ac-choice-btn:hover:not(:disabled){background:color-mix(in srgb,var(--accent,#9c82f5) 24%,transparent)}
+#ac-characters .ac-choice-edit{flex:none;padding:0 8px;border-radius:9px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);background:color-mix(in srgb,currentColor 5%,transparent);color:inherit;font-size:12px;cursor:pointer}
+#ac-characters .ac-choice-edit:hover:not(:disabled){border-color:var(--accent,#9c82f5)}

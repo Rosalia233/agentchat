@@ -153,7 +153,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h1b59e1ed';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=ha453dadb';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -314,16 +314,184 @@
       }
       el.append(s.slice(last));
     }
+    function renderMessageBody(el,s){
+      const text=String(s||'');
+      const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;
+      let last=0,hit=false;
+      for(const m of text.matchAll(blockRe)){
+        hit=true;
+        const before=text.slice(last,m.index).trim();
+        if(before)renderText(el,before+'\n');
+        const tag=m[1];
+        const inner=String(m[2]||'').replace(/^\s*```[a-z0-9_-]*\s*\r?\n?/i,'').replace(/\r?\n?\s*```\s*$/,'').trim();
+        const box=document.createElement('details');
+        box.className='ac-status-block';
+        box.open=true;
+        const sum=document.createElement('summary');
+        sum.textContent=/mind|hypno|control/i.test(tag)?'🌀 特殊状态栏':'📊 角色状态栏';
+        const pre=document.createElement('pre');
+        pre.textContent=inner;
+        box.append(sum,pre);
+        el.append(box);
+        last=m.index+m[0].length;
+      }
+      if(!hit){renderText(el,text);return;}
+      const tail=text.slice(last).trim();
+      if(tail)renderText(el,'\n'+tail);
+    }
+    function extractChoiceOptions(s){
+      const cleaned=String(s||'')
+        .replace(/<([a-z0-9_]*status[a-z0-9_]*)>[\s\S]*?<\/\1>/gi,'')
+        .replace(/```[\s\S]*?```/g,'')
+        .trim();
+      if(!cleaned)return [];
+      const tagMatch=/<(?:options|choices|reply_options|actions)>([\s\S]*?)<\/(?:options|choices|reply_options|actions)>/i.exec(cleaned);
+      const source=tagMatch?tagMatch[1]:cleaned.split(/\r?\n/).slice(-12).join('\n');
+      const lines=source.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+      const optRe=/^(?:(?:\[|\(|【)?(?:选项\s*)?(?:([1-6])|([A-Fa-f])|([①②③④⑤⑥]))(?:\]|\)|】)?\s*[.、:：)\-\s]\s*|[-*•]\s*(?:\[\s*\]\s*)?)(.{2,90})$/;
+      let run=[];
+      for(let i=lines.length-1;i>=0;i--){
+        const line=lines[i];
+        const m=optRe.exec(line);
+        if(m){
+          const body=String(m[4]||'').replace(/^["'「『【\[]|["'」』】\]]$/g,'').trim();
+          if(body&&body.length>=2&&body.length<=84&&!/^[-=═─_]+$/.test(body)){
+            run.unshift(body);
+            continue;
+          }
+        }
+        if(run.length>=2)break;
+        if(run.length===0&&/^(?:请选择|你的选择|可选行动|下一步|选项|回复选项|你可以|接下来)[:：？?\s]*$/i.test(line))continue;
+        if(run.length>0)break;
+      }
+      if(run.length<2||run.length>6)return [];
+      return [...new Set(run)];
+    }
+    function sendChatMessage(rawText){
+      const input=q('[data-text]');
+      const msgText=String(rawText??input?.value??'').trim();
+      if(!bot || busy || !msgText)return;
+      run(async()=>{
+        const greeting=q('[data-opening]').hidden?undefined:q('[data-greeting]').selectedIndex;
+        if(customChanged&&!remote())await saveModel('');
+        status.textContent='等待角色回复…';
+        const result=await call('chat',{id:bot.id,greeting,text:msgText,view:'chat'});
+        if(result.delta){
+          if(bot.more)q('[data-earlier]').hidden=false;
+          if(greeting!=null&&bot.greetings?.[greeting])bot.messages[0].content=bot.greetings[greeting];
+          result.messages=bot.messages.concat(result.messages).slice(-60);
+        }
+        bot.messages=result.messages;
+        const contact=rows.find(b=>b.id===bot.id);
+        if(contact){contact.updatedAt=Date.now();contact.preview=result.messages.at(-1)?.content.slice(0,70);redraw()}
+        rememberChat({...bot,messages:result.messages});history(result.messages);q('[data-opening]').hidden=true;
+        if(input)input.value='';
+        return result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(isCloud(bot.model)?'云端回复完成':'本机回复完成');
+      }).then(()=>{if(alive()&&input&&!input.disabled)input.focus();});
+    }
     function history(messages) {
       const log=q('[data-messages]');
       for(const old of log.querySelectorAll('.pending-photo'))lazy.unobserve(old);
-      log.replaceChildren(...messages.map(m=>{
+      const nodes=messages.map((m,idx)=>{
         const el=document.createElement('div');
-        el.dataset.role=m.role;renderText(el,m.content);
+        el.dataset.role=m.role;renderMessageBody(el,m.content);
         const photo=m.role==='assistant'&&bot.gallery?.[m.image-1];
         if(photo)el.append(picture(photo,m.image));
+        const isLast=idx===messages.length-1;
+        if(isLast&&m.role==='assistant'){
+          const isOpeningOnly=messages.length===1&&!bot.more;
+          const greetTotal=Number(bot.greetingsCount||bot.greetings?.length||0);
+          const greetIdx=bot.greetings?.length?Math.max(0,bot.greetings.indexOf(m.content)):Number(bot.greetingIndex||0);
+          const swipes=Array.isArray(m.swipes)?m.swipes:[];
+          const swipeIdx=Number.isInteger(m.swipeIndex)?m.swipeIndex:Math.max(0,swipes.length-1);
+          const showOpenArrows=isOpeningOnly&&greetTotal>1;
+          const showSwipeArrows=!isOpeningOnly&&swipes.length>1;
+          const actions=document.createElement('div');
+          actions.className='ac-msg-actions';
+          if(showOpenArrows||showSwipeArrows){
+            const total=showOpenArrows?greetTotal:swipes.length;
+            const cur=showOpenArrows?greetIdx:swipeIdx;
+            const prevBtn=document.createElement('button');
+            prevBtn.type='button';prevBtn.className='ac-act-btn';prevBtn.textContent='◀';
+            prevBtn.title=showOpenArrows?'上一个开场白':'上一版回复';
+            const badge=document.createElement('span');
+            badge.className='ac-act-count';badge.textContent=`${cur+1} / ${total}`;
+            const nextBtn=document.createElement('button');
+            nextBtn.type='button';nextBtn.className='ac-act-btn';nextBtn.textContent='▶';
+            nextBtn.title=showOpenArrows?'下一个开场白':'下一版回复';
+            const doSwipe=delta=>run(async()=>{
+              const targetIdx=((cur+delta)%total+total)%total;
+              const res=await call('chat',{id:bot.id,swipe:targetIdx});
+              if(Array.isArray(res.messages))bot.messages=res.messages;
+              if(res.greetingsCount!=null)bot.greetingsCount=res.greetingsCount;
+              if(res.greetingIndex!=null)bot.greetingIndex=res.greetingIndex;
+              rememberChat({...bot,messages:bot.messages});
+              history(bot.messages);
+              return showOpenArrows?`已切换到开场白 ${targetIdx+1}/${total}`:`已切换到第 ${targetIdx+1}/${total} 版回复`;
+            });
+            prevBtn.onclick=()=>doSwipe(-1);
+            nextBtn.onclick=()=>doSwipe(1);
+            actions.append(prevBtn,badge,nextBtn);
+          }
+          if(!isOpeningOnly){
+            const regenBtn=document.createElement('button');
+            regenBtn.type='button';regenBtn.className='ac-act-btn';regenBtn.textContent='↻ 重刷';
+            regenBtn.title='不满意这条回复？重新生成一版（旧版可点左右箭头切回）';
+            regenBtn.onclick=()=>run(async()=>{
+              status.textContent='正在重新生成回复…';
+              const res=await call('chat',{id:bot.id,regenerate:true});
+              if(Array.isArray(res.messages))bot.messages=res.messages;
+              const contact=rows.find(b=>b.id===bot.id);
+              if(contact){contact.updatedAt=Date.now();contact.preview=bot.messages.at(-1)?.content.slice(0,70);redraw()}
+              rememberChat({...bot,messages:bot.messages});
+              history(bot.messages);
+              return '已重刷一版新回复（可用 ◀ ▶ 切换对比）';
+            });
+            const undoBtn=document.createElement('button');
+            undoBtn.type='button';undoBtn.className='ac-act-btn';undoBtn.textContent='↩ 撤回本轮';
+            undoBtn.title='撤回上一轮问答并把你的原话填回输入框';
+            undoBtn.onclick=()=>run(async()=>{
+              const res=await call('chat',{id:bot.id,undo:true});
+              if(Array.isArray(res.messages))bot.messages=res.messages;
+              rememberChat({...bot,messages:bot.messages});
+              history(bot.messages);
+              const input=q('[data-text]');
+              if(res.removedUserText&&input){input.value=res.removedUserText;input.focus();}
+              return '已撤回本轮，可修改后重发';
+            });
+            actions.append(regenBtn,undoBtn);
+          }
+          if(actions.childElementCount)el.append(actions);
+
+          const opts=extractChoiceOptions(m.content);
+          if(opts.length){
+            const bar=document.createElement('div');
+            bar.className='ac-choice-bar';
+            opts.forEach((opt,i)=>{
+              const wrap=document.createElement('div');
+              wrap.className='ac-choice-item';
+              const btn=document.createElement('button');
+              btn.type='button';btn.className='ac-choice-btn';
+              btn.textContent=`${i+1}. ${opt}`;
+              btn.title='点击直接发送此选项';
+              btn.onclick=()=>sendChatMessage(opt);
+              const editBtn=document.createElement('button');
+              editBtn.type='button';editBtn.className='ac-choice-edit';
+              editBtn.textContent='✎';
+              editBtn.title='填入输入框微调后再发';
+              editBtn.onclick=()=>{
+                const input=q('[data-text]');
+                if(input){input.value=opt;input.focus();}
+              };
+              wrap.append(btn,editBtn);
+              bar.append(wrap);
+            });
+            el.append(bar);
+          }
+        }
         return el;
-      }));
+      });
+      log.replaceChildren(...nodes);
       log.scrollTop=messages.length<=1?0:log.scrollHeight;
       const last=log.lastElementChild?.querySelector('.pending-photo');
       if(last){lazy.unobserve(last);last.loading='eager';void last.loadCardPhoto()}
@@ -515,24 +683,7 @@
     };
     q('form').onsubmit=e=>{
       e.preventDefault();
-      const input=q('[data-text]');
-      if(!bot || busy || !input.value.trim())return;
-      run(async()=>{
-        const greeting=q('[data-opening]').hidden?undefined:q('[data-greeting]').selectedIndex;
-        if(customChanged&&!remote())await saveModel('');
-        status.textContent='等待角色回复…';
-        const result=await call('chat',{id:bot.id,greeting,text:input.value,view:'chat'});
-        if(result.delta){
-          if(bot.more)q('[data-earlier]').hidden=false;
-          if(greeting!=null)bot.messages[0].content=bot.greetings[greeting];
-          result.messages=bot.messages.concat(result.messages).slice(-60);
-        }
-        bot.messages=result.messages;
-        const contact=rows.find(b=>b.id===bot.id);
-        if(contact){contact.updatedAt=Date.now();contact.preview=result.messages.at(-1)?.content.slice(0,70);redraw()}
-        rememberChat({...bot,messages:result.messages});history(result.messages);q('[data-opening]').hidden=true;input.value='';
-        return result.hitCount?'已引用 '+result.hitCount+' 条私密资料':'本机回复完成';
-      }).then(()=>{if(alive()&&!input.disabled)input.focus();});
+      sendChatMessage();
     };
     if(friend){
       q('#ac-card-title').textContent=rows.find(b=>b.id===friend)?.name||'角色私聊';

@@ -67,6 +67,7 @@ import {
   runOpenAiToolLoop,
   splitShellCommandSegments,
 } from './platform-collab-tools.js';
+import { privateExtensions } from './collab/private-extensions.js';
 import { probeMemberTools, protocolOf } from './collab/api-capabilities.js';
 import {
   aggregateRunUsage,
@@ -5819,6 +5820,7 @@ function sanitizeMemberInput(m, prevMember = null, minTimeoutMs = 15000) {
       supportsImages: typeof src.supportsImages === 'boolean' ? src.supportsImages : undefined,
       enableTools: src.enableTools !== false,
       toolProtocol: protocolOf(src.toolProtocol),
+      allowLocalMcp: src.allowLocalMcp === true,
       maxTokens: Number.isFinite(Number(src.maxTokens)) && Number(src.maxTokens) > 0 ? Math.min(262144, Math.round(Number(src.maxTokens))) : 32768,
       temperature: Number.isFinite(Number(src.temperature)) ? Math.max(0, Math.min(2, Number(src.temperature))) : 0.5,
       timeoutMs,
@@ -8656,6 +8658,7 @@ export function createCollabRoutes({
           reasoningEffort: m.reasoningEffort || '',
           enableTools: m.enableTools !== false,
           toolProtocol: protocolOf(m.toolProtocol),
+          allowLocalMcp: m.allowLocalMcp === true,
           contextWindow: Number(m.contextWindow) || 0,
           effectiveContextWindow: resolveMemberContextWindow(m, lastDiscovered, apiBotObj),
           priority: Math.max(1, Math.min(10, Math.round(Number(m.priority) || 5))),
@@ -9662,6 +9665,17 @@ export function createCollabRoutes({
     });
   }
 
+  // Volatile hints only. Do not persist provider URLs or override explicit member settings.
+  const verifiedProtocols = new Map();
+  const protocolKey = (room, member, bot) => JSON.stringify([room.id, member.id, member.kind,
+    member.botId, bot?.apiType || member.apiType, bot?.baseUrl || member.baseUrl, member.model || bot?.model]);
+  function memberProtocol(room, member, bot) {
+    const mode = protocolOf(member.toolProtocol);
+    if (mode !== 'auto') return mode;
+    const hint = verifiedProtocols.get(protocolKey(room, member, bot));
+    return hint?.expires > Date.now() ? hint.mode : 'auto';
+  }
+
   function memberCanUseLocalTools(member, room, apiBotObj = null, cwdOverride = '') {
     if (!member) return false;
     const kind = member.kind || 'apibot';
@@ -9782,6 +9796,7 @@ export function createCollabRoutes({
           onReasoningFallback,
           tools,
           toolChoice,
+          strictToolProtocol: true,
           ...(responseFormat ? { responseFormat } : {}),
           ...(nonStream ? {} : {
             onDelta: (delta) => {
@@ -10205,8 +10220,12 @@ export function createCollabRoutes({
             fileReadsOnly,
             isolatedFilesOnly,
             scratchWriteOnly,
-            extraTools: comfyExtraTools,
-            toolProtocol: protocolOf(member.toolProtocol),
+            extraTools: comfyExtraTools || privateExtensions({
+              room, member, apiBots, signal, local: isLocalExec && run?.localExecution === true, permissionMode,
+              restricted: strictSandbox || permPolicy.strictSandbox || fileReadsOnly || isolatedFilesOnly ||
+                scratchWriteOnly || isAssistantTurn || Boolean(planScopeGuard || blockedWritePaths?.length),
+            }),
+            toolProtocol: memberProtocol(room, member, apiBotObj),
             comfyRoomSandbox: creativeRoomSandbox,
             submitTool,
             responseFormat,
@@ -25286,6 +25305,12 @@ export function createCollabRoutes({
             room, member: { ...runtimeMember, reasoningEffort: '' }, apiBotObj,
             messages, tools, toolChoice: 'auto', signal,
           }), parseInlineToolCalls, protocolOf(runtimeMember.toolProtocol), signal);
+          const key = protocolKey(room, runtimeMember, apiBotObj);
+          verifiedProtocols.delete(key);
+          if (toolProbe.roundTrip && toolProbe.mode === 'inline' && protocolOf(runtimeMember.toolProtocol) === 'auto') {
+            if (verifiedProtocols.size >= 128) verifiedProtocols.delete(verifiedProtocols.keys().next().value);
+            verifiedProtocols.set(key, { mode: 'inline', expires: Date.now() + 30 * 60 * 1000 });
+          }
         }
       json(res, 200, { ok: true, reply, toolProbe });
       } catch (err) {
@@ -25347,6 +25372,7 @@ export function createCollabRoutes({
         reasoningEffort: 'high',
         enableTools: raw.enableTools !== false,
         toolProtocol: protocolOf(raw.toolProtocol),
+        allowLocalMcp: raw.allowLocalMcp === true,
         ...(raw.env ? { env: normalizeMemberEnv(raw.env) } : {}),
       };
       if (kind === 'apibot' && !cand.botId) return null;

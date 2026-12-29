@@ -502,6 +502,11 @@ for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+wid
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-site-'));
   let switched=0;
   const slotServer=http.createServer(async(req,res)=>{
+    if(req.method==='GET' && req.url==='/v1/models') {
+      res.setHeader('Content-Type','application/json');
+      return res.end(JSON.stringify({data:[{id:'fixture-model'}]}));
+    }
+    if(req.method!=='POST'){res.writeHead(404);return res.end();}
     let raw='';for await(const b of req)raw+=b;
     const msg=JSON.parse(raw);
     if(msg.model==='fixture-model' && raw.includes('星河的另一个开场') && raw.includes('sapphire'))switched++;
