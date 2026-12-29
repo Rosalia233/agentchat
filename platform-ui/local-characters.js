@@ -153,7 +153,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h53d0a434';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=hd5b902ab';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -577,6 +577,9 @@
         q('.ac-card-chat header').hidden=true;
       }
       q('[data-earlier]').hidden=!bot.more;
+      if(!bot.userName&&bot.id){
+        try{const cachedUn=localStorage.getItem('ac_role_username_'+bot.id);if(cachedUn)bot.userName=cachedUn;}catch{}
+      }
       const uNameIn=q('[data-user-name]');
       if(uNameIn)uNameIn.value=bot.userName||'';
       modelMenu();history(bot.messages);
@@ -694,8 +697,12 @@
     const saveUserName=()=>run(async()=>{
       if(!bot)return;
       const nextName=String(q('[data-user-name]')?.value||'').trim().slice(0,40);
+      try{
+        if(nextName)localStorage.setItem('ac_role_username_'+bot.id,nextName);
+        else localStorage.removeItem('ac_role_username_'+bot.id);
+      }catch{}
       const saved=await call('model',{id:bot.id,userName:nextName});
-      bot.userName=saved.userName||'';
+      bot.userName=(saved&&typeof saved.userName==='string')?saved.userName:nextName;
       if(Array.isArray(saved.messages))bot.messages=saved.messages;
       rememberChat({...bot,messages:bot.messages});
       history(bot.messages);
@@ -704,9 +711,80 @@
     if(q('[data-save-username]'))q('[data-save-username]').onclick=saveUserName;
     if(q('[data-user-name]'))q('[data-user-name]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();saveUserName();}};
 
+    function parseChubPath(raw){
+      const text=String(raw||'').trim();
+      if(!text)return '';
+      if(/^https?:\/\//i.test(text)){
+        let u;try{u=new URL(text);}catch{return '';}
+        if(!['chub.ai','www.chub.ai','characterhub.org','www.characterhub.org'].includes(u.hostname.toLowerCase()))return '';
+        const parts=u.pathname.replace(/^\/+|\/+$/g,'').split('/').filter(Boolean);
+        const idx=parts[0]==='characters'?1:0;
+        if(parts.length-idx<2)return '';
+        const fp=`${parts[idx]}/${parts[idx+1]}`;
+        return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fp)&&!fp.includes('..')?fp:'';
+      }
+      const cleaned=text.replace(/^\/+|\/+$/g,'').replace(/^characters\//,'');
+      return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleaned)&&!cleaned.includes('..')?cleaned:'';
+    }
+    async function searchChubDirect({query='',page=1,sort='download_count',nsfw=false,limit=18}={}){
+      const safeSort=['download_count','star_count','rating','created_at','last_activity_at'].includes(sort)?sort:'download_count';
+      const u=new URL('https://gateway.chub.ai/search');
+      u.searchParams.set('namespace','characters');
+      u.searchParams.set('first',String(Math.min(24,Math.max(1,Number(limit)||18))));
+      u.searchParams.set('page',String(Math.max(1,Number(page)||1)));
+      u.searchParams.set('sort',safeSort);
+      u.searchParams.set('nsfw',nsfw?'true':'false');
+      u.searchParams.set('nsfl','false');
+      if(query)u.searchParams.set('search',query);
+      const r=await fetch(u.toString(),{headers:{Accept:'application/json'}});
+      if(!r.ok)throw new Error(`Chub.ai 返回 ${r.status}`);
+      const payload=await r.json().catch(()=>({}));
+      const nodes=Array.isArray(payload?.data?.nodes)?payload.data.nodes:[];
+      return {
+        total:Number(payload?.data?.count||nodes.length)||0,
+        items:nodes.map(n=>{
+          const fp=String(n.fullPath||'').trim();
+          const author=fp.includes('/')?fp.split('/')[0]:'';
+          return {
+            id:String(n.id||fp),
+            name:String(n.name||'未命名角色').trim(),
+            fullPath:fp,
+            author,
+            tagline:String(n.tagline||n.description||'').replace(/\s+/g,' ').trim().slice(0,180),
+            topics:Array.isArray(n.topics)?n.topics.slice(0,6).map(t=>String(t)):[],
+            avatarUrl:String(n.avatar_url||n.max_res_url||(fp?`https://avatars.charhub.io/avatars/${fp}/chara_card_v2.png`:'')),
+            starCount:Number(n.starCount||0)||0,
+            nTokens:Number(n.nTokens||0)||0,
+            sourceUrl:fp?`https://chub.ai/characters/${fp}`:'https://chub.ai',
+          };
+        }).filter(x=>x.fullPath),
+      };
+    }
+    async function importChubCard(rawPath,importLore){
+      const fp=parseChubPath(rawPath);
+      if(!fp)throw new Error('请输入有效的 Chub.ai 角色链接（例如 https://chub.ai/characters/作者/角色名）');
+      try{
+        return await call('import',{chubPath:fp,view:'settings',importLore});
+      }catch(err){
+        const m=String(err?.message||'');
+        if(!/未知|404|PNG|原图|未提供|not found/i.test(m))throw err;
+      }
+      const r=await fetch(`https://avatars.charhub.io/avatars/${fp}/chara_card_v2.png`);
+      if(!r.ok)throw new Error(`无法下载 Chub.ai 角色卡（HTTP ${r.status}），可点原站手动下载 PNG`);
+      const buf=await r.arrayBuffer();
+      if(buf.byteLength<64||buf.byteLength>12*1024*1024)throw new Error('角色卡文件大小异常，请从原站手动下载 PNG');
+      const bytes=new Uint8Array(buf);
+      if(bytes[0]!==0x89||bytes[1]!==0x50||bytes[2]!==0x4e||bytes[3]!==0x47)throw new Error('下载到的不是 PNG 角色卡，请从原站手动下载 V2 PNG');
+      let bin='';
+      for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));
+      const pngBase64=btoa(bin);
+      const slug=fp.split('/').pop()||'chub-card';
+      return await call('import',{name:`${slug}.png`,pngBase64,view:'settings',importLore});
+    }
+
     const importByChubPath=(chubPath)=>run(async()=>{
       status.textContent='正在从 Chub.ai 下载并导入原卡…';
-      const data=await call('import',{chubPath,view:'settings',importLore:q('[data-lore]').checked});
+      const data=await importChubCard(chubPath,q('[data-lore]').checked);
       await refresh(data.bot);
       return data.reused?'已打开已有角色':'已从 Chub.ai 导入角色卡，选择模型即可聊天';
     });
@@ -720,7 +798,9 @@
       q('[data-chub-url]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();doUrlImport();}};
     }
     function openChubModal(){
+      document.getElementById('ac-chub-modal')?.remove();
       const modal=document.createElement('dialog');
+      modal.id='ac-chub-modal';
       modal.className='lkb-root ac-chub-modal';
       modal.innerHTML=`
         <header class="ac-card-bar">
@@ -748,7 +828,7 @@
             <button type="button" class="lkb-btn" data-chub-next disabled>下一页</button>
           </div>
         </footer>`;
-      dialog.append(modal);
+      document.body.append(modal);
       const mq=s=>modal.querySelector(s);
       let page=1,loadingChub=false;
       const closeM=()=>{if(modal.open)modal.close();modal.remove();};
@@ -760,13 +840,21 @@
         mq('[data-chub-status]').textContent='正在从 Chub.ai 加载角色卡…';
         mq('[data-chub-go]').disabled=true;
         try{
-          const res=await call('community',{
+          const params={
             query:mq('[data-chub-q]').value.trim(),
             sort:mq('[data-chub-sort]').value,
             nsfw:mq('[data-chub-nsfw]').checked,
             page,
             limit:18,
-          });
+          };
+          let res;
+          try{
+            res=await call('community',params);
+          }catch(e){
+            if(/未知|404|not found/i.test(String(e?.message||''))){
+              res=await searchChubDirect(params);
+            }else throw e;
+          }
           const list=Array.isArray(res.items)?res.items:[];
           mq('[data-chub-status]').textContent=list.length?`共找到 ${res.total||list.length} 张角色卡 · 当前第 ${page} 页`:'没有搜到匹配的角色卡，试试换个英文关键词或开启 NSFW。';
           mq('[data-chub-page]').textContent=`第 ${page} 页`;
@@ -799,7 +887,7 @@
             impBtn.onclick=async()=>{
               impBtn.disabled=true;impBtn.textContent='导入中…';
               try{
-                const data=await call('import',{chubPath:item.fullPath,view:'settings',importLore:q('[data-lore]').checked});
+                const data=await importChubCard(item.fullPath,q('[data-lore]').checked);
                 closeM();
                 await refresh(data.bot);
                 status.textContent=data.reused?'已打开已有角色':'已从 Chub.ai 导入「'+item.name+'」，选择模型即可聊天';
