@@ -522,6 +522,7 @@
       const entry=inFlightChats.get(bot.id);
       if(!entry)return;
       entry.aborted=true;
+      entry.stopMobileStream?.();
       try{entry.ctrl?.abort();}catch{}
       inFlightChats.delete(bot.id);
       request('chat',{id:bot.id,abort:true}).catch(()=>{});
@@ -563,10 +564,36 @@
       history(optimistic);
       rememberChat({...targetBot,messages:optimistic});
       const ctrl=new AbortController();
-      const entry={owner:targetOwner,userText:msgText,startedAt:Date.now(),partial:'',ctrl,aborted:false,baseMessages};
+      let mobileStreamTimer=null;
+      const stopMobileStream=()=>{if(mobileStreamTimer){clearInterval(mobileStreamTimer);mobileStreamTimer=null;}};
+      const entry={owner:targetOwner,userText:msgText,startedAt:Date.now(),partial:'',ctrl,aborted:false,baseMessages,stopMobileStream};
       inFlightChats.set(targetBotId,entry);
       syncStopButton();
       const isViewing=()=>Boolean(current?.dialog?.open&&current.getBot?.()?.id===targetBotId);
+      // 手机端经云端中继非 SSE，每 1.2s 拉取电脑端实时生成的 pending.partial，实现手机端同样 2 秒内边吐字边显示
+      if(remote()){
+        let pollingPartial=false;
+        mobileStreamTimer=setInterval(async()=>{
+          if(pollingPartial||entry.aborted||!inFlightChats.has(targetBotId)||document.hidden)return;
+          pollingPartial=true;
+          try{
+            const snap=await request('detail',{id:targetBotId,view:'chat'});
+            if(entry.aborted||!inFlightChats.has(targetBotId))return;
+            const part=String(snap?.bot?.pending?.partial||'');
+            if(part&&part!==entry.partial){
+              entry.partial=part;
+              if(isViewing()){
+                const log=current.dialog.querySelector('[data-messages]');
+                const pendingBubble=log?.querySelector('[data-pending="true"] .ac-msg-body');
+                if(pendingBubble){
+                  pendingBubble.textContent=part;
+                  if(log.scrollHeight-log.scrollTop-log.clientHeight<140)log.scrollTop=log.scrollHeight;
+                }
+              }
+            }
+          }catch{}finally{pollingPartial=false;}
+        },1200);
+      }
       const runSend=async()=>{
         if(customChanged&&!remote())await saveModel('');
         const useStream=!remote();
@@ -666,6 +693,7 @@
           if(inp&&!inp.value)inp.value=msgText;
         }
       }).finally(()=>{
+        stopMobileStream();
         if(isViewing())current.syncStop?.();
         if(alive()&&input&&!input.disabled&&isViewing())input.focus();
       });
