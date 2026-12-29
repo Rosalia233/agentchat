@@ -1579,12 +1579,16 @@
     const onResumeSync=()=>{if(!document.hidden)void silentSync();};
     document.addEventListener('visibilitychange',onResumeSync);
     window.addEventListener('focus',onResumeSync);
-    const syncTimer=setInterval(()=>{void silentSync();},6000);
+    window.addEventListener('pageshow',onResumeSync);
+    window.addEventListener('online',onResumeSync);
+    const syncTimer=setInterval(()=>{void silentSync();},4000);
     const watchdog=setInterval(()=>{if(!alive())close();},500);
     function close(){
       lazy.disconnect();clearInterval(watchdog);clearInterval(syncTimer);
       document.removeEventListener('visibilitychange',onResumeSync);
       window.removeEventListener('focus',onResumeSync);
+      window.removeEventListener('pageshow',onResumeSync);
+      window.removeEventListener('online',onResumeSync);
       if(friend&&current?.dialog===dialog&&innerWidth<760)document.body.classList.remove('chat-open');
       if(current?.dialog===dialog)current=null;
       if(dialog.open)dialog.close();
