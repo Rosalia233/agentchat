@@ -120,11 +120,31 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
       body:JSON.stringify(payload),
     });
     // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；优先尝试关闭思考并开启 KV Prompt 缓存，
-    // 若后端不识别扩展字段（HTTP 400/422），自动去掉扩展字段重试一次。
+    // 若后端不识别扩展字段（HTTP 400/422），自动去掉扩展字段重试一次；
+    // 若触发 exceed_context_size_error（上下文超限），自动裁剪最早的历史轮次无缝重试（最多 3 次）。
     let resp = await sendCompletion({ ...basePayload, reasoning_effort:'none', cache_prompt:true });
     if (resp.status === 400 || resp.status === 422) {
-      try { await resp.body?.cancel?.(); } catch {}
-      resp = await sendCompletion(basePayload);
+      const errTxt = await resp.text().catch(() => '');
+      if (/exceed_context_size_error|exceeds the available context size|context length/i.test(errTxt)) {
+        for (let trim = 0; trim < 4 && history.length > 3; trim++) {
+          const dropIdx = history[0]?.role === 'system' ? 1 : 0;
+          const dropCount = Math.min(4, Math.max(2, history.length - dropIdx - 2));
+          if (dropCount <= 0) break;
+          history.splice(dropIdx, dropCount);
+          const trimmedHistory = normalizeStrictAlternatingMessages(history);
+          history.splice(0, history.length, ...trimmedHistory);
+          basePayload.messages = history;
+          resp = await sendCompletion({ ...basePayload, reasoning_effort:'none', cache_prompt:true });
+          if (resp.ok) break;
+          const nextErr = await resp.text().catch(() => '');
+          if (!/exceed_context_size_error|exceeds the available context size|context length/i.test(nextErr)) {
+            resp = new Response(nextErr, { status: resp.status, headers: resp.headers });
+            break;
+          }
+        }
+      } else {
+        resp = await sendCompletion(basePayload);
+      }
     }
     if (!resp.ok) {
       const detail = await resp.text().catch(() => '');
