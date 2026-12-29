@@ -82,7 +82,49 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     if(typeof id!=='string'||!/^card_[a-f0-9]{32}$/.test(id))fail('无效角色编号');
     return path.join(folder(owner),id);
   };
-  const save=(owner,b)=>persist(location(owner,b.id)+'.json',JSON.stringify(b));
+  function ensureSessions(b) {
+    if (!Array.isArray(b.sessions) || !b.sessions.length) {
+      b.sessions = [{
+        id: 's_main',
+        title: '默认会话',
+        createdAt: b.updatedAt || Date.now(),
+        updatedAt: b.updatedAt || Date.now(),
+        messages: Array.isArray(b.messages) ? b.messages : [],
+      }];
+      b.activeSessionId = 's_main';
+    }
+    let cur = b.sessions.find((s) => s && s.id === b.activeSessionId);
+    if (!cur) {
+      cur = b.sessions[0];
+      b.activeSessionId = cur.id;
+    }
+    return cur;
+  }
+  function sessionSummaries(b) {
+    const list = Array.isArray(b.sessions) && b.sessions.length
+      ? b.sessions
+      : [{ id: 's_main', title: '默认会话', createdAt: b.updatedAt || Date.now(), updatedAt: b.updatedAt || Date.now(), messages: Array.isArray(b.messages) ? b.messages : [] }];
+    return list.map((s, idx) => {
+      const msgs = Array.isArray(s.messages) ? s.messages : [];
+      const firstUser = msgs.find((m) => m?.role === 'user')?.content || '';
+      const cleanPreview = String(firstUser).replace(/^【[^】]{4,80}】\r?\n?/g, '').trim().slice(0, 18);
+      return {
+        id: s.id,
+        title: s.title || (idx === 0 ? '默认会话' : `会话 #${idx + 1}`),
+        count: msgs.length,
+        updatedAt: s.updatedAt || s.createdAt || 0,
+        preview: cleanPreview,
+      };
+    });
+  }
+  const save=(owner,b)=>{
+    if (Array.isArray(b.sessions) && b.sessions.length) {
+      const cur = ensureSessions(b);
+      cur.messages = Array.isArray(b.messages) ? b.messages : [];
+      cur.updatedAt = b.updatedAt || Date.now();
+    }
+    return persist(location(owner,b.id)+'.json',JSON.stringify(b));
+  };
   function load(owner,id) {
     const file=location(owner,id)+'.json';
     if(!fs.existsSync(file))fail('找不到本机角色',404);
@@ -218,17 +260,19 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     if(opts.view==='history')return {ok:true,messages:b.messages};
     const greetList=openings(b);
     const greetingIndex=b.messages.length===1&&b.messages[0]?.role==='assistant'?Math.max(0,greetList.indexOf(b.messages[0].content)):0;
+    const activeSessionId=b.activeSessionId||'s_main';
+    const sessions=sessionSummaries(b);
     if(opts.view==='chat'){
       const p=pendingTurns.get(location(owner,id));
       return {ok:true,models:models(),bot:{...summary(b),custom:b.custom,
-        greetingsCount:greetList.length,greetingIndex,
+        greetingsCount:greetList.length,greetingIndex,activeSessionId,sessions,
         ...(p?{pending:{userText:p.userText,partial:p.partial,startedAt:p.startedAt}}:{}),
         messages:b.messages.slice(-16),more:b.messages.length>16,gallery:names.map(name=>({name})),compact:true}};
     }
     const compact=opts.view==='settings';
 
     return {ok:true,bot:{...summary(b),custom:b.custom,messages:b.messages,description:b.description,personality:b.personality,
-      scenario:b.scenario,example:b.mes_example,greetings:greetList,greetingsCount:greetList.length,greetingIndex,
+      scenario:b.scenario,example:b.mes_example,greetings:greetList,greetingsCount:greetList.length,greetingIndex,activeSessionId,sessions,
       bookName:b.kbId?b.bookName:'',bookPreview:b.kbId?b.bookPreview:[],availableEntries:b.availableEntries,
       gallery:compact?names.map(name=>({name})):b.galleryNames?.length?JSON.parse(fs.readFileSync(location(owner,id)+'.gallery','utf8')):[],
       avatar:compact?undefined:avatar(owner,id).avatar}};
@@ -320,6 +364,62 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     const onDelta=typeof opts?.onDelta==='function'?opts.onDelta:null;
     return exclusive(owner,input.id,async signal=>{
       const bot=load(owner,input.id);
+      // 0) 多会话管理（开新会话 / 切换老会话 / 删除会话）
+      if(typeof input.sessionAction==='string'&&input.sessionAction){
+        const act=input.sessionAction;
+        const cur=ensureSessions(bot);
+        cur.messages=Array.isArray(bot.messages)?bot.messages:[];
+        const lines=openings(bot);
+        if(act==='new'){
+          if(bot.sessions.length>=24)fail('单个角色最多保留 24 个历史会话，请先删除不需要的会话',409);
+          const gIdx=Number.isInteger(input.greeting)&&lines[input.greeting]?input.greeting:0;
+          const sid='s_'+randomUUID().replace(/-/g,'').slice(0,12);
+          const nextNum=bot.sessions.length+1;
+          const title=String(input.title||'').replace(/[\r\n]/g,'').trim().slice(0,32)||`会话 #${nextNum}`;
+          const newSess={
+            id:sid,title,createdAt:Date.now(),updatedAt:Date.now(),
+            messages:lines[gIdx]?[{role:'assistant',content:lines[gIdx]}]:[],
+          };
+          bot.sessions.unshift(newSess);
+          bot.activeSessionId=sid;
+          bot.messages=newSess.messages;
+          bot.updatedAt=Date.now();
+          if(!allowed())fail('授权已失效',403);
+          save(owner,bot);
+          return {ok:true,activeSessionId:sid,sessions:sessionSummaries(bot),messages:bot.messages,more:false,greetingsCount:lines.length,greetingIndex:gIdx};
+        }
+        if(act==='switch'){
+          const target=bot.sessions.find((s)=>s&&s.id===input.sessionId);
+          if(!target)fail('找不到目标会话',404);
+          bot.activeSessionId=target.id;
+          bot.messages=Array.isArray(target.messages)?target.messages:[];
+          const gIdx=bot.messages.length===1&&bot.messages[0]?.role==='assistant'?Math.max(0,lines.indexOf(bot.messages[0].content)):0;
+          bot.updatedAt=Date.now();
+          if(!allowed())fail('授权已失效',403);
+          save(owner,bot);
+          return {ok:true,activeSessionId:target.id,sessions:sessionSummaries(bot),messages:bot.messages.slice(-16),more:bot.messages.length>16,greetingsCount:lines.length,greetingIndex:gIdx};
+        }
+        if(act==='delete'){
+          const sid=String(input.sessionId||bot.activeSessionId||'');
+          if(bot.sessions.length<=1){
+            const only=bot.sessions[0];
+            only.messages=lines[0]?[{role:'assistant',content:lines[0]}]:[];
+            only.updatedAt=Date.now();
+            bot.messages=only.messages;
+          }else{
+            bot.sessions=bot.sessions.filter((s)=>s&&s.id!==sid);
+            if(!bot.sessions.some((s)=>s.id===bot.activeSessionId))bot.activeSessionId=bot.sessions[0].id;
+            const nextCur=ensureSessions(bot);
+            bot.messages=Array.isArray(nextCur.messages)?nextCur.messages:[];
+          }
+          const gIdx=bot.messages.length===1&&bot.messages[0]?.role==='assistant'?Math.max(0,lines.indexOf(bot.messages[0].content)):0;
+          bot.updatedAt=Date.now();
+          if(!allowed())fail('授权已失效',403);
+          save(owner,bot);
+          return {ok:true,activeSessionId:bot.activeSessionId,sessions:sessionSummaries(bot),messages:bot.messages.slice(-16),more:bot.messages.length>16,greetingsCount:lines.length,greetingIndex:gIdx};
+        }
+        fail('未知会话操作');
+      }
       // 1) 左右切换开场白或切换重刷出来的多版回复
       if(input.swipe!=null){
         const idx=Number(input.swipe);

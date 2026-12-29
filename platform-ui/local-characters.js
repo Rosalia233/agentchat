@@ -196,7 +196,14 @@
         <section class="ac-card-chat" hidden>
           <header class="ac-card-bar"><img width="44" height="44" alt=""><div><strong></strong><div data-book></div></div>
             <button type="button" class="lkb-btn danger" data-delete>删除</button></header>
-          <div id="ac-role-controls"><div class="ac-model-row">
+          <div id="ac-role-controls">
+          <div class="ac-model-row ac-session-row">
+            <label for="ac-role-session">会话</label>
+            <select id="ac-role-session" class="lkb-input" data-sessions aria-label="切换历史会话"></select>
+            <button type="button" class="lkb-btn primary" data-new-session title="开启独立新会话，可自由选择不同开场白，不覆盖老会话">＋ 新会话</button>
+            <button type="button" class="lkb-btn danger" data-del-session title="删除当前会话" hidden>删</button>
+          </div>
+          <div class="ac-model-row">
             <label for="ac-role-model">模型</label>
             <select id="ac-role-model" class="lkb-input" data-model aria-label="切换角色使用的模型"></select>
             <button type="button" class="lkb-btn" data-model-refresh>刷新</button>
@@ -877,6 +884,73 @@
     }
     q('[data-cfg-tab="direct"]').onclick=()=>applyCfgTab('direct');
     q('[data-cfg-tab="cloud"]').onclick=()=>applyCfgTab('cloud');
+    function renderSessionMenu(){
+      const sel=q('[data-sessions]');
+      const delBtn=q('[data-del-session]');
+      if(!sel||!bot)return;
+      const list=Array.isArray(bot.sessions)&&bot.sessions.length
+        ? bot.sessions
+        : [{id:bot.activeSessionId||'s_main',title:'默认会话',count:bot.messages?.length||0,preview:''}];
+      sel.replaceChildren(...list.map(s=>{
+        const lbl=`${s.title}${s.preview?` · ${s.preview}`:''} (${s.count}条)`;
+        return new Option(lbl,s.id);
+      }));
+      sel.value=bot.activeSessionId||list[0].id;
+      if(delBtn)delBtn.hidden=list.length<=1;
+    }
+    if(q('[data-sessions]'))q('[data-sessions]').onchange=()=>{
+      if(!bot)return;
+      const sid=q('[data-sessions]').value;
+      if(!sid||sid===bot.activeSessionId)return;
+      run(async()=>{
+        const res=await call('chat',{id:bot.id,sessionAction:'switch',sessionId:sid});
+        bot.activeSessionId=res.activeSessionId;
+        bot.sessions=res.sessions;
+        bot.messages=res.messages||[];
+        bot.more=Boolean(res.more);
+        bot.greetingsCount=res.greetingsCount;
+        bot.greetingIndex=res.greetingIndex;
+        q('[data-earlier]').hidden=!bot.more;
+        renderSessionMenu();
+        rememberChat({...bot,messages:bot.messages});
+        history(bot.messages);
+        return '已切换会话';
+      });
+    };
+    if(q('[data-new-session]'))q('[data-new-session]').onclick=()=>{
+      if(!bot)return;
+      run(async()=>{
+        const res=await call('chat',{id:bot.id,sessionAction:'new'});
+        bot.activeSessionId=res.activeSessionId;
+        bot.sessions=res.sessions;
+        bot.messages=res.messages||[];
+        bot.more=false;
+        bot.greetingsCount=res.greetingsCount;
+        bot.greetingIndex=res.greetingIndex;
+        q('[data-earlier]').hidden=true;
+        renderSessionMenu();
+        rememberChat({...bot,messages:bot.messages});
+        history(bot.messages);
+        return res.greetingsCount>1?'已开启新会话，可点消息下方 ◀ ▶ 切换不同开场白':'已开启新会话（原会话已自动保留，随时可切回）';
+      });
+    };
+    if(q('[data-del-session]'))q('[data-del-session]').onclick=()=>{
+      if(!bot||!confirm('删除当前这个会话的聊天记录？（其他会话不受影响）'))return;
+      run(async()=>{
+        const res=await call('chat',{id:bot.id,sessionAction:'delete',sessionId:bot.activeSessionId});
+        bot.activeSessionId=res.activeSessionId;
+        bot.sessions=res.sessions;
+        bot.messages=res.messages||[];
+        bot.more=Boolean(res.more);
+        bot.greetingsCount=res.greetingsCount;
+        bot.greetingIndex=res.greetingIndex;
+        q('[data-earlier]').hidden=!bot.more;
+        renderSessionMenu();
+        rememberChat({...bot,messages:bot.messages});
+        history(bot.messages);
+        return '已删除该会话';
+      });
+    };
     function modelMenu(){
       const selected=managed(bot.model);
       const usingCloud=isCloud(bot.model);
@@ -957,6 +1031,7 @@
       if(zhIn)zhIn.checked=Boolean(bot.forceZh);
       const sgIn=q('[data-story-guide]');
       if(sgIn)sgIn.checked=sg;
+      renderSessionMenu();
       modelMenu();
       const pending=inFlightChats.get(bot.id);
       if(pending&&pending.owner===owner){
