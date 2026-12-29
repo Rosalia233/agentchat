@@ -18592,13 +18592,20 @@
     if (!/^\/api\/collab\/comfy\/(?:kb|mcp|automation|compute|characters)\/[\w/-]+$/.test(route) || route.includes('..')) throw new Error('本机请求路径无效');
     const isReadMethod = !options.method || String(options.method).toUpperCase() === 'GET';
     await ensureDesktopCollabBridge({ force: !retryAuth });
-    const pickLocalTarget = () => baseCandidates().find(row => {
+    const isLoopbackBase = (base) => {
       try {
-        const u = new URL(row.base || location.origin);
+        const u = new URL(base || location.origin);
         return ['http:', 'https:'].includes(u.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)
           && !u.username && !u.password && u.pathname === '/' && !u.hash && !u.search;
       } catch { return false; }
-    });
+    };
+    // 优先直用桌面壳桥接（127.0.0.1:3323 / 3320），绝不被 studio.activeEngine 远程中继覆盖
+    const pickLocalTarget = () => {
+      if (studio.desktopBridge?.baseUrl && studio.desktopBridge?.token && isLoopbackBase(studio.desktopBridge.baseUrl)) {
+        return { base: studio.desktopBridge.baseUrl, isLocalBridge: false, isDesktopCollab: true, bridgeToken: studio.desktopBridge.token };
+      }
+      return baseCandidates().find((row) => isLoopbackBase(row.base));
+    };
     let target = pickLocalTarget();
     if (!target && retryAuth && typeof window.AgentChatDesktop?.collabBridge === 'function') {
       await ensureDesktopCollabBridge({ force: true });
