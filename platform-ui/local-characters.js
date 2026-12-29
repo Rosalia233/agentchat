@@ -4,6 +4,7 @@
   const user=()=>typeof state!=='undefined' && state.myId;
   const sessionKey=()=>typeof state!=='undefined' && state.token;
   let current,contactOwner,contactSession,rows=[],revision=0,refreshAt=0,loading,online=false;
+  const inFlightChats=new Map();
   const remote=()=>!!window.AgentChatBridge||(!window.AgentChatDesktop&&/Android|iPhone|iPad|Mobile|HarmonyOS/i.test(navigator.userAgent));
   async function request(action,body,retry=true){
     const opts=body?{method:'POST',body:JSON.stringify(body)}:{};
@@ -153,7 +154,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h8bb73908';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h28ea8050';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -198,6 +199,11 @@
           </div>
           <label class="ac-zh-toggle"><input type="checkbox" data-force-zh> 强制角色用简体中文回复（英文卡也能直接中文聊）</label>
           <details data-config><summary>模型接口设置（本机 / 云端 API）</summary>
+            <div class="ac-cfg-tabs" data-cfg-tabs>
+              <button type="button" class="ac-act-btn" data-cfg-tab="direct">本机 OpenAI 接口</button>
+              <button type="button" class="ac-act-btn" data-cfg-tab="cloud">☁ 云端 API 模型</button>
+            </div>
+            <p class="ac-cfg-remote-hint" data-cfg-remote-hint hidden></p>
             <div data-direct><label>本机 OpenAI 接口<input class="lkb-input" data-endpoint placeholder="http://127.0.0.1:18088/v1"></label>
               <label>模型名<input class="lkb-input" data-name maxlength="160"></label><button type="button" class="lkb-btn primary" data-save-model>保存本机模型</button></div>
             <div data-cloud hidden>
@@ -426,26 +432,76 @@
     function sendChatMessage(rawText){
       const input=q('[data-text]');
       const msgText=String(rawText??input?.value??'').trim();
-      if(!bot || busy || !msgText)return;
-      run(async()=>{
-        const greeting=q('[data-opening]').hidden?undefined:q('[data-greeting]').selectedIndex;
+      if(!bot || !msgText)return;
+      if(inFlightChats.has(bot.id)){
+        status.textContent='上一条消息正在等待回复，请稍候…';
+        return;
+      }
+      const targetBot=bot;
+      const targetBotId=targetBot.id;
+      const targetOwner=owner;
+      const targetIsCloud=isCloud(targetBot.model);
+      const greeting=q('[data-opening]').hidden?undefined:q('[data-greeting]').selectedIndex;
+      const forceZh=Boolean(targetBot.forceZh||q('[data-force-zh]')?.checked);
+      const sendText=(forceZh&&!msgText.startsWith(ZH_DIRECTIVE))?(ZH_DIRECTIVE+msgText):msgText;
+      const baseMessages=Array.isArray(targetBot.messages)?targetBot.messages.slice():[];
+      if(greeting!=null&&targetBot.greetings?.[greeting]&&baseMessages.length===1){
+        baseMessages[0]={...baseMessages[0],content:targetBot.greetings[greeting]};
+      }
+      const optimistic=[
+        ...baseMessages,
+        {role:'user',content:msgText},
+        {role:'assistant',content:'正在思考回复…',pending:true},
+      ];
+      if(input&&rawText==null)input.value='';
+      q('[data-opening]').hidden=true;
+      status.textContent='已发送，等待角色回复…（可自由切换其他会话，回复会在后台继续生成）';
+      history(optimistic);
+      rememberChat({...targetBot,messages:optimistic});
+      const entry={owner:targetOwner,userText:msgText,startedAt:Date.now()};
+      inFlightChats.set(targetBotId,entry);
+      const isViewing=()=>Boolean(current?.dialog?.open&&current.getBot?.()?.id===targetBotId);
+      const runSend=async()=>{
         if(customChanged&&!remote())await saveModel('');
-        status.textContent='等待角色回复…';
-        const forceZh=Boolean(bot?.forceZh||q('[data-force-zh]')?.checked);
-        const sendText=(forceZh&&!msgText.startsWith(ZH_DIRECTIVE))?(ZH_DIRECTIVE+msgText):msgText;
-        const result=await call('chat',{id:bot.id,greeting,text:sendText,forceZh,view:'chat'});
-        if(result.delta){
-          if(bot.more)q('[data-earlier]').hidden=false;
-          if(greeting!=null&&bot.greetings?.[greeting])bot.messages[0].content=bot.greetings[greeting];
-          result.messages=bot.messages.concat(result.messages).slice(-60);
+        return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,view:'chat'});
+      };
+      runSend().then(result=>{
+        inFlightChats.delete(targetBotId);
+        const finalMessages=result.delta
+          ? baseMessages.concat(result.messages).slice(-60)
+          : result.messages;
+        const contact=rows.find(b=>b.id===targetBotId);
+        if(contact){
+          contact.updatedAt=Date.now();
+          contact.preview=finalMessages.at(-1)?.content.slice(0,70);
+          redraw();
         }
-        bot.messages=result.messages;
-        const contact=rows.find(b=>b.id===bot.id);
-        if(contact){contact.updatedAt=Date.now();contact.preview=result.messages.at(-1)?.content.slice(0,70);redraw()}
-        rememberChat({...bot,messages:result.messages});history(result.messages);q('[data-opening]').hidden=true;
-        if(input)input.value='';
-        return result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(isCloud(bot.model)?'云端回复完成':'本机回复完成');
-      }).then(()=>{if(alive()&&input&&!input.disabled)input.focus();});
+        rememberChat({...targetBot,messages:finalMessages});
+        if(isViewing()){
+          const activeBot=current.getBot();
+          if(activeBot){
+            activeBot.messages=finalMessages;
+            if(result.delta&&activeBot.more)current.dialog.querySelector('[data-earlier]').hidden=false;
+          }
+          current.renderHistory(finalMessages);
+          const st=current.dialog.querySelector('output');
+          if(st)st.textContent=result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成');
+        }
+      }).catch(err=>{
+        inFlightChats.delete(targetBotId);
+        rememberChat({...targetBot,messages:baseMessages});
+        if(isViewing()){
+          const activeBot=current.getBot();
+          if(activeBot)activeBot.messages=baseMessages;
+          current.renderHistory(baseMessages);
+          const st=current.dialog.querySelector('output');
+          if(st)st.textContent=String(err?.message||'').trim()||'回复失败，请检查模型状态后重试';
+          const inp=current.dialog.querySelector('[data-text]');
+          if(inp&&!inp.value)inp.value=msgText;
+        }
+      }).finally(()=>{
+        if(alive()&&input&&!input.disabled&&isViewing())input.focus();
+      });
     }
     function history(messages) {
       const log=q('[data-messages]');
@@ -453,16 +509,17 @@
       const nodes=messages.map((m,idx)=>{
         const el=document.createElement('div');
         el.dataset.role=m.role;
+        if(m.pending)el.dataset.pending='true';
         const bodyWrap=document.createElement('div');
         bodyWrap.className='ac-msg-body';
         const trKey=`${bot?.id||''}:${m.content.length}:${m.content.slice(0,96)}`;
-        let showingZh=zhTranslations.has(trKey);
+        let showingZh=!m.pending&&zhTranslations.has(trKey);
         renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content);
         el.append(bodyWrap);
-        const photo=m.role==='assistant'&&bot.gallery?.[m.image-1];
+        const photo=m.role==='assistant'&&!m.pending&&bot.gallery?.[m.image-1];
         if(photo)el.append(picture(photo,m.image));
         const isLast=idx===messages.length-1;
-        if(m.role==='assistant'){
+        if(m.role==='assistant'&&!m.pending){
           const isOpeningOnly=isLast&&messages.length===1&&!bot.more;
           const greetTotal=Number(bot.greetingsCount||bot.greetings?.length||0);
           const greetIdx=bot.greetings?.length?Math.max(0,bot.greetings.indexOf(m.content)):Number(bot.greetingIndex||0);
@@ -591,6 +648,26 @@
     }
     const managed=id=>/^(group|pipe|slot|engine):/.test(id);
     const isCloud=id=>id==='cloud:custom';
+    let activeCfgTab='direct';
+    function applyCfgTab(tab){
+      activeCfgTab=tab==='cloud'?'cloud':'direct';
+      const isRem=remote();
+      q('[data-cfg-tabs]').hidden=isRem;
+      q('[data-cfg-remote-hint]').hidden=!isRem;
+      if(isRem){
+        q('[data-direct]').hidden=true;
+        q('[data-cloud]').hidden=true;
+        const curLabel=model.selectedOptions[0]?.textContent||bot?.model||'电脑默认模型';
+        q('[data-cfg-remote-hint]').textContent=`当前使用：${curLabel}。本机接口地址与云端 API Key 仅保存在电脑本机；在电脑端配置保存后，手机端可直接在上方「模型」下拉框切换使用。`;
+      }else{
+        q('[data-direct]').hidden=activeCfgTab!=='direct';
+        q('[data-cloud]').hidden=activeCfgTab!=='cloud';
+        q('[data-cfg-tab="direct"]')?.classList.toggle('is-active',activeCfgTab==='direct');
+        q('[data-cfg-tab="cloud"]')?.classList.toggle('is-active',activeCfgTab==='cloud');
+      }
+    }
+    q('[data-cfg-tab="direct"]').onclick=()=>applyCfgTab('direct');
+    q('[data-cfg-tab="cloud"]').onclick=()=>applyCfgTab('cloud');
     function modelMenu(){
       const selected=managed(bot.model);
       const usingCloud=isCloud(bot.model);
@@ -610,10 +687,9 @@
       q('[data-cloud-model]').value=bot.cloud?.model||'';
       q('[data-cloud-key]').value='';
       q('[data-cloud-key]').placeholder=bot.cloud?.hasApiKey?'已保存密钥，留空则沿用':'sk-...';
-      q('[data-direct]').hidden=remote()||selected||usingCloud;
-      q('[data-cloud]').hidden=remote()||!usingCloud;
-      q('[data-config]').hidden=remote();
+      q('[data-config]').hidden=false;
       q('[data-config] summary').textContent='模型接口设置（本机 / 云端 API）';
+      applyCfgTab(usingCloud?'cloud':'direct');
       customChanged=false;
     }
     async function saveModel(key){
@@ -661,7 +737,15 @@
       if(uNameIn)uNameIn.value=bot.userName||'';
       const zhIn=q('[data-force-zh]');
       if(zhIn)zhIn.checked=Boolean(bot.forceZh);
-      modelMenu();history(bot.messages);
+      modelMenu();
+      const pending=inFlightChats.get(bot.id);
+      if(pending&&pending.owner===owner){
+        const disp=[...(bot.messages||[]),{role:'user',content:pending.userText},{role:'assistant',content:'正在思考回复…',pending:true}];
+        history(disp);
+        status.textContent='等待角色回复…（后台生成中）';
+      }else{
+        history(bot.messages);
+      }
       if(!bot.compact)describe();
     }
     function describe(){
@@ -787,7 +871,7 @@
       await refresh(data.bot);
       return data.reused?'已打开已有角色':'已添加到好友。在顶部选择模型即可聊天。';
     });
-    current={dialog,load,friend,close};
+    current={dialog,load,friend,close,getBot:()=>bot,renderHistory:history};
     q('[data-delete]').hidden=remote()||!!friend;
     if(q('[data-chub-entry]'))q('[data-chub-entry]').hidden=remote();
     if(remote()){
@@ -803,11 +887,11 @@
     model.onchange=()=>{
       if(model.value==='@edit'){
         model.value=isCloud(bot.model)?'cloud:custom':(managed(bot.model)?bot.model:'');
-        q('[data-direct]').hidden=false;q('[data-cloud]').hidden=true;q('[data-config]').open=true;q('[data-name]').focus();return;
+        applyCfgTab('direct');q('[data-config]').open=true;q('[data-name]').focus();return;
       }
       if(model.value==='@cloud'){
         model.value=isCloud(bot.model)?'cloud:custom':(managed(bot.model)?bot.model:'');
-        q('[data-direct]').hidden=true;q('[data-cloud]').hidden=false;q('[data-config]').open=true;q('[data-cloud-endpoint]').focus();return;
+        applyCfgTab('cloud');q('[data-config]').open=true;q('[data-cloud-endpoint]').focus();return;
       }
       run(async()=>{
         try{return await saveModel(model.value)}
