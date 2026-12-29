@@ -62,13 +62,43 @@ function extractReplyText(msg) {
   return reasoning;
 }
 
+function normalizeStrictAlternatingMessages(messages) {
+  const sysParts = [];
+  const conv = [];
+  for (const m of messages || []) {
+    if (!m || typeof m !== 'object') continue;
+    if (m.role === 'system') {
+      if (typeof m.content === 'string' && m.content.trim()) sysParts.push(m.content.trim());
+      continue;
+    }
+    if (m.role !== 'user' && m.role !== 'assistant') {
+      conv.push({ ...m });
+      continue;
+    }
+    const text = typeof m.content === 'string' ? m.content : '';
+    const last = conv[conv.length - 1];
+    if (last && last.role === m.role && !last.tool_calls && !m.tool_calls) {
+      last.content = [last.content, text].filter(Boolean).join('\n\n');
+    } else {
+      conv.push({ ...m });
+    }
+  }
+  if (conv.length && conv[0].role === 'assistant') {
+    conv.unshift({ role: 'user', content: '（开始角色扮演）' });
+  }
+  const out = [];
+  if (sysParts.length) out.push({ role: 'system', content: sysParts.join('\n\n') });
+  out.push(...conv);
+  return out;
+}
+
 // Session-local state is shared by all rounds, including calls in the same response.
 // The model sees only the current authorization snapshot. The hub rechecks on use.
 export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=globalThis.fetch, hub, privateData=false,
   maxTokens=1024, temperature, signal, onDelta=null }) {
   const base=localEndpoint(endpoint).href.replace(/\/+$/,'').replace(/\/v1$/,'');
   privateData ||= messages.some(hasPrivateMarker);
-  const history = messages.map(m=>({...m}));
+  const history = normalizeStrictAlternatingMessages(messages);
   const events = [];
   const seen = new Set();
   let tokens = 0;

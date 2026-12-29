@@ -18712,7 +18712,7 @@
           } else if (ev?.type === 'done') {
             finalResult = ev.result;
           } else if (ev?.type === 'error') {
-            streamErr = new Error(ev.error || '流式生成失败');
+            streamErr = Object.assign(new Error(ev.error || '流式生成失败'), { status: ev.status || 400 });
           }
         }
       }

@@ -2357,7 +2357,7 @@ async function polishForStudio(ownerId,wf,input) {
               sendEv({type:'done',result});
             }catch(err){
               const safe=[400,401,404,409,502,503,504].includes(err?.status)&&err instanceof CharacterError;
-              sendEv({type:'error',error:safe?err.message:'本机角色操作失败，请检查文件、模型或存储空间'});
+              sendEv({type:'error',status:safe?err.status:400,error:safe?err.message:'本机角色操作失败，请检查文件、模型或存储空间'});
             }finally{
               if(!res.writableEnded)res.end();
             }
