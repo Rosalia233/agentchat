@@ -1492,9 +1492,19 @@ async function polishForStudio(ownerId,wf,input) {
         if(action==='import'&&input.attach===true)return await characters.attach(owner,input,allowed);
         if(action==='import')return await characters.importPng(owner,{png:input.png,importLore:input.importLore!==false,view:input.view},allowed);
         // The phone can select an existing fleet model but cannot redirect the PC to another endpoint.
-        if(action==='chat')return await characters.chat(owner,{id:input.id,text:input.text,greeting:input.greeting,view:input.view},allowed);
+        if(action==='translate')return await characters.translate(owner,{id:input.id,text:input.text});
+        if(action==='chat')return await characters.chat(owner,{
+          id:input.id,
+          text:input.text,
+          greeting:input.greeting,
+          view:input.view,
+          undo:input.undo===true,
+          regenerate:input.regenerate===true,
+          swipe:input.swipe,
+          forceZh:input.forceZh===true,
+        },allowed);
       }catch(e){
-        if(e instanceof CharacterError&&[400,403,404,409,503].includes(e.status))throw Object.assign(e,{public:true});
+        if(e instanceof CharacterError&&[400,403,404,409,503,504].includes(e.status))throw Object.assign(e,{public:true});
         throw Object.assign(Error('请确认电脑端模型已启动，或在电脑上配置角色的本机模型'),{public:true,status:502});
       }
     },

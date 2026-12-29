@@ -599,15 +599,15 @@
             });
             const undoBtn=document.createElement('button');
             undoBtn.type='button';undoBtn.className='ac-act-btn';undoBtn.textContent='↩ 撤回本轮';
-            undoBtn.title='撤回上一轮问答并把你的原话填回输入框';
+            undoBtn.title='删除本轮你发的消息与角色回复';
             undoBtn.onclick=()=>run(async()=>{
               const res=await call('chat',{id:bot.id,undo:true});
               if(Array.isArray(res.messages))bot.messages=res.messages;
+              const contact=rows.find(b=>b.id===bot.id);
+              if(contact){contact.updatedAt=Date.now();contact.preview=bot.messages.at(-1)?.content.slice(0,70)||'';redraw();}
               rememberChat({...bot,messages:bot.messages});
               history(bot.messages);
-              const input=q('[data-text]');
-              if(res.removedUserText&&input){input.value=res.removedUserText;input.focus();}
-              return '已撤回本轮，可修改后重发';
+              return '已删除本轮对话';
             });
             actions.append(regenBtn,undoBtn);
           }
