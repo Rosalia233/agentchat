@@ -163,7 +163,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h9bc637bf';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h375d2baa';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -207,6 +207,7 @@
             <button type="button" class="lkb-btn" data-save-username>保存称呼</button>
           </div>
           <label class="ac-zh-toggle"><input type="checkbox" data-force-zh> 强制角色用简体中文回复（英文卡也能直接中文聊）</label>
+          <label class="ac-zh-toggle"><input type="checkbox" data-story-guide checked> 开启剧情引导（状态栏下方提示 3 个下一步剧情方向）</label>
           <details data-config><summary>模型接口设置（本机 / 云端 API）</summary>
             <div class="ac-cfg-tabs" data-cfg-tabs>
               <button type="button" class="ac-act-btn" data-cfg-tab="direct">本机 OpenAI 接口</button>
@@ -349,6 +350,7 @@
       el.append(s.slice(last));
     }
     const ZH_DIRECTIVE='【请全程使用自然流畅的简体中文回复和描写】\n';
+    const GUIDE_DIRECTIVE='【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1. 2. 3. 开头，每条不超过28字】\n';
     const zhTranslations=new Map();
     async function translateGoogleDirect(text){
       const paras=String(text||'').split(/\n{2,}/);
@@ -458,8 +460,11 @@
       const userLabel=String(bot?.userName||'').trim()||'你';
       const text=String(s||'')
         .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
+        .replace(/^【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1\. 2\. 3\. 开头，每条不超过28字】\r?\n?/,'')
+        .replace(/<(?:options|choices|reply_options|actions)>[\s\S]*?<\/(?:options|choices|reply_options|actions)>/gi,'')
         .replace(/\{\{user\}\}/gi,()=>userLabel)
-        .replace(/\{\{char\}\}/gi,()=>bot?.name||'角色');
+        .replace(/\{\{char\}\}/gi,()=>bot?.name||'角色')
+        .trim();
       const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;
       let last=0,hit=false;
       for(const m of text.matchAll(blockRe)){
@@ -491,10 +496,12 @@
       const tagMatch=/<(?:options|choices|reply_options|actions)>([\s\S]*?)<\/(?:options|choices|reply_options|actions)>/i.exec(cleaned);
       const source=tagMatch?tagMatch[1]:cleaned.split(/\r?\n/).slice(-12).join('\n');
       const lines=source.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
-      const optRe=/^(?:(?:\[|\(|【)?(?:选项\s*)?(?:([1-6])|([A-Fa-f])|([①②③④⑤⑥]))(?:\]|\)|】)?\s*[.、:：)\-\s]\s*|[-*•]\s*(?:\[\s*\]\s*)?)(.{2,90})$/;
+      // 注意：角色扮演中 *动作/内心旁白* 很常见，绝不能把 *...* 斜体行误判成选项！
+      const optRe=/^(?:(?:\[|\(|【)?(?:选项\s*)?(?:([1-6])|([A-Fa-f])|([①②③④⑤⑥]))(?:\]|\)|】)?\s*[.、:：)\-\s]\s*|[-•]\s+(?:\[\s*\]\s*)?)(.{2,90})$/;
       let run=[];
       for(let i=lines.length-1;i>=0;i--){
         const line=lines[i];
+        if(/^\*[^*]/.test(line)&&/\*$/.test(line))continue;
         const m=optRe.exec(line);
         if(m){
           const body=String(m[4]||'').replace(/^["'「『【\[]|["'」』】\]]$/g,'').trim();
@@ -548,7 +555,10 @@
       const targetIsCloud=isCloud(targetBot.model);
       const greeting=q('[data-opening]').hidden?undefined:q('[data-greeting]').selectedIndex;
       const forceZh=Boolean(targetBot.forceZh||q('[data-force-zh]')?.checked);
-      const sendText=(forceZh&&!msgText.startsWith(ZH_DIRECTIVE))?(ZH_DIRECTIVE+msgText):msgText;
+      const storyGuide=q('[data-story-guide]')?Boolean(q('[data-story-guide]').checked):(targetBot.storyGuide!==false);
+      let sendText=msgText;
+      if(storyGuide&&!sendText.includes('<options>'))sendText=GUIDE_DIRECTIVE+sendText;
+      if(forceZh&&!sendText.startsWith(ZH_DIRECTIVE))sendText=ZH_DIRECTIVE+sendText;
       const baseMessages=Array.isArray(targetBot.messages)?targetBot.messages.slice():[];
       if(greeting!=null&&targetBot.greetings?.[greeting]&&baseMessages.length===1){
         baseMessages[0]={...baseMessages[0],content:targetBot.greetings[greeting]};
@@ -612,7 +622,7 @@
             if(log.scrollHeight-log.scrollTop-log.clientHeight<120)log.scrollTop=log.scrollHeight;
           }
         }:null;
-        return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,stream:useStream,view:'chat'},true,onDelta,ctrl.signal);
+        return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,storyGuide,stream:useStream,view:'chat'},true,onDelta,ctrl.signal);
       };
       runSend().then(result=>{
         if(entry.aborted)return;
@@ -812,6 +822,10 @@
           if(opts.length){
             const bar=document.createElement('div');
             bar.className='ac-choice-bar';
+            const hd=document.createElement('div');
+            hd.className='ac-choice-hd';
+            hd.textContent='🧭 剧情引导（点击直接推进，点 ✎ 可微调）';
+            bar.append(hd);
             opts.forEach((opt,i)=>{
               const wrap=document.createElement('div');
               wrap.className='ac-choice-item';
@@ -928,10 +942,21 @@
       if(!bot.forceZh&&bot.id){
         try{if(localStorage.getItem('ac_role_force_zh_'+bot.id)==='1')bot.forceZh=true;}catch{}
       }
+      let sg=bot.storyGuide!==false;
+      if(bot.id){
+        try{
+          const cachedSg=localStorage.getItem('ac_role_story_guide_'+bot.id);
+          if(cachedSg==='0')sg=false;
+          else if(cachedSg==='1')sg=true;
+        }catch{}
+      }
+      bot.storyGuide=sg;
       const uNameIn=q('[data-user-name]');
       if(uNameIn)uNameIn.value=bot.userName||'';
       const zhIn=q('[data-force-zh]');
       if(zhIn)zhIn.checked=Boolean(bot.forceZh);
+      const sgIn=q('[data-story-guide]');
+      if(sgIn)sgIn.checked=sg;
       modelMenu();
       const pending=inFlightChats.get(bot.id);
       if(pending&&pending.owner===owner){
@@ -1123,6 +1148,14 @@
       }catch{}
       call('model',{id:bot.id,forceZh:checked}).catch(()=>{});
       status.textContent=checked?'已开启「强制简体中文回复」，接下来发消息模型会直接用中文扮演':'已关闭强制中文回复';
+    };
+    if(q('[data-story-guide]'))q('[data-story-guide]').onchange=()=>{
+      if(!bot)return;
+      const checked=Boolean(q('[data-story-guide]').checked);
+      bot.storyGuide=checked;
+      try{localStorage.setItem('ac_role_story_guide_'+bot.id,checked?'1':'0');}catch{}
+      call('model',{id:bot.id,storyGuide:checked}).catch(()=>{});
+      status.textContent=checked?'已开启剧情引导，下轮回复状态栏下方将给出 3 个剧情方向':'已关闭剧情引导';
     };
 
     function parseChubPath(raw){

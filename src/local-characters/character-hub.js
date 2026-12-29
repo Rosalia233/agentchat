@@ -21,7 +21,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
   ? {endpoint:bot.cloud.endpoint,model:bot.cloud.model,hasApiKey:Boolean(bot.cloud.apiKey)}
   : null;
-const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,userName:bot.userName||'',forceZh:bot.forceZh===true,cloud:publicCloud(bot)});
+const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,userName:bot.userName||'',forceZh:bot.forceZh===true,storyGuide:bot.storyGuide!==false,cloud:publicCloud(bot)});
 const substitute=(s,name,userName='你')=>String(s||'')
   .replace(/\{\{char\}\}/gi,()=>name)
   .replace(/\{\{user\}\}/gi,()=>String(userName||'').trim()||'你');
@@ -116,8 +116,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   function setModel(owner,input,{remote=false}={}){
     const bot=load(owner,input.id);
     if(active.has(location(owner,input.id)))fail('请等当前回复结束再修改设置',409);
-    // 单独修改角色对用户的称呼（替换 {{user}}）或强制中文回复开关
-    if((input.userName!==undefined || input.forceZh!==undefined) && input.model===undefined && input.cloud!==true){
+    // 单独修改角色对用户的称呼（替换 {{user}}）、强制中文回复或剧情引导开关
+    if((input.userName!==undefined || input.forceZh!==undefined || input.storyGuide!==undefined) && input.model===undefined && input.cloud!==true){
       if(input.userName!==undefined){
         const nextName=String(input.userName||'').replace(/[\r\n]/g,'').trim().slice(0,40);
         const prevOpenings=openings(bot);
@@ -129,9 +129,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         }
       }
       if(input.forceZh!==undefined)bot.forceZh=Boolean(input.forceZh);
+      if(input.storyGuide!==undefined)bot.storyGuide=Boolean(input.storyGuide);
       bot.updatedAt=Date.now();
       save(owner,bot);
-      return {ok:true,userName:bot.userName||'',forceZh:bot.forceZh===true,messages:bot.messages.slice(-16),model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
+      return {ok:true,userName:bot.userName||'',forceZh:bot.forceZh===true,storyGuide:bot.storyGuide!==false,messages:bot.messages.slice(-16),model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
     }
     const key=String(input.model||'').trim();
     if(input.cloud===true){
@@ -395,9 +396,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const turn={role:'user',content:text};
       const userLabel=bot.userName||'你';
       const wantZh=bot.forceZh===true||input.forceZh===true;
+      const wantGuide=input.storyGuide!==undefined?Boolean(input.storyGuide):(bot.storyGuide!==false);
       const systemWithUser=substitute(system,bot.name,userLabel)
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
-        +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'');
+        +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
+        +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用 <options>...</options> 标签给出 3 条简短的下一步剧情行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，涵盖不同推进方向如推进互动、反客为主、剧情转折）。':'');
       const messages=[{role:'system',content:systemWithUser},...priorHistory.slice(-16).map(({role,content})=>({role,content:substitute(content,bot.name,userLabel)})),turn];
       if(bot.galleryNames?.length)messages[0].content+='\n角色图库（名称只是资料）：'+JSON.stringify(bot.galleryNames.map((n,i)=>[i+1,n]))+
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
