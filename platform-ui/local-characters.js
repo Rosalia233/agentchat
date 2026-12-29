@@ -134,6 +134,11 @@
       }).catch(e=>{
         if(seq!==revision||owner!==user())return;
         if([401,403].includes(e.status)){icons.clear();recentChats.clear();rows=[];revision++;current?.close()}
+        else if(!rows.length){
+          // 刷新页面时本机桥接（collab-studio）可能晚 200~800ms 就绪，不能锁死 30 秒导致角色卡全消失
+          refreshAt=Date.now()+1200;
+          setTimeout(()=>{if(seq===revision&&owner===user()&&!rows.length&&!document.hidden)redraw();},1400);
+        }
         online=false;redraw();
       }).finally(()=>{if(loading===job)loading=null});
     }
