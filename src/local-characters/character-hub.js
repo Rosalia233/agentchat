@@ -499,8 +499,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const wantGuide=input.storyGuide!==undefined?Boolean(input.storyGuide):(bot.storyGuide!==false);
       const systemWithUser=substitute(system,bot.name,userLabel)
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
+        +'\n【剧情一致性】严格贴合角色卡既有世界观、人物设定与当前场景自然推进，严禁无故编造超自然、修仙、玄幻、突发灾难或无关第三方闯入等突兀事件。'
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
-        +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用 <options>...</options> 标签给出 3 条简短的下一步剧情行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，涵盖不同推进方向如推进互动、反客为主、剧情转折）。':'');
+        +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用 <options>...</options> 标签给出 3 条简短的下一步剧情行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，涵盖不同互动方向如自然对话、推进互动、转换话题）。':'');
       // 块对齐滑窗（每 4 条消息推进一次起点，保留最近 7~10 条）：
       // 1) 相比 16~20 条（花子可达 21,494 tokens）直接砍半 Prefill 耗时，和桐子/椿花/小柚体量接近；
       // 2) 每 4 条才推进一次起点，连续多轮 100% 命中 llama-server 前缀 KV Cache，第二句起首字秒出。
@@ -531,7 +532,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             method: 'POST',
             headers,
             signal: AbortSignal.any([signal, timeout]),
-            body: JSON.stringify({ model: bot.cloud.model, messages, max_tokens: 2048, stream: false }),
+            body: JSON.stringify({ model: bot.cloud.model, messages, max_tokens: 2048, temperature: 0.72, top_p: 0.9, stream: false }),
           });
         } catch (err) {
           if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型响应超时，请稍后重试', 504);
@@ -599,8 +600,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if(!woke)fail('本机模型启动失败，请在算力中枢检查实例状态',503);
         }
         await injectRag();
-        // 角色卡系统提示词明确禁止工具调用，传 hub:null 避免注入冗余 MCP 工具定义拖慢本机推理
-        const result=await runLocalToolChat({endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,signal,onDelta:trackDelta})
+        // 角色卡系统提示词明确禁止工具调用，传 hub:null 避免注入冗余 MCP 工具定义拖慢本机推理；
+        // 同时将采样参数锁定在稳重生动的 RP 区间（避免 llama-server 默认 temperature=1.0 导致幻觉/串戏）
+        const result=await runLocalToolChat({
+          endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,
+          temperature:0.72,topP:0.9,minP:0.05,repeatPenalty:1.08,signal,onDelta:trackDelta
+        })
           .catch((err)=>{
             if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
             if(err?.httpStatus)fail(`本机模型返回错误（HTTP ${err.httpStatus}），请检查模型名和算力中枢状态`,502);

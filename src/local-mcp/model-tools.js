@@ -95,7 +95,7 @@ function normalizeStrictAlternatingMessages(messages) {
 // Session-local state is shared by all rounds, including calls in the same response.
 // The model sees only the current authorization snapshot. The hub rechecks on use.
 export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=globalThis.fetch, hub, privateData=false,
-  maxTokens=1024, temperature, signal, onDelta=null }) {
+  maxTokens=1024, temperature, topP, minP, repeatPenalty, signal, onDelta=null }) {
   const base=localEndpoint(endpoint).href.replace(/\/+$/,'').replace(/\/v1$/,'');
   privateData ||= messages.some(hasPrivateMarker);
   const history = normalizeStrictAlternatingMessages(messages);
@@ -112,6 +112,7 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
     const basePayload = {
       model, messages:history, max_tokens:maxTokens, stream:wantStream,
       ...(Number.isFinite(temperature) ? {temperature} : {}),
+      ...(Number.isFinite(topP) ? {top_p:topP} : {}),
       ...(table.size ? {tools:[...table.values()].map(t=>t.definition),tool_choice:'auto'} : {}),
     };
     const sendCompletion = (payload) => fetchImpl(base + '/v1/chat/completions', {
@@ -122,7 +123,13 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
     // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；优先尝试关闭思考并开启 KV Prompt 缓存，
     // 若后端不识别扩展字段（HTTP 400/422），自动去掉扩展字段重试一次；
     // 若触发 exceed_context_size_error（上下文超限），自动裁剪最早的历史轮次无缝重试（最多 3 次）。
-    const fastExt = { reasoning_effort:'none', chat_template_kwargs:{ enable_thinking:false }, cache_prompt:true };
+    const fastExt = {
+      reasoning_effort:'none',
+      chat_template_kwargs:{ enable_thinking:false },
+      cache_prompt:true,
+      ...(Number.isFinite(minP) ? { min_p:minP } : {}),
+      ...(Number.isFinite(repeatPenalty) ? { repeat_penalty:repeatPenalty } : {}),
+    };
     let resp = await sendCompletion({ ...basePayload, ...fastExt });
     if (resp.status === 400 || resp.status === 422) {
       const errTxt = await resp.text().catch(() => '');

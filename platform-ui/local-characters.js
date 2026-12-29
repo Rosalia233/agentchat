@@ -610,8 +610,8 @@
                 const log=current.dialog.querySelector('[data-messages]');
                 const pendingBubble=log?.querySelector('[data-pending="true"] .ac-msg-body');
                 if(pendingBubble){
+                  // 流式吐字时不主动强拉滚动条，让用户可以停在开头慢慢往下读
                   pendingBubble.textContent=part;
-                  if(log.scrollHeight-log.scrollTop-log.clientHeight<140)log.scrollTop=log.scrollHeight;
                 }
               }
             }
@@ -632,8 +632,8 @@
           const log=current.dialog.querySelector('[data-messages]');
           const pendingBubble=log?.querySelector('[data-pending="true"] .ac-msg-body');
           if(pendingBubble){
+            // 流式吐字时不强拉滚动条，方便用户从第一行开始慢慢阅读
             pendingBubble.textContent=entry.partial;
-            if(log.scrollHeight-log.scrollTop-log.clientHeight<120)log.scrollTop=log.scrollHeight;
           }
         }:null;
         return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,storyGuide,stream:useStream,view:'chat'},true,onDelta,ctrl.signal);
@@ -657,7 +657,7 @@
             activeBot.messages=finalMessages;
             if(result.delta&&activeBot.more)current.dialog.querySelector('[data-earlier]').hidden=false;
           }
-          current.renderHistory(finalMessages);
+          current.renderHistory(finalMessages,{preserveScroll:true});
           current.syncStop?.();
           const st=current.dialog.querySelector('output');
           if(st)st.textContent=result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成');
@@ -722,8 +722,10 @@
         if(alive()&&input&&!input.disabled&&isViewing())input.focus();
       });
     }
-    function history(messages) {
+    function history(messages,opts) {
       const log=q('[data-messages]');
+      const preserveScroll=Boolean(opts?.preserveScroll);
+      const prevScrollTop=preserveScroll?log.scrollTop:0;
       for(const old of log.querySelectorAll('.pending-photo'))lazy.unobserve(old);
       const nodes=messages.map((m,idx)=>{
         const el=document.createElement('div');
@@ -865,7 +867,11 @@
         return el;
       });
       log.replaceChildren(...nodes);
-      log.scrollTop=messages.length<=1?0:log.scrollHeight;
+      if(preserveScroll){
+        log.scrollTop=prevScrollTop;
+      }else{
+        log.scrollTop=messages.length<=1?0:log.scrollHeight;
+      }
       const last=log.lastElementChild?.querySelector('.pending-photo');
       if(last){lazy.unobserve(last);last.loading='eager';void last.loadCardPhoto()}
     }
