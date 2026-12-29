@@ -65,7 +65,7 @@ function extractReplyText(msg) {
 // Session-local state is shared by all rounds, including calls in the same response.
 // The model sees only the current authorization snapshot. The hub rechecks on use.
 export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=globalThis.fetch, hub, privateData=false,
-  maxTokens=1024, temperature, signal }) {
+  maxTokens=1024, temperature, signal, onDelta=null }) {
   const base=localEndpoint(endpoint).href.replace(/\/+$/,'').replace(/\/v1$/,'');
   privateData ||= messages.some(hasPrivateMarker);
   const history = messages.map(m=>({...m}));
@@ -76,10 +76,11 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
   for (let round=1; round<=MAX_ROUNDS; round++) {
     signal?.throwIfAborted();
     const table = modelToolCatalog(hub,privateData);
+    const wantStream = typeof onDelta === 'function' && !table.size;
     const timeout=AbortSignal.timeout(120000);
     const reqSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
     const basePayload = {
-      model, messages:history, max_tokens:maxTokens, stream:false,
+      model, messages:history, max_tokens:maxTokens, stream:wantStream,
       ...(Number.isFinite(temperature) ? {temperature} : {}),
       ...(table.size ? {tools:[...table.values()].map(t=>t.definition),tool_choice:'auto'} : {}),
     };
@@ -88,9 +89,9 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
       signal:reqSignal,
       body:JSON.stringify(payload),
     });
-    // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；优先尝试关闭思考，
-    // 若后端不识别 reasoning_effort（HTTP 400/422），自动去掉该字段重试一次。
-    let resp = await sendCompletion({ ...basePayload, reasoning_effort:'none' });
+    // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；优先尝试关闭思考并开启 KV Prompt 缓存，
+    // 若后端不识别扩展字段（HTTP 400/422），自动去掉扩展字段重试一次。
+    let resp = await sendCompletion({ ...basePayload, reasoning_effort:'none', cache_prompt:true });
     if (resp.status === 400 || resp.status === 422) {
       try { await resp.body?.cancel?.(); } catch {}
       resp = await sendCompletion(basePayload);
@@ -98,6 +99,44 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
     if (!resp.ok) {
       const detail = await resp.text().catch(() => '');
       throw Object.assign(new Error('本机模型调用失败 HTTP ' + resp.status + (detail ? ' · ' + detail.slice(0, 120) : '')), { httpStatus: resp.status });
+    }
+    if (wantStream && String(resp.headers.get('content-type') || '').includes('text/event-stream') && resp.body) {
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder('utf-8');
+      let buf = '', rawContent = '', rawReasoning = '', inThink = false;
+      while (true) {
+        const { done: eof, value } = await reader.read();
+        if (eof) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payloadStr = trimmed.slice(5).trim();
+          if (!payloadStr || payloadStr === '[DONE]') continue;
+          let chunk;
+          try { chunk = JSON.parse(payloadStr); } catch { continue; }
+          if (chunk?.usage?.completion_tokens) tokens = Number(chunk.usage.completion_tokens) || tokens;
+          const delta = chunk?.choices?.[0]?.delta;
+          if (!delta) continue;
+          if (typeof delta.reasoning_content === 'string') rawReasoning += delta.reasoning_content;
+          if (typeof delta.content === 'string' && delta.content) {
+            rawContent += delta.content;
+            // 流式过滤 <think>...</think> 思考段，仅把正文增量推给前端
+            let visible = delta.content;
+            if (visible.includes('<think>')) { inThink = true; visible = visible.split('<think>')[0]; }
+            if (inThink) {
+              if (visible.includes('</think>')) { inThink = false; visible = visible.split('</think>').slice(1).join(''); }
+              else if (delta.content.includes('</think>')) { inThink = false; visible = delta.content.split('</think>').slice(1).join(''); }
+              else visible = '';
+            }
+            if (visible) { try { onDelta(visible); } catch {} }
+          }
+        }
+      }
+      const finalText = extractReplyText({ content: rawContent, reasoning_content: rawReasoning });
+      return done(finalText);
     }
     const data=await resp.json();
     const msg=data?.choices?.[0]?.message;

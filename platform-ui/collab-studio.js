@@ -18692,6 +18692,34 @@
       if (studio.activeEngine?.isDesktopCollab) studio.activeEngine = null;
       return privateLocalApi(route, options, false);
     }
+    if (typeof options.onStream === 'function' && res.ok && String(res.headers.get('content-type') || '').includes('text/event-stream') && res.body) {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder('utf-8');
+      let buf = '', finalResult = null, streamErr = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          let ev;
+          try { ev = JSON.parse(trimmed.slice(5).trim()); } catch { continue; }
+          if (ev?.type === 'delta' && typeof ev.delta === 'string') {
+            try { options.onStream(ev.delta); } catch {}
+          } else if (ev?.type === 'done') {
+            finalResult = ev.result;
+          } else if (ev?.type === 'error') {
+            streamErr = new Error(ev.error || '流式生成失败');
+          }
+        }
+      }
+      if (streamErr) throw streamErr;
+      if (!finalResult || (finalResult.ok === false && !finalResult.run)) throw new Error(finalResult?.error || '本机流式请求未返回结果');
+      return finalResult;
+    }
     const data = await res.json().catch(() => null);
     if (!res.ok || !data || (data.ok === false && !data.run)) throw new Error(data?.error || '本机请求失败 ' + res.status);
     return data;

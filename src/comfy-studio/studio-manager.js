@@ -2325,7 +2325,7 @@ async function polishForStudio(ownerId,wf,input) {
       method:action==='overview'?'GET':'POST',path:'/api/collab/comfy/characters/'+action,
       actionType:['detail','avatar','overview','community'].includes(action)?'read_status':'config',
       localOnly:true,allowWhenDisabled:false,
-      handler:async({json,ownerId,readBody})=>{
+      handler:async({res,json,ownerId,readBody})=>{
         try {
           if(action==='overview')return json(200,characters.overview(ownerId));
           const input=await readBody(action==='import'?12*1024*1024:32768);
@@ -2336,6 +2336,25 @@ async function polishForStudio(ownerId,wf,input) {
           if(action==='import'&&input.attach===true)return json(200,await characters.attach(ownerId,input));
           if(action==='import'&&input.chubPath)return json(200,await characters.importFromChub(ownerId,input));
           if(action==='import')return json(200,await characters.importPng(ownerId,input));
+          if(action==='chat'&&input.stream===true&&res){
+            res.writeHead(200,{
+              'content-type':'text/event-stream; charset=utf-8',
+              'cache-control':'no-cache, no-store',
+              connection:'keep-alive',
+              'x-accel-buffering':'no',
+            });
+            const sendEv=(obj)=>{if(!res.writableEnded)res.write(`data: ${JSON.stringify(obj)}\n\n`);};
+            try{
+              const result=await characters.chat(ownerId,input,()=>true,{onDelta:(delta)=>sendEv({type:'delta',delta})});
+              sendEv({type:'done',result});
+            }catch(err){
+              const safe=[400,401,404,409,502,503,504].includes(err?.status)&&err instanceof CharacterError;
+              sendEv({type:'error',error:safe?err.message:'本机角色操作失败，请检查文件、模型或存储空间'});
+            }finally{
+              if(!res.writableEnded)res.end();
+            }
+            return;
+          }
           if(action==='chat')return json(200,await characters.chat(ownerId,input));
           if(action==='delete')return json(200,characters.remove(ownerId,input.id));
           return json(200,await characters.detail(ownerId,input.id,input));

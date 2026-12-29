@@ -8,8 +8,9 @@
   const chubZhCache=new Map();
   const chubDetailCache=new Map();
   const remote=()=>!!window.AgentChatBridge||(!window.AgentChatDesktop&&/Android|iPhone|iPad|Mobile|HarmonyOS/i.test(navigator.userAgent));
-  async function request(action,body,retry=true){
+  async function request(action,body,retry=true,onStream=null){
     const opts=body?{method:'POST',body:JSON.stringify(body)}:{};
+    if(typeof onStream==='function')opts.onStream=onStream;
     const callRemote = async (canRetry) => {
       const token=state.token;
       if(!token)throw Error('请先登录 AC');
@@ -388,8 +389,19 @@
     }
     function renderStatusContent(box,inner){
       let parsed=null;
-      if(inner.startsWith('{')&&inner.endsWith('}')){
-        try{parsed=JSON.parse(inner);}catch{}
+      const firstBrace=inner.indexOf('{'), lastBrace=inner.lastIndexOf('}');
+      if(firstBrace>=0&&lastBrace>firstBrace){
+        const slice=inner.slice(firstBrace,lastBrace+1);
+        const tryParse=(txt)=>{try{return JSON.parse(txt);}catch{return null;}};
+        parsed=tryParse(slice);
+        if(!parsed){
+          // 兼容本地模型输出的中文弯引号 “” 和尾逗号
+          const fixed=slice
+            .replace(/[\u201c\u201d]/g,'"')
+            .replace(/[\u2018\u2019]/g,"'")
+            .replace(/,\s*([}\]])/g,'$1');
+          parsed=tryParse(fixed);
+        }
       }
       if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){
         const pre=document.createElement('pre');
@@ -520,12 +532,27 @@
       status.textContent='已发送，等待角色回复…（可自由切换其他会话，回复会在后台继续生成）';
       history(optimistic);
       rememberChat({...targetBot,messages:optimistic});
-      const entry={owner:targetOwner,userText:msgText,startedAt:Date.now()};
+      const entry={owner:targetOwner,userText:msgText,startedAt:Date.now(),partial:''};
       inFlightChats.set(targetBotId,entry);
       const isViewing=()=>Boolean(current?.dialog?.open&&current.getBot?.()?.id===targetBotId);
       const runSend=async()=>{
         if(customChanged&&!remote())await saveModel('');
-        return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,view:'chat'});
+        const useStream=!remote();
+        let lastPaint=0;
+        const onDelta=useStream?(delta)=>{
+          entry.partial+=delta;
+          const now=Date.now();
+          if(now-lastPaint<60)return;
+          lastPaint=now;
+          if(!isViewing())return;
+          const log=current.dialog.querySelector('[data-messages]');
+          const pendingBubble=log?.querySelector('[data-pending="true"] .ac-msg-body');
+          if(pendingBubble){
+            pendingBubble.textContent=entry.partial;
+            if(log.scrollHeight-log.scrollTop-log.clientHeight<120)log.scrollTop=log.scrollHeight;
+          }
+        }:null;
+        return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,stream:useStream,view:'chat'},true,onDelta);
       };
       runSend().then(result=>{
         inFlightChats.delete(targetBotId);
@@ -822,7 +849,7 @@
       modelMenu();
       const pending=inFlightChats.get(bot.id);
       if(pending&&pending.owner===owner){
-        const disp=[...(bot.messages||[]),{role:'user',content:pending.userText},{role:'assistant',content:'正在思考回复…',pending:true}];
+        const disp=[...(bot.messages||[]),{role:'user',content:pending.userText},{role:'assistant',content:pending.partial||'正在思考回复…',pending:true}];
         history(disp);
         status.textContent='等待角色回复…（后台生成中）';
       }else{

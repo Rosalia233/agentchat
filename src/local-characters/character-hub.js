@@ -310,7 +310,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     });
   }
 
-  async function chat(owner,input,allowed=()=>true) {
+  async function chat(owner,input,allowed=()=>true,opts={}) {
+    const onDelta=typeof opts?.onDelta==='function'?opts.onDelta:null;
     return exclusive(owner,input.id,async signal=>{
       const bot=load(owner,input.id);
       // 1) 左右切换开场白或切换重刷出来的多版回复
@@ -478,7 +479,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if(!woke)fail('本机模型启动失败，请在算力中枢检查实例状态',503);
         }
         await injectRag();
-        const result=await runLocalToolChat({endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:getMcp(),privateData:true,signal})
+        // 角色卡系统提示词明确禁止工具调用，传 hub:null 避免注入冗余 MCP 工具定义拖慢本机推理
+        const result=await runLocalToolChat({endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,signal,onDelta})
           .catch((err)=>{
             if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
             if(err?.httpStatus)fail(`本机模型返回错误（HTTP ${err.httpStatus}），请检查模型名和算力中枢状态`,502);
