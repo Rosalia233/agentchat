@@ -66,7 +66,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
   function load(owner,id) {
     const file=location(owner,id)+'.json';
     if(!fs.existsSync(file))fail('找不到本机角色',404);
-    const b=JSON.parse(fs.readFileSync(file,'utf8'));
+    const b=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
     if (b.id!==id) fail('本机角色损坏');
     // The owner may have removed the book from the knowledge workspace.
     const kb=b.kbId && getKb();

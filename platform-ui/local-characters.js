@@ -223,8 +223,7 @@
       try{status.textContent=await action()||'';}
       catch(e){
         const rawMsg = String(e?.message || '').trim();
-        const isActionableMsg = /本机引擎|请连接本机|未收到|超时|密钥|无权限|不存在|限流|已移除|启动失败|格式|地址|模型名|请先|授权|401|403|404/.test(rawMsg);
-        status.textContent=(remote() || isActionableMsg ? rawMsg : window.AgentChatUX?.explain(e,'characters')) || rawMsg || '请检查角色卡和模型设置后重试。';
+        status.textContent = rawMsg || '请检查角色卡和模型设置后重试。';
         if(remote()&&[401,403].includes(e.status)){
           q('.ac-card-chat').hidden=true;bot=null;rows=[];recentChats.clear();revision++;redraw();
         }

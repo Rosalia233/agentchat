@@ -56,7 +56,7 @@ import { requestBotApi } from './platform-apibot-transport.js';
 import { createApiProfileStore, createEncryptedSecretBox, fetchRemoteModelsList } from './platform-api-profiles.js';
 import { isLoopback } from './platform-metrics.js';
 import {
-  COLLAB_OPENAI_TOOLS,
+  parseInlineToolCalls,
   buildWorkspaceCommandEnv,
   createPlanScopeGuard,
   createWorkspaceWriteGuard,
@@ -67,6 +67,7 @@ import {
   runOpenAiToolLoop,
   splitShellCommandSegments,
 } from './platform-collab-tools.js';
+import { probeMemberTools, protocolOf } from './collab/api-capabilities.js';
 import {
   aggregateRunUsage,
   buildApiUsage,
@@ -5817,6 +5818,7 @@ function sanitizeMemberInput(m, prevMember = null, minTimeoutMs = 15000) {
       contextWindow: Number(src.contextWindow) >= 4096 ? Math.round(Number(src.contextWindow)) : 0,
       supportsImages: typeof src.supportsImages === 'boolean' ? src.supportsImages : undefined,
       enableTools: src.enableTools !== false,
+      toolProtocol: protocolOf(src.toolProtocol),
       maxTokens: Number.isFinite(Number(src.maxTokens)) && Number(src.maxTokens) > 0 ? Math.min(262144, Math.round(Number(src.maxTokens))) : 32768,
       temperature: Number.isFinite(Number(src.temperature)) ? Math.max(0, Math.min(2, Number(src.temperature))) : 0.5,
       timeoutMs,
@@ -8653,6 +8655,7 @@ export function createCollabRoutes({
           keyMask: hasKey ? maskKey(secrets[secKey]) : '',
           reasoningEffort: m.reasoningEffort || '',
           enableTools: m.enableTools !== false,
+          toolProtocol: protocolOf(m.toolProtocol),
           contextWindow: Number(m.contextWindow) || 0,
           effectiveContextWindow: resolveMemberContextWindow(m, lastDiscovered, apiBotObj),
           priority: Math.max(1, Math.min(10, Math.round(Number(m.priority) || 5))),
@@ -10203,6 +10206,7 @@ export function createCollabRoutes({
             isolatedFilesOnly,
             scratchWriteOnly,
             extraTools: comfyExtraTools,
+            toolProtocol: protocolOf(member.toolProtocol),
             comfyRoomSandbox: creativeRoomSandbox,
             submitTool,
             responseFormat,
@@ -25277,31 +25281,11 @@ export function createCollabRoutes({
           && ['http-openai', 'apibot'].includes(runtimeMember.kind)
           && memberCanUseLocalTools(runtimeMember, room, apiBotObj)
         ) {
-          try {
-            const probeRes = await invokeMemberHttpRaw({
-              room,
-              member: { ...runtimeMember, reasoningEffort: '' },
-              apiBotObj,
-              messages: [
-                { role: 'system', content: '你正在执行一次极简工具连通探针。' },
-                { role: 'user', content: '请调用 list_dir 工具列出当前目录，或简短回复 TOOL_OK。' },
-              ],
-              tools: COLLAB_OPENAI_TOOLS,
-              toolChoice: 'auto',
-              signal: AbortSignal.timeout(45000),
-            });
-            toolProbe = {
-              tested: true,
-              ok: true,
-              usedToolCall: Boolean(probeRes?.toolCalls?.length),
-            };
-          } catch (probeErr) {
-            toolProbe = {
-              tested: true,
-              ok: false,
-              error: String(probeErr?.message || probeErr).slice(0, 200),
-            };
-          }
+          const signal = AbortSignal.timeout(45000);
+          toolProbe = await probeMemberTools((messages, tools) => invokeMemberHttpRaw({
+            room, member: { ...runtimeMember, reasoningEffort: '' }, apiBotObj,
+            messages, tools, toolChoice: 'auto', signal,
+          }), parseInlineToolCalls, protocolOf(runtimeMember.toolProtocol), signal);
         }
       json(res, 200, { ok: true, reply, toolProbe });
       } catch (err) {
@@ -25362,6 +25346,7 @@ export function createCollabRoutes({
         contextWindow: Number(raw.contextWindow) || Number(cli?.contextWindow) || 0,
         reasoningEffort: 'high',
         enableTools: raw.enableTools !== false,
+        toolProtocol: protocolOf(raw.toolProtocol),
         ...(raw.env ? { env: normalizeMemberEnv(raw.env) } : {}),
       };
       if (kind === 'apibot' && !cand.botId) return null;

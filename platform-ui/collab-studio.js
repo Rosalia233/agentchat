@@ -8548,7 +8548,7 @@
     if (!m) return false;
     if (isCliKind(m.kind)) return true;
     const hasDir = Boolean(String(studio.currentRoom?.workspaceDir || '').trim());
-    return hasDir && m.enableTools !== false && (m.apiType || 'openai') !== 'anthropic';
+    return hasDir && m.enableTools !== false && ['openai', 'anthropic'].includes(m.apiType || 'openai');
   }
 
   const REASONING_EFFORT_OPTIONS = [
@@ -13889,7 +13889,15 @@
             <input type="number" min="4096" step="1024" class="cm-ctx" value="${m.contextWindow ? esc(m.contextWindow) : ''}" placeholder="自动${m.effectiveContextWindow ? `（当前按 ${Math.round(m.effectiveContextWindow / 1000)}K 裁剪传参）` : ''}">
           </div>
           ${(isHttp || m.kind === 'apibot') ? `
-            <label class="collab-check" style="margin:6px 0;"><input type="checkbox" class="cm-tools" ${m.enableTools !== false ? 'checked' : ''}> 允许读写工作目录与执行命令（绑定目录后生效）</label>
+            <label class="collab-check" style="margin:6px 0;"><input type="checkbox" class="cm-tools" ${m.enableTools !== false ? 'checked' : ''}> 启用工作区工具（受房间权限限制）</label>
+            <details><summary>工具调用方式</summary>
+              <label>协议 <select class="cm-tool-protocol">
+                <option value="auto">自动识别</option>
+                <option value="native" ${m.toolProtocol === 'native' ? 'selected' : ''}>原生调用</option>
+                <option value="inline" ${m.toolProtocol === 'inline' ? 'selected' : ''}>文本兼容</option>
+              </select></label>
+              <p>绑定工作目录后点「测试」，用临时回执验证工具调用，不读取项目。仅支持文本的模型可选文本兼容。</p>
+            </details>
           ` : ''}
           ${isHttp && !needsInlineUrl ? `
             <div class="collab-field"><label>接口协议</label>
@@ -14050,6 +14058,7 @@
             }
           }
           if ($('.cm-tools', card)) m.enableTools = $('.cm-tools', card).checked;
+          if ($('.cm-tool-protocol', card)) m.toolProtocol = $('.cm-tool-protocol', card).value;
           if ($('.cm-retries', card)) m.maxRetries = Number($('.cm-retries', card).value);
           if ($('.cm-spec', card)) m.specialty = $('.cm-spec', card).value;
           if ($('.cm-priority', card)) {
@@ -14476,12 +14485,12 @@
             const res = await apiJson(`/api/collab/rooms/${encodeURIComponent(r.id)}/test-member`, {
               method: 'POST',
               body: JSON.stringify({ memberId: m.id }),
-              signal: AbortSignal.timeout(95000),
+              signal: AbortSignal.timeout(140000),
             });
-            if (res.toolProbe?.tested && res.toolProbe.ok) {
-              showToast(`「${m.name}」✅ 连通正常（文本 ✅ · 工具调用${res.toolProbe.usedToolCall ? '已触发 ✅' : '兼容 ✅'}）`, 'ok', 5000);
-            } else if (res.toolProbe?.tested && !res.toolProbe.ok) {
-              showToast(`「${m.name}」⚠️ 文本连通，但工具探针异常：${res.toolProbe.error}`, 'warn', 6000);
+            if (res.toolProbe?.tested && res.toolProbe.ok && res.toolProbe.roundTrip) {
+              showToast(`「${m.name}」✅ 连通正常（文本 ✅ · ${res.toolProbe.mode === 'native' ? '原生' : '文本兼容'}工具调用与回传已验证）`, 'ok', 5000);
+            } else if (res.toolProbe?.tested) {
+              showToast(`「${m.name}」⚠️ 文本连通，但工具未验证。${res.toolProbe.error || "请检查工具调用方式并重试。"}`, 'warn', 6000);
             } else {
               showToast(`「${m.name}」✅ 连接正常：${res.reply}`, 'ok', 4500);
             }
