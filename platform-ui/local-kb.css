@@ -386,6 +386,7 @@ html[data-theme=light] #ac-characters{background:#fff;color:#242936}
 #ac-characters .ac-chub-links a{color:inherit;text-decoration:underline;text-underline-offset:3px}
 #ac-characters .ac-chub-links a:hover{text-decoration:underline}
 #ac-characters .ac-username-row{margin-top:4px}
+#ac-characters .ac-zh-toggle{display:inline-flex;align-items:center;gap:6px;margin-top:4px;font-size:12.5px;opacity:.92;cursor:pointer;user-select:none}
 #ac-chub-modal{width:min(940px,94vw)!important;max-width:94vw;max-height:88dvh;margin:auto;padding:18px;box-sizing:border-box;border-radius:16px;border:1px solid var(--line,rgba(255,255,255,.16));background:var(--panel-bg,#1d1f24);color:var(--text,#ececf0);display:flex;flex-direction:column;gap:12px}
 #ac-chub-modal:not([open]){display:none!important}
 html[data-theme=light] #ac-chub-modal{background:#fff;color:#242936}

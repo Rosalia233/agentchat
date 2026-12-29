@@ -153,7 +153,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h7a607082';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h8bb73908';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -196,6 +196,7 @@
             <input id="ac-role-username" class="lkb-input" data-user-name maxlength="40" placeholder="角色对你的称呼（默认：你，替换 {{user}}）" autocomplete="off">
             <button type="button" class="lkb-btn" data-save-username>保存称呼</button>
           </div>
+          <label class="ac-zh-toggle"><input type="checkbox" data-force-zh> 强制角色用简体中文回复（英文卡也能直接中文聊）</label>
           <details data-config><summary>角色设定与模型设置</summary>
             <p data-profile></p>
             <div data-direct><label>本机 OpenAI 接口<input class="lkb-input" data-endpoint placeholder="http://127.0.0.1:18088/v1"></label>
@@ -331,9 +332,44 @@
       }
       el.append(s.slice(last));
     }
+    const ZH_DIRECTIVE='【请全程使用自然流畅的简体中文回复和描写】\n';
+    const zhTranslations=new Map();
+    async function translateGoogleDirect(text){
+      const paras=String(text||'').split(/\n{2,}/);
+      const chunks=[];
+      let cur='';
+      for(const p of paras){
+        if(cur&&(cur.length+p.length+2)>1400){chunks.push(cur);cur=p;}
+        else cur=cur?(cur+'\n\n'+p):p;
+      }
+      if(cur)chunks.push(cur);
+      const out=[];
+      for(const c of chunks){
+        const r=await fetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q='+encodeURIComponent(c));
+        if(!r.ok)throw new Error('翻译服务暂不可用（HTTP '+r.status+'）');
+        const j=await r.json();
+        out.push(Array.isArray(j?.[0])?j[0].map(x=>x?.[0]||'').join(''):c);
+      }
+      return out.join('\n\n').trim();
+    }
+    async function translateToZh(rawText){
+      const userLabel=String(bot?.userName||'').trim()||'你';
+      const cleaned=String(rawText||'')
+        .replace(/\{\{user\}\}/gi,()=>userLabel)
+        .replace(/\{\{char\}\}/gi,()=>bot?.name||'角色');
+      try{
+        const res=await call('translate',{id:bot.id,text:cleaned});
+        if(res?.translated)return {text:res.translated,engine:'model'};
+      }catch(e){
+        if(!/未知|404|not found/i.test(String(e?.message||'')))throw e;
+      }
+      const fallback=await translateGoogleDirect(cleaned);
+      return {text:fallback,engine:'google'};
+    }
     function renderMessageBody(el,s){
       const userLabel=String(bot?.userName||'').trim()||'你';
       const text=String(s||'')
+        .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
         .replace(/\{\{user\}\}/gi,()=>userLabel)
         .replace(/\{\{char\}\}/gi,()=>bot?.name||'角色');
       const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;
@@ -395,7 +431,9 @@
         const greeting=q('[data-opening]').hidden?undefined:q('[data-greeting]').selectedIndex;
         if(customChanged&&!remote())await saveModel('');
         status.textContent='等待角色回复…';
-        const result=await call('chat',{id:bot.id,greeting,text:msgText,view:'chat'});
+        const forceZh=Boolean(bot?.forceZh||q('[data-force-zh]')?.checked);
+        const sendText=(forceZh&&!msgText.startsWith(ZH_DIRECTIVE))?(ZH_DIRECTIVE+msgText):msgText;
+        const result=await call('chat',{id:bot.id,greeting,text:sendText,forceZh,view:'chat'});
         if(result.delta){
           if(bot.more)q('[data-earlier]').hidden=false;
           if(greeting!=null&&bot.greetings?.[greeting])bot.messages[0].content=bot.greetings[greeting];
@@ -414,18 +452,24 @@
       for(const old of log.querySelectorAll('.pending-photo'))lazy.unobserve(old);
       const nodes=messages.map((m,idx)=>{
         const el=document.createElement('div');
-        el.dataset.role=m.role;renderMessageBody(el,m.content);
+        el.dataset.role=m.role;
+        const bodyWrap=document.createElement('div');
+        bodyWrap.className='ac-msg-body';
+        const trKey=`${bot?.id||''}:${m.content.length}:${m.content.slice(0,96)}`;
+        let showingZh=zhTranslations.has(trKey);
+        renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content);
+        el.append(bodyWrap);
         const photo=m.role==='assistant'&&bot.gallery?.[m.image-1];
         if(photo)el.append(picture(photo,m.image));
         const isLast=idx===messages.length-1;
-        if(isLast&&m.role==='assistant'){
-          const isOpeningOnly=messages.length===1&&!bot.more;
+        if(m.role==='assistant'){
+          const isOpeningOnly=isLast&&messages.length===1&&!bot.more;
           const greetTotal=Number(bot.greetingsCount||bot.greetings?.length||0);
           const greetIdx=bot.greetings?.length?Math.max(0,bot.greetings.indexOf(m.content)):Number(bot.greetingIndex||0);
           const swipes=Array.isArray(m.swipes)?m.swipes:[];
           const swipeIdx=Number.isInteger(m.swipeIndex)?m.swipeIndex:Math.max(0,swipes.length-1);
           const showOpenArrows=isOpeningOnly&&greetTotal>1;
-          const showSwipeArrows=!isOpeningOnly&&swipes.length>1;
+          const showSwipeArrows=isLast&&!isOpeningOnly&&swipes.length>1;
           const actions=document.createElement('div');
           actions.className='ac-msg-actions';
           if(showOpenArrows||showSwipeArrows){
@@ -453,7 +497,36 @@
             nextBtn.onclick=()=>doSwipe(1);
             actions.append(prevBtn,badge,nextBtn);
           }
-          if(!isOpeningOnly){
+          const trBtn=document.createElement('button');
+          trBtn.type='button';trBtn.className='ac-act-btn';
+          trBtn.textContent=showingZh?'查看原文':'🌐 译中文';
+          trBtn.title='翻译本条消息为简体中文（优先使用当前选用的模型）';
+          trBtn.onclick=async()=>{
+            if(zhTranslations.has(trKey)){
+              showingZh=!showingZh;
+              bodyWrap.replaceChildren();
+              renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content);
+              trBtn.textContent=showingZh?'查看原文':'查看译文';
+              return;
+            }
+            trBtn.disabled=true;trBtn.textContent='翻译中…';
+            try{
+              const res=await translateToZh(m.content);
+              zhTranslations.set(trKey,res.text);
+              showingZh=true;
+              bodyWrap.replaceChildren();
+              renderMessageBody(bodyWrap,res.text);
+              trBtn.textContent='查看原文';
+              status.textContent=res.engine==='model'?'已由当前选用模型翻译为中文':'已翻译为中文（勾选「强制角色用简体中文回复」后新消息将直接由模型输出中文）';
+            }catch(err){
+              trBtn.textContent='🌐 译中文';
+              status.textContent=err?.message||'翻译失败，请稍后重试';
+            }finally{
+              trBtn.disabled=false;
+            }
+          };
+          actions.append(trBtn);
+          if(isLast&&!isOpeningOnly){
             const regenBtn=document.createElement('button');
             regenBtn.type='button';regenBtn.className='ac-act-btn';regenBtn.textContent='↻ 重刷';
             regenBtn.title='不满意这条回复？重新生成一版（旧版可点左右箭头切回）';
@@ -483,7 +556,7 @@
           }
           if(actions.childElementCount)el.append(actions);
 
-          const opts=extractChoiceOptions(m.content);
+          const opts=isLast?extractChoiceOptions(m.content):[];
           if(opts.length){
             const bar=document.createElement('div');
             bar.className='ac-choice-bar';
@@ -580,8 +653,13 @@
       if(!bot.userName&&bot.id){
         try{const cachedUn=localStorage.getItem('ac_role_username_'+bot.id);if(cachedUn)bot.userName=cachedUn;}catch{}
       }
+      if(!bot.forceZh&&bot.id){
+        try{if(localStorage.getItem('ac_role_force_zh_'+bot.id)==='1')bot.forceZh=true;}catch{}
+      }
       const uNameIn=q('[data-user-name]');
       if(uNameIn)uNameIn.value=bot.userName||'';
+      const zhIn=q('[data-force-zh]');
+      if(zhIn)zhIn.checked=Boolean(bot.forceZh);
       modelMenu();history(bot.messages);
       if(!bot.compact)describe();
     }
@@ -754,6 +832,17 @@
     });
     if(q('[data-save-username]'))q('[data-save-username]').onclick=saveUserName;
     if(q('[data-user-name]'))q('[data-user-name]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();saveUserName();}};
+    if(q('[data-force-zh]'))q('[data-force-zh]').onchange=()=>{
+      if(!bot)return;
+      const checked=Boolean(q('[data-force-zh]').checked);
+      bot.forceZh=checked;
+      try{
+        if(checked)localStorage.setItem('ac_role_force_zh_'+bot.id,'1');
+        else localStorage.removeItem('ac_role_force_zh_'+bot.id);
+      }catch{}
+      call('model',{id:bot.id,forceZh:checked}).catch(()=>{});
+      status.textContent=checked?'已开启「强制简体中文回复」，接下来发消息模型会直接用中文扮演':'已关闭强制中文回复';
+    };
 
     function parseChubPath(raw){
       const text=String(raw||'').trim();

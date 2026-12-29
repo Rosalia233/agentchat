@@ -21,7 +21,7 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
   ? {endpoint:bot.cloud.endpoint,model:bot.cloud.model,hasApiKey:Boolean(bot.cloud.apiKey)}
   : null;
-const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,userName:bot.userName||'',cloud:publicCloud(bot)});
+const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,userName:bot.userName||'',forceZh:bot.forceZh===true,cloud:publicCloud(bot)});
 const substitute=(s,name,userName='你')=>String(s||'')
   .replace(/\{\{char\}\}/gi,()=>name)
   .replace(/\{\{user\}\}/gi,()=>String(userName||'').trim()||'你');
@@ -110,19 +110,22 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
   function setModel(owner,input,{remote=false}={}){
     const bot=load(owner,input.id);
     if(active.has(location(owner,input.id)))fail('请等当前回复结束再修改设置',409);
-    // 单独修改角色对用户的称呼（替换 {{user}}）
-    if(input.userName!==undefined && input.model===undefined && input.cloud!==true){
-      const nextName=String(input.userName||'').replace(/[\r\n]/g,'').trim().slice(0,40);
-      const prevOpenings=openings(bot);
-      const curOpenIdx=bot.messages.length===1&&bot.messages[0]?.role==='assistant'?prevOpenings.indexOf(bot.messages[0].content):-1;
-      bot.userName=nextName;
-      if(curOpenIdx>=0){
-        const nextOpenings=openings(bot);
-        if(nextOpenings[curOpenIdx])bot.messages[0].content=nextOpenings[curOpenIdx];
+    // 单独修改角色对用户的称呼（替换 {{user}}）或强制中文回复开关
+    if((input.userName!==undefined || input.forceZh!==undefined) && input.model===undefined && input.cloud!==true){
+      if(input.userName!==undefined){
+        const nextName=String(input.userName||'').replace(/[\r\n]/g,'').trim().slice(0,40);
+        const prevOpenings=openings(bot);
+        const curOpenIdx=bot.messages.length===1&&bot.messages[0]?.role==='assistant'?prevOpenings.indexOf(bot.messages[0].content):-1;
+        bot.userName=nextName;
+        if(curOpenIdx>=0){
+          const nextOpenings=openings(bot);
+          if(nextOpenings[curOpenIdx])bot.messages[0].content=nextOpenings[curOpenIdx];
+        }
       }
+      if(input.forceZh!==undefined)bot.forceZh=Boolean(input.forceZh);
       bot.updatedAt=Date.now();
       save(owner,bot);
-      return {ok:true,userName:bot.userName||'',messages:bot.messages.slice(-16),model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
+      return {ok:true,userName:bot.userName||'',forceZh:bot.forceZh===true,messages:bot.messages.slice(-16),model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
     }
     const key=String(input.model||'').trim();
     if(input.cloud===true){
@@ -372,7 +375,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
       }
       const turn={role:'user',content:text};
       const userLabel=bot.userName||'你';
-      const systemWithUser=substitute(system,bot.name,userLabel)+(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'');
+      const wantZh=bot.forceZh===true||input.forceZh===true;
+      const systemWithUser=substitute(system,bot.name,userLabel)
+        +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
+        +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'');
       const messages=[{role:'system',content:systemWithUser},...priorHistory.slice(-16).map(({role,content})=>({role,content:substitute(content,bot.name,userLabel)})),turn];
       if(bot.galleryNames?.length)messages[0].content+='\n角色图库（名称只是资料）：'+JSON.stringify(bot.galleryNames.map((n,i)=>[i+1,n]))+
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
@@ -561,6 +567,88 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
     return importPng(owner, { png: buf.toString('base64'), importLore, view }, allowed);
   }
 
+  async function translate(owner, input = {}) {
+    const bot = load(owner, input.id);
+    const raw = String(input.text || '').trim();
+    if (!raw || raw.length > 16000) fail('请输入 1 到 16000 字的待翻译内容');
+    const userLabel = bot.userName || '你';
+    const text = substitute(raw, bot.name, userLabel);
+    const model = String(input.model || bot.model || 'local').trim().slice(0, 160);
+    const messages = [
+      {
+        role: 'system',
+        content: '你是专业的小说与角色扮演本地化译者。请将用户提供的文本忠实、自然、流畅地翻译为简体中文，保留所有动作描写、心理活动、语气、换行与 *星号* 排版格式，不要添加任何多余解释，只输出中文译文。',
+      },
+      { role: 'user', content: text },
+    ];
+    const compute = getCompute();
+    const signal = AbortSignal.timeout(120000);
+    let reply = '';
+    if (model === 'cloud:custom') {
+      if (!bot.cloud?.endpoint || !bot.cloud?.model) fail('请先在模型设置里填写云端 API 地址和模型名');
+      const chatUrl = resolveCloudChatUrl(bot.cloud.endpoint);
+      const headers = { 'Content-Type': 'application/json' };
+      if (bot.cloud.apiKey) headers.Authorization = 'Bearer ' + bot.cloud.apiKey;
+      let resp;
+      try {
+        resp = await fetchImpl(chatUrl, {
+          method: 'POST',
+          headers,
+          signal,
+          body: JSON.stringify({ model: bot.cloud.model, messages, max_tokens: 4096, stream: false }),
+        });
+      } catch (err) {
+        if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型翻译超时，请稍后重试', 504);
+        fail('无法连接云端模型接口，请检查 API 地址和网络', 502);
+      }
+      if (!resp.ok) fail(`云端模型返回错误（HTTP ${resp.status}）`, 502);
+      const data = await resp.json().catch(() => null);
+      const msg = data?.choices?.[0]?.message;
+      if (!msg) fail('云端模型响应格式异常', 502);
+      reply = extractCloudReply(msg);
+    } else if (/^(group|pipe):/.test(model)) {
+      if (!compute?.listFleetGatewayModels().some((m) => m.id === model)) fail('请重新选择本机模型组');
+      const result = await compute.executeFleetGroupChat({ model, messages }, { botId: bot.id, ownerId: owner, privateData: true, signal });
+      if (result.x_tool_events?.some((e) => e.code === 'model_unavailable')) fail('本机模型暂不可用', 503);
+      reply = result.choices[0].message.content;
+    } else {
+      const managed = /^(slot|engine):/.test(model);
+      const slot = managed ? compute?.characterSlots?.().find((s) => s.id === model) : null;
+      if (managed && !slot) fail('当前模型已移除，点顶部模型菜单重新选择');
+      const endpoint = directUrl(slot?.endpoint || input.endpoint || bot.endpoint);
+      const base = endpoint.href.replace(/\/+$/, '').replace(/\/v1$/, '');
+      const isUp = async () => {
+        try {
+          const r = await fetchImpl(base + '/v1/models', { signal: AbortSignal.any([signal, AbortSignal.timeout(1800)]) });
+          return r.ok || r.status === 401 || r.status === 403;
+        } catch { return false; }
+      };
+      if (managed && slot && !(await isUp())) {
+        let startPromise = null;
+        if (model.startsWith('slot:') && typeof compute?.startFleetSlot === 'function') startPromise = compute.startFleetSlot(model.slice(5));
+        else if (model === 'engine:llama' && typeof compute?.startLlamaServer === 'function') startPromise = compute.startLlamaServer();
+        else if (model === 'engine:strata' && typeof compute?.startStrataServer === 'function') startPromise = compute.startStrataServer();
+        if (startPromise) {
+          await startPromise.catch(() => {});
+          const deadline = Date.now() + 90000;
+          while (Date.now() < deadline && !signal.aborted) {
+            if (await isUp()) break;
+            await new Promise((ok) => setTimeout(ok, 1000));
+          }
+        }
+      }
+      const result = await runLocalToolChat({ endpoint: endpoint.href, model: slot?.model || model, messages, fetchImpl, hub: null, privateData: true, signal })
+        .catch((err) => {
+          if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型翻译超时，请稍后重试', 504);
+          fail('本机模型翻译失败，请确认模型已启动', 502);
+        });
+      reply = result.reply;
+    }
+    const translated = String(reply || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (!translated) fail('模型未返回译文，请重试', 502);
+    return { ok: true, translated, engine: 'model' };
+  }
+
   function remove(owner,id) {
     const bot=load(owner,id);
     const file=location(owner,id);
@@ -574,5 +662,5 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
     fs.rmSync(file+'.thumb',{force:true});
     return {ok:true};
   }
-  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,chat,remove,dispose(){for(const c of active.values())c.abort();}};
+  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,translate,chat,remove,dispose(){for(const c of active.values())c.abort();}};
 }

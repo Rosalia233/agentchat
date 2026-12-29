@@ -2309,7 +2309,7 @@ async function polishForStudio(ownerId,wf,input) {
     manifest:{manifestVersion:1,id:'local-characters',name:'本机酒馆角色',version:'1.0.0',
       description:'本机 PNG 角色卡、世界书与私密对话',category:'knowledge',
       permissions:['read_status','config'],capabilities:['local_characters']},
-    routes:['overview','detail','avatar','model','import','chat','delete','community'].map(action=>({
+    routes:['overview','detail','avatar','model','import','chat','delete','community','translate'].map(action=>({
       method:action==='overview'?'GET':'POST',path:'/api/collab/comfy/characters/'+action,
       actionType:['detail','avatar','overview','community'].includes(action)?'read_status':'config',
       localOnly:true,allowWhenDisabled:false,
@@ -2318,6 +2318,7 @@ async function polishForStudio(ownerId,wf,input) {
           if(action==='overview')return json(200,characters.overview(ownerId));
           const input=await readBody(action==='import'?12*1024*1024:32768);
           if(action==='community')return json(200,await characters.searchCommunity(input));
+          if(action==='translate')return json(200,await characters.translate(ownerId,input));
           if(action==='avatar')return json(200,input.small?await characters.smallAvatar(ownerId,input.id):characters.avatar(ownerId,input.id));
           if(action==='model')return json(200,characters.setModel(ownerId,input));
           if(action==='import'&&input.attach===true)return json(200,await characters.attach(ownerId,input));
@@ -10239,6 +10240,7 @@ async function polishForStudio(ownerId,wf,input) {
     handleDevice:deviceHub.handle,
     handleRoute,
     createCollabComfyTools,
+    getRoomKnowledge: () => disposed || config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
     getLocalMcpHub: () => disposed || config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
     startDirectorLongVideoFromAction,
     getCreativeWorkspaceDir,
