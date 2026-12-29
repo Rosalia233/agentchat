@@ -212,6 +212,7 @@
             <label for="ac-role-model">模型</label>
             <select id="ac-role-model" class="lkb-input" data-model aria-label="切换角色使用的模型"></select>
             <button type="button" class="lkb-btn" data-model-refresh>刷新</button>
+            <button type="button" class="lkb-btn" data-open-vault title="统一管理云端 API / 本机模型方案，一处配置全处复用">🗂 模型库</button>
           </div>
           <div class="ac-model-row ac-username-row">
             <label for="ac-role-username">称呼</label>
@@ -878,7 +879,7 @@
       const last=log.lastElementChild?.querySelector('.pending-photo');
       if(last){lazy.unobserve(last);last.loading='eager';void last.loadCardPhoto()}
     }
-    const managed=id=>/^(group|pipe|slot|engine|cli):/.test(id);
+    const managed=id=>/^(group|pipe|slot|engine|cli|vault):/.test(id);
     const isCloud=id=>id==='cloud:custom';
     let activeCfgTab='direct';
     function applyCfgTab(tab){
@@ -1677,6 +1678,30 @@
       void search(1);
     }
     if(q('[data-open-chub]'))q('[data-open-chub]').onclick=openChubModal;
+    if(q('[data-open-vault]')){
+      q('[data-open-vault]').hidden=remote();
+      q('[data-open-vault]').onclick=()=>{
+        if(!window.AgentChatModelVault?.open){
+          status.textContent='模型库模块尚未加载，请刷新页面后重试';
+          return;
+        }
+        window.AgentChatModelVault.open({
+          onChanged:()=>{
+            void call('overview').then(r=>{choices=r.models||choices;modelMenu();}).catch(()=>{});
+          },
+          onSelect:(vaultModelId)=>{
+            void run(async()=>{
+              const r=await call('overview');
+              choices=r.models||choices;
+              const saved=await call('model',{id:bot.id,model:vaultModelId});
+              Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom,cloud:saved.cloud});
+              modelMenu();
+              return '已切换到模型库方案';
+            });
+          },
+        });
+      };
+    }
     q('[data-model-refresh]').onclick=()=>run(async()=>{
       if(customChanged)return '请先保存当前修改，再刷新模型列表。';
       const result=await call('overview');

@@ -71,7 +71,7 @@ function openings(bot){
   return [...new Set([bot.first_mes,...(bot.alternate_greetings||[])].filter(Boolean).map(s=>substitute(s,bot.name,u)))];
 }
 
-export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,fetchImpl=globalThis.fetch}) {
+export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,modelVault=null,fetchImpl=globalThis.fetch}) {
   const active=new Map();
   const pendingTurns=new Map();
   const folder=owner=>{
@@ -140,12 +140,17 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   function models(){
     const hub=getCompute();
     const clis=(cliBridge?.list?.()||[]).map(({id,name})=>({id,name}));
+    const vaults=(modelVault?.list?.()?.profiles||[]).map((p)=>({
+      id:`vault:${p.id}`,
+      name:`🗂 模型库 · ${p.name}${p.model&&!p.name.includes(p.model)?' · '+p.model:''}`,
+    }));
     return [
       ...(hub?.listFleetGatewayModels()||[]),
       ...(hub?.characterSlots?.()||[]).map(({id,name,model,engine})=>{
         const label=model.split(/[\\/]/).pop();
         return {id,name:[name,engine!==name?engine:'',label!=='local'?label:''].filter(Boolean).join(' · ')};
       }),
+      ...vaults,
       ...clis,
     ];
   }
@@ -197,9 +202,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       return {ok:true,model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
     }
     if(!key||key.length>160)fail('请选择模型或填写模型名');
-    if(/^(group|pipe|slot|engine|cli):/.test(key)){
+    if(/^(group|pipe|slot|engine|cli|vault):/.test(key)){
       if(!models().some(m=>m.id===key))fail('模型已移除，请刷新列表并重新选择');
-      if(!/^(group|pipe|slot|engine|cloud|cli):/.test(bot.model))bot.custom={model:bot.model,endpoint:bot.endpoint};
+      if(!/^(group|pipe|slot|engine|cloud|cli|vault):/.test(bot.model))bot.custom={model:bot.model,endpoint:bot.endpoint};
       bot.model=key;bot.endpoint='';
     }else if(key==='@custom'){
       if(!bot.custom)fail('请先在电脑上保存自定义模型');
@@ -529,35 +534,54 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if(hitCount)messages[messages.length-1]={role:'user',content:text+'\n'+kb.formatRagInjectionBlock(matches.hits)};
         }
       };
-      if (model === 'cloud:custom') {
-        if (!bot.cloud?.endpoint || !bot.cloud?.model) fail('请先在模型设置里填写云端 API 地址和模型名');
+      if (model === 'cloud:custom' || model.startsWith('vault:')) {
+        let cfg = null;
+        if (model.startsWith('vault:')) {
+          cfg = modelVault?.resolve?.(model);
+          if (!cfg) fail('该模型库方案已被删除，请重新选择模型', 404);
+        } else {
+          if (!bot.cloud?.endpoint || !bot.cloud?.model) fail('请先在模型设置里填写云端 API 地址和模型名');
+          cfg = { endpoint: bot.cloud.endpoint, model: bot.cloud.model, apiKey: bot.cloud.apiKey || '', isLocal: false };
+        }
         await injectRag();
-        const chatUrl = resolveCloudChatUrl(bot.cloud.endpoint);
-        const headers = { 'Content-Type': 'application/json' };
-        if (bot.cloud.apiKey) headers.Authorization = 'Bearer ' + bot.cloud.apiKey;
-        const timeout = AbortSignal.timeout(120000);
-        let resp;
-        try {
-          resp = await fetchImpl(chatUrl, {
-            method: 'POST',
-            headers,
-            signal: AbortSignal.any([signal, timeout]),
-            body: JSON.stringify({ model: bot.cloud.model, messages, max_tokens: 2048, temperature: 0.72, top_p: 0.9, stream: false }),
+        if (cfg.isLocal) {
+          const result = await runLocalToolChat({
+            endpoint: cfg.endpoint, model: cfg.model, messages, fetchImpl, hub: null, privateData: true,
+            maxTokens: 1600, temperature: 0.72, topP: 0.9, minP: 0.05, repeatPenalty: 1.08, signal, onDelta: trackDelta,
+          }).catch((err) => {
+            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型响应超时（超过 120 秒），请重试', 504);
+            if (err?.httpStatus) fail(`本机模型返回错误（HTTP ${err.httpStatus}），请检查模型库配置`, 502);
+            fail('无法连接该模型库本机接口，请确认本地推理服务已启动', 502);
           });
-        } catch (err) {
-          if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型响应超时，请稍后重试', 504);
-          fail('无法连接云端模型接口，请检查 API 地址和网络', 502);
+          reply = result.reply;
+        } else {
+          const chatUrl = resolveCloudChatUrl(cfg.endpoint);
+          const headers = { 'Content-Type': 'application/json' };
+          if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
+          const timeout = AbortSignal.timeout(120000);
+          let resp;
+          try {
+            resp = await fetchImpl(chatUrl, {
+              method: 'POST',
+              headers,
+              signal: AbortSignal.any([signal, timeout]),
+              body: JSON.stringify({ model: cfg.model, messages, max_tokens: 2048, temperature: 0.72, top_p: 0.9, stream: false }),
+            });
+          } catch (err) {
+            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型响应超时，请稍后重试', 504);
+            fail('无法连接云端模型接口，请检查 API 地址和网络', 502);
+          }
+          if (!resp.ok) {
+            if (resp.status === 401 || resp.status === 403) fail('云端模型密钥无效或无权限（HTTP ' + resp.status + '）', 502);
+            if (resp.status === 404) fail('云端接口地址或模型名不存在（HTTP 404），请检查 Base URL 和模型名', 502);
+            if (resp.status === 429) fail('云端模型请求限流或额度不足（HTTP 429），请稍后再试', 502);
+            fail('云端模型返回错误（HTTP ' + resp.status + '）', 502);
+          }
+          const data = await resp.json().catch(() => null);
+          const msg = data?.choices?.[0]?.message;
+          if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
+          reply = extractCloudReply(msg);
         }
-        if (!resp.ok) {
-          if (resp.status === 401 || resp.status === 403) fail('云端模型密钥无效或无权限（HTTP ' + resp.status + '）', 502);
-          if (resp.status === 404) fail('云端接口地址或模型名不存在（HTTP 404），请检查 Base URL 和模型名', 502);
-          if (resp.status === 429) fail('云端模型请求限流或额度不足（HTTP 429），请稍后再试', 502);
-          fail('云端模型返回错误（HTTP ' + resp.status + '）', 502);
-        }
-        const data = await resp.json().catch(() => null);
-        const msg = data?.choices?.[0]?.message;
-        if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
-        reply = extractCloudReply(msg);
       } else if (model.startsWith('cli:')) {
         if (!cliBridge?.chat) fail('当前运行环境暂不支持订阅 CLI 模型，请更新桌面客户端', 503);
         await injectRag();
@@ -739,18 +763,21 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     const compute = getCompute();
     const signal = AbortSignal.timeout(120000);
     let reply = '';
-    if (model === 'cloud:custom') {
-      if (!bot.cloud?.endpoint || !bot.cloud?.model) fail('请先在模型设置里填写云端 API 地址和模型名');
-      const chatUrl = resolveCloudChatUrl(bot.cloud.endpoint);
+    if (model === 'cloud:custom' || model.startsWith('vault:')) {
+      const cfg = model.startsWith('vault:')
+        ? modelVault?.resolve?.(model)
+        : (bot.cloud?.endpoint && bot.cloud?.model ? { endpoint: bot.cloud.endpoint, model: bot.cloud.model, apiKey: bot.cloud.apiKey || '' } : null);
+      if (!cfg) fail('请先在模型库或模型设置里配置可用的云端 API 地址和模型名');
+      const chatUrl = resolveCloudChatUrl(cfg.endpoint);
       const headers = { 'Content-Type': 'application/json' };
-      if (bot.cloud.apiKey) headers.Authorization = 'Bearer ' + bot.cloud.apiKey;
+      if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
       let resp;
       try {
         resp = await fetchImpl(chatUrl, {
           method: 'POST',
           headers,
           signal,
-          body: JSON.stringify({ model: bot.cloud.model, messages, max_tokens: 4096, stream: false }),
+          body: JSON.stringify({ model: cfg.model, messages, max_tokens: 4096, stream: false }),
         });
       } catch (err) {
         if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型翻译超时，请稍后重试', 504);

@@ -6387,6 +6387,42 @@ export function createCollabRoutes({
   const avatarLibraryFile = path.join(collabDir, 'avatar-library.json');
   const collabSecretBox = createEncryptedSecretBox(secretKeyFile);
   const collabApiProfiles = createApiProfileStore({ filePath: apiProfilesFile, keyFilePath: secretKeyFile });
+  const modelVaultFile = path.join(dataDir, 'model-vault.json');
+  function readModelVaultRaw() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(modelVaultFile, 'utf8'));
+      return Array.isArray(parsed?.profiles) ? parsed.profiles.filter((p) => p && typeof p.id === 'string') : [];
+    } catch { return []; }
+  }
+  function maskVaultSecret(key) {
+    const s = String(key || '').trim();
+    if (!s) return '';
+    return s.length <= 8 ? `${s.slice(0, 2)}****` : `${s.slice(0, 4)}****${s.slice(-4)}`;
+  }
+  function listMergedApiProfiles() {
+    const vaultItems = readModelVaultRaw().map((p) => ({
+      id: p.id,
+      label: `🗂 模型库 · ${p.name || p.model || '未命名方案'}`,
+      apiType: 'openai',
+      baseUrl: p.endpoint || '',
+      lastModel: p.model || '',
+      hasApiKey: Boolean(p.apiKey),
+      keyMask: maskVaultSecret(p.apiKey),
+      updatedAt: Number(p.updatedAt || 0),
+      source: 'model-vault',
+    }));
+    return [...vaultItems, ...collabApiProfiles.list('*')];
+  }
+  function resolveAnyApiProfile(profileId) {
+    const id = String(profileId || '').trim();
+    if (!id) return null;
+    if (id.startsWith('vault_')) {
+      const found = readModelVaultRaw().find((p) => p.id === id);
+      if (!found) return null;
+      return { id: found.id, apiType: 'openai', baseUrl: found.endpoint || '', apiKey: found.apiKey || '', lastModel: found.model || '' };
+    }
+    return collabApiProfiles.resolve('*', id);
+  }
   const attachmentDir = path.join(collabDir, 'attachments');
   const imageTypes = {
     png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif',
@@ -7272,12 +7308,15 @@ export function createCollabRoutes({
       return cleaned;
     }
     if (apiProfileId) {
-      const prof = collabApiProfiles.resolve('*', apiProfileId);
+      const prof = resolveAnyApiProfile(apiProfileId);
       if (prof) {
         if (prof.apiKey) secrets[`${targetRoomId}:${cleaned.id}`] = prof.apiKey;
         if (!cleaned.baseUrl && prof.baseUrl) cleaned.baseUrl = prof.baseUrl;
+        if (!cleaned.model && prof.lastModel) cleaned.model = prof.lastModel;
         if (prof.apiType && (!cleaned.apiType || cleaned.apiType === 'openai')) cleaned.apiType = prof.apiType;
-        try { collabApiProfiles.touch('*', apiProfileId, cleaned.model || ''); } catch { /* ignore */ }
+        if (!apiProfileId.startsWith('vault_')) {
+          try { collabApiProfiles.touch('*', apiProfileId, cleaned.model || ''); } catch { /* ignore */ }
+        }
       }
     }
     return cleaned;
@@ -8492,7 +8531,7 @@ export function createCollabRoutes({
     return {
       clis,
       apiBots: bots,
-      apiProfiles: collabApiProfiles.list('*'),
+      apiProfiles: listMergedApiProfiles(),
       templates: ROOM_TEMPLATES,
       modelCatalog,
       presets: [
@@ -22852,7 +22891,7 @@ export function createCollabRoutes({
     }
 
     if (route === '/api/collab/api-profiles' && req.method === 'GET') {
-      json(res, 200, { ok: true, profiles: collabApiProfiles.list('*') });
+      json(res, 200, { ok: true, profiles: listMergedApiProfiles() });
       return true;
     }
 
@@ -22897,7 +22936,7 @@ export function createCollabRoutes({
           json(res, 404, { ok: false, error: '该 API 渠道记录不存在' });
           return true;
         }
-        json(res, 200, { ok: true, profiles: collabApiProfiles.list('*') });
+        json(res, 200, { ok: true, profiles: listMergedApiProfiles() });
         return true;
       }
       const input = await body(req, 16 * 1024);
@@ -23191,7 +23230,7 @@ export function createCollabRoutes({
       }
 
       const profileId = String(input?.apiProfileId || '').trim();
-      const resolvedProfile = profileId ? collabApiProfiles.resolve('*', profileId) : null;
+      const resolvedProfile = profileId ? resolveAnyApiProfile(profileId) : null;
       const rawBase = String(input?.baseUrl || resolvedProfile?.baseUrl || '').trim().replace(/\/+$/, '');
       if (!rawBase) {
         json(res, 400, { ok: false, error: '请提供 botId 或 baseUrl' });
@@ -23209,7 +23248,7 @@ export function createCollabRoutes({
       json(res, 200, {
         ok: true,
         models,
-        apiProfiles: collabApiProfiles.list('*'),
+        apiProfiles: listMergedApiProfiles(),
         ...(models.length ? {} : { warning: warning || '未获取到模型列表' }),
       });
       return true;

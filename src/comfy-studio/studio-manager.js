@@ -36,6 +36,7 @@ import {
 // SMART-REFINE（2026-12-19）：看图审图 + 三档重绘幅度
 import { reviewImage, normalizeRefineLevel, REFINE_LEVELS, DEFAULT_VISION_URL, DEFAULT_VISION_MODEL } from './image-refiner.js';
 import { wakeLocalModel, isLocalModelUp } from '../local-model-wake.js'; // 模块在 src/ 下，这里在 src/comfy-studio/
+import { createModelVault, ModelVaultError } from '../local-models/model-vault.js';
 import { beginPolisherLogTurn } from './polisher-log.js';
 import {
   buildPanelLoras,
@@ -2313,12 +2314,51 @@ async function polishForStudio(ownerId,wf,input) {
     getMcpHub: () => config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
     getKnowledgeHub: () => config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
   });
+  const modelVault = createModelVault({
+    dataDir,
+    getCompute: () => config.disabledStudioExtensions?.includes('compute-hub') ? null : computeHub,
+    cliBridge,
+  });
   const characters = createCharacterHub({
     dataDir,
     getKb: () => config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
     getMcp: () => config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
     getCompute: () => config.disabledStudioExtensions?.includes('compute-hub') ? null : computeHub,
     cliBridge,
+    modelVault,
+  });
+  extensionHost.registerBuiltInExtension({
+    manifest: {
+      manifestVersion: 1,
+      id: 'model-vault',
+      name: '我的模型库',
+      version: '1.0.0',
+      description: '统一管理本机模型、云端 API 方案与订阅 CLI，一处配置全处复用（密钥仅存本机）',
+      category: 'compute',
+      permissions: ['read_status', 'config'],
+      capabilities: ['model_vault'],
+    },
+    routes: ['list', 'save', 'delete', 'test', 'remote-models'].map((action) => ({
+      method: action === 'list' ? 'GET' : 'POST',
+      path: '/api/collab/comfy/model-vault/' + action,
+      actionType: ['list', 'test', 'remote-models'].includes(action) ? 'read_status' : 'config',
+      localOnly: true,
+      allowWhenDisabled: true,
+      handler: async ({ json, readBody }) => {
+        try {
+          if (action === 'list') return json(200, modelVault.list());
+          const input = await readBody(32768);
+          if (action === 'save') return json(200, modelVault.upsert(input));
+          if (action === 'delete') return json(200, modelVault.remove(input?.id));
+          if (action === 'test') return json(200, await modelVault.test(input));
+          if (action === 'remote-models') return json(200, await modelVault.fetchRemoteModels(input));
+          return json(404, { ok: false, error: '未知模型库操作' });
+        } catch (err) {
+          const safe = err instanceof ModelVaultError && [400, 401, 403, 404, 409, 502, 504].includes(err.status);
+          json(safe ? err.status : 400, { ok: false, error: safe ? err.message : '模型库操作失败，请检查配置后重试' });
+        }
+      },
+    })),
   });
   extensionHost.registerBuiltInExtension({
     manifest:{manifestVersion:1,id:'local-characters',name:'本机酒馆角色',version:'1.0.0',
