@@ -18606,20 +18606,40 @@
     }
     if (!target) throw new Error('请连接本机 Agent Chat 引擎');
     const auth = target.isDesktopCollab && target.bridgeToken ? { authorization: 'Bearer ' + target.bridgeToken } : authHeaderFor(target.isLocalBridge);
+    const reqMethod = String(options.method || 'GET').toUpperCase();
+    const reqHeaders = reqMethod === 'GET' || reqMethod === 'HEAD' ? { ...auth } : { ...auth, 'Content-Type': 'application/json' };
+    const baseFetchOpts = {
+      method: reqMethod,
+      body: options.body,
+      headers: reqHeaders,
+      credentials: target.base ? 'omit' : 'same-origin',
+      signal: options.signal || AbortSignal.timeout(150000),
+      redirect: 'error',
+      cache: 'no-store',
+    };
+    const url = (target.base || '').replace(/\/+$/, '') + route;
     let res;
-    try {
-      res = await fetch((target.base || '').replace(/\/+$/, '') + route, {
-        method: options.method || 'GET', body: options.body, headers: { ...auth, 'Content-Type': 'application/json' },
-        credentials: target.base ? 'omit' : 'same-origin', signal: options.signal || AbortSignal.timeout(150000),
-        redirect: 'error', cache: 'no-store', targetAddressSpace: 'loopback',
-      });
-    } catch (netErr) {
+    let lastNetErr = null;
+    const attempts = target.base
+      ? [{ ...baseFetchOpts, targetAddressSpace: 'loopback' }, baseFetchOpts]
+      : [baseFetchOpts];
+    for (const attemptOpts of attempts) {
+      try {
+        res = await fetch(url, attemptOpts);
+        lastNetErr = null;
+        break;
+      } catch (netErr) {
+        lastNetErr = netErr;
+        if (netErr?.name === 'AbortError' || netErr?.name === 'TimeoutError') break;
+      }
+    }
+    if (lastNetErr) {
       if (target.isDesktopCollab) {
         studio.desktopBridge = undefined;
         if (studio.activeEngine?.isDesktopCollab) studio.activeEngine = null;
         if (retryAuth && isReadMethod) return privateLocalApi(route, options, false);
       }
-      throw netErr;
+      throw new Error(`本机引擎连接失败 (${target.base || location.origin}): ${lastNetErr?.message || lastNetErr}`);
     }
     if ((res.status === 401 || res.status === 403) && retryAuth && target.isDesktopCollab) {
       studio.desktopBridge = undefined;
