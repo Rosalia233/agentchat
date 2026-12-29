@@ -153,7 +153,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=hd5b902ab';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h7a607082';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -652,14 +652,58 @@
       const id=friend||list[0]?.id;
       show(item || (id && (await call('detail',{id,view:'settings'})).bot));
     }
+    function bytesToBase64(bytes){
+      let bin='';
+      for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));
+      return btoa(bin);
+    }
+    function dedupePngCardChunks(bytes){
+      if(!bytes||bytes.length<33)return bytes;
+      const sig=[137,80,78,71,13,10,26,10];
+      for(let i=0;i<8;i++)if(bytes[i]!==sig[i])return bytes;
+      const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+      const chunks=[];
+      let pos=8,lastChara=-1,lastCcv3=-1,charaCnt=0,ccv3Cnt=0,ended=false;
+      while(pos+12<=bytes.length&&chunks.length<4096){
+        const len=view.getUint32(pos,false);
+        const end=pos+12+len;
+        if(end>bytes.length)return bytes;
+        const type=String.fromCharCode(bytes[pos+4],bytes[pos+5],bytes[pos+6],bytes[pos+7]);
+        let key='';
+        if(type==='tEXt'&&len>1){
+          let sep=-1;
+          const maxSep=Math.min(len,80);
+          for(let i=0;i<maxSep;i++){if(bytes[pos+8+i]===0){sep=i;break;}}
+          if(sep>0){
+            let k='';
+            for(let i=0;i<sep;i++)k+=String.fromCharCode(bytes[pos+8+i]);
+            key=k.toLowerCase();
+            if(key==='chara'){lastChara=chunks.length;charaCnt++;}
+            else if(key==='ccv3'){lastCcv3=chunks.length;ccv3Cnt++;}
+          }
+        }
+        chunks.push({start:pos,end,key});
+        pos=end;
+        if(type==='IEND'){ended=true;break;}
+      }
+      if(!ended)return bytes;
+      if(charaCnt<=1&&ccv3Cnt<=1&&pos===bytes.length)return bytes;
+      const kept=chunks.filter((c,i)=>(c.key!=='chara'||i===lastChara)&&(c.key!=='ccv3'||i===lastCcv3));
+      let total=8;
+      for(const c of kept)total+=c.end-c.start;
+      const out=new Uint8Array(total);
+      out.set(bytes.subarray(0,8),0);
+      let off=8;
+      for(const c of kept){
+        out.set(bytes.subarray(c.start,c.end),off);
+        off+=c.end-c.start;
+      }
+      return out;
+    }
     const load=f=>busy?(queuedFile=f):run(async()=>{
       if(!f || (!/\.png$/i.test(f.name)&&f.type!=='image/png') || f.size>8*1024*1024)throw new Error('请选择 8 MB 内的 PNG 角色卡');
-      const png=await new Promise((resolve,reject)=>{
-        const reader=new FileReader();
-        reader.onload=()=>resolve(reader.result.split(',')[1]);
-        reader.onerror=()=>reject(new Error('读卡失败，请重新选择文件'));
-        reader.readAsDataURL(f);
-      });
+      const buf=await f.arrayBuffer();
+      const png=bytesToBase64(dedupePngCardChunks(new Uint8Array(buf)));
       const data=await call('import',{png,view:'settings',importLore:q('[data-lore]').checked});
       await refresh(data.bot);
       return data.reused?'已打开已有角色':'已添加到好友。在顶部选择模型即可聊天。';
@@ -772,14 +816,11 @@
       const r=await fetch(`https://avatars.charhub.io/avatars/${fp}/chara_card_v2.png`);
       if(!r.ok)throw new Error(`无法下载 Chub.ai 角色卡（HTTP ${r.status}），可点原站手动下载 PNG`);
       const buf=await r.arrayBuffer();
-      if(buf.byteLength<64||buf.byteLength>12*1024*1024)throw new Error('角色卡文件大小异常，请从原站手动下载 PNG');
+      if(buf.byteLength<64||buf.byteLength>8*1024*1024)throw new Error('角色卡文件超过 8 MB 或大小异常，请从原站手动下载 PNG');
       const bytes=new Uint8Array(buf);
       if(bytes[0]!==0x89||bytes[1]!==0x50||bytes[2]!==0x4e||bytes[3]!==0x47)throw new Error('下载到的不是 PNG 角色卡，请从原站手动下载 V2 PNG');
-      let bin='';
-      for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));
-      const pngBase64=btoa(bin);
-      const slug=fp.split('/').pop()||'chub-card';
-      return await call('import',{name:`${slug}.png`,pngBase64,view:'settings',importLore});
+      const png=bytesToBase64(dedupePngCardChunks(bytes));
+      return await call('import',{png,view:'settings',importLore});
     }
 
     const importByChubPath=(chubPath)=>run(async()=>{
