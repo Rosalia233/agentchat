@@ -967,7 +967,9 @@ function sendFileRanged(req, res, file, stat, headers) {
 
     const stream = fs.createReadStream(file, { start, end });
 
-    req.once('aborted', () => stream.destroy());
+    if (end >= total - 1 && req.method === 'GET') res._fileTransferFullOrTail = true;
+
+    res.once('close', () => { if (!res.writableEnded) stream.destroy(); });
 
     stream.once('error', () => { if (!res.writableEnded) res.destroy(); });
 
@@ -981,9 +983,11 @@ function sendFileRanged(req, res, file, stat, headers) {
 
   if (req.method === 'HEAD') { res.end(); return; }
 
+  res._fileTransferFullOrTail = true;
+
   const stream = fs.createReadStream(file);
 
-  req.once('aborted', () => stream.destroy());
+  res.once('close', () => { if (!res.writableEnded) stream.destroy(); });
 
   stream.once('error', () => { if (!res.writableEnded) res.destroy(); });
 
@@ -1684,9 +1688,11 @@ function storedTracks(name) {
   if (!/^[\w-]+\.(webm|mp4|m4a|mov)$/i.test(name)) return null;
   const key = 'tracks:' + name;
   const cached = responseCache.get(key);
+  if (cached === 'null') return null;
   if (cached) return JSON.parse(cached);
   const info = containerMedia(path.extname(name).toLowerCase(), path.join(MEDIA_DIR, name));
   if (info) responseCache.set(key, JSON.stringify(info));
+  else responseCache.set(key, 'null', { ttlMs: 60_000 });
   return info;
 }
 
@@ -2075,7 +2081,13 @@ function agentStatus(userId, agentId) {
 
 }
 
-function send(socket, message) { if (socket && socket.readyState === WebSocket.OPEN) { socket.send(JSON.stringify(message)); return true; } return false; }
+function send(socket, message, preSerialized = '') {
+  if (socket && socket.readyState === WebSocket.OPEN) {
+    socket.send(preSerialized || JSON.stringify(message));
+    return true;
+  }
+  return false;
+}
 
 function isUserOnline(userId) {
 
@@ -2087,7 +2099,7 @@ function isUserOnline(userId) {
 
 function broadcastGroupPresence(userId, online) {
 
-  const me = accounts.accounts.find((a) => a.id === userId);
+  const me = getAccountById(userId);
 
   if (!me) return;
 
@@ -2107,7 +2119,7 @@ function broadcastGroupPresence(userId, online) {
 
 function broadcastPresence(userId, online) {
 
-  const me = accounts.accounts.find((a) => a.id === userId);
+  const me = getAccountById(userId);
 
   for (const friendId of me?.friends || []) sendUser(friendId, { type: 'friend-presence', id: userId, online });
 
@@ -2126,7 +2138,7 @@ function broadcastAgentStatus(ownerUserId, agentId, agentNameOverride = '') {
   const targets = new Set();
   if (resolvedOwner) {
     targets.add(resolvedOwner);
-    const ownerAcc = accounts.accounts.find((a) => a.id === resolvedOwner);
+    const ownerAcc = getAccountById(resolvedOwner);
     for (const friendId of ownerAcc?.friends || []) {
       if (friendId) targets.add(friendId);
     }
@@ -2147,16 +2159,16 @@ function broadcastAgentStatus(ownerUserId, agentId, agentNameOverride = '') {
 
 const userPushHub = createUserPushHub({
   getGroup: (gid) => accounts.groups?.[gid] || null,
-  getAccount: (uid) => accounts.accounts.find((a) => a.id === uid) || null,
+  getAccount: (uid) => getAccountById(uid),
   dataDir: DATA_DIR,
   json,
 });
 
-function sendUser(userId, message, roles = ['user']) {
+function sendUser(userId, message, roles = ['user'], preSerialized = '') {
 
   for (const item of sockets.get(userId) || []) {
 
-    if (roles.includes(item.role)) send(item.socket, message);
+    if (roles.includes(item.role)) send(item.socket, message, preSerialized);
 
   }
 
@@ -2332,7 +2344,7 @@ function paceAllows(bot, groupId, { mentioned = false, muteAll = false, category
 
 
 
-/** 定期清理频率桶，避免无限增长。 */
+/** 定期清理频率桶与过期内存映射，避免无限增长。 */
 
 setInterval(() => {
 
@@ -2341,6 +2353,28 @@ setInterval(() => {
   for (const [key, bucket] of paceBuckets) {
 
     if (now > bucket.resetAt) paceBuckets.delete(key);
+
+  }
+
+  for (const [key, ts] of replyClock) {
+
+    if (now - Number(ts) > 10 * 60_000) replyClock.delete(key);
+
+  }
+
+  for (const [uid, times] of uploadWindow) {
+
+    const fresh = Array.isArray(times) ? times.filter((t) => now - t < 3600_000) : [];
+
+    if (!fresh.length) uploadWindow.delete(uid);
+
+    else if (fresh.length !== times.length) uploadWindow.set(uid, fresh);
+
+  }
+
+  for (const [key, entry] of fishThoughtRates) {
+
+    if (!entry || now - Number(entry.hour) >= 3600_000) fishThoughtRates.delete(key);
 
   }
 
@@ -2353,28 +2387,69 @@ const apiGroupDelivery = createApiGroupDelivery({ apiBots, accounts, paceAllows,
   publish:event=>deliver(event,event.agentId),
   appendHistory:event=>{for(const uid of accounts.groupMembers(event.groupId))history.append(uid,chatKeyOf('group',event.groupId,'','','',event.channelId),{id:event.id,ts:event.at,senderName:event.senderName,agentId:event.agentId,text:event.text,...(event.innerThought?{innerThought:event.innerThought}:{}),channelId:event.channelId});},
 });
+let _acctListRef = null;
+let _acctListLen = -1;
+const _acctById = new Map();
+const _acctByPub = new Map();
+
+function syncAccountIndex() {
+  const list = accounts.accounts;
+  if (list === _acctListRef && list.length === _acctListLen) return;
+  _acctListRef = list;
+  _acctListLen = list.length;
+  _acctById.clear();
+  _acctByPub.clear();
+  for (const a of list) {
+    if (!a) continue;
+    if (a.id) _acctById.set(a.id, a);
+    if (a.publicId) _acctByPub.set(a.publicId, a);
+  }
+}
+
+function getAccountById(id) {
+  if (!id) return null;
+  syncAccountIndex();
+  let acc = _acctById.get(id);
+  if (acc && acc.id === id) return acc;
+  acc = accounts.accounts.find((a) => a && a.id === id) || null;
+  if (acc) _acctById.set(id, acc);
+  return acc;
+}
+
+function getAccountByPublicId(pubId) {
+  if (!pubId) return null;
+  syncAccountIndex();
+  let acc = _acctByPub.get(pubId);
+  if (acc && acc.publicId === pubId) return acc;
+  acc = accounts.accounts.find((a) => a && a.publicId === pubId) || null;
+  if (acc) _acctByPub.set(pubId, acc);
+  return acc;
+}
+
 function publicUserIdOf(accountOrId) {
-  const account = typeof accountOrId === 'object' ? accountOrId : accounts.accounts.find((entry) => entry.id === accountOrId);
+  const account = typeof accountOrId === 'object' ? accountOrId : getAccountById(accountOrId);
   return String(account?.publicId || account?.id || accountOrId || '');
 }
 
 function resolveInternalUserId(idOrPublicId) {
   const id = String(idOrPublicId || '');
-  const account = accounts.accounts.find((entry) => entry.id === id)
-    || accounts.accounts.find((entry) => entry.publicId === id);
+  const account = getAccountById(id) || getAccountByPublicId(id);
   return account?.id || id;
 }
 
 function agentDeliveryFrame(frame) {
-  const result = { ...frame };
+  const { _groupMetaPublic, ...rest } = frame;
+  const result = { ...rest };
   delete result.innerThought;
   for (const field of ['userId', 'peerId', 'ownerId', 'groupOwnerId', 'agentUserId']) {
     if (field in frame) result[field] = publicUserIdOf(frame[field]);
   }
   if (frame.quote?.senderId) result.quote = { ...frame.quote, senderId: publicUserIdOf(frame.quote.senderId) };
   if (Array.isArray(frame.mentions)) result.mentions = frame.mentions.map(publicUserIdOf);
-  if (frame.groupRoster) result.groupRoster = frame.groupRoster.map((member) => ({ ...member, id: publicUserIdOf(member.id) }));
-  if (frame.groupBots) result.groupBots = frame.groupBots.map((bot) => ({ ...bot, ownerId: publicUserIdOf(bot.ownerId) }));
+  if (!_groupMetaPublic) {
+    if (frame.groupRoster) result.groupRoster = frame.groupRoster.map((member) => ({ ...member, id: publicUserIdOf(member.id) }));
+    if (frame.groupBots) result.groupBots = frame.groupBots.map((bot) => ({ ...bot, ownerId: publicUserIdOf(bot.ownerId) }));
+  }
   return result;
 }
 
@@ -2415,7 +2490,9 @@ function deliver(message, skipAgentId = '') {
 
     const channeled = { ...message, channelId, channelName };
 
-    for (const uid of group.members) sendUser(uid, { ...channeled, type: 'group-message' });
+    const userGroupPayload = { ...channeled, type: 'group-message' };
+    const userGroupJson = JSON.stringify(userGroupPayload);
+    for (const uid of group.members) sendUser(uid, userGroupPayload, ['user'], userGroupJson);
 
     let delivered = false;
 
@@ -2435,7 +2512,7 @@ function deliver(message, skipAgentId = '') {
 
     for (const agentId of group.agentIds || []) {
 
-      const config = apiBots.bots.get(agentId) || (accounts.accounts.find(a=>a.id===accounts.agentOwner(agentId))?.agents||[]).find(a=>a.id===agentId);
+      const config = apiBots.bots.get(agentId) || (getAccountById(accounts.agentOwner(agentId))?.agents || []).find((a) => a.id === agentId);
 
       if (config) {
 
@@ -2461,9 +2538,12 @@ function deliver(message, skipAgentId = '') {
 
     // 只给名字和 id，不给别的 —— 记忆归各自，名单是公开的。
 
-    const roster = group.members.map((uid) => ({ id: uid, name: accounts.accounts.find((a) => a.id === uid)?.displayName || uid }));
+    const roster = group.members.map((uid) => ({ id: publicUserIdOf(uid), name: getAccountById(uid)?.displayName || uid }));
 
-    const bots = accounts.groupBots(group).map((bot) => ({ id: bot.id, name: bot.name, ownerId: bot.ownerId, ownerName: bot.ownerName }));
+    const bots = accounts.groupBots(group).map((bot) => ({ id: bot.id, name: bot.name, ownerId: publicUserIdOf(bot.ownerId), ownerName: bot.ownerName }));
+
+    const groupOwnerPublicId = publicUserIdOf(group.ownerId);
+    const groupOwnerName = getAccountById(group.ownerId)?.displayName || group.ownerId;
 
     const online = new Set();
 
@@ -2479,7 +2559,7 @@ function deliver(message, skipAgentId = '') {
 
       if(activeFish(ownerId,'local',agentId))continue;
 
-      const ownerName = accounts.accounts.find((a) => a.id === ownerId)?.displayName || ownerId;
+      const ownerName = getAccountById(ownerId)?.displayName || ownerId;
 
       // 主人概念：每个 Bot 都得知道"我是谁的、现在说话的是不是我主人"。
 
@@ -2494,7 +2574,7 @@ function deliver(message, skipAgentId = '') {
         const botName = String(accounts.agentName(agentId) || '').trim();
         const atAll = mentions.includes('@all');
 
-        const registered = apiBots.bots.get(agentId) || (accounts.accounts.find(a=>a.id===ownerId)?.agents||[]).find(a=>a.id===agentId);
+        const registered = apiBots.bots.get(agentId) || (getAccountById(ownerId)?.agents || []).find((a) => a.id === agentId);
         const responseDecision = groupResponseDecision({...registered,id:agentId,name:botName},message);
         const mentioned = responseDecision.addressed;
         const settings = botSettings.get(agentId);
@@ -2522,6 +2602,8 @@ function deliver(message, skipAgentId = '') {
 
           groupBots: bots,
 
+          _groupMetaPublic: true,
+
           // 自己的主人是谁：她被别人拉进群时，得知道"我是谁的"。
 
           ownerId,
@@ -2532,9 +2614,9 @@ function deliver(message, skipAgentId = '') {
 
           senderIsOwner,
 
-          groupOwnerId: group.ownerId,
+          groupOwnerId: groupOwnerPublicId,
 
-          groupOwnerName: accounts.accounts.find((a) => a.id === group.ownerId)?.displayName || group.ownerId
+          groupOwnerName
 
         }));
 
@@ -2710,6 +2792,7 @@ function flushOutbox(item) {
 
   }
 
+  const outboxGroupMeta = new Map();
   for (const event of events) {
 
     const { _queuedAt, _publicUserIds, ...queuedFrame } = event;
@@ -2721,13 +2804,20 @@ function flushOutbox(item) {
         outbox.delivered(item.userId, item.agentId, event);
         continue;
       }
-      const groupRoster = group.members.map(uid => ({
-        id: publicUserIdOf(uid),
-        name: accounts.accounts.find(a => a.id === uid)?.displayName || uid,
-      }));
-      const groupBots = accounts.groupBots(group).map(bot => ({
-        id: bot.id, name: bot.name, ownerId: publicUserIdOf(bot.ownerId), ownerName: bot.ownerName,
-      }));
+      let cachedMeta = outboxGroupMeta.get(event.groupId);
+      if (!cachedMeta) {
+        cachedMeta = {
+          groupRoster: group.members.map(uid => ({
+            id: publicUserIdOf(uid),
+            name: getAccountById(uid)?.displayName || uid,
+          })),
+          groupBots: accounts.groupBots(group).map(bot => ({
+            id: bot.id, name: bot.name, ownerId: publicUserIdOf(bot.ownerId), ownerName: bot.ownerName,
+          })),
+        };
+        outboxGroupMeta.set(event.groupId, cachedMeta);
+      }
+      const { groupRoster, groupBots } = cachedMeta;
       const muted = accounts.isMuted(event.groupId, item.agentId)
         || (group.muteAll === true && item.userId !== group.ownerId && !(group.admins || []).includes(item.userId));
       frame = { ...frame, groupRoster, groupBots, mayRespond: false, muted };
@@ -2782,6 +2872,157 @@ function resolveUpdateCheck(platform, current) {
     }
   }
   return res;
+}
+
+const OFFICIAL_UPDATE_ORIGIN = String(process.env.QQA_OFFICIAL_UPDATE_ORIGIN || 'https://agent-chat.top').replace(/\/+$/, '') || 'https://agent-chat.top';
+const officialUpdateCache = new Map();
+const officialUpdateInFlight = new Map();
+const MAX_OFFICIAL_UPDATE_CACHE = 64;
+
+function absolutizeOfficialUpdate(payload) {
+  if (!payload || typeof payload !== 'object') return payload;
+  const abs = (u) => {
+    const s = String(u || '').trim();
+    if (!s) return s;
+    return s.startsWith('/') ? `${OFFICIAL_UPDATE_ORIGIN}${s}` : s;
+  };
+  const out = structuredClone(payload);
+  if (out.url) out.url = abs(out.url);
+  if (out.patch && typeof out.patch === 'object') {
+    if (out.patch.url) out.patch.url = abs(out.patch.url);
+    if (out.patch.delta?.url) out.patch.delta.url = abs(out.patch.delta.url);
+    if (out.patch.deflate?.url) out.patch.deflate.url = abs(out.patch.deflate.url);
+    if (out.patch.deltas && typeof out.patch.deltas === 'object') {
+      for (const entry of Object.values(out.patch.deltas)) {
+        if (entry && typeof entry === 'object' && entry.url) entry.url = abs(entry.url);
+      }
+    }
+  }
+  if (Array.isArray(out.mirrors)) {
+    out.mirrors = out.mirrors.map((item) => (
+      item && typeof item === 'object' && item.url
+        ? { ...item, url: abs(item.url) }
+        : item
+    ));
+  }
+  out.updateOrigin = OFFICIAL_UPDATE_ORIGIN;
+  out.updateSource = 'official-fallback';
+  return out;
+}
+
+async function readWindowsSystemProxyForUpdate() {
+  const envProxy = String(
+    process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || ''
+  ).trim();
+  const normalizeProxy = (rawVal) => {
+    const text = String(rawVal || '').trim();
+    if (!text) return '';
+    const prefer = /https=([^;]+)/i.exec(text);
+    const first = prefer ? prefer[1] : text.split(';')[0];
+    const cleaned = first.trim().replace(/^http=/i, '');
+    if (!cleaned) return '';
+    const withScheme = /^[a-z]+:\/\//i.test(cleaned) ? cleaned : `http://${cleaned}`;
+    try {
+      const u = new URL(withScheme);
+      return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : '';
+    } catch {
+      return '';
+    }
+  };
+  const fromEnv = normalizeProxy(envProxy);
+  if (fromEnv) return fromEnv;
+  if (process.platform !== 'win32') return '';
+  try {
+    const { stdout: enableOut } = await execFileAsync(
+      'reg',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyEnable'],
+      { encoding: 'utf8', timeout: 2000, windowsHide: true }
+    );
+    const enMatch = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(enableOut);
+    if (!enMatch || Number.parseInt(enMatch[1], 16) === 0) return '';
+    const { stdout: serverOut } = await execFileAsync(
+      'reg',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'],
+      { encoding: 'utf8', timeout: 2000, windowsHide: true }
+    );
+    const srvMatch = /ProxyServer\s+REG_SZ\s+(.+)/i.exec(serverOut);
+    return srvMatch ? normalizeProxy(srvMatch[1]) : '';
+  } catch {
+    return '';
+  }
+}
+
+async function fetchOfficialUpdateFallback(platform, current, { bypassCache = false } = {}) {
+  if (process.env.QQA_OFFICIAL_UPDATE_FALLBACK === '0') return null;
+  const cleanCur = String(current || '').trim().slice(0, 40);
+  const cleanPlat = platform === 'android' ? 'android' : 'win';
+  const key = `${cleanPlat}:${cleanCur}`;
+  if (!bypassCache) {
+    const hit = officialUpdateCache.get(key);
+    if (hit && Date.now() - hit.at < 5 * 60 * 1000) {
+      return structuredClone(hit.data);
+    }
+    const existing = officialUpdateInFlight.get(key);
+    if (existing) {
+      const resData = await existing;
+      return resData ? structuredClone(resData) : null;
+    }
+  }
+  const run = (async () => {
+    const q = new URLSearchParams({ platform: cleanPlat });
+    if (cleanCur) q.set('current', cleanCur);
+    const targetUrl = `${OFFICIAL_UPDATE_ORIGIN}/api/update/check?${q}`;
+    let jsonData = null;
+    try {
+      const r = await fetch(targetUrl, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      });
+      if (r.ok) {
+        const parsed = await r.json().catch(() => null);
+        if (parsed && parsed.latest) jsonData = parsed;
+      }
+    } catch { /* direct fetch failed; try system proxy below */ }
+
+    if (!jsonData) {
+      const proxyUrl = await readWindowsSystemProxyForUpdate();
+      if (proxyUrl) {
+        let agent = null;
+        try {
+          const { ProxyAgent, fetch: undiciFetch } = await import('undici');
+          agent = new ProxyAgent(proxyUrl);
+          const r = await undiciFetch(targetUrl, {
+            dispatcher: agent,
+            cache: 'no-store',
+            signal: AbortSignal.timeout(8000),
+          });
+          if (r.ok) {
+            const parsed = await r.json().catch(() => null);
+            if (parsed && parsed.latest) jsonData = parsed;
+          }
+        } catch { /* proxy fallback failed too */ }
+        finally {
+          try { await agent?.close?.(); } catch {}
+        }
+      }
+    }
+
+    if (!jsonData || !jsonData.latest) return null;
+    const normalized = absolutizeOfficialUpdate(jsonData);
+    if (officialUpdateCache.size >= MAX_OFFICIAL_UPDATE_CACHE) {
+      const oldest = officialUpdateCache.keys().next().value;
+      if (oldest !== undefined) officialUpdateCache.delete(oldest);
+    }
+    officialUpdateCache.set(key, { at: Date.now(), data: normalized });
+    return normalized;
+  })();
+  if (!bypassCache) officialUpdateInFlight.set(key, run);
+  try {
+    const out = await run;
+    return out ? structuredClone(out) : null;
+  } finally {
+    if (officialUpdateInFlight.get(key) === run) officialUpdateInFlight.delete(key);
+  }
 }
 
 async function handle(req, res) {
@@ -3971,135 +4212,6 @@ async function handle(req, res) {
 
     return json(res, 200, { ok: true, version, service: 'agentchat', ...(isLocalRequest(req) ? { dir: UI_OVERRIDE_DIR, busy: collabRoutes.getRunningCount() > 0 || apiBots.busy.size > 0 } : {}) });
 
-  }
-
-  const OFFICIAL_UPDATE_ORIGIN = String(process.env.QQA_OFFICIAL_UPDATE_ORIGIN || 'https://agent-chat.top').replace(/\/+$/, '') || 'https://agent-chat.top';
-  const officialUpdateCache = new Map();
-
-  function absolutizeOfficialUpdate(payload) {
-    if (!payload || typeof payload !== 'object') return payload;
-    const abs = (u) => {
-      const s = String(u || '').trim();
-      if (!s) return s;
-      return s.startsWith('/') ? `${OFFICIAL_UPDATE_ORIGIN}${s}` : s;
-    };
-    const out = structuredClone(payload);
-    if (out.url) out.url = abs(out.url);
-    if (out.patch && typeof out.patch === 'object') {
-      if (out.patch.url) out.patch.url = abs(out.patch.url);
-      if (out.patch.delta?.url) out.patch.delta.url = abs(out.patch.delta.url);
-      if (out.patch.deflate?.url) out.patch.deflate.url = abs(out.patch.deflate.url);
-      if (out.patch.deltas && typeof out.patch.deltas === 'object') {
-        for (const entry of Object.values(out.patch.deltas)) {
-          if (entry && typeof entry === 'object' && entry.url) entry.url = abs(entry.url);
-        }
-      }
-    }
-    if (Array.isArray(out.mirrors)) {
-      out.mirrors = out.mirrors.map((item) => (
-        item && typeof item === 'object' && item.url
-          ? { ...item, url: abs(item.url) }
-          : item
-      ));
-    }
-    out.updateOrigin = OFFICIAL_UPDATE_ORIGIN;
-    out.updateSource = 'official-fallback';
-    return out;
-  }
-
-  async function readWindowsSystemProxyForUpdate() {
-    const envProxy = String(
-      process.env.HTTPS_PROXY || process.env.https_proxy || process.env.HTTP_PROXY || process.env.http_proxy || ''
-    ).trim();
-    const normalizeProxy = (rawVal) => {
-      const text = String(rawVal || '').trim();
-      if (!text) return '';
-      const prefer = /https=([^;]+)/i.exec(text);
-      const first = prefer ? prefer[1] : text.split(';')[0];
-      const cleaned = first.trim().replace(/^http=/i, '');
-      if (!cleaned) return '';
-      const withScheme = /^[a-z]+:\/\//i.test(cleaned) ? cleaned : `http://${cleaned}`;
-      try {
-        const u = new URL(withScheme);
-        return (u.protocol === 'http:' || u.protocol === 'https:') ? u.origin : '';
-      } catch {
-        return '';
-      }
-    };
-    const fromEnv = normalizeProxy(envProxy);
-    if (fromEnv) return fromEnv;
-    if (process.platform !== 'win32') return '';
-    try {
-      const { stdout: enableOut } = await execFileAsync(
-        'reg',
-        ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyEnable'],
-        { encoding: 'utf8', timeout: 2000, windowsHide: true }
-      );
-      const enMatch = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)/i.exec(enableOut);
-      if (!enMatch || Number.parseInt(enMatch[1], 16) === 0) return '';
-      const { stdout: serverOut } = await execFileAsync(
-        'reg',
-        ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings', '/v', 'ProxyServer'],
-        { encoding: 'utf8', timeout: 2000, windowsHide: true }
-      );
-      const srvMatch = /ProxyServer\s+REG_SZ\s+(.+)/i.exec(serverOut);
-      return srvMatch ? normalizeProxy(srvMatch[1]) : '';
-    } catch {
-      return '';
-    }
-  }
-
-  async function fetchOfficialUpdateFallback(platform, current, { bypassCache = false } = {}) {
-    if (process.env.QQA_OFFICIAL_UPDATE_FALLBACK === '0') return null;
-    const key = `${platform}:${current || ''}`;
-    if (!bypassCache) {
-      const hit = officialUpdateCache.get(key);
-      if (hit && Date.now() - hit.at < 5 * 60 * 1000) {
-        return structuredClone(hit.data);
-      }
-    }
-    const q = new URLSearchParams({ platform: platform === 'android' ? 'android' : 'win' });
-    if (current) q.set('current', current);
-    const targetUrl = `${OFFICIAL_UPDATE_ORIGIN}/api/update/check?${q}`;
-    let jsonData = null;
-    try {
-      const r = await fetch(targetUrl, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(8000),
-      });
-      if (r.ok) {
-        const parsed = await r.json().catch(() => null);
-        if (parsed && parsed.latest) jsonData = parsed;
-      }
-    } catch { /* direct fetch failed; try system proxy below */ }
-
-    if (!jsonData) {
-      const proxyUrl = await readWindowsSystemProxyForUpdate();
-      if (proxyUrl) {
-        let agent = null;
-        try {
-          const { ProxyAgent, fetch: undiciFetch } = await import('undici');
-          agent = new ProxyAgent(proxyUrl);
-          const r = await undiciFetch(targetUrl, {
-            dispatcher: agent,
-            cache: 'no-store',
-            signal: AbortSignal.timeout(8000),
-          });
-          if (r.ok) {
-            const parsed = await r.json().catch(() => null);
-            if (parsed && parsed.latest) jsonData = parsed;
-          }
-        } catch { /* proxy fallback failed too */ }
-        finally {
-          try { await agent?.close?.(); } catch {}
-        }
-      }
-    }
-
-    if (!jsonData || !jsonData.latest) return null;
-    const normalized = absolutizeOfficialUpdate(jsonData);
-    officialUpdateCache.set(key, { at: Date.now(), data: normalized });
-    return structuredClone(normalized);
   }
 
 
@@ -5846,6 +5958,7 @@ async function handle(req, res) {
     try {
 
       const result = await accounts.registerGateway(me.id, {
+        source: input.source,
 
         url: input.url,
 
@@ -6551,11 +6664,15 @@ async function handle(req, res) {
 
     const download = fileDownloadName(name);
 
-    // 一次性传输文件：下载完就标记，下一次清理时删掉
+    // 一次性传输文件：只在 GET 请求完整传输（200 或 tail 206）成功后才标记已下载，避免 HEAD 或分片 Range 误删
 
     res.on('finish', () => {
 
-      try { markFileDownloaded(name); } catch { /* 忽略 */ }
+      if (req.method === 'GET' && !res.destroyed && res._fileTransferFullOrTail === true) {
+
+        try { markFileDownloaded(name); } catch { /* 忽略 */ }
+
+      }
 
     });
 
@@ -6704,7 +6821,7 @@ async function handle(req, res) {
 
     }
 
-    const cacheKey='history:'+JSON.stringify([me.id,chat,before,beforeId,limit,also,history.cacheRevision||0]);
+    const cacheKey='history:'+JSON.stringify([me.id,chat,before,beforeId,limit,also,history.getChatRevision(me.id,chat,also)]);
 
     let cached=responseCache.get(cacheKey);
     if (!cached) {
@@ -8968,6 +9085,7 @@ export function startPlatformServer(opts = {}) {
         if (publicUrl && botToken) {
 
           startGatewayHeartbeat({
+            relay: process.env.QQA_LOCAL_WEB_BRIDGE === '1',
 
             dataDir: DATA_DIR,
 

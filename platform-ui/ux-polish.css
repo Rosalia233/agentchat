@@ -127,3 +127,46 @@ html[data-theme=light] #cli-bot-dialog .cbm-badge.err{color:#9f2335;background:#
   #workspace-apibots .apibot-list > * { min-width:0; max-width:100%; box-sizing:border-box; }
   #workspace-apibots .apibot-list .apibot-item { flex:1 1 148px; }
 }
+
+/* Local card conversations stay inside the chat column. */
+#home main.conversation:has(> .card-private[open]){position:relative;isolation:isolate}
+#home main.conversation:has(> .card-private[open]) > :not(.card-private){visibility:hidden;pointer-events:none}
+#home main.conversation > #ac-characters.card-private[open]{position:absolute;inset:0;z-index:5;display:flex;flex-direction:column;gap:10px;width:100%;height:100%;max-width:none;max-height:none;border:0;border-radius:0;margin:0;background:var(--panel-bg,var(--bg,#202126));padding:14px 16px calc(12px + env(safe-area-inset-bottom))}
+#home #ac-characters.card-private .ac-card-library{display:none}
+#home #ac-characters.card-private .ac-card-body{display:flex;flex:1;min-height:0}
+#home #ac-characters.card-private .ac-card-chat{width:100%;min-height:0}
+#home #ac-characters.card-private [data-messages]{flex:1;max-height:none;min-height:90px;padding:10px 0}
+#home #ac-characters.card-private form{margin-top:auto}
+#home #ac-characters.card-private details{flex-shrink:0}
+#home #ac-characters.card-private output:empty{display:none}
+#home #ac-characters.card-private [data-role]{max-width:min(85%,640px);font-size:15px;line-height:1.65}
+#ac-characters .card-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:6px}
+#ac-characters .card-gallery img,#ac-characters [data-role] img{display:block;width:100%;height:auto;max-width:min(230px,58vw);cursor:zoom-in}
+#ac-characters .card-gallery img{aspect-ratio:1;object-fit:cover}
+#ac-characters .card-lightbox{background:var(--panel-bg,#222);padding:10px;width:min(94vw,840px);color:inherit}
+#ac-characters .card-lightbox img{display:block;width:100%;max-width:100%;height:auto;max-height:76dvh;object-fit:contain}
+#ac-characters .card-lightbox::backdrop{background:#000b}
+html[data-theme=light] #home main.conversation > #ac-characters.card-private[open]{background:var(--panel-bg,#fff)}
+
+#ac-characters .ac-model-row{display:flex;align-items:center;gap:8px;min-width:0}
+#ac-characters .ac-model-row label,#ac-characters .ac-model-row button{flex:none}
+#ac-characters .ac-model-row select{flex:1;min-width:0;text-overflow:ellipsis}
+#ac-characters .ac-card-chat>header div{min-width:0}
+#ac-characters [data-profile]{white-space:pre-line}
+#ac-characters [data-direct] button{margin-top:8px}
+
+#home #ac-characters.card-private > .ac-card-bar{gap:8px;border-bottom:1px solid var(--line,#8884);padding-bottom:8px}
+#home #ac-characters.card-private > .ac-card-bar h2{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:16px}
+#home #ac-characters.card-private > .ac-card-bar button{margin:0;font-size:13px}
+#home #ac-characters.card-private #ac-role-controls{max-height:44dvh;flex:none;overflow:auto;padding:4px 0}
+#ac-characters #ac-role-controls:not([hidden]){display:grid;gap:8px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#ac-characters .card-illustration{display:block;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:left;margin:6px 0}
+#ac-characters .pending-photo{min-height:80px;min-width:72px;background:var(--line,#8882)}
+
+.ac-with-roles {display:flex;align-items:center;gap:6px;min-width:0}
+.ac-with-roles #conversation-search {min-width:0;flex:1}
+#ac-role-entry {display:inline-flex;flex:none;align-items:center;justify-content:center;white-space:nowrap;
+ padding:0 11px;min-height:34px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);
+ background:color-mix(in srgb,var(--accent,#8881ed) 18%,transparent);color:inherit;
+ border-radius:11px;font-size:14px;font-weight:600;cursor:pointer}
+#ac-role-entry:active {opacity:.74}

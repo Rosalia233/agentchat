@@ -298,15 +298,29 @@ export function createCivitaiClient({
   const activeByTargetPath = new Map(); // canonicalPath -> id
   const abortById = new Map(); // id -> AbortController
 
+  function pruneImportsMap(maxEntries = 100) {
+    if (imports.size < maxEntries) return;
+    for (const [id, entry] of imports.entries()) {
+      if (imports.size < maxEntries) break;
+      if (['completed', 'failed', 'cancelled'].includes(entry?.status)) {
+        imports.delete(id);
+      }
+    }
+  }
+
   function getApiKey() {
     return String(getConfig?.()?.civitaiApiKey || '').trim();
   }
 
-  function isFilenameInstalled(filename) {
-    const cfg = getConfig?.() || {};
-    const roots = resolveModelSearchRoots({ comfyDir: cfg.comfyDir || '', comfyModelsDir: cfg.comfyModelsDir || '' });
+  function isFilenameInstalled(filename, precomputedRoots = null) {
     const cleanName = String(filename || '').trim();
     if (!cleanName) return false;
+    const roots = Array.isArray(precomputedRoots)
+      ? precomputedRoots
+      : (() => {
+          const cfg = getConfig?.() || {};
+          return resolveModelSearchRoots({ comfyDir: cfg.comfyDir || '', comfyModelsDir: cfg.comfyModelsDir || '' });
+        })();
     for (const r of roots) {
       const p1 = path.join(r.modelsDir, 'loras', 'agentchat-external', cleanName);
       const p2 = path.join(r.modelsDir, 'loras', cleanName);
@@ -432,6 +446,9 @@ export function createCivitaiClient({
     const items = [];
     const baseLower = cleanBase.toLowerCase();
 
+    const cfg = getConfig?.() || {};
+    const sharedRoots = resolveModelSearchRoots({ comfyDir: cfg.comfyDir || '', comfyModelsDir: cfg.comfyModelsDir || '' });
+
     for (const m of rawItems) {
       const versions = Array.isArray(m?.modelVersions) ? m.modelVersions : [];
       const validVersions = [];
@@ -468,7 +485,7 @@ export function createCivitaiClient({
             previewUrl,
             images: displayImgs,
             description: stripCivitaiHtml(v.description || '', 1200),
-            alreadyInstalled: isFilenameInstalled(safeFile),
+            alreadyInstalled: isFilenameInstalled(safeFile, sharedRoots),
           });
           if (validVersions.length >= 12) break;
         }
@@ -556,6 +573,7 @@ export function createCivitaiClient({
         });
         req.on('response', () => {
           signal?.removeEventListener('abort', onAbort);
+          try { req.setTimeout(0); } catch {}
         });
         req.setTimeout(30_000, () => {
           req.destroy(new Error('下载连接超时'));
@@ -725,6 +743,7 @@ export function createCivitaiClient({
       finishedAt: 0,
     };
     const ac = new AbortController();
+    pruneImportsMap(100);
     imports.set(jobId, job);
     activeByVersionId.set(cleanVerId, jobId);
     activeByTargetPath.set(finalCanon, jobId);
@@ -751,15 +770,27 @@ export function createCivitaiClient({
 
         await new Promise((resolve, reject) => {
           let settled = false;
+          let resEnded = false;
+          const cleanupListeners = () => {
+            ac.signal.removeEventListener('abort', onAbort);
+            try { res.setTimeout?.(0); } catch {}
+          };
           const fail = (err) => {
             if (settled) return;
             settled = true;
+            cleanupListeners();
             try { res.destroy(); } catch {}
             try { ws.destroy(); } catch {}
             reject(err);
           };
           const onAbort = () => fail(new Error('ABORTED'));
           ac.signal.addEventListener('abort', onAbort, { once: true });
+          res.setTimeout?.(45_000, () => fail(new Error('下载数据流超时')));
+          res.once('end', () => { resEnded = true; });
+          res.once('aborted', () => fail(new Error('下载连接意外中断')));
+          res.once('close', () => {
+            if (!settled && !resEnded && res.complete !== true) fail(new Error('下载连接提前关闭'));
+          });
 
           res.on('data', (chunk) => {
             job.bytesDownloaded += chunk.length;
@@ -771,8 +802,11 @@ export function createCivitaiClient({
           res.on('error', fail);
           ws.on('error', fail);
           ws.on('finish', () => {
-            ac.signal.removeEventListener('abort', onAbort);
-            if (!settled) { settled = true; resolve(); }
+            if (!settled) {
+              settled = true;
+              cleanupListeners();
+              resolve();
+            }
           });
           res.pipe(ws);
         });
@@ -877,7 +911,14 @@ export function createCivitaiClient({
         } catch {}
         try { onImported?.(job); } catch {}
       } catch (err) {
-        try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
+        if (ws && !ws.closed) {
+          await new Promise((r) => {
+            const t = setTimeout(r, 1500);
+            t.unref?.();
+            ws.once('close', () => { clearTimeout(t); r(); });
+          });
+        }
+        await fs.promises.unlink(partPath).catch(() => {});
         if (job.status !== 'cancelled') {
           job.status = err?.message === 'ABORTED' ? 'cancelled' : 'failed';
           job.error = err?.message === 'ABORTED' ? '已取消导入' : redactKeyFromText(err?.message || String(err), apiKey);
@@ -1005,9 +1046,11 @@ export function createCivitaiClient({
   }
 
   function hydrateSavedList(list = []) {
+    const cfg = getConfig?.() || {};
+    const sharedRoots = resolveModelSearchRoots({ comfyDir: cfg.comfyDir || '', comfyModelsDir: cfg.comfyModelsDir || '' });
     return (Array.isArray(list) ? list : []).map((it) => {
       const vers = Array.isArray(it.versions) && it.versions.length
-        ? it.versions.map((v) => ({ ...v, alreadyInstalled: isFilenameInstalled(v.filename) }))
+        ? it.versions.map((v) => ({ ...v, alreadyInstalled: isFilenameInstalled(v.filename, sharedRoots) }))
         : [{
             versionId: it.versionId,
             versionName: it.versionName || '',
@@ -1019,11 +1062,11 @@ export function createCivitaiClient({
             previewUrl: it.previewUrl || '',
             images: it.images || [],
             description: '',
-            alreadyInstalled: isFilenameInstalled(it.filename),
+            alreadyInstalled: isFilenameInstalled(it.filename, sharedRoots),
           }];
       return {
         ...it,
-        alreadyInstalled: isFilenameInstalled(it.filename) || vers.some((v) => v.alreadyInstalled),
+        alreadyInstalled: isFilenameInstalled(it.filename, sharedRoots) || vers.some((v) => v.alreadyInstalled),
         versions: vers,
       };
     });

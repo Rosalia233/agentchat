@@ -5,7 +5,7 @@
  *   对既有相关 `.py` 测试运行 `python -m pytest -q --maxfail=8`（45s 硬超时 + 输出字节上限），
  *   无相关测试时退回 `py_compile`（仅标记 `syntaxOnly: true`，绝不当作全量测试通过）。
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { discoverRelatedRepoTests } from './delivery-gate.js';
@@ -119,7 +119,9 @@ function killProcessTree(child) {
   const pid = child.pid;
   if (process.platform === 'win32' && pid) {
     try {
-      execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 4000, stdio: 'ignore' });
+      const tk = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      tk.on('error', () => {});
+      tk.unref?.();
       return;
     } catch {}
   }

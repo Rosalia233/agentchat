@@ -34,6 +34,8 @@
     llamaAdvExpanded: false,
     llamaImportOpen: false,
     llamaImportText: '',
+    llamaCliWarnings: [],
+    llamaIniEditor: { open: false, path: '', content: '', loading: false, saving: false, error: '' },
     strataImportOpen: false,
     strataImportText: '',
     fleetEditor: null, // null | { isNew, ...slotFields }
@@ -91,6 +93,39 @@
   }) || '';
 
   const CH_KNOWN_KV_TYPES = new Set(['f16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl']);
+  function diagnoseCliCommandPitfallsUi(raw = '', { engine = 'llama', fromIni = false } = {}) {
+    const warnings = [];
+    if (fromIni || engine !== 'llama') return warnings;
+    const text = String(raw || '').trim();
+    if (!text) return warnings;
+    if (/(?:^|\s)--(?:load-on-startup|load-mode)(?:=|\s|$)/i.test(text)) {
+      warnings.push({
+        code: 'ini_only_flag',
+        message: '检测到 --load-on-startup / --load-mode（部分版本仅支持写入 models.ini，放命令行会报错），建议改用上方 models.ini 模式或移除。',
+      });
+    }
+    if (/(?:^|\s)--(?:mmproj-offload|jinja|mlock|no-mmap|kv-unified|moe-cache-fit|cache-idle-slots)\s+(?:true|false)(?=\s|$)/i.test(text)) {
+      warnings.push({
+        code: 'bool_literal_on_switch',
+        message: '检测到开关参数后带了 true/false（如 --mmproj-offload true），llama-server 命令行开关不能加 true/false，可点下方按钮一键修正。',
+      });
+    }
+    if (/(?:^|\s)--reasoning(?=\s+--)/i.test(text)) {
+      warnings.push({
+        code: 'bare_reasoning_flag',
+        message: '检测到 --reasoning 后面直接跟了下一个 -- 参数，它会把下一个参数吞成自己的值而报错，应写为 --reasoning on 或 --reasoning off。',
+      });
+    }
+    return warnings;
+  }
+  function cleanCliPitfallsTextUi(raw = '') {
+    let s = String(raw || '').trim();
+    s = s.replace(/(^|\s)--((?:mmproj-offload|jinja|mlock|no-mmap|kv-unified|moe-cache-fit|cache-idle-slots))\s+true(?=\s|$)/gi, '$1--$2');
+    s = s.replace(/(^|\s)--(?:mmproj-offload|jinja|mlock|no-mmap|kv-unified|moe-cache-fit|cache-idle-slots)\s+false(?=\s|$)/gi, ' ');
+    s = s.replace(/(^|\s)--reasoning(?=\s+--)/gi, '$1--reasoning on');
+    s = s.replace(/(^|\s)--(?:load-on-startup|load-mode)(?:=(?:"[^"]*"|'[^']*'|\S+)|\s+(?![-])(?:"[^"]*"|'[^']*'|\S+))?/gi, ' ');
+    return s.replace(/\s+/g, ' ').trim();
+  }
   function tokenizeCliUi(raw) {
     const s = String(raw || '').trim();
     if (!s) return [];
@@ -311,7 +346,13 @@
       }
     }
     patch.extraArgs = extraTokens.join(' ').slice(0, 2000);
-    return { patch, mappedCount, extraCount: extraTokens.length, fromIni: looksLikeIni };
+    return {
+      patch,
+      mappedCount,
+      extraCount: extraTokens.length,
+      fromIni: looksLikeIni,
+      warnings: diagnoseCliCommandPitfallsUi(input, { engine, fromIni: looksLikeIni }),
+    };
   }
 
   function fmtGB(mb) {
@@ -511,7 +552,7 @@
     `;
   }
 
-  function renderGpuCard(gpu, breakdown, history, powerRange) {
+  function buildGpuLiveParts(gpu, breakdown) {
     const bd = breakdown || { totalMB: gpu.memTotalMB || 0, usedMB: gpu.memUsedMB || 0, freeMB: Math.max(0, (gpu.memTotalMB || 0) - (gpu.memUsedMB || 0)), segments: [] };
     const totalMB = Math.max(1, bd.totalMB || gpu.memTotalMB || 1);
     const segsHtml = (bd.segments || [])
@@ -531,6 +572,29 @@
       ? `${gpu.powerDrawW}W${gpu.powerLimitW ? ` / ${Math.round(gpu.powerLimitW)}W` : ''}`
       : '--';
     const fanText = gpu.fanPct !== null ? `${gpu.fanPct}%` : '--';
+
+    const metaHtml = `<span>功耗 <b>${esc(powerText)}</b></span><span>风扇 <b>${esc(fanText)}</b></span>`;
+    const gaugesHtml = `
+      ${renderArcGauge({ value: gpu.utilPct, max: 100, unit: '%', label: '核心负载', subLabel: `功耗 ${powerText}`, kind: 'pct' })}
+      ${renderArcGauge({ value: gpu.tempC, max: 100, unit: '°C', label: '核心温度', subLabel: `风扇 ${fanText}`, kind: 'temp' })}
+      ${renderArcGauge({ value: gpu.vramPct, max: 100, unit: '%', label: '显存占用', subLabel: `${fmtGB(gpu.memUsedMB)} / ${fmtGB(gpu.memTotalMB)}`, kind: 'pct' })}
+    `;
+    const vramHtml = `
+      <div class="ch-vram-top">
+        <span>引擎级显存分布</span>
+        <span>已用 <b>${esc(fmtGB(bd.usedMB))}</b> / 总计 ${esc(fmtGB(bd.totalMB))}</span>
+      </div>
+      <div class="ch-vram-bar">${segsHtml}</div>
+      <div class="ch-vram-legend">
+        ${legendItems}
+        <span class="ch-leg-item"><i class="ch-leg-dot seg-free"></i>空闲可用 <b>${esc(fmtGB(bd.freeMB))}</b></span>
+      </div>
+    `;
+    return { powerText, fanText, metaHtml, gaugesHtml, vramHtml };
+  }
+
+  function renderGpuCard(gpu, breakdown, history, powerRange) {
+    const liveParts = buildGpuLiveParts(gpu, breakdown);
 
     const minW = powerRange?.minW || null;
     const maxW = powerRange?.maxW || null;
@@ -564,33 +628,16 @@
     ` : '';
 
     return `
-      <article class="ch-card">
+      <article class="ch-card ch-gpu-card" data-gpu-index="${gpu.index}">
         <div class="ch-gpu-head">
           <div class="ch-gpu-name-wrap">
             <span class="ch-gpu-idx">GPU ${gpu.index}</span>
             <span class="ch-gpu-name" title="${esc(gpu.name)}">${esc(gpu.name)}</span>
           </div>
-          <div class="ch-gpu-meta">
-            <span>功耗 <b>${esc(powerText)}</b></span>
-            <span>风扇 <b>${esc(fanText)}</b></span>
-          </div>
+          <div class="ch-gpu-meta">${liveParts.metaHtml}</div>
         </div>
-        <div class="ch-gauges">
-          ${renderArcGauge({ value: gpu.utilPct, max: 100, unit: '%', label: '核心负载', subLabel: `功耗 ${powerText}`, kind: 'pct' })}
-          ${renderArcGauge({ value: gpu.tempC, max: 100, unit: '°C', label: '核心温度', subLabel: `风扇 ${fanText}`, kind: 'temp' })}
-          ${renderArcGauge({ value: gpu.vramPct, max: 100, unit: '%', label: '显存占用', subLabel: `${fmtGB(gpu.memUsedMB)} / ${fmtGB(gpu.memTotalMB)}`, kind: 'pct' })}
-        </div>
-        <div class="ch-vram-block">
-          <div class="ch-vram-top">
-            <span>引擎级显存分布</span>
-            <span>已用 <b>${esc(fmtGB(bd.usedMB))}</b> / 总计 ${esc(fmtGB(bd.totalMB))}</span>
-          </div>
-          <div class="ch-vram-bar">${segsHtml}</div>
-          <div class="ch-vram-legend">
-            ${legendItems}
-            <span class="ch-leg-item"><i class="ch-leg-dot seg-free"></i>空闲可用 <b>${esc(fmtGB(bd.freeMB))}</b></span>
-          </div>
-        </div>
+        <div class="ch-gauges">${liveParts.gaugesHtml}</div>
+        <div class="ch-vram-block">${liveParts.vramHtml}</div>
         ${powerSliderHtml}
         <div class="ch-spark-row">
           ${renderSparkline(history, 'maxGpuUtilPct', '#46bf72', 100)}
@@ -842,6 +889,55 @@
     return { score: 42, tier: 'heavy', label: '硬件吃紧', color: '#949494', reqGB, strataReady };
   }
 
+  function renderCuratedStoreCardsHtml(ov) {
+    const hw = ov?.hardware;
+    const ollama = ov?.engines?.ollama || { online: false, models: [] };
+    const curated = Array.isArray(ov?.curatedOllamaModels) ? ov.curatedOllamaModels : [];
+    const pullJob = ov?.ollamaPullJob || null;
+    const installedSet = new Set((ollama.models || []).map((m) => m.name));
+    const q = String(state.storeQuery || '').trim().toLowerCase();
+    const scored = curated
+      .map((c) => ({ ...c, fit: scoreModelForDevice(c, hw) }))
+      .filter((c) => {
+        if (state.storeCat === 'strata' && !c.strataReady) return false;
+        if (state.storeCat !== 'all' && state.storeCat !== 'strata' && c.cat !== state.storeCat) return false;
+        if (q && !`${c.id} ${c.name} ${c.tag} ${c.desc}`.toLowerCase().includes(q)) return false;
+        return true;
+      })
+      .sort((a, b) => {
+        if (state.storeSort === 'fit') {
+          return (b.fit.score - a.fit.score) || ((b.downloads || 0) - (a.downloads || 0));
+        }
+        return ((b.downloads || 0) - (a.downloads || 0)) || (b.fit.score - a.fit.score);
+      });
+    return scored.length ? scored.map((c) => {
+      const has = installedSet.has(c.id);
+      const hfRepo = /^hf\.co\//i.test(c.id) ? c.id.replace(/^hf\.co\//i, '').split(':')[0] : '';
+      return `
+        <div class="ch-store-card">
+          <div>
+            <div class="ch-engine-head" style="margin-bottom:5px;">
+              <b style="font-size:13px;">${esc(c.name)}</b>
+              <span class="ch-status-chip" style="color:${c.fit.color};border-color:${c.fit.color}55;background:${c.fit.color}16;">${c.fit.score}分 · ${esc(c.fit.label)}</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+              <span class="ch-proc-tag">${esc(c.vramHint)}</span>
+              <span class="ch-proc-tag">${esc(c.tag)}</span>
+            </div>
+            <div class="ch-store-desc">${esc(c.desc)}</div>
+          </div>
+          <div class="ch-engine-foot" style="justify-content:space-between;flex-wrap:wrap;">
+            <code style="font-size:10.5px;color:var(--muted-text,#949494);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;" title="${esc(c.id)}">${esc(c.id)}</code>
+            <div style="display:inline-flex;gap:5px;">
+              ${hfRepo ? `<button type="button" class="ch-btn sm primary" data-ch-gguf-pick="${esc(hfRepo)}">⬇ 直下 GGUF</button>` : ''}
+              <button type="button" class="ch-btn sm ${!hfRepo && !has ? 'primary' : ''}" data-ch-ollama-pull="${esc(c.id)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>${has ? 'Ollama 重拉' : 'Ollama 拉取'}</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('') : '<div class="ch-empty" style="grid-column:1/-1;">没有匹配的预设模型，切到「🌐 全网实时搜 HuggingFace GGUF」可搜全网 10 万+ 魔改模型！</div>';
+  }
+
   function renderStore(ov) {
     const lc = ov?.llamaConfig || {};
     const sc = ov?.strataConfig || {};
@@ -1000,21 +1096,6 @@
             ['fast', '轻量极速'],
             ['embed', '向量嵌入'],
           ];
-          const q = String(state.storeQuery || '').trim().toLowerCase();
-          const scored = curated
-            .map((c) => ({ ...c, fit: scoreModelForDevice(c, hw) }))
-            .filter((c) => {
-              if (state.storeCat === 'strata' && !c.strataReady) return false;
-              if (state.storeCat !== 'all' && state.storeCat !== 'strata' && c.cat !== state.storeCat) return false;
-              if (q && !`${c.id} ${c.name} ${c.tag} ${c.desc}`.toLowerCase().includes(q)) return false;
-              return true;
-            })
-            .sort((a, b) => {
-              if (state.storeSort === 'fit') {
-                return (b.fit.score - a.fit.score) || ((b.downloads || 0) - (a.downloads || 0));
-              }
-              return ((b.downloads || 0) - (a.downloads || 0)) || (b.fit.score - a.fit.score);
-            });
           return `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:2px;">
               <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1022,33 +1103,8 @@
               </div>
               <input type="text" class="ch-input" id="ch-store-search" style="width:200px;height:28px;" value="${esc(state.storeQuery || '')}" placeholder="筛选模型（如 qwen4 / 魔改）…" />
             </div>
-            <div class="ch-store-grid">
-              ${scored.length ? scored.map((c) => {
-                const has = installedSet.has(c.id);
-                const hfRepo = /^hf\.co\//i.test(c.id) ? c.id.replace(/^hf\.co\//i, '').split(':')[0] : '';
-                return `
-                  <div class="ch-store-card">
-                    <div>
-                      <div class="ch-engine-head" style="margin-bottom:5px;">
-                        <b style="font-size:13px;">${esc(c.name)}</b>
-                        <span class="ch-status-chip" style="color:${c.fit.color};border-color:${c.fit.color}55;background:${c.fit.color}16;">${c.fit.score}分 · ${esc(c.fit.label)}</span>
-                      </div>
-                      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
-                        <span class="ch-proc-tag">${esc(c.vramHint)}</span>
-                        <span class="ch-proc-tag">${esc(c.tag)}</span>
-                      </div>
-                      <div class="ch-store-desc">${esc(c.desc)}</div>
-                    </div>
-                    <div class="ch-engine-foot" style="justify-content:space-between;flex-wrap:wrap;">
-                      <code style="font-size:10.5px;color:var(--muted-text,#949494);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:130px;" title="${esc(c.id)}">${esc(c.id)}</code>
-                      <div style="display:inline-flex;gap:5px;">
-                        ${hfRepo ? `<button type="button" class="ch-btn sm primary" data-ch-gguf-pick="${esc(hfRepo)}">⬇ 直下 GGUF</button>` : ''}
-                        <button type="button" class="ch-btn sm ${!hfRepo && !has ? 'primary' : ''}" data-ch-ollama-pull="${esc(c.id)}" ${!ollama.online || state.busyAction || pullJob?.active ? 'disabled' : ''}>${has ? 'Ollama 重拉' : 'Ollama 拉取'}</button>
-                      </div>
-                    </div>
-                  </div>
-                `;
-              }).join('') : '<div class="ch-empty" style="grid-column:1/-1;">没有匹配的预设模型，切到「🌐 全网实时搜 HuggingFace GGUF」可搜全网 10 万+ 魔改模型！</div>'}
+            <div class="ch-store-grid" id="ch-curated-store-grid">
+              ${renderCuratedStoreCardsHtml(ov)}
             </div>
           `;
         })() : (() => {
@@ -1238,10 +1294,25 @@
             <div class="ch-input-row">
               <input type="text" class="ch-input" id="ch-lc-preset-file" value="${esc(lc.modelsPresetPath || '')}" placeholder="例如 D:\\AI\\models.ini（留空则使用下方单模型模式）" />
               ${chPickBtn('file', 'ch-lc-preset-file', '选择 models.ini 预设文件', 'ini')}
-              ${lc.modelsPresetPath ? '<button type="button" class="ch-btn sm ch-pick-btn" id="ch-lc-preset-clear">清除</button>' : ''}
+              ${lc.modelsPresetPath ? '<button type="button" class="ch-btn sm ch-pick-btn" id="ch-lc-preset-edit">📝 编辑 INI</button><button type="button" class="ch-btn sm ch-pick-btn" id="ch-lc-preset-clear">清除</button>' : ''}
             </div>
             ${lc.modelsPresetPath ? '<span style="font-size:11.5px;color:#5fd38d;">✓ 已启用 --models-preset 模式：启动时将直接加载该 INI 文件 + 端口 + 附加 CLI 参数</span>' : ''}
           </label>
+          ${state.llamaIniEditor.open ? `
+            <div id="ch-lc-ini-editor" class="ch-field ch-field-wide" style="margin-top:4px;padding:10px 12px;border-radius:10px;border:1px solid rgba(91,156,246,0.35);background:rgba(91,156,246,0.06);display:flex;flex-direction:column;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;">
+                <b>📝 编辑 presets INI：<code>${esc(state.llamaIniEditor.path || lc.modelsPresetPath)}</code></b>
+                <span class="ch-muted" style="font-size:11px;">直接修改保存后重启 llama-server 生效</span>
+              </div>
+              ${state.llamaIniEditor.loading ? '<div class="ch-muted" style="font-size:12px;">正在读取 INI 文件…</div>' : ''}
+              ${state.llamaIniEditor.error ? `<div style="font-size:12px;color:#ff9aa5;">${esc(state.llamaIniEditor.error)}</div>` : ''}
+              <textarea id="ch-lc-ini-content" class="ch-input" rows="12" style="height:auto;padding:8px 10px;font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.45;resize:vertical;" ${state.llamaIniEditor.loading ? 'disabled' : ''}>${esc(state.llamaIniEditor.content || '')}</textarea>
+              <div style="display:flex;gap:8px;justify-content:flex-end;">
+                <button type="button" class="ch-btn sm" id="ch-lc-ini-close">关闭</button>
+                <button type="button" class="ch-btn sm primary" id="ch-lc-ini-save" ${state.llamaIniEditor.loading || state.llamaIniEditor.saving ? 'disabled' : ''}>${state.llamaIniEditor.saving ? '保存中…' : '保存 INI'}</button>
+              </div>
+            </div>
+          ` : ''}
           <label class="ch-field ch-field-wide">
             <span>GGUF 模型目录（保存后自动扫描 .gguf，也是商店直下默认目录）</span>
             <div class="ch-input-row">
@@ -1367,6 +1438,25 @@
           <code id="ch-lc-cmd-text">${esc(ov?.llamaCmdPreview || 'llama-server ...')}</code>
           <button type="button" class="ch-btn sm" data-ch-copy-text="${esc(ov?.llamaCmdPreview || '')}">📋 复制命令</button>
         </div>
+        ${(() => {
+          const liveWarn = diagnoseCliCommandPitfallsUi(lc.extraArgs || '', { engine: 'llama', fromIni: false });
+          const seen = new Set();
+          const allWarn = [...(state.llamaCliWarnings || []), ...liveWarn].filter((w) => {
+            if (!w?.message || seen.has(w.code || w.message)) return false;
+            seen.add(w.code || w.message);
+            return true;
+          });
+          if (!allWarn.length) return '';
+          return `
+            <div id="ch-lc-pitfalls-box" style="padding:9px 12px;border-radius:9px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);font-size:12px;line-height:1.5;display:flex;flex-direction:column;gap:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <b style="color:#fbbf24;">⚠ 启动参数常见坑提醒</b>
+                <button type="button" class="ch-btn sm primary" id="ch-lc-fix-pitfalls" ${state.busyAction ? 'disabled' : ''}>✨ 一键自动清理修复</button>
+              </div>
+              ${allWarn.map((w) => `<div style="color:var(--text,#ededed);">• ${esc(w.message)}</div>`).join('')}
+            </div>
+          `;
+        })()}
 
         <div class="ch-engine-foot">
           <button type="button" class="ch-btn" id="ch-lc-save" ${state.busyAction ? 'disabled' : ''}>保存配置并扫描 GGUF</button>
@@ -1476,7 +1566,7 @@
           <button type="button" class="ch-btn" id="ch-sc-stop" ${state.busyAction || !strata.managedRunning ? 'disabled' : ''}>■ 停止</button>
         </div>
 
-        ${strataLogs.length ? `<div class="ch-console">${esc(strataLogs.join('\n'))}</div>` : ''}
+        ${strataLogs.length ? `<div class="ch-console" id="ch-sc-log">${esc(strataLogs.join('\n'))}</div>` : '<div class="ch-console" id="ch-sc-log" hidden style="display:none;"></div>'}
       </section>
         </div>
       </details>
@@ -2545,17 +2635,17 @@
             <div class="ch-kpi-row">
               <div class="ch-kpi-left">
                 <span class="ch-kpi-label">总显存占用</span>
-                <span class="ch-kpi-sub">${totalVramMB ? `共 ${fmtGB(totalVramMB)}` : '未检测'}${maxTempC !== null ? ` · ${maxTempC}°C` : ''}</span>
+                <span class="ch-kpi-sub" data-ch-kpi="vram-sub">${totalVramMB ? `共 ${fmtGB(totalVramMB)}` : '未检测'}${maxTempC !== null ? ` · ${maxTempC}°C` : ''}</span>
               </div>
-              <span class="ch-kpi-val">${totalVramMB ? fmtGB(totalVramUsedMB) : '--'}</span>
+              <span class="ch-kpi-val" data-ch-kpi="vram-val">${totalVramMB ? fmtGB(totalVramUsedMB) : '--'}</span>
             </div>
-            <div class="ch-kpi-bar"><i style="width:${totalVramMB ? Math.min(100, Math.round((totalVramUsedMB / totalVramMB) * 100)) : 0}%;background:#5b9cf6;"></i></div>
+            <div class="ch-kpi-bar"><i data-ch-kpi="vram-bar" style="width:${totalVramMB ? Math.min(100, Math.round((totalVramUsedMB / totalVramMB) * 100)) : 0}%;background:#5b9cf6;"></i></div>
           </div>
           <div class="ch-kpi-card">
             <div class="ch-kpi-row">
               <div class="ch-kpi-left">
                 <span class="ch-kpi-label">运行实例 & 负载</span>
-                <span class="ch-kpi-sub">${gpus.length ? `功耗 ${totalPowerW.toFixed(0)}W / ${Math.round(totalLimitW || 0)}W` : 'CPU 模式'} · ${esc(ov?.profileMeta?.name || '平衡调度')}</span>
+                <span class="ch-kpi-sub" data-ch-kpi="power-sub">${gpus.length ? `功耗 ${totalPowerW.toFixed(0)}W / ${Math.round(totalLimitW || 0)}W` : 'CPU 模式'} · ${esc(ov?.profileMeta?.name || '平衡调度')}</span>
               </div>
               <span class="ch-kpi-val">${portMatrix.length ? `${onlinePorts} / ${portMatrix.length} 在线` : '--'}</span>
             </div>
@@ -2730,24 +2820,37 @@
       state.ggufPicker = { repo: '', loading: false, error: '', files: [], mirror: '' };
       render();
     });
-    state.root.querySelectorAll('[data-ch-gguf-pick]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        const repo = btn.getAttribute('data-ch-gguf-pick') || '';
-        if (!repo) return;
-        const request = state.ggufPicker = { repo, loading: true, error: '', files: [], mirror: state.overview?.hfMirrorUrl || '' };
-        render();
-        state.root.querySelector('.ch-gguf-picker')?.scrollIntoView({block:'nearest'});
-        try {
-          const res = await computeApi(`/api/collab/comfy/compute/models/files?repo=${encodeURIComponent(repo)}`);
-          if (state.ggufPicker !== request) return;
-          state.ggufPicker = { repo: res.repo || repo, loading: false, error: '', files: Array.isArray(res.files) ? res.files : [], mirror: res.mirror || '' };
-        } catch (err) {
-          if (state.ggufPicker !== request) return;
-          state.ggufPicker = { repo, loading: false, error: err?.message || '获取仓库文件列表失败', files: [], mirror: '' };
-        }
-        if (state.open && state.activeTab === 'engines') render();
+    const bindStoreActionButtons = (scopeEl) => {
+      if (!scopeEl) return;
+      scopeEl.querySelectorAll('[data-ch-gguf-pick]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const repo = btn.getAttribute('data-ch-gguf-pick') || '';
+          if (!repo) return;
+          const request = state.ggufPicker = { repo, loading: true, error: '', files: [], mirror: state.overview?.hfMirrorUrl || '' };
+          render();
+          state.root.querySelector('.ch-gguf-picker')?.scrollIntoView({block:'nearest'});
+          try {
+            const res = await computeApi(`/api/collab/comfy/compute/models/files?repo=${encodeURIComponent(repo)}`);
+            if (state.ggufPicker !== request) return;
+            state.ggufPicker = { repo: res.repo || repo, loading: false, error: '', files: Array.isArray(res.files) ? res.files : [], mirror: res.mirror || '' };
+          } catch (err) {
+            if (state.ggufPicker !== request) return;
+            state.ggufPicker = { repo, loading: false, error: err?.message || '获取仓库文件列表失败', files: [], mirror: '' };
+          }
+          if (state.open && state.activeTab === 'engines') render();
+        });
       });
-    });
+      scopeEl.querySelectorAll('[data-ch-ollama-pull]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const model = btn.getAttribute('data-ch-ollama-pull');
+          runAction(() => computeApi('/api/collab/comfy/compute/ollama/pull', {
+            method: 'POST',
+            body: JSON.stringify({ model }),
+          }), `已开始后台拉取 ${model}`);
+        });
+      });
+    };
+    bindStoreActionButtons(state.root);
     state.root.querySelectorAll('[data-ch-gguf-dl]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const raw = btn.getAttribute('data-ch-gguf-dl') || '';
@@ -2838,15 +2941,6 @@
     });
 
     // Module 2: Ollama pull / delete & Quick Chat Sandbox
-    state.root.querySelectorAll('[data-ch-ollama-pull]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const model = btn.getAttribute('data-ch-ollama-pull');
-        runAction(() => computeApi('/api/collab/comfy/compute/ollama/pull', {
-          method: 'POST',
-          body: JSON.stringify({ model }),
-        }), `已开始后台拉取 ${model}`);
-      });
-    });
     state.root.querySelector('#ch-ollama-pull-btn')?.addEventListener('click', () => {
       const model = state.root.querySelector('#ch-ollama-pull-input')?.value?.trim() || '';
       if (!model) { showToast('请输入模型名（如 qwen3:8b）', true); return; }
@@ -3806,12 +3900,13 @@
         };
         state.llamaImportOpen = false;
         state.llamaImportText = '';
+        state.llamaCliWarnings = Array.isArray(parsed.warnings) ? parsed.warnings : [];
         if (parsed.patch.extraArgs || parsed.patch.mmprojPath || parsed.patch.flashAttn || parsed.patch.nCpuMoe || parsed.patch.ubatchSize) {
           state.llamaAdvExpanded = true;
         }
         const tip = parsed.patch.modelsPresetPath
           ? `✅ 已导入 --models-preset 预设配置（附加参数 ${parsed.extraCount} 项）`
-          : `✅ 已从${parsed.fromIni ? ' INI 片段' : '启动命令'}拆填 ${parsed.mappedCount} 项参数，其余 ${parsed.extraCount} 项无损保留至附加 CLI 参数`;
+          : `✅ 已从${parsed.fromIni ? ' INI 片段' : '启动命令'}拆填 ${parsed.mappedCount} 项参数，其余 ${parsed.extraCount} 项无损保留至附加 CLI 参数${state.llamaCliWarnings.length ? `（发现 ${state.llamaCliWarnings.length} 条参数避坑提示）` : ''}`;
         runAction(() => computeApi('/api/collab/comfy/compute/config', {
           method: 'POST',
           body: JSON.stringify({ llamaConfig: merged }),
@@ -3819,6 +3914,62 @@
       } catch (err) {
         showToast(err?.message || '解析命令失败', true);
       }
+    });
+    state.root.querySelector('#ch-lc-fix-pitfalls')?.addEventListener('click', () => {
+      const curCfg = readLlamaForm();
+      const cleaned = cleanCliPitfallsTextUi(curCfg.extraArgs || '');
+      state.llamaCliWarnings = [];
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST',
+        body: JSON.stringify({ llamaConfig: { ...curCfg, extraArgs: cleaned } }),
+      }), '✨ 已一键修复命令行冲突参数并保存');
+    });
+    state.root.querySelector('#ch-lc-preset-edit')?.addEventListener('click', async () => {
+      const p = state.root.querySelector('#ch-lc-preset-file')?.value?.trim() || state.overview?.llamaConfig?.modelsPresetPath || '';
+      if (!p) { showToast('请先选择或填写 models.ini 文件路径', true); return; }
+      if (state.llamaIniEditor.open && state.llamaIniEditor.path === p) {
+        state.llamaIniEditor.open = false;
+        render();
+        return;
+      }
+      state.llamaIniEditor = { open: true, path: p, content: '', loading: true, saving: false, error: '' };
+      render();
+      try {
+        const res = await computeApi('/api/collab/comfy/compute/llama/preset-ini/read', {
+          method: 'POST',
+          body: JSON.stringify({ path: p }),
+        });
+        state.llamaIniEditor = { open: true, path: res.path || p, content: res.content || '', loading: false, saving: false, error: '' };
+      } catch (err) {
+        state.llamaIniEditor = { open: true, path: p, content: '', loading: false, saving: false, error: err?.message || '读取 INI 失败' };
+      }
+      render();
+    });
+    state.root.querySelector('#ch-lc-ini-close')?.addEventListener('click', () => {
+      state.llamaIniEditor.open = false;
+      render();
+    });
+    state.root.querySelector('#ch-lc-ini-save')?.addEventListener('click', async () => {
+      const p = state.llamaIniEditor.path || state.root.querySelector('#ch-lc-preset-file')?.value?.trim() || '';
+      const content = state.root.querySelector('#ch-lc-ini-content')?.value ?? '';
+      if (!p) { showToast('缺少 INI 文件路径', true); return; }
+      state.llamaIniEditor.content = content;
+      state.llamaIniEditor.saving = true;
+      state.llamaIniEditor.error = '';
+      render();
+      try {
+        const res = await computeApi('/api/collab/comfy/compute/llama/preset-ini/write', {
+          method: 'POST',
+          body: JSON.stringify({ path: p, content }),
+        });
+        state.llamaIniEditor.saving = false;
+        showToast(`✅ 已保存 INI (${res.bytes ?? content.length} 字节)，重启 llama-server 后生效`);
+      } catch (err) {
+        state.llamaIniEditor.saving = false;
+        state.llamaIniEditor.error = err?.message || '保存 INI 失败';
+        showToast(state.llamaIniEditor.error, true);
+      }
+      render();
     });
     state.root.querySelector('#ch-lc-preset-clear')?.addEventListener('click', () => {
       const inp = state.root.querySelector('#ch-lc-preset-file');
@@ -4140,13 +4291,31 @@
         render();
       });
     });
-    state.root.querySelector('#ch-store-search')?.addEventListener('input', (e) => {
-      state.storeQuery = e.target.value || '';
-      const pos = e.target.selectionStart;
-      render();
-      const inp = state.root.querySelector('#ch-store-search');
-      if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
-    });
+    const storeSearchEl = state.root.querySelector('#ch-store-search');
+    if (storeSearchEl) {
+      let storeComposing = false;
+      const applyStoreSearch = () => {
+        state.storeQuery = storeSearchEl.value || '';
+        const gridEl = state.root.querySelector('#ch-curated-store-grid');
+        if (gridEl) {
+          gridEl.innerHTML = renderCuratedStoreCardsHtml(state.overview);
+          bindStoreActionButtons(gridEl);
+        } else {
+          render();
+          const inp = state.root.querySelector('#ch-store-search');
+          if (inp) inp.focus();
+        }
+      };
+      storeSearchEl.addEventListener('compositionstart', () => { storeComposing = true; });
+      storeSearchEl.addEventListener('compositionend', () => {
+        storeComposing = false;
+        applyStoreSearch();
+      });
+      storeSearchEl.addEventListener('input', (e) => {
+        if (e.isComposing || storeComposing) return;
+        applyStoreSearch();
+      });
+    }
 
     // Custom model directories add / remove
     state.root.querySelector('#ch-cdir-add')?.addEventListener('click', () => {
@@ -4204,26 +4373,86 @@
 
   function overviewSignature(ov) {
     const hw = ov?.hardware;
-    // Keep sampling timestamps and live charts out of the structural DOM key.
+    // Keep sampling timestamps and live numeric telemetry out of the structural DOM key.
     return JSON.stringify([state.error, state.activeTab, ov && {
-      ...ov, sampledAt:undefined,
-      hardware:hw && {...hw, sampledAt:undefined, cpu:undefined, history:undefined, ram:{totalGB:hw.ram?.totalGB}},
+      ...ov,
+      sampledAt: undefined,
+      llamaLogs: undefined,
+      strataLogs: undefined,
+      vramBreakdown: undefined,
+      fleet: Array.isArray(ov.fleet)
+        ? ov.fleet.map((inst) => (inst ? { ...inst, uptimeSec: undefined } : inst))
+        : ov.fleet,
+      hardware: hw && {
+        ...hw,
+        sampledAt: undefined,
+        cpu: undefined,
+        history: undefined,
+        ram: { totalGB: hw.ram?.totalGB },
+        gpus: Array.isArray(hw.gpus)
+          ? hw.gpus.map((g) => (g ? { index: g.index, name: g.name, memTotalMB: g.memTotalMB, powerLimitW: g.powerLimitW } : g))
+          : hw.gpus,
+      },
     }]);
   }
 
   function updateLiveMetrics(ov, previous) {
-    if (state.activeTab === 'settings') syncLlamaLive(ov);
+    if (state.activeTab === 'settings') {
+      syncLlamaLive(ov);
+      const scLog = state.root.querySelector('#ch-sc-log');
+      if (scLog) {
+        const scText = (ov?.strataLogs || []).join('\n');
+        const showSc = Boolean(scText);
+        scLog.hidden = !showSc;
+        scLog.style.display = showSc ? '' : 'none';
+        if (scLog.textContent !== scText) {
+          const stickBottom = scLog.scrollHeight - scLog.clientHeight - scLog.scrollTop < 4;
+          scLog.textContent = scText;
+          if (stickBottom) scLog.scrollTop = scLog.scrollHeight;
+        }
+      }
+    }
     const stamp = state.root.querySelector('#ch-stamp');
     if (stamp && ov) stamp.textContent = '上次刷新 ' + fmtTime(ov.sampledAt);
-    if (state.activeTab !== 'overview') return;
     const hw = ov?.hardware;
-    const metrics = h => JSON.stringify([h?.cpu,h?.ram,h?.history]);
-    if (metrics(hw) === metrics(previous?.hardware)) return;
-    const grid = state.root.querySelector('.ch-sys-grid');
-    if (grid) grid.innerHTML = renderSystemMetrics(hw);
-    const history = Array.isArray(hw?.history) ? hw.history : [];
-    for (const row of state.root.querySelectorAll('.ch-spark-row')) {
-      row.innerHTML = renderSparkline(history, 'maxGpuUtilPct', '#46bf72', 100);
+    const gpus = Array.isArray(hw?.gpus) ? hw.gpus.filter(Boolean) : [];
+    const totalPowerW = gpus.reduce((s, g) => s + (Number(g.powerDrawW) || 0), 0);
+    const totalLimitW = gpus.reduce((s, g) => s + (Number(g.powerLimitW) || 0), 0);
+    const maxTempC = gpus.reduce((m, g) => (g.tempC !== null && (m === null || g.tempC > m) ? g.tempC : m), null);
+    const totalVramUsedMB = gpus.reduce((s, g) => s + (Number(g.memUsedMB) || 0), 0);
+    const totalVramMB = gpus.reduce((s, g) => s + (Number(g.memTotalMB) || 0), 0);
+    const vramSubEl = state.root.querySelector('[data-ch-kpi="vram-sub"]');
+    if (vramSubEl) vramSubEl.textContent = `${totalVramMB ? `共 ${fmtGB(totalVramMB)}` : '未检测'}${maxTempC !== null ? ` · ${maxTempC}°C` : ''}`;
+    const vramValEl = state.root.querySelector('[data-ch-kpi="vram-val"]');
+    if (vramValEl) vramValEl.textContent = totalVramMB ? fmtGB(totalVramUsedMB) : '--';
+    const vramBarEl = state.root.querySelector('[data-ch-kpi="vram-bar"]');
+    if (vramBarEl) vramBarEl.style.width = `${totalVramMB ? Math.min(100, Math.round((totalVramUsedMB / totalVramMB) * 100)) : 0}%`;
+    const powerSubEl = state.root.querySelector('[data-ch-kpi="power-sub"]');
+    if (powerSubEl) powerSubEl.textContent = `${gpus.length ? `功耗 ${totalPowerW.toFixed(0)}W / ${Math.round(totalLimitW || 0)}W` : 'CPU 模式'} · ${ov?.profileMeta?.name || '平衡调度'}`;
+    if (state.activeTab !== 'overview') return;
+    const metrics = (h) => JSON.stringify([h?.cpu, h?.ram, h?.history]);
+    if (metrics(hw) !== metrics(previous?.hardware)) {
+      const grid = state.root.querySelector('.ch-sys-grid');
+      if (grid) grid.innerHTML = renderSystemMetrics(hw);
+      const history = Array.isArray(hw?.history) ? hw.history : [];
+      for (const row of state.root.querySelectorAll('.ch-spark-row')) {
+        row.innerHTML = renderSparkline(history, 'maxGpuUtilPct', '#46bf72', 100);
+      }
+    }
+    const gpuMetrics = (o) => JSON.stringify([o?.hardware?.gpus, o?.vramBreakdown]);
+    if (gpuMetrics(ov) !== gpuMetrics(previous) && gpus.length) {
+      const breakdowns = Array.isArray(ov?.vramBreakdown) ? ov.vramBreakdown : [];
+      gpus.forEach((gpu, i) => {
+        const card = state.root.querySelector(`.ch-gpu-card[data-gpu-index="${gpu.index}"]`);
+        if (!card) return;
+        const parts = buildGpuLiveParts(gpu, breakdowns[i]);
+        const metaEl = card.querySelector('.ch-gpu-meta');
+        if (metaEl) metaEl.innerHTML = parts.metaHtml;
+        const gaugesEl = card.querySelector('.ch-gauges');
+        if (gaugesEl) gaugesEl.innerHTML = parts.gaugesHtml;
+        const vramEl = card.querySelector('.ch-vram-block');
+        if (vramEl) vramEl.innerHTML = parts.vramHtml;
+      });
     }
   }
 
@@ -4243,7 +4472,7 @@
     } finally {
       if (epoch === overviewEpoch) overviewLoading = false;
     }
-    if (editingForm() || state.isDraggingUi || window.__agentChatPathPickerOpen) {
+    if (editingForm() || state.isDraggingUi || window.__agentChatPathPickerOpen || state.llamaIniEditor.open) {
       updateLiveMetrics(state.overview, previous);
       return;
     }

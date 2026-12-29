@@ -8,10 +8,10 @@ const now=Date.now;
 const active=j=>['queued','running','starting','pending'].includes(j.status);
 const validMedia=/^[a-zA-Z0-9._-]{4,120}\.(png|jpe?g|webp|gif|mp4|webm)$/i;
 const types={jpg:'image/jpeg',jpeg:'image/jpeg',png:'image/png',gif:'image/gif',webp:'image/webp',mp4:'video/mp4',webm:'video/webm'};
-async function read(req){
+async function read(req,max=16384){
  if(req.headers['content-type']!=='application/json')fail(415,'请求格式错误');
  let s=''; req.setEncoding('utf8');
- for await(const part of req){s+=part;if(s.length>16384)fail(413,'内容过长')}
+ for await(const part of req){s+=part;if(s.length>max)fail(413,'内容过长')}
  try{const o=JSON.parse(s);if(o&&typeof o==='object'&&!Array.isArray(o))return o}catch{}
  fail(400,'参数无效');
 }
@@ -128,6 +128,17 @@ export function createDeviceHub(ctx){
    const device=clients.get(id);
    const mine=()=>ctx.jobs().filter(j=>String(j.ownerId)===owner), presets=()=>ctx.workflows().filter(w=>String(w.ownerId)===owner&&w.mode==='preset'&&['image','video'].includes(w.kind));
 
+   if(route.startsWith('/characters/')){
+    const action=route.slice('/characters/'.length);
+    if(!['overview','avatar','detail','model','import','chat'].includes(action))fail(404,'角色操作不可用');
+    if(req.method!==(action==='overview'?'GET':'POST'))fail(405,'角色请求方式错误');
+    const input=post?await read(req,action==='import'?12*1024*1024:16384):{};
+    if(!allowed())fail(403,'授权已失效');
+    if(!ctx.character)fail(404,'请更新电脑端的酒馆角色功能');
+    const result=await ctx.character(owner,action,input,allowed);
+    if(!allowed())fail(403,'授权已失效');
+    return send(result);
+   }
    if(route==='/polish'){
     if(!post)return send(device.result||{status:'idle'});
     const d=await read(req),w=presets().find(x=>x.id===d.workflow);

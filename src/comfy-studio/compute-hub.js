@@ -283,6 +283,32 @@ export function buildStrataLaunchArgs(cfg = {}, modelAbs = '') {
 
 const KNOWN_KV_CACHE_TYPES = new Set(['f16', 'q8_0', 'q5_1', 'q5_0', 'q4_1', 'q4_0', 'iq4_nl']);
 
+export function diagnoseCliCommandPitfalls(raw = '', { engine = 'llama', fromIni = false } = {}) {
+  const warnings = [];
+  if (fromIni || engine !== 'llama') return warnings;
+  const text = String(raw || '').trim();
+  if (!text) return warnings;
+  if (/(?:^|\s)--(?:load-on-startup|load-mode)(?:=|\s|$)/i.test(text)) {
+    warnings.push({
+      code: 'ini_only_flag',
+      message: '检测到 --load-on-startup / --load-mode（部分版本仅支持写入 models.ini，放命令行会报错），建议改用上方 models.ini 模式或移除。',
+    });
+  }
+  if (/(?:^|\s)--(?:mmproj-offload|jinja|mlock|no-mmap|kv-unified|moe-cache-fit|cache-idle-slots)\s+(?:true|false)(?=\s|$)/i.test(text)) {
+    warnings.push({
+      code: 'bool_literal_on_switch',
+      message: '检测到开关参数后带了 true/false（如 --mmproj-offload true），llama-server 命令行开关不能加 true/false，请直接保留参数名或移除。',
+    });
+  }
+  if (/(?:^|\s)--reasoning(?=\s+--)/i.test(text)) {
+    warnings.push({
+      code: 'bare_reasoning_flag',
+      message: '检测到 --reasoning 后面直接跟了下一个 -- 参数，它会把下一个参数吞成自己的值而报错，应写为 --reasoning on 或 --reasoning off。',
+    });
+  }
+  return warnings;
+}
+
 export function parseEngineCliCommand(raw = '', { engine = 'llama' } = {}) {
   const input = String(raw || '').trim();
   if (!input) throw new Error('请先粘贴启动命令或 models.ini 片段');
@@ -392,7 +418,13 @@ export function parseEngineCliCommand(raw = '', { engine = 'llama' } = {}) {
       }
     }
     patch.extraArgs = extraTokens.join(' ').slice(0, 2000);
-    return { patch, mappedCount, extraCount: extraTokens.length, fromIni: looksLikeIni };
+    return {
+      patch,
+      mappedCount,
+      extraCount: extraTokens.length,
+      fromIni: looksLikeIni,
+      warnings: diagnoseCliCommandPitfalls(input, { engine, fromIni: looksLikeIni }),
+    };
   }
 
   const patch = {
@@ -493,7 +525,13 @@ export function parseEngineCliCommand(raw = '', { engine = 'llama' } = {}) {
     }
   }
   patch.extraArgs = extraTokens.join(' ').slice(0, 2000);
-  return { patch, mappedCount, extraCount: extraTokens.length, fromIni: looksLikeIni };
+  return {
+    patch,
+    mappedCount,
+    extraCount: extraTokens.length,
+    fromIni: looksLikeIni,
+    warnings: diagnoseCliCommandPitfalls(input, { engine, fromIni: looksLikeIni }),
+  };
 }
 
 function validateLoopbackUrl(raw, fallback) {
@@ -1566,73 +1604,108 @@ export function createComputeHub({
   }
 
   // ---- Module 1: GPU Power Limit + Active GPU Processes + Thermal/VRAM Guard ----
+  let cachedPowerRanges = {};
+  let cachedPowerRangesAt = 0;
+  let gpuExtUnavailableUntil = 0;
+  let pendingGpuExt = null;
+
   async function probeGpuExtended({ force = false } = {}) {
     const now = nowFn();
     if (!force && cachedGpuExt && (now - cachedGpuExtAt) < 2500) {
       return cachedGpuExt;
     }
-    const bin = smiBin || (smiBin = await resolveNvidiaSmiBin());
-    const powerRanges = {};
-    const processMap = new Map();
-    const vramByPid = {};
-    try {
-      const [pwrRes, appRes] = await Promise.all([
-        execFileFn(
-          bin,
-          ['--query-gpu=index,power.limit,power.min_limit,power.max_limit,power.default_limit', '--format=csv,noheader,nounits'],
-          { timeout: 2500, windowsHide: true, maxBuffer: 256 * 1024 },
-        ).catch(() => ({ stdout: '' })),
-        execFileFn(
-          bin,
-          ['--query-compute-apps=pid,process_name,used_memory', '--format=csv,noheader,nounits'],
-          { timeout: 2500, windowsHide: true, maxBuffer: 512 * 1024 },
-        ).catch(() => ({ stdout: '' })),
-      ]);
+    if (!force && gpuExtUnavailableUntil > now) {
+      return cachedGpuExt || { powerRanges: {}, processes: [], vramByPid: {} };
+    }
+    if (pendingGpuExt && !force) {
+      return pendingGpuExt;
+    }
+    const run = (async () => {
+      const bin = smiBin || (smiBin = await resolveNvidiaSmiBin());
+      const curNow = nowFn();
+      const needPowerRanges = force || !cachedPowerRangesAt || (curNow - cachedPowerRangesAt) >= 300_000;
+      const powerRanges = needPowerRanges ? {} : { ...cachedPowerRanges };
+      const processMap = new Map();
+      const vramByPid = {};
+      let anySuccess = false;
+      try {
+        const [pwrRes, appRes] = await Promise.all([
+          needPowerRanges
+            ? execFileFn(
+                bin,
+                ['--query-gpu=index,power.limit,power.min_limit,power.max_limit,power.default_limit', '--format=csv,noheader,nounits'],
+                { timeout: 2500, windowsHide: true, maxBuffer: 256 * 1024 },
+              ).then((res) => ({ ok: true, stdout: res?.stdout || '' })).catch(() => ({ ok: false, stdout: '' }))
+            : Promise.resolve({ ok: true, stdout: '' }),
+          execFileFn(
+            bin,
+            ['--query-compute-apps=pid,process_name,used_memory', '--format=csv,noheader,nounits'],
+            { timeout: 2500, windowsHide: true, maxBuffer: 512 * 1024 },
+          ).then((res) => ({ ok: true, stdout: res?.stdout || '' })).catch(() => ({ ok: false, stdout: '' })),
+        ]);
 
-      for (const line of String(pwrRes?.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
-        const cols = line.split(',').map((c) => c.trim());
-        if (cols.length < 5) continue;
-        const idx = parseFiniteNum(cols[0]);
-        if (idx === null) continue;
-        const limitW = parseFiniteNum(cols[1]);
-        const minW = parseFiniteNum(cols[2]);
-        const maxW = parseFiniteNum(cols[3]);
-        const defaultW = parseFiniteNum(cols[4]);
-        powerRanges[Math.round(idx)] = {
-          limitW: limitW !== null ? Math.round(limitW) : null,
-          minW: minW !== null ? Math.round(minW) : null,
-          maxW: maxW !== null ? Math.round(maxW) : null,
-          defaultW: defaultW !== null ? Math.round(defaultW) : null,
-        };
-      }
+        if (pwrRes.ok || appRes.ok) anySuccess = true;
 
-      for (const line of String(appRes?.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
-        const cols = line.split(',').map((c) => c.trim());
-        if (cols.length < 3) continue;
-        const pidNum = parseFiniteNum(cols[0]);
-        const memMB = parseFiniteNum(cols[cols.length - 1]);
-        if (pidNum !== null && pidNum > 0 && memMB !== null && memMB > 0) {
-          const pKey = Math.round(pidNum);
-          vramByPid[pKey] = (vramByPid[pKey] || 0) + Math.round(memMB);
+        if (needPowerRanges && pwrRes.ok) {
+          for (const line of String(pwrRes.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+            const cols = line.split(',').map((c) => c.trim());
+            if (cols.length < 5) continue;
+            const idx = parseFiniteNum(cols[0]);
+            if (idx === null) continue;
+            const limitW = parseFiniteNum(cols[1]);
+            const minW = parseFiniteNum(cols[2]);
+            const maxW = parseFiniteNum(cols[3]);
+            const defaultW = parseFiniteNum(cols[4]);
+            powerRanges[Math.round(idx)] = {
+              limitW: limitW !== null ? Math.round(limitW) : null,
+              minW: minW !== null ? Math.round(minW) : null,
+              maxW: maxW !== null ? Math.round(maxW) : null,
+              defaultW: defaultW !== null ? Math.round(defaultW) : null,
+            };
+          }
+          cachedPowerRanges = { ...powerRanges };
+          cachedPowerRangesAt = nowFn();
         }
-        const rawName = cols.slice(1, cols.length - 1).join(', ');
-        const info = classifyGpuProcess(rawName);
-        const key = `${info.category}:${info.name}`;
-        const prev = processMap.get(key) || { name: info.name, category: info.category, priority: info.priority, count: 0, vramMB: 0 };
-        prev.count += 1;
-        if (memMB !== null && memMB > 0) prev.vramMB += Math.round(memMB);
-        processMap.set(key, prev);
+
+        for (const line of String(appRes?.stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)) {
+          const cols = line.split(',').map((c) => c.trim());
+          if (cols.length < 3) continue;
+          const pidNum = parseFiniteNum(cols[0]);
+          const memMB = parseFiniteNum(cols[cols.length - 1]);
+          if (pidNum !== null && pidNum > 0 && memMB !== null && memMB > 0) {
+            const pKey = Math.round(pidNum);
+            vramByPid[pKey] = (vramByPid[pKey] || 0) + Math.round(memMB);
+          }
+          const rawName = cols.slice(1, cols.length - 1).join(', ');
+          const info = classifyGpuProcess(rawName);
+          const key = `${info.category}:${info.name}`;
+          const prev = processMap.get(key) || { name: info.name, category: info.category, priority: info.priority, count: 0, vramMB: 0 };
+          prev.count += 1;
+          if (memMB !== null && memMB > 0) prev.vramMB += Math.round(memMB);
+          processMap.set(key, prev);
+        }
+      } catch { /* ignore if nvidia-smi unavailable */ }
+
+      const processes = [...processMap.values()]
+        .sort((a, b) => a.priority - b.priority || b.vramMB - a.vramMB || b.count - a.count)
+        .slice(0, 16)
+        .map(({ priority, ...rest }) => rest);
+
+      if (!anySuccess) {
+        gpuExtUnavailableUntil = nowFn() + 30_000;
+      } else {
+        gpuExtUnavailableUntil = 0;
       }
-    } catch { /* ignore if nvidia-smi unavailable */ }
-
-    const processes = [...processMap.values()]
-      .sort((a, b) => a.priority - b.priority || b.vramMB - a.vramMB || b.count - a.count)
-      .slice(0, 16)
-      .map(({ priority, ...rest }) => rest);
-
-    cachedGpuExt = { powerRanges, processes, vramByPid };
-    cachedGpuExtAt = nowFn();
-    return cachedGpuExt;
+      cachedGpuExt = { powerRanges, processes, vramByPid };
+      cachedGpuExtAt = nowFn();
+      return cachedGpuExt;
+    })();
+    pendingGpuExt = run;
+    try {
+      return await run;
+    } finally {
+      if (pendingGpuExt === run) pendingGpuExt = null;
+    }
   }
 
   async function setGpuPowerLimit({ gpuIndex: idx, watts: targetW, confirmed } = {}) {
@@ -1664,6 +1737,9 @@ export function createComputeHub({
       throw new Error(`设置 GPU #${idx} 功耗墙失败：${msg.slice(0, 140)}`);
     }
     cachedGpuExt = null;
+    cachedPowerRanges = {};
+    cachedPowerRangesAt = 0;
+    gpuExtUnavailableUntil = 0;
     pushLog('gpu', `⚡ 已将 GPU #${idx} 功耗墙设定为 ${targetW}W`);
     return { ok: true, gpuIndex: idx, watts: targetW };
   }
@@ -1723,6 +1799,7 @@ export function createComputeHub({
       const txt = await resp.text().catch(() => '');
       throw new Error(`加载 Ollama 模型失败 (${resp.status}): ${txt.slice(0, 160)}`);
     }
+    await resp.body?.cancel?.().catch(() => {});
     cachedEngines = null;
     pushLog('ollama', `Ollama 已预热加载模型：${model}`);
     return { ok: true, model };
@@ -1743,6 +1820,7 @@ export function createComputeHub({
       const txt = await resp.text().catch(() => '');
       throw new Error(`卸载 Ollama 模型失败 (${resp.status}): ${txt.slice(0, 160)}`);
     }
+    await resp.body?.cancel?.().catch(() => {});
     cachedEngines = null;
     pushLog('ollama', `Ollama 已卸载模型释放显存：${model}`);
     return { ok: true, model };
@@ -1880,6 +1958,7 @@ export function createComputeHub({
       const txt = await resp.text().catch(() => '');
       throw new Error(`删除 Ollama 模型失败 (${resp.status}): ${txt.slice(0, 160)}`);
     }
+    await resp.body?.cancel?.().catch(() => {});
     cachedEngines = null;
     pushLog('ollama', `已从本地磁盘删除 Ollama 模型：${model}`);
     return { ok: true, model };
@@ -2734,7 +2813,28 @@ export function createComputeHub({
     return tags.length ? `原生${tags.join('/')}` : '纯文本';
   }
 
+  const slotCapsCache = new Map();
+  const SLOT_CAPS_CACHE_TTL_MS = 120_000;
+  const MAX_SLOT_CAPS_CACHE = 64;
+
   async function detectSlotCapabilities(slot, { online = false, url = '', engines = null } = {}) {
+    const cacheKey = `${slot?.id || ''}|${slot?.engine || ''}|${online ? 1 : 0}|${slot?.activeModel || slot?.selectedModel || ''}|${url}|${slot?.mmprojPath || ''}`;
+    const now = nowFn();
+    const cached = slotCapsCache.get(cacheKey);
+    if (cached && (now - cached.at) < SLOT_CAPS_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    const saveCap = (cap) => {
+      if (online || cap.source !== 'default') {
+        if (slotCapsCache.size >= MAX_SLOT_CAPS_CACHE) {
+          const oldest = slotCapsCache.keys().next().value;
+          if (oldest !== undefined) slotCapsCache.delete(oldest);
+        }
+        slotCapsCache.set(cacheKey, { at: nowFn(), value: cap });
+      }
+      return cap;
+    };
+
     let vision = Boolean(slot?.mmprojPath);
     let video = false;
     let audio = false;
@@ -2747,7 +2847,7 @@ export function createComputeHub({
         if (typeof props.modalities.video === 'boolean') video = video || props.modalities.video;
         if (typeof props.modalities.audio === 'boolean') audio = audio || props.modalities.audio;
         source = 'engine_props';
-        return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
+        return saveCap({ vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) });
       }
     }
     if (slot.engine === 'ollama' && engines?.ollama?.online && slot.selectedModel) {
@@ -2766,8 +2866,9 @@ export function createComputeHub({
           video = video || caps.includes('video');
           audio = audio || caps.includes('audio');
           source = 'ollama_show';
-          return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
+          return saveCap({ vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) });
         }
+        await resp.body?.cancel?.().catch(() => {});
       } catch {}
     }
     const weightPath = resolveSlotWeightPath(slot);
@@ -2778,7 +2879,7 @@ export function createComputeHub({
         video = video || wCap.video;
         audio = audio || wCap.audio;
         source = slot?.mmprojPath ? 'mmproj' : 'weight_header';
-        return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
+        return saveCap({ vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) });
       }
     }
     const nameStr = `${slot?.selectedModel || ''} ${slot?.name || ''}`;
@@ -2794,7 +2895,7 @@ export function createComputeHub({
       audio = true;
       if (source === 'default') source = 'name_hint';
     }
-    return { vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) };
+    return saveCap({ vision, video, audio, source, label: formatCapLabel({ vision, video, audio }) });
   }
 
   let cachedPortPidMap = null;
@@ -2918,34 +3019,52 @@ export function createComputeHub({
     }));
 
     // Auto-discover running external local OpenAI-compatible services not yet registered in fleet
-    const probeExtras = [
+    const discovered = await probeExtraLocalEndpoints(knownUrls);
+
+    return { slots, discovered };
+  }
+
+  let cachedExtras = null;
+  let cachedExtrasAt = 0;
+  let pendingExtrasProbe = null;
+  async function probeExtraLocalEndpoints(knownUrls) {
+    const candidates = [
       { port: 18088, label: '本机 Bot 模型 (:18088)' },
       { port: 1234, label: 'LM Studio (:1234)' },
       { port: 5001, label: 'KoboldCpp (:5001)' },
-    ].filter((c) => !knownUrls.has(`http://127.0.0.1:${c.port}`));
-
-    const discovered = [];
-    await Promise.all(probeExtras.map(async (c) => {
-      const url = `http://127.0.0.1:${c.port}`;
-      const t0 = nowFn();
-      const [health, models] = await Promise.all([
-        fetchJsonQuick(`${url}/health`, { timeoutMs: 500 }).catch(() => null),
-        fetchJsonQuick(`${url}/v1/models`, { timeoutMs: 500 }).catch(() => null),
-      ]);
-      if (health || models) {
-        const first = Array.isArray(models?.data) && models.data[0]?.id ? String(models.data[0].id).slice(0, 96) : '';
-        discovered.push({
-          label: c.label,
-          port: c.port,
-          url,
-          openaiUrl: `${url}/v1`,
-          activeModel: first || '已加载本地模型',
-          latencyMs: Math.max(1, nowFn() - t0),
-        });
+    ];
+    const now = nowFn();
+    if (!cachedExtras || (now - cachedExtrasAt) >= 15_000) {
+      if (!pendingExtrasProbe) {
+        pendingExtrasProbe = (async () => {
+          const found = [];
+          await Promise.all(candidates.map(async (c) => {
+            const url = `http://127.0.0.1:${c.port}`;
+            const t0 = nowFn();
+            const [health, models] = await Promise.all([
+              fetchJsonQuick(`${url}/health`, { timeoutMs: 500 }).catch(() => null),
+              fetchJsonQuick(`${url}/v1/models`, { timeoutMs: 500 }).catch(() => null),
+            ]);
+            if (health || models) {
+              const first = Array.isArray(models?.data) && models.data[0]?.id ? String(models.data[0].id).slice(0, 96) : '';
+              found.push({
+                label: c.label,
+                port: c.port,
+                url,
+                openaiUrl: `${url}/v1`,
+                activeModel: first || '已加载本地模型',
+                latencyMs: Math.max(1, nowFn() - t0),
+              });
+            }
+          }));
+          cachedExtras = found;
+          cachedExtrasAt = nowFn();
+          return found;
+        })().finally(() => { pendingExtrasProbe = null; });
       }
-    }));
-
-    return { slots, discovered };
+      await pendingExtrasProbe;
+    }
+    return (cachedExtras || []).filter((item) => !knownUrls.has(item.url));
   }
 
   async function upsertFleetSlot(rawSlot = {}) {
@@ -3575,6 +3694,17 @@ export function createComputeHub({
     return { ok: true, pipelineId: pipe.id, trace, totalLatencyMs, reply: mainRes.reply || '' };
   }
 
+  // The character picker only needs existing bindings, not a full hardware/drive scan.
+  function characterSlots(){
+    const slots=state.modelFleet.map(s=>({id:'slot:'+s.id,name:s.name,endpoint:slotEndpointUrl(s),
+      model:s.selectedModel||'local',engine:s.engine}));
+    for(const [engine,cfg] of [['llama',state.llamaConfig],['strata',state.strataConfig]]){
+      if(cfg?.selectedModel&&cfg.port)slots.push({id:'engine:'+engine,name:engine,
+        engine,model:cfg.selectedModel,endpoint:'http://127.0.0.1:'+cfg.port});
+    }
+    return slots;
+  }
+
   function listFleetGatewayModels() {
     const created = Math.floor(nowFn() / 1000);
     return [
@@ -3930,6 +4060,7 @@ export function createComputeHub({
                 redirect: 'error',
                 signal: AbortSignal.timeout(5000),
               });
+              await resp.body?.cancel?.().catch(() => {});
               if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             }
             result.comfy.ok = true;
@@ -3955,6 +4086,7 @@ export function createComputeHub({
               redirect: 'error',
               signal: AbortSignal.timeout(8000),
             });
+            await resp.body?.cancel?.().catch(() => {});
             if (resp.ok) result.ollama.unloaded.push(m.name);
             else result.ollama.failed.push(m.name);
           } catch {
@@ -4171,6 +4303,8 @@ export function createComputeHub({
   let pendingTelemetry = null;
   let lastTelemetry = null;
   let deliveredTelemetry = null;
+  let lastOverviewReqAt = 0;
+  let bgGuardTick = 0;
   async function collectTelemetry(force) {
     const enginesPromise = probeEngines({force});
     const gpuPromise = probeGpuExtended({force});
@@ -4182,6 +4316,7 @@ export function createComputeHub({
   }
 
   async function getOverview({ force = false, rescan = force } = {}) {
+    lastOverviewReqAt = nowFn();
     const disk = storageCache.start(diskKey(),rescan);
     const models = modelCache.start(libraryKey(),rescan);
     // A slow driver, netstat or disk must not hold the first HTTP response.
@@ -4189,7 +4324,7 @@ export function createComputeHub({
     if (!pendingTelemetry && (force || deliveredTelemetry === lastTelemetry)) {
       pendingTelemetry = collectTelemetry(force).then(result => {
         if (!lifecycle.signal.aborted) lastTelemetry = result;
-      }).finally(()=>{pendingTelemetry = null;});
+      }).catch(() => {}).finally(()=>{pendingTelemetry = null;});
     }
     const waits = [pendingTelemetry];
     if (!disk.value) waits.push(disk.pending);
@@ -4290,29 +4425,83 @@ export function createComputeHub({
   // Background maintenance daemon: enforces Hardware Guard & Fleet idle-sleep even when Compute Hub UI is closed
   const bgGuardTimer = setInterval(() => {
     if (lifecycle.signal.aborted) return;
-    if (state.hardwareGuard.enabled && state.hardwareGuard.autoFreeOnVramSpike) {
-      systemMonitor.getSnapshot({ force: false })
-        .then((hw) => { if (hw && !lifecycle.signal.aborted) evaluateHardwareGuard(hw); })
-        .catch(() => {});
-    }
     const now = nowFn();
+    bgGuardTick += 1;
+    let hasManagedProc = Boolean(
+      (managedLlamaProc && managedLlamaProc.exitCode === null && !managedLlamaProc.killed)
+      || (managedStrataProc && managedStrataProc.exitCode === null && !managedStrataProc.killed),
+    );
     for (const slot of state.modelFleet) {
       if (!slot.idleSleepMin || slot.idleSleepMin <= 0 || slot.engine === 'external') continue;
       const rec = fleetProcs.get(slot.id);
-      if (!rec?.proc || rec.proc.exitCode !== null || rec.proc.killed || rec.starting || (rec.inFlight || 0) > 0) continue;
+      if (!rec?.proc || rec.proc.exitCode !== null || rec.proc.killed || rec.starting || (rec.inFlight || 0) > 0) {
+        if (rec?.proc && rec.proc.exitCode === null && !rec.proc.killed) hasManagedProc = true;
+        continue;
+      }
+      hasManagedProc = true;
       const lastAct = rec.lastActiveAt || rec.startedAt || now;
       if ((now - lastAct) >= slot.idleSleepMin * 60_000) {
         pushLog('fleet', `模型「${slot.name}」空闲超过 ${slot.idleSleepMin} 分钟，自动休眠释放显存`);
         serialize(() => stopFleetSlot(slot.id, { manual: true })).catch(() => {});
       }
     }
+    const uiRecentlyActive = (now - lastOverviewReqAt) < 60_000;
+    const comfyActive = Boolean((lastTelemetry?.engines?.comfy?.queueRunning || 0) > 0 || (lastTelemetry?.engines?.ollama?.loadedModels?.length || 0) > 0);
+    const shouldPollGpu = hasManagedProc || uiRecentlyActive || comfyActive || (bgGuardTick % 4 === 0);
+    if (shouldPollGpu && state.hardwareGuard.enabled && state.hardwareGuard.autoFreeOnVramSpike) {
+      systemMonitor.getSnapshot({ force: false })
+        .then((hw) => { if (hw && !lifecycle.signal.aborted) evaluateHardwareGuard(hw); })
+        .catch(() => {});
+    }
   }, 15_000);
   bgGuardTimer.unref?.();
+
+  const MAX_PRESET_INI_BYTES = 256 * 1024;
+  function resolvePresetIniPath(rawPath) {
+    const raw = String(rawPath || '').trim();
+    if (!raw || /\0/.test(raw)) throw new Error('请指定有效的 models.ini 文件路径');
+    const resolved = path.resolve(raw);
+    if (!/\.(?:ini|cfg|conf|txt)$/i.test(resolved)) {
+      throw new Error('仅支持读取或编辑 .ini / .cfg / .conf / .txt 预设文件');
+    }
+    return resolved;
+  }
+
+  async function readModelsPresetIni(rawPath) {
+    const resolved = resolvePresetIniPath(rawPath || state.llamaConfig.modelsPresetPath);
+    const st = await fs.promises.stat(resolved).catch(() => null);
+    if (!st || !st.isFile()) throw new Error(`找不到 INI 预设文件：${resolved}`);
+    if (st.size > MAX_PRESET_INI_BYTES) throw new Error('预设文件超过 256 KB 限制');
+    const content = await fs.promises.readFile(resolved, 'utf8');
+    if (content.includes('\0')) throw new Error('文件内容包含非法空字符');
+    return { path: resolved, content };
+  }
+
+  async function writeModelsPresetIni(rawPath, content) {
+    const resolved = resolvePresetIniPath(rawPath || state.llamaConfig.modelsPresetPath);
+    const text = String(content ?? '');
+    if (text.includes('\0')) throw new Error('文件内容包含非法空字符');
+    const bytes = Buffer.byteLength(text, 'utf8');
+    if (bytes > MAX_PRESET_INI_BYTES) throw new Error('预设内容超过 256 KB 限制');
+    const parentStat = await fs.promises.stat(path.dirname(resolved)).catch(() => null);
+    if (!parentStat || !parentStat.isDirectory()) throw new Error(`目标目录不存在：${path.dirname(resolved)}`);
+    const tmp = `${resolved}.tmp-${randomUUID()}`;
+    await fs.promises.writeFile(tmp, text, { encoding: 'utf8', mode: 0o600 });
+    try {
+      await fs.promises.rename(tmp, resolved);
+    } catch {
+      await fs.promises.copyFile(tmp, resolved);
+      await fs.promises.unlink(tmp).catch(() => {});
+    }
+    return { path: resolved, bytes };
+  }
 
   return {
     getOverview,
     setProfile: serialized(setProfile),
     updateConfig: serialized(updateConfig),
+    readModelsPresetIni,
+    writeModelsPresetIni: serialized(writeModelsPresetIni),
     releaseVram: serialized(releaseVram),
     setGpuPowerLimit: serialized(setGpuPowerLimit),
     scanAiStorage,
@@ -4351,6 +4540,7 @@ export function createComputeHub({
     deleteFleetPipeline: serialized(deleteFleetPipeline),
     runFleetPipelineTest,
     listFleetGatewayModels,
+    characterSlots,
     executeFleetGroupChat,
     exportFleetRecipe,
     importFleetRecipe: serialized(importFleetRecipe),

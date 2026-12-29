@@ -1054,27 +1054,55 @@ function avatarSrc(avatar) {
   const thumb = match[1].replace(/\.png$/i, '-t128.png') + (match[2] || '');
   return { thumb, original };
 }
-const failedAvatarUrls = new Set();
-function recordFailedAvatarUrl(url) {
-  if (!url || typeof url !== 'string') return;
-  if (failedAvatarUrls.size > 500) failedAvatarUrls.clear();
-  failedAvatarUrls.add(url);
+// A failed thumbnail or a radio handover is not a permanent deletion.
+const failedAvatarUrls = new Map();
+function avatarFailed(url) {
+  if ((failedAvatarUrls.get(url)||0)>Date.now()) return true;
+  failedAvatarUrls.delete(url);
+  return false;
 }
-window.__acAvatarFail = function(img, toOriginal = false) {
-  const cur = img.getAttribute('src') || '';
-  recordFailedAvatarUrl(cur);
-  if (toOriginal && !img.dataset.fb) {
-    const orig = img.dataset.originalSrc || '';
-    if (orig && !failedAvatarUrls.has(orig) && !window.MediaCache?.isMissing?.(orig)) {
-      img.dataset.fb = '1';
-      img.src = orig;
-      return;
-    }
+const waitingAvatars=new Set();
+let avatarRetryTimer;
+function recoverAvatars(){
+  clearTimeout(avatarRetryTimer);avatarRetryTimer=null;
+  if(document.hidden||navigator.onLine===false)return;
+  for(const img of waitingAvatars){
+    waitingAvatars.delete(img);
+    if(!img.isConnected)continue;
+    const src=img.dataset.retryAvatar;
+    if(!src || window.MediaCache?.isMissing?.(src))continue;
+    failedAvatarUrls.delete(src);
+    img.src=src;
   }
-  img.onerror = null;
-  img.style.display = 'none';
-  const p = img.closest?.('.avatar');
-  if (p) p.textContent = img.dataset.name || '?';
+}
+window.addEventListener('online',recoverAvatars);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)recoverAvatars()});
+window.__acAvatarFail = function(img, toOriginal = false) {
+  const cur=img.getAttribute('src')||'';
+  if(cur && !cur.startsWith('data:')){
+    if(failedAvatarUrls.size>=500)failedAvatarUrls.delete(failedAvatarUrls.keys().next().value);
+    failedAvatarUrls.set(cur,Date.now()+15000);
+  }
+  const orig=img.dataset.originalSrc;
+  if(toOriginal && !img.dataset.fb && orig && !window.MediaCache?.isMissing?.(orig)){
+    img.dataset.fb='1';img.src=orig;return;
+  }
+  const p=img.closest('.avatar');
+  if(!p)return;
+  const src=orig||cur;
+  if(!img.dataset.retryAvatar && src.startsWith('/media/') && !window.MediaCache?.isMissing?.(src)){
+    img.dataset.retryAvatar=src;
+    img.hidden=true;
+    const fallback=document.createTextNode(img.dataset.name||'?');
+    p.append(fallback);
+    img.addEventListener('load',()=>{fallback.remove();img.hidden=false;failedAvatarUrls.delete(src);waitingAvatars.delete(img)},{once:true});
+    if(waitingAvatars.size>=120)waitingAvatars.delete(waitingAvatars.values().next().value);
+    waitingAvatars.add(img);
+    if(!avatarRetryTimer)avatarRetryTimer=setTimeout(recoverAvatars,1400);
+    return;
+  }
+  img.onerror=null;
+  p.textContent=img.dataset.name||'?';
 };
 function avatarImg(avatar, name = '') {
   const source = avatarSrc(avatar);
@@ -1082,11 +1110,11 @@ function avatarImg(avatar, name = '') {
   if (!source) return nm;
   // AVATAR-3LEVEL（2026-11-23）：头像文件被清理后，记录失效 URL，避免重复重绘时产生 404 请求风暴。
   if (typeof source === 'string') {
-    if (failedAvatarUrls.has(source) || window.MediaCache?.isMissing?.(source)) return nm;
+    if (window.MediaCache?.isMissing?.(source)) return nm;
     return `<img src="${esc(source)}" data-name="${nm}" onerror="window.__acAvatarFail(this,false)" alt="">`;
   }
-  const thumbBad = failedAvatarUrls.has(source.thumb) || window.MediaCache?.isMissing?.(source.thumb);
-  const origBad = failedAvatarUrls.has(source.original) || window.MediaCache?.isMissing?.(source.original);
+  const thumbBad = avatarFailed(source.thumb) || window.MediaCache?.isMissing?.(source.thumb);
+  const origBad = window.MediaCache?.isMissing?.(source.original);
   if (thumbBad && origBad) return nm;
   if (thumbBad) {
     return `<img src="${esc(source.original)}" data-name="${nm}" onerror="window.__acAvatarFail(this,false)" alt="">`;
@@ -1409,7 +1437,7 @@ function bindAttachmentImage(image, attachment, onFailure = null, options = {}) 
   image.addEventListener('load', () => {
     clearImageLoadingState(image);
     const c = $('chat');
-    if (c && state.userNearBottom !== false) c.scrollTop = c.scrollHeight;
+    if (c?.contains(image) && state.userNearBottom !== false) c.scrollTop = c.scrollHeight;
   }, { once: true });
   const failClean = (event) => {
     clearImageLoadingState(image);
@@ -4362,6 +4390,7 @@ function probeAndSyncOnWake() {
       }).catch(() => {});
     }
   }
+  restoreStickerIndex();
   if ((!personalStickersLoaded || personalStickersToken !== state.token) && !personalStickersRequest) {
     loadPersonalStickers().catch(() => {});
   }
@@ -4426,7 +4455,7 @@ function conversationButton(item, previous) {
   if (!reusable || old.active !== active || old.pinned !== item.pinned) button.className = className;
   if (!reusable || old.muted !== muted || old.pinned !== item.pinned) {
     button.querySelector('.conversation-copy b').innerHTML = (item.pinned ? '<i class="pin-mark" title="已置顶">📌</i>' : '') +
-      (item.kind === 'bot' || item.kind === 'apiBot' ? botBadge() : '') + esc(item.name) +
+      (item.kind === 'bot' || item.kind === 'apiBot' || item.kind === 'character' ? botBadge() : '') + esc(item.name) +
       (muted ? '<i class="muted-bell">🔕</i>' : '');
   }
   if (!reusable || old.sub !== item.sub) button.querySelector('.conversation-copy small').textContent = item.sub || '';
@@ -4454,6 +4483,10 @@ function conversationButton(item, previous) {
 }
 
 function bindConversationActions(btn,item) {
+  if(item.kind==='character'){
+    btn.onclick=()=>window.ACCharacterFriends?.open(item.id);
+    return;
+  }
   // 群：多分组的先进分组选择区；单分组的直接进它唯一的频道。
   btn.onclick = () => {
     if (item.kind !== 'group') return select(item.kind, item.id, item.name);
@@ -4762,7 +4795,7 @@ function sortConversationItems(list) {
   for (const item of list) {
     item.key = item.kind + ':' + item.id;
     item.pinned = state.pinnedChats.has(item.key);
-    item.at = Number(item.kind === 'group' ? item.latestAt : state.latest.get(item.key)?.at) || 0;
+    item.at = Number(item.kind === 'group' || item.kind === 'character' ? item.latestAt : state.latest.get(item.key)?.at) || 0;
     if (item.at) continue;
     if (!firstSeen) {
       firstSeen = Object.create(null);
@@ -4810,6 +4843,7 @@ function renderConversations() {
   const filter = $('conversation-search').value.trim().toLowerCase();
   const box = document.createDocumentFragment();
   syncWorkspace();
+  const cardContacts=window.ACCharacterFriends?.contacts()||[];
   const apiContacts=typeof getApiBotContacts==='function'?getApiBotContacts():[];
   // 2026-11-15：会话列表的 sub 也要过滤屏蔽 —— 防止旧数据里 latest 还留着对方的话。
   const safeSub = (kind, id, fallback) => {
@@ -4845,6 +4879,7 @@ function renderConversations() {
     };
   });
   bots.push(...apiContacts.map(b=>({kind:'apiBot',id:b.id,name:(state.botRemarks||{})[b.id]||b.name,avatar:b.avatar,online:b.status==='ready'||b.status==='busy',sub:(()=>{const l=state.latest.get('apiBot:'+b.id);if(l&&l.senderKey&&state.blockedSenders.has(l.senderKey))return '已屏蔽';return l?.text||apiBotContactStatus(b);})()})));
+  bots.push(...cardContacts);
   const friends = state.friends.map((friend) => ({
     kind: 'friend', id: friend.id, name: friend.remark || friend.displayName || friend.id, avatar: friend.avatar || '',
     online: state.onlineFriends.has(friend.id),
@@ -5079,6 +5114,7 @@ async function loadSocial() {
     renderConversations();
     renderLoadedAgents();
   });
+  restoreStickerIndex();
   if ((!personalStickersLoaded || personalStickersToken !== state.token) && !personalStickersRequest) {
     setTimeout(() => {
       if (current() && (!personalStickersLoaded || personalStickersToken !== state.token) && !personalStickersRequest) {
@@ -5178,6 +5214,8 @@ window.AgentChatMotion = { enter: motionEnter };
 let lastSelectMotionKey = '';
 
 function select(kind, id, name, channelId = '') {
+  window.ACCharacterFriends?.close();
+  if(kind==='character')return window.ACCharacterFriends?.open(id);
   // 3.0 动效：真的换了会话才播（同一会话重复 select 不闪）
   const motionKey = `${kind}:${id}:${channelId}`;
   if (motionKey !== lastSelectMotionKey) {
@@ -5309,8 +5347,9 @@ function select(kind, id, name, channelId = '') {
     }
   }
   const initialHistory = state.historyLoaded.has(key) ? null : loadHistory(key, { limit: RENDER_WINDOW });
+  const instantSwitch = !!state.messages.get(key)?.length || window.innerWidth<760;
   // 2026-11-17：切会话淡入，消除硬切
-  try { $('chat').classList.add('chat-switching'); } catch { /* 忽略 */ }
+  try { $('chat').classList.toggle('chat-switching',!instantSwitch); } catch { /* 忽略 */ }
   drawConversation({ forceBottom: true });
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
@@ -6472,44 +6511,94 @@ function loadBuiltinStickers() {
 
 let personalStickersRequest, personalStickersLoaded = false, personalStickersError = '', personalStickersToken = '';
 
+// Store only same-site media references. Never carry the previous login's collection forward.
+const STICKER_INDEX='ac-favorite-index-v1';
+function restoreStickerIndex(){
+  if(!state.myId||!state.token||personalStickersToken===state.token)return;
+  state.stickers=[];
+  personalStickersToken=state.token;
+  personalStickersLoaded=false;personalStickersError='';
+  try{
+    const item=JSON.parse(localStorage.getItem(STICKER_INDEX)||'null');
+    if(item?.owner===state.myId && item.fp===bootTokenFingerprint(state.token) &&
+       Date.now()-item.when<86400000 && Array.isArray(item.list))
+      state.stickers=item.list.filter(x=>/^\/media\/[^/?#]+$/.test(x?.url));
+  }catch{}
+}
+let stickerRevision=0;
 function setPersonalStickers(items, token = state.token) {
+  if(token!==state.token || !Array.isArray(items))return;
   const previous = state.stickers;
+  const changed=previous.length!==items.length||items.some((v,i)=>v.id!==previous[i]?.id||v.url!==previous[i]?.url);
+  const needsPaint=changed||(!personalStickersLoaded&&!items.length)||!!personalStickersError;
   state.stickers = items;
+  if(state.myId && token && (changed||!personalStickersLoaded))try{
+    const list=items.filter(x=>/^\/media\/[^/?#]+$/.test(x.url)).slice(0,100)
+      .map(({id,url,kind})=>({id,url,kind}));
+    localStorage.setItem(STICKER_INDEX,JSON.stringify({owner:state.myId,fp:bootTokenFingerprint(token),when:Date.now(),list}));
+  }catch{}
   personalStickersLoaded = true;
   personalStickersToken = token || '';
   personalStickersError = '';
-  if (state.stickerTab === 'mine' && (previous.length !== items.length ||
-    items.some((item, index) => item.id !== previous[index].id || item.url !== previous[index].url))) renderStickers();
+  if(state.stickerTab==='mine' && needsPaint)renderStickers();
 }
 
 async function refreshPersonalStickers() {
-  const reqToken = state.token;
+  const seq=++stickerRevision, reqToken=state.token, owner=state.myId;
   const data = await api('/api/stickers', { signal: AbortSignal.timeout(15000) });
-  if (state.token !== reqToken) return;
+  if(seq!==stickerRevision || state.token!==reqToken || owner!==state.myId)return;
   setPersonalStickers(data.stickers || [], reqToken);
 }
 
 async function loadPersonalStickers({ force = false } = {}) {
+  restoreStickerIndex();
   if (personalStickersToken && personalStickersToken !== state.token) {
     personalStickersLoaded = false;
     personalStickersError = '';
     state.stickers = [];
   }
-  if (personalStickersRequest && !force) return personalStickersRequest;
+  if (personalStickersRequest && personalStickersRequest.ownerToken===state.token && !force) return personalStickersRequest;
+  const ownerToken=state.token, expectedRevision=stickerRevision+1;
   personalStickersError = '';
   const req = refreshPersonalStickers()
     .catch((error) => {
+      if(expectedRevision!==stickerRevision || ownerToken!==state.token || personalStickersRequest!==req)return;
       personalStickersError = error?.message || '收藏表情加载失败，请重试';
-      if (state.stickerTab === 'mine') renderStickers();
     })
     .finally(() => {
-      if (personalStickersRequest === req) personalStickersRequest = null;
-      if (state.stickerTab === 'mine') renderStickers();
+      if(personalStickersRequest!==req)return;
+      personalStickersRequest=null;
+      if(ownerToken!==state.token)return;
+      if(personalStickersError && !state.stickers.length && state.stickerTab==='mine')renderStickers();
     });
+  req.ownerToken=ownerToken;
   personalStickersRequest = req;
   return req;
 }
 
+function protectSticker(tile,img,url){
+  let tried=false,tag,timer,failed=false;
+  const retry=()=>{
+    clearTimeout(timer);
+    if(!tile.isConnected)return;
+    tag?.remove();tag=null;tile.classList.remove('sticker-broken');
+    img.src=appendRetryParam(url,Date.now());
+  };
+  img.addEventListener('error',()=>{
+    if(!tile.isConnected)return;
+    failed=true;
+    if(!tried){
+      tried=true;timer=setTimeout(retry,850);return;
+    }
+    tile.classList.add('sticker-broken');
+    tile.title='图片暂未加载，点一下重试';tile.style.cursor='pointer';
+    if(!tag){tag=document.createElement('span');tag.className='sticker-broken-tag';tag.textContent='重试';tile.append(tag)}
+  });
+  img.addEventListener('load',()=>{clearTimeout(timer);failed=false;tag?.remove();tag=null;tile.classList.remove('sticker-broken');tile.style.cursor='';tile.title=img.alt||'表情'});
+  tile.addEventListener('click',e=>{
+    if(failed){e.preventDefault();e.stopImmediatePropagation();retry()}
+  },true);
+}
 function renderStickers() {
   const grid = $('emoji-grid');
   if (!grid || $('emoji-panel')?.classList.contains('hidden')) return;
@@ -6574,23 +6663,7 @@ function renderStickers() {
         tile.className = 'emoji-tile builtin';
         tile.title = sticker.name || '';
         tile.innerHTML = '<img src="' + esc(sticker.url) + '" alt="' + esc(sticker.name || '表情') + '" loading="lazy" decoding="async">';
-        // STICKER-VALID（2026-11-23）：收藏的表情图如果已被清理，直接置灰标"已失效"，
-        //   点击只提示不发送 —— 避免发出去是空气（用户反馈 #39）。
-        const _img = tile.querySelector('img');
-        if (_img) {
-          _img.addEventListener('error', () => {
-            tile.classList.add('sticker-broken');
-            tile.title = '这个表情的图片已经不在服务器上了';
-            const tag = document.createElement('span');
-            tag.className = 'sticker-broken-tag';
-            tag.textContent = '已失效';
-            tile.append(tag);
-            tile.onclick = (event) => {
-              event.preventDefault(); event.stopPropagation();
-              show('status', '这个表情的图片已被清理，发出去会是空的。删掉它重新收藏一个吧。');
-            };
-          }, { once: true });
-        }
+        protectSticker(tile,tile.querySelector('img'),sticker.url);
         tile.onclick = () => sendAttachment({ kind: 'image', url: sticker.url });
         bindStickerHover(tile, sticker.url);
         row.append(tile);
@@ -6602,6 +6675,7 @@ function renderStickers() {
 
   // 2026-11-12 反馈修复：上传按钮原来放在列表最后，收藏一多就要滚到底才看得到，
   // 很多人（尤其安卓）以为「加不了表情包」。现在挪到最前面。
+  restoreStickerIndex();
   if (personalStickersToken && personalStickersToken !== state.token) {
     personalStickersLoaded = false;
     personalStickersError = '';
@@ -6617,14 +6691,17 @@ function renderStickers() {
   // 我的收藏
   // 2026-11-19：取消右上角常驻的删除按钮（太小容易误触/太大又挡图）。
   //   改成【长按（手机）/ 右键（电脑）】弹出菜单，选中「删除」才删。
+  let tileIndex=0;
   for (const sticker of state.stickers) {
     const tile = document.createElement('div');
     tile.className = 'emoji-tile';
     const image = document.createElement('img');
     image.alt = '表情';
-    image.loading = 'lazy';
+    image.loading = tileIndex++<8?'eager':'lazy';
     image.decoding = 'async';
-    bindAttachmentImage(image, sticker);
+    protectSticker(tile,image,sticker.url);
+    // Favor original stickers so animated GIFs keep moving and don't need a second fetch.
+    bindAttachmentImage(image, {...sticker,thumb:sticker.url});
     tile.append(image);
     tile.onclick = () => sendAttachment({ kind: 'image', url: sticker.url });
     bindStickerHover(tile, sticker.url);
@@ -6717,7 +6794,7 @@ function renderStickers() {
   if (!state.stickers.length) {
     const hint = document.createElement('p');
     hint.className = 'muted emoji-hint';
-    if (personalStickersRequest && !personalStickersLoaded) {
+    if (personalStickersRequest && !personalStickersLoaded && !personalStickersError) {
       hint.textContent = '正在读取收藏表情…';
       wrap.append(hint);
     } else if (personalStickersError && !personalStickersLoaded) {
@@ -8597,6 +8674,7 @@ $('member-search').oninput = (event) => { state.memberSearch = event.target.valu
 $('conversation-search').oninput = renderConversations;
 // 2026-11-19：抽出「返回聊天列表」的动作，供按钮和系统返回手势共用
 function goBackToConversationList() {
+  window.ACCharacterFriends?.close();
   $('members-panel')?.classList.add('hidden');
   document.body.classList.remove('members-open');
   document.body.classList.remove('chat-open');
@@ -10019,7 +10097,7 @@ function readBootSnapshot(token) {
   } catch { return null; }
 }
 function clearBootSnapshot() {
-  try { localStorage.removeItem(BOOT_SNAPSHOT_KEY); } catch {}
+  try { localStorage.removeItem(BOOT_SNAPSHOT_KEY);localStorage.removeItem(STICKER_INDEX); } catch {}
 }
 function saveBootSnapshot() {
   if (!state.token || !state.myId) return;
@@ -10048,16 +10126,21 @@ function scheduleRecentHistoryPrefetch() {
   recentPrefetchTimer = setTimeout(() => {
     recentPrefetchTimer = null;
     if (!token || state.token !== token || !state.myId) return;
-    // 空闲时为最近活跃的前 2 个会话轻量预取首屏消息（仅未加载且无本地缓存时），点开秒显
+    // 仅空闲时预取未缓存的会话，最多两个并发。
+    if(document.hidden||navigator.connection?.saveData)return;
     const candidates = [...state.latest.entries()]
       .filter(([k, v]) => /^(friend|bot|group):/.test(k) && Number(v?.at) > 0)
       .sort((a, b) => (Number(b[1]?.at) || 0) - (Number(a[1]?.at) || 0))
       .map(([k]) => k)
-      .filter((k) => !state.historyLoaded.has(k) && !state.historyTasks.has(k) && !(state.messages.get(k)?.length) && !readCachedHistory(k).length)
-      .slice(0, 2);
-    for (const key of candidates) {
-      loadHistory(key, { limit: RENDER_WINDOW }).catch(() => {});
-    }
+      .filter((k) => !state.historyLoaded.has(k) && !state.historyTasks.has(k) && !(state.messages.get(k)?.length) && !loadHistoryCacheStore()[historyCacheBucketKey(k)]?.messages?.length)
+      .slice(0, window.innerWidth<760?5:2);
+    const warm=async()=>{
+      while(candidates.length && token===state.token && !document.hidden){
+        const key=candidates.shift();
+        if(!state.historyLoaded.has(key))await loadHistory(key,{limit:RENDER_WINDOW}).catch(()=>{});
+      }
+    };
+    void warm();void warm();
   }, 350);
 }
 const BOOT_MIN_SHOW_MS = 1200;
@@ -10065,8 +10148,8 @@ async function bootSplashHold(ready) {
   const nativeSplash = document.documentElement.classList.contains('android-native-splash');
   const isMobile = window.innerWidth < 760 || nativeSplash;
   const visible = document.documentElement.classList.contains('boot-authed') && !nativeSplash;
-  const minShow = visible ? new Promise((resolve) => setTimeout(resolve, Math.max(0, BOOT_MIN_SHOW_MS - performance.now()))) : null;
-  await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, isMobile ? 900 : 1500))]);
+  const minShow = visible && !isMobile ? new Promise((resolve) => setTimeout(resolve, Math.max(0, BOOT_MIN_SHOW_MS - performance.now()))) : null;
+  await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, isMobile ? 250 : 1500))]);
   if (!visible) {
     // 移动端跳过冷启动同步协作室预热（避免构建整套协作室 DOM 与遍历 218KB CSS 卡死首屏）
     return;
@@ -11192,6 +11275,7 @@ window.ChatViewport.followMediaLayout($('chat'), () =>
 let lastWindowExpand = 0;
 $('jump-bottom').onclick = () => $('chat').scrollTo({ top: $('chat').scrollHeight, behavior: 'smooth' });
 function syncWorkspace() {
+  if(!['recent','friends'].includes(state.view))window.ACCharacterFriends?.close();
   // 2026-11-11：加了「插件」页
   if (state.view !== 'memory') window.AgentChatMemoryHub?.suspend();
   const active = ['market', 'memory', 'apibots', 'space', 'plugins', 'usage'].includes(state.view);

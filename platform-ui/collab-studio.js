@@ -722,6 +722,49 @@
     upgradeHintActive: false,
   };
 
+  function collectLiveCollabBlobSrcs() {
+    const live = new Set();
+    try {
+      for (const el of document.querySelectorAll('#workspace-collab img[src^="blob:"]')) {
+        if (el.src) live.add(el.src);
+      }
+    } catch {}
+    return live;
+  }
+
+  function touchAttachmentBlobUrl(cacheKey, url, max = 60) {
+    if (!cacheKey || !url) return url;
+    const prev = studio.attachmentBlobUrls.get(cacheKey);
+    if (prev && prev !== url) {
+      const live = collectLiveCollabBlobSrcs();
+      if (!live.has(prev)) {
+        try { URL.revokeObjectURL(prev); } catch {}
+      }
+    }
+    studio.attachmentBlobUrls.delete(cacheKey);
+    studio.attachmentBlobUrls.set(cacheKey, url);
+    if (studio.attachmentBlobUrls.size > max) {
+      const live = collectLiveCollabBlobSrcs();
+      for (const [k, u] of studio.attachmentBlobUrls.entries()) {
+        if (studio.attachmentBlobUrls.size <= max) break;
+        if (live.has(u)) continue;
+        studio.attachmentBlobUrls.delete(k);
+        try { URL.revokeObjectURL(u); } catch {}
+      }
+    }
+    return url;
+  }
+
+  function revokeAttachmentBlobUrls({ keepRoomId = '' } = {}) {
+    const prefix = keepRoomId ? `${keepRoomId}:` : '';
+    const live = keepRoomId ? collectLiveCollabBlobSrcs() : null;
+    for (const [k, u] of Array.from(studio.attachmentBlobUrls.entries())) {
+      if (keepRoomId && (k.startsWith(prefix) || live?.has(u))) continue;
+      studio.attachmentBlobUrls.delete(k);
+      try { URL.revokeObjectURL(u); } catch {}
+    }
+  }
+
   function fmtTok(n) {
     if (n === null || n === undefined || !Number.isFinite(Number(n))) return '--';
     const num = Math.max(0, Number(n));
@@ -1423,11 +1466,36 @@
     studio.benchmarkPollTimer = 0;
     clearInterval(studio.assistantWfTickTimer);
     studio.assistantWfTickTimer = 0;
+    if (studio.leadSyncPollTimer) {
+      clearTimeout(studio.leadSyncPollTimer);
+      studio.leadSyncPollTimer = 0;
+    }
+    if (studio.discussionPollTimer) {
+      clearTimeout(studio.discussionPollTimer);
+      studio.discussionPollTimer = 0;
+    }
+    if (studio.liveLanesTimer) {
+      clearInterval(studio.liveLanesTimer);
+      studio.liveLanesTimer = 0;
+    }
+    if (studio.deltaFlushTimer) {
+      clearTimeout(studio.deltaFlushTimer);
+      studio.deltaFlushTimer = 0;
+    }
+    if (studio.assistantDeltaTimer) {
+      clearTimeout(studio.assistantDeltaTimer);
+      studio.assistantDeltaTimer = 0;
+    }
+    if (studio.assistantDeltaRaf) {
+      cancelAnimationFrame(studio.assistantDeltaRaf);
+      studio.assistantDeltaRaf = 0;
+    }
     ensureSupElapsedTicker(false);
     if (studio.relayPollTimer) {
       clearInterval(studio.relayPollTimer);
       studio.relayPollTimer = 0;
     }
+    revokeAttachmentBlobUrls();
     closeDockedChat();
     const sec = document.getElementById('workspace-collab');
     const tab = document.querySelector('.list-tab[data-view="collab"]');
@@ -3478,6 +3546,10 @@
       clearTimeout(studio.discussionPollTimer);
       studio.discussionPollTimer = 0;
     }
+    if (!isDash && studio.leadSyncPollTimer) {
+      clearTimeout(studio.leadSyncPollTimer);
+      studio.leadSyncPollTimer = 0;
+    }
     $('#collab-roster-bar')?.classList.toggle('is-hidden-by-dash', isOverlay);
     $('#collab-stream')?.classList.toggle('is-hidden-by-dash', isOverlay);
     $('#collab-assistant-stream')?.classList.toggle('is-hidden-by-dash', isOverlay);
@@ -3590,6 +3662,7 @@
     const seq = ++studio.switchSeq;
     stopEventStream();
     clearApprovalBackdropDom();
+    revokeAttachmentBlobUrls({ keepRoomId: roomId });
     studio.closeMemory?.();
     closeCollabSearch({ clearQuery: true });
     studio.remoteRoomMeta = null;
@@ -3641,6 +3714,7 @@
     const seq = ++studio.switchSeq;
     stopEventStream();
     clearApprovalBackdropDom();
+    revokeAttachmentBlobUrls({ keepRoomId: roomId });
     studio.closeMemory?.();
     studio.rosterDirty = false;
     setStageViewMode('room');
@@ -11188,7 +11262,11 @@
 
   function openImageLightbox(src, title = '图片预览') {
     if (!src) return;
-    document.getElementById('collab-img-lightbox')?.remove();
+    const prevLb = document.getElementById('collab-img-lightbox');
+    if (prevLb) {
+      if (typeof prevLb.__close === 'function') prevLb.__close();
+      else prevLb.remove();
+    }
     const overlay = document.createElement('div');
     overlay.id = 'collab-img-lightbox';
     overlay.className = 'collab-img-lightbox';
@@ -11230,6 +11308,7 @@
       document.removeEventListener('keydown', onEsc);
       overlay.remove();
     };
+    overlay.__close = close;
     document.addEventListener('keydown', onEsc);
     zoomBtn.onclick = (e) => { e.stopPropagation(); toggleZoom(); };
     if (dlBtn) {
@@ -11274,7 +11353,11 @@
   }
 
   async function openFilePreviewModal(roomId, att) {
-    document.getElementById('collab-file-modal')?.remove();
+    const prevModal = document.getElementById('collab-file-modal');
+    if (prevModal) {
+      if (typeof prevModal.__close === 'function') prevModal.__close();
+      else prevModal.remove();
+    }
     const modal = document.createElement('div');
     modal.id = 'collab-file-modal';
     modal.className = 'collab-file-modal';
@@ -11298,6 +11381,7 @@
       document.removeEventListener('keydown', onEsc);
       modal.remove();
     };
+    modal.__close = close;
     document.addEventListener('keydown', onEsc);
     modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
     modal.querySelector('#cfm-close').onclick = close;
@@ -11431,15 +11515,14 @@
           }
           const activeImg = link.querySelector('img') || img;
           if (!forceNetwork && studio.attachmentBlobUrls.has(cacheKey)) {
-            bindLoadedUrl(activeImg, studio.attachmentBlobUrls.get(cacheKey));
+            bindLoadedUrl(activeImg, touchAttachmentBlobUrl(cacheKey, studio.attachmentBlobUrls.get(cacheKey)));
             return;
           }
           if (!attachmentLoads.has(cacheKey)) {
             const load = fetchAttachmentBlob(roomId, att, { forceNetwork })
               .then((blob) => {
                 const url = URL.createObjectURL(blob);
-                studio.attachmentBlobUrls.set(cacheKey, url);
-                return url;
+                return touchAttachmentBlobUrl(cacheKey, url);
               })
               .finally(() => attachmentLoads.delete(cacheKey));
             attachmentLoads.set(cacheKey, load);
@@ -15203,6 +15286,7 @@
           }
           const imgBlob = await imgResp.blob();
           revokePreviewUrl();
+          if (!modal.isConnected) return;
           previewObjectUrl = URL.createObjectURL(imgBlob);
           const holder = $('#cwf-pv-img-holder', previewPane);
           if (holder) {
@@ -16528,10 +16612,10 @@
           clearTimeout(studio.leadSyncPollTimer);
           studio.leadSyncPollTimer = 0;
         }
-        if ((syncInProgress || pmInProgress) && studio.viewMode === 'group-dashboard' && studio.activeGroup?.id === g.id) {
+        if ((syncInProgress || pmInProgress) && studio.open && !document.hidden && studio.viewMode === 'group-dashboard' && studio.activeGroup?.id === g.id) {
           studio.leadSyncPollTimer = setTimeout(() => {
             studio.leadSyncPollTimer = 0;
-            if (studio.viewMode === 'group-dashboard' && studio.activeGroup?.id === g.id) {
+            if (studio.open && !document.hidden && studio.viewMode === 'group-dashboard' && studio.activeGroup?.id === g.id) {
               openGroupDashboard(g.id, { silent: true });
             }
           }, 3000);
@@ -17406,10 +17490,10 @@
         clearTimeout(studio.leadSyncPollTimer);
         studio.leadSyncPollTimer = 0;
       }
-      if (syncInProgress && studio.viewMode === 'group-dashboard' && studio.activeGroup?.id === g.id) {
+      if ((syncInProgress || pmInProgress) && studio.open && !document.hidden && studio.viewMode === 'group-dashboard' && studio.activeGroup?.id === g.id) {
         studio.leadSyncPollTimer = setTimeout(() => {
           studio.leadSyncPollTimer = 0;
-          if (studio.viewMode === 'group-dashboard' && studio.activeGroup?.id === g.id) {
+          if (studio.open && !document.hidden && studio.viewMode === 'group-dashboard' && studio.activeGroup?.id === g.id) {
             openGroupDashboard(g.id, { silent: true });
           }
         }, 3000);
@@ -18199,10 +18283,10 @@
         clearTimeout(studio.discussionPollTimer);
         studio.discussionPollTimer = 0;
       }
-      if (s.busy && studio.viewMode === 'group-discussion' && studio.activeDiscussionId === s.id && studio.activeGroup?.id === g.id) {
+      if (s.busy && studio.open && !document.hidden && studio.viewMode === 'group-discussion' && studio.activeDiscussionId === s.id && studio.activeGroup?.id === g.id) {
         studio.discussionPollTimer = setTimeout(() => {
           studio.discussionPollTimer = 0;
-          if (studio.viewMode === 'group-discussion' && studio.activeDiscussionId === s.id && studio.activeGroup?.id === g.id) {
+          if (studio.open && !document.hidden && studio.viewMode === 'group-discussion' && studio.activeDiscussionId === s.id && studio.activeGroup?.id === g.id) {
             openGroupDiscussion(g.id, s.id, { silent: true });
           }
         }, 2500);
@@ -18435,9 +18519,9 @@
       return;
     }
     if (root.nodeType !== 1 || root.closest(EMO_SKIP)) return;
+    if (!root.closest(EMO_SCOPE) && !root.querySelector(EMO_SCOPE)) return;
     EMO_RE.lastIndex = 0;
     if (!EMO_RE.test(root.textContent || '')) return;
-    if (!root.closest(EMO_SCOPE) && !root.querySelector(EMO_SCOPE)) return;
     // 已换过的 .lx-emo、代码块、输入框整棵跳过
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
       acceptNode: (n) => (n.nodeType === 1
@@ -18481,10 +18565,17 @@
       if (emoBusy) return;
       for (const r of records) {
         if (r.type === 'characterData') {
-          if (r.target) emoPending.add(r.target);
+          if (r.target?.parentElement?.closest?.(EMO_SCOPE)) emoPending.add(r.target);
         } else {
+          const targetEl = r.target && r.target.nodeType === 1 ? r.target : r.target?.parentElement;
+          const insideScope = Boolean(targetEl && targetEl.closest(EMO_SCOPE));
           for (const n of r.addedNodes) {
-            if (n && (n.nodeType === 1 || n.nodeType === 3)) emoPending.add(n);
+            if (!n || (n.nodeType !== 1 && n.nodeType !== 3)) continue;
+            if (insideScope) {
+              emoPending.add(n);
+            } else if (n.nodeType === 1 && (n.matches?.(EMO_SCOPE) || n.querySelector?.(EMO_SCOPE))) {
+              emoPending.add(n);
+            }
           }
         }
       }
@@ -18545,7 +18636,7 @@
   }
 
   function boot() {
-    ensureComfyStudioAssets();
+    if (!window.AgentChatComfyStudio?.lazy) ensureComfyStudioAssets();
     installAlt2Shortcut();
     installEmojiIcons();
     ensureNavAndSection();

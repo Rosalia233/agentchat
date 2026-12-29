@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {
   buildLlamaLaunchArgs,
   createComputeHub,
+  diagnoseCliCommandPitfalls,
   parseEngineCliCommand,
 } from './compute-hub.js';
 
@@ -138,4 +139,35 @@ test('parseEngineCliCommand parses Strata multi-line command cleanly', () => {
   assert.equal(res.patch.port, 8082);
   assert.equal(res.patch.ctxSize, 32768);
   assert.equal(res.patch.extraArgs, '--gpu-layers 99 --flash-attn');
+});
+
+test('diagnoseCliCommandPitfalls flags common llama-server CLI mistakes and ignores clean CLI / INI', () => {
+  const bad = 'llama-server.exe -m a.gguf --load-on-startup 0 --mmproj-offload true --reasoning --cache-ram 4096';
+  const res = parseEngineCliCommand(bad, { engine: 'llama' });
+  const codes = res.warnings.map((w) => w.code);
+  assert.deepEqual(codes, ['ini_only_flag', 'bool_literal_on_switch', 'bare_reasoning_flag']);
+
+  const clean = 'llama-server.exe -m a.gguf --mmproj-offload --reasoning on --cache-ram 4096';
+  assert.deepEqual(diagnoseCliCommandPitfalls(clean, { engine: 'llama', fromIni: false }), []);
+  assert.deepEqual(diagnoseCliCommandPitfalls(bad, { engine: 'llama', fromIni: true }), []);
+});
+
+test('readModelsPresetIni and writeModelsPresetIni handle .ini safely and reject invalid extensions or null bytes', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agentchat-ini-io-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const hub = createComputeHub({
+    dataDir: tmp,
+    systemMonitor: { getSnapshot: async () => ({ gpus: [], cpu: {}, ram: {} }) },
+  });
+  t.after(async () => { await hub.dispose?.(); });
+
+  const iniPath = path.join(tmp, 'models.ini');
+  await hub.writeModelsPresetIni(iniPath, '[demo]\nmodel = a.gguf\nload-on-startup = 0\n');
+  const readBack = await hub.readModelsPresetIni(iniPath);
+  assert.equal(readBack.path, path.resolve(iniPath));
+  assert.match(readBack.content, /load-on-startup = 0/);
+
+  await assert.rejects(() => hub.readModelsPresetIni(path.join(tmp, 'bad.exe')), /\.ini/);
+  await assert.rejects(() => hub.writeModelsPresetIni(path.join(tmp, 'bad.exe'), 'x'), /\.ini/);
+  await assert.rejects(() => hub.writeModelsPresetIni(iniPath, 'abc\0def'), /空字符/);
 });

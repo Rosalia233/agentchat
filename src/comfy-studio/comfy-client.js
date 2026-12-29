@@ -231,7 +231,26 @@ export function resolvePrimaryModelsRoot({ comfyDir = '', comfyModelsDir = '' } 
   return { ok: true, modelsDir, baseRoot: resolved.rootReal, source: 'comfyDir', isModelsRoot: resolved.isModelsRoot, error: '' };
 }
 
+const MODEL_SEARCH_ROOTS_CACHE = new Map();
+const MODEL_SEARCH_ROOTS_TTL_MS = 3000;
+const MAX_MODEL_SEARCH_ROOTS_CACHE = 32;
+
 export function resolveModelSearchRoots({ comfyDir = '', comfyModelsDir = '' } = {}) {
+  const rawComfy = String(comfyDir || '').trim();
+  const rawExtra = String(comfyModelsDir || '').trim();
+  const cacheKey = `${rawComfy}||${rawExtra}`;
+  const now = Date.now();
+  const cached = MODEL_SEARCH_ROOTS_CACHE.get(cacheKey);
+  if (cached && (now - cached.at) < MODEL_SEARCH_ROOTS_TTL_MS) {
+    let yamlMtime = 0;
+    if (cached.yamlPath) {
+      try { yamlMtime = fs.statSync(cached.yamlPath).mtimeMs || 0; } catch { yamlMtime = 0; }
+    }
+    if (yamlMtime === cached.yamlMtime) {
+      return cached.roots.slice();
+    }
+  }
+
   const out = [];
   const seen = new Set();
   const add = (pair, source) => {
@@ -241,15 +260,32 @@ export function resolveModelSearchRoots({ comfyDir = '', comfyModelsDir = '' } =
     seen.add(key);
     out.push({ rootReal: pair.rootReal, modelsDir: pair.modelsDir, source });
   };
-  const extra = resolveModelsRoot(comfyModelsDir, { isExplicitModelsDir: true });
-  const primary = resolveModelsRoot(comfyDir, { isExplicitModelsDir: false });
+  const extra = resolveModelsRoot(rawExtra, { isExplicitModelsDir: true });
+  const primary = resolveModelsRoot(rawComfy, { isExplicitModelsDir: false });
   // Deterministic priority: explicit comfyModelsDir first, then comfyDir/models, then extra_model_paths.yaml
   add(extra, 'comfyModelsDir');
   add(primary, 'comfyDir');
+  let yamlPath = '';
+  let yamlMtime = 0;
   if (primary?.rootReal) {
+    yamlPath = path.join(primary.rootReal, 'extra_model_paths.yaml');
+    try { yamlMtime = fs.statSync(yamlPath).mtimeMs || 0; } catch { yamlMtime = 0; }
     for (const baseDir of readExtraModelPathsBaseDirs(primary.rootReal)) {
       add(resolveModelsRoot(baseDir, { isExplicitModelsDir: true }), 'extra_yaml');
     }
+  }
+  const canCache = out.length > 0 && (!rawExtra || Boolean(extra)) && (!rawComfy || Boolean(primary));
+  if (canCache) {
+    if (MODEL_SEARCH_ROOTS_CACHE.size >= MAX_MODEL_SEARCH_ROOTS_CACHE) {
+      const oldest = MODEL_SEARCH_ROOTS_CACHE.keys().next().value;
+      if (oldest !== undefined) MODEL_SEARCH_ROOTS_CACHE.delete(oldest);
+    }
+    MODEL_SEARCH_ROOTS_CACHE.set(cacheKey, {
+      at: now,
+      yamlPath,
+      yamlMtime,
+      roots: out.slice(),
+    });
   }
   return out;
 }

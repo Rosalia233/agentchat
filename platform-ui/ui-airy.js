@@ -3767,6 +3767,7 @@
       document.querySelectorAll('.list-tab[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === s.view));
     }
     function open(key, arg) {
+      if (key==='compute' && window.AgentChatComputeHub?.lazy) return window.AgentChatComputeHub.open(arg);
       const def = registry.get(key);
       if (!def) return false;
       if (current === key) return true;
@@ -4012,7 +4013,7 @@
 (() => {
   if (window.ACStudioAccount) return;
   let visible = false, last = '', next = 0, pending, timer;
-  let host, frame, loadTimer, reconnectTimer, attempt = 0, returning = false, queuedOpen = null;
+  let host, frame, loadTimer, reconnectTimer, returningTimer, attempt = 0, returning = false, queuedOpen = null, relayRetries=0;
   const phone = () => !!window.AgentChatBridge || navigator.userAgentData?.mobile === true ||
     /Android|iPhone|iPad|iPod|Mobile|HarmonyOS/i.test(navigator.userAgent) ||
     (!window.AgentChatDesktop && matchMedia('(pointer: coarse) and (max-width: 1024px)').matches);
@@ -4031,6 +4032,15 @@
     frame?.remove();
     frame = null;
   }
+  function finishReturning() {
+    clearTimeout(returningTimer);
+    returningTimer = null;
+    if (!returning) return;
+    returning = false;
+    const queued = queuedOpen;
+    queuedOpen = null;
+    if (queued && queued.token === session()) open({workflowId:queued.workflowId});
+  }
   function close(pop = false) {
     if (!host) return;
     attempt++;
@@ -4039,12 +4049,16 @@
     host = null;
     if (!pop && history.state?.acStudio) {
       returning = true;
+      clearTimeout(returningTimer);
+      returningTimer = setTimeout(finishReturning, 400);
       history.back();
     }
   }
   window.addEventListener('popstate', e => {
     if (!host && !returning) return;
     if (e.state?.acStudio) return;
+    clearTimeout(returningTimer);
+    returningTimer = null;
     returning = false;
     e.stopImmediatePropagation();
     close(true);
@@ -4130,7 +4144,11 @@
     box.hidden = false;
     box.querySelector('[role="status"]').textContent = code == null ? '正在连接同账号电脑…' : reason(code);
     box.querySelector('[data-studio-retry]').hidden = code == null;
-    if (code === 0 || code === 408 || code === 429 || code >= 500) {
+    // Recheck only the read-only availability endpoint. Never replay a job.
+    if(code===403 && relayRetries<6 && session()){
+      box.querySelector('[role="status"]').textContent+=' 正在重新确认电脑连接…';
+      reconnectTimer=setTimeout(resumeConnection,[1500,4000,10000,20000,40000,50000][relayRetries++]);
+    }else if (code === 0 || code === 408 || code === 429 || code >= 500) {
       box.querySelector('[role="status"]').textContent += ' 正在自动重连…';
       reconnectTimer = setTimeout(resumeConnection, code === 429 ? 30000 : 6000);
     }
@@ -4150,6 +4168,7 @@
     if (!host || turn !== attempt) return;
     if (code !== 200 || !ready()) return showStatus(code === 200 ? 401 : code);
     const child = document.createElement('iframe');
+    relayRetries=0;
     frame = child;
     child.title = '随身创作台';
     child.allow = 'web-share; clipboard-write';
@@ -4172,6 +4191,10 @@
   function open({workflowId = ''} = {}) {
     if (local()) return;
     const token = updateSession();
+    // If Android/browser closed the dialog natively without going through close(), clean up stale host.
+    if (host && (!host.isConnected || !host.open)) {
+      close(true);
+    }
     // history.back() completes asynchronously. Do not push a second entry or pop the chat underneath.
     if (returning) { queuedOpen = {workflowId,token}; return; }
     if (host && host.dataset.workflowId === workflowId) return;
@@ -4188,6 +4211,7 @@
       else host.setAttribute('open','');
       if (!history.state?.acStudio) history.pushState({...history.state,acStudio:true},'');
     }
+    relayRetries=0;
     host.dataset.workflowId = workflowId;
     return connect(workflowId);
   }
@@ -4196,7 +4220,7 @@
     if (e.data === 'ac-studio-close') close();
     if (e.data === 'ac-studio-expired') { visible = false; next = 0; renderEntry(); showStatus(401); }
   });
-  window.ACStudioAccount = { ready, shouldUse, matches: token => !!token && token === session(), open, close: () => close() };
+  window.ACStudioAccount = { handlesRelayRetry:true, ready, shouldUse, matches: token => !!token && token === session(), open, close: () => close() };
   function scheduleCheck() {
     clearTimeout(timer);
     if (document.hidden) return;

@@ -1,3 +1,5 @@
+import {cardPng} from '../../scripts/fixtures/character-png.mjs';
+import {createCharacterHub} from '../local-characters/character-hub.js';
 import {studioAccount} from './studio-account.js';
 import {testRelay} from './studio-test-relay.js';
 import {AccountStore} from '../platform-auth.js';
@@ -25,6 +27,8 @@ test('AC gateway device lifecycle',async t=>{
  const url=origin+'/studio/',owner='me',jobs=[{id:'pc',ownerId:owner,status:'completed',outputs:[{filename:'hello.png'}]},{id:'secret',ownerId:'other',outputs:[{filename:'private.png'}]}];
  fs.writeFileSync(path.join(dir,'hello.png'),'abcde');fs.writeFileSync(path.join(dir,'private.png'),'XYZ');
  const ctx={origin,owner,dir:()=>dir,save:o=>store=o,load:()=>store,online:async()=>true,training:()=>'',jobs:()=>jobs,redact:s=>s,workflows:()=>[{id:'w',ownerId:owner,mode:'preset',kind:'image',params:{}},{id:'raw',ownerId:owner,mode:'raw',kind:'image'},{id:'other',ownerId:'other',mode:'preset',kind:'image'}],run:async(id,w,opts)=>{guard=opts.preRunAuthCheck;const j={id:'mine',status:'queued',ownerId:id,clientRequestId:opts.clientRequestId};jobs.push(j);return j},cancel:async(id,j)=>jobs.find(x=>x.id===j).status='cancelled'};
+ const roles=createCharacterHub({dataDir:dir,getKb:()=>null,getCompute:()=>null,getMcp:()=>null});
+ ctx.character=(id,action,d,check)=>action==='import'?roles.importPng(id,d,check):action==='overview'?roles.overview(id):roles.detail(id,d.id);
  hub=createDeviceHub(ctx);let token='loginA';
  const get=(p,headers={})=>fetch(url+p,{headers:{authorization:'Bearer '+token,...headers}});
  const post=(p,o,src=origin)=>fetch(url+p,{method:'POST',headers:{authorization:'Bearer '+token,origin:src,'content-type':'application/json'},body:JSON.stringify(o)});
@@ -70,6 +74,21 @@ test('AC gateway device lifecycle',async t=>{
   assert.equal((await fetch(dest+'/studio/state')).status,403);
   assert.equal((await request('state')).status,200);
   assert.equal((await request('run')).status,200);
+  const png=cardPng({extra:[['padding','x'.repeat(1100000)]]}).toString('base64');
+  const sendCard=(action,payload,login='loginB')=>fetch(browser+'/studio/characters/'+action,{method:'POST',
+    headers:{authorization:'Bearer '+login,origin:browser,'content-type':'application/json'},body:JSON.stringify(payload)});
+  const saved=await sendCard('import',{png,importLore:false});
+  assert.equal(saved.status,200);
+  const {bot}=await saved.json();
+  assert.ok(bot.avatar && bot.name==='星河');
+  assert.equal((await (await request('characters/overview')).json()).bots[0].id,bot.id);
+  assert.equal((await sendCard('detail',{id:bot.id},'other')).status,403);
+  assert.equal((await sendCard('detail',{id:bot.id},'loginA')).status,401);
+  assert.equal((await sendCard('delete',{id:bot.id})).status,403);
+  assert.equal((await sendCard('detail',{id:bot.id})).status,200);
+  await hub.admin(owner,'stop');
+  assert.equal((await request('characters/overview')).status,403);
+  await hub.admin(owner,'start');
   assert.equal(await (await request('save/hello.png','loginB',{range:'bytes=1-3'})).text(),'bcd');
   assert.equal((await request('state','other')).status,403);
   assert.equal((await request('state','loginA')).status,401);
@@ -85,16 +104,17 @@ test('desktop heartbeat retries transient outages only, stops cleanly and dedupl
  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  fs.writeFileSync(path.join(dir,'platform-session.json'),JSON.stringify({token:'fixture'}));
  t.mock.timers.enable({apis:['setTimeout','setInterval']});
- let calls=0;
- t.mock.method(globalThis,'fetch',async()=>{
+ let calls=0,source;
+ t.mock.method(globalThis,'fetch',async(url,options)=>{
+  if(String(url).endsWith('/api/account/gateway'))source=JSON.parse(options.body).source;
   calls++;
   if(calls===1)throw Error('offline');
   return new Response(null,{status:({2:503,3:200,4:401})[calls]||502});
  });
  const flush=()=>new Promise(resolve=>setImmediate(resolve));
- const service=startGatewayHeartbeat({dataDir:dir,publicUrl:'https://pc.test',botToken:'a'.repeat(64),log(){}});
+ const service=startGatewayHeartbeat({dataDir:dir,relay:true,publicUrl:'https://pc.test',botToken:'a'.repeat(64),log(){}});
  t.after(()=>service.stop());
- await service.beat();await flush();assert.equal(calls,1);
+ await service.beat();await flush();assert.equal(calls,1);assert.equal(source,'local-web-bridge');
  t.mock.timers.tick(5000);await flush();assert.equal(calls,2);
  t.mock.timers.tick(15000);await flush();assert.equal(calls,3);
  await service.beat();t.mock.timers.tick(60000);await flush();assert.equal(calls,4);

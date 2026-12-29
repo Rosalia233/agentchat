@@ -655,7 +655,7 @@ export class AccountStore {
    *
    * 心跳机制：每 2 分钟续一次；超过 10 分钟没续就认为电脑关了。
    */
-  async registerGateway(userId, { url, token, label = '' }) {
+  async registerGateway(userId, { url, token, label = '', source = '' }) {
     const me = this.accounts.find((a) => a.id === userId);
     if (!me) throw new Error('请先登录');
     const base = String(url || '').trim().replace(/\/+$/, '');
@@ -663,10 +663,20 @@ export class AccountStore {
     const secret = String(token || '').trim();
     if (!/^[a-f0-9]{64}$/.test(secret)) throw new Error('网关令牌不对');
     return this.#write(async () => {
+      // A browser can still send old two-minute heartbeats. Give the relay
+      // two missed beats before accepting a fallback for this same address.
+      // This is only registration ordering; never use source to authorize requests.
+      const now = Date.now();
+      const prior = me.gateway;
+      const relay = source === 'local-web-bridge';
+      if (!relay && prior?.url === base && prior.relayAt && now >= prior.relayAt && now - prior.relayAt < 270000) {
+        return { url: base, at: prior.at, retained: true };
+      }
       me.gateway = {
         url: base,
         token: secret,
-        at: Date.now(),
+        at: now,
+        ...(relay ? { relayAt: now } : {}),
         // 记录是哪个客户端登记的，方便多设备时区分
         label: String(label || '').slice(0, 40)
       };

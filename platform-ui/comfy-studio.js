@@ -234,27 +234,53 @@
     return plat ? { authorization: 'Bearer ' + plat } : {};
   }
 
+  let apiBaseCache = null;
+  let apiBaseCacheAt = 0;
+  let apiBasePending = null;
+  const API_BASE_CACHE_TTL_MS = 20_000;
+
+  function invalidateApiBaseCache() {
+    apiBaseCache = null;
+    apiBaseCacheAt = 0;
+  }
+
   async function resolveApiBase() {
-    const bridge = window.AgentChatCollabBridge;
-    if (bridge?.ensureDesktopCollabBridge) {
-      await bridge.ensureDesktopCollabBridge().catch(() => {});
+    const now = Date.now();
+    if (apiBaseCache && (now - apiBaseCacheAt) < API_BASE_CACHE_TTL_MS) {
+      return apiBaseCache;
     }
-    try {
-      const dInfo = typeof window.AgentChatDesktop?.collabBridge === 'function'
-        ? await window.AgentChatDesktop.collabBridge()
-        : null;
-      if (dInfo?.ok && dInfo?.baseUrl && dInfo?.token) {
-        return { base: String(dInfo.baseUrl).replace(/\/+$/, ''), headers: { authorization: 'Bearer ' + dInfo.token } };
+    if (apiBasePending) return apiBasePending;
+    apiBasePending = (async () => {
+      const bridge = window.AgentChatCollabBridge;
+      if (bridge?.ensureDesktopCollabBridge) {
+        await bridge.ensureDesktopCollabBridge().catch(() => {});
       }
-    } catch {}
-    const b = readLocalBridge();
-    if (b?.token) {
       try {
-        const health = await fetch('http://127.0.0.1:3323/api/collab-health', { signal: AbortSignal.timeout(800) });
-        if (health.ok) return { base: 'http://127.0.0.1:3323', headers: { authorization: 'Bearer ' + b.token } };
+        const dInfo = typeof window.AgentChatDesktop?.collabBridge === 'function'
+          ? await window.AgentChatDesktop.collabBridge()
+          : null;
+        if (dInfo?.ok && dInfo?.baseUrl && dInfo?.token) {
+          return { base: String(dInfo.baseUrl).replace(/\/+$/, ''), headers: { authorization: 'Bearer ' + dInfo.token } };
+        }
       } catch {}
-    }
-    return { base: '', headers: authHeaders() };
+      const b = readLocalBridge();
+      if (b?.token) {
+        try {
+          const health = await fetch('http://127.0.0.1:3323/api/collab-health', { signal: AbortSignal.timeout(800) });
+          if (health.ok) return { base: 'http://127.0.0.1:3323', headers: { authorization: 'Bearer ' + b.token } };
+        } catch {}
+      }
+      return { base: '', headers: authHeaders() };
+    })()
+      .then((res) => {
+        apiBaseCache = res;
+        apiBaseCacheAt = Date.now();
+        return res;
+      })
+      .finally(() => {
+        apiBasePending = null;
+      });
+    return apiBasePending;
   }
 
   const mediaPending=new Map();
@@ -263,15 +289,21 @@
   function pumpMedia(){
     while(mediaCount<4&&mediaQueue.length){
       const item=mediaQueue.shift();
-      if(item.epoch!==mediaEpoch||item.slot&&!item.slot.isConnected){item.done('');continue}
+      const anyLive = item.anyDetachedSafe || (item.slots && [...item.slots].some((s) => s?.isConnected));
+      if(item.epoch!==mediaEpoch||!anyLive){item.done('');continue}
       mediaCount++;
       loadMediaBlob(item.url,item.epoch).then(item.done,()=>item.done('')).finally(()=>{mediaCount--;pumpMedia()});
     }
   }
   function fetchBlobUrl(url,slot){
     if(state.objectUrls.has(url))return Promise.resolve(state.objectUrls.get(url));
-    if(mediaPending.has(url)){const item=mediaPending.get(url);item.slot=slot;return item.promise}
-    const item={url,slot,epoch:mediaEpoch};
+    if(mediaPending.has(url)){
+      const item=mediaPending.get(url);
+      if (slot) item.slots?.add(slot);
+      else item.anyDetachedSafe = true;
+      return item.promise;
+    }
+    const item={url,slots:new Set(slot ? [slot] : []),anyDetachedSafe:!slot,epoch:mediaEpoch};
     item.promise=new Promise(done=>item.done=done).finally(()=>{if(mediaPending.get(url)===item)mediaPending.delete(url)});
     mediaPending.set(url,item);mediaQueue.push(item);pumpMedia();return item.promise;
   }
@@ -398,6 +430,7 @@
         if (resp.status === 401 && !opts._retriedAuth) {
           studioHost = null;
           hostProbe = null;
+          invalidateApiBaseCache();
           const fresh = await window.AgentChatDesktop?.collabBridge?.().catch(() => null);
           if (fresh?.ok && fresh?.baseUrl && fresh?.token) {
             const healedBase = String(fresh.baseUrl).replace(/\/+$/, '');
@@ -441,7 +474,7 @@
     if (state.objectUrls.size > MAX_OBJECT_URLS) {
       const liveSrcs = new Set();
       try {
-        document.querySelectorAll('#workspace-comfy img[src^="blob:"], #workspace-comfy video[src^="blob:"]').forEach((el) => {
+        document.querySelectorAll('#workspace-comfy img[src^="blob:"], #workspace-comfy video[src^="blob:"], #workspace-collab img[src^="blob:"]').forEach((el) => {
           if (el.src) liveSrcs.add(el.src);
         });
       } catch {}
@@ -507,7 +540,13 @@
   }
 
   function revokeObjectUrls() {
-    mediaEpoch++;mediaPending.clear();galleryObserver?.disconnect();
+    mediaEpoch++;
+    while (mediaQueue.length) {
+      const item = mediaQueue.shift();
+      try { item?.done?.(''); } catch {}
+    }
+    mediaPending.clear();
+    galleryObserver?.disconnect();
     for (const u of state.objectUrls.values()) {
       try { URL.revokeObjectURL(u); } catch {}
     }
@@ -4805,6 +4844,34 @@
 
   const isMediaOutputNode = (cls) => /^(?:SaveImage|PreviewImage|SaveAnimatedWEBP|VHS_VideoCombine)$/.test(String(cls || ''));
 
+  const RAW_NODE_SKIP_KEYS_RE = /^(?:text|positive|negative|prompt|ckpt_name|unet_name|clip_name\d*|vae_name|lora_name|control_net_name|model_name|filename_prefix)$/i;
+  function extractEditableRawNodeFields(graph) {
+    if (!graph || typeof graph !== 'object' || Array.isArray(graph)) return [];
+    const entries = Object.entries(graph).sort((a, b) => {
+      const na = Number(a[0]);
+      const nb = Number(b[0]);
+      if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+      return String(a[0]).localeCompare(String(b[0]));
+    });
+    const out = [];
+    for (const [nodeId, node] of entries) {
+      if (!node || typeof node !== 'object' || !node.inputs || typeof node.inputs !== 'object') continue;
+      const classType = String(node.class_type || '');
+      const nodeTitle = String(node._meta?.title || classType || `节点 #${nodeId}`);
+      for (const [key, val] of Object.entries(node.inputs)) {
+        if (Array.isArray(val)) continue;
+        let type = '';
+        if (typeof val === 'boolean') type = 'boolean';
+        else if (typeof val === 'number' && Number.isFinite(val)) type = 'number';
+        else if (typeof val === 'string' && val.length <= 80 && !RAW_NODE_SKIP_KEYS_RE.test(key)) type = 'string';
+        if (!type) continue;
+        out.push({ nodeId: String(nodeId), nodeTitle, classType, key, value: val, type });
+        if (out.length >= 80) return out;
+      }
+    }
+    return out;
+  }
+
   function inferComfyLinkType(inputKey = '', srcNode = null, srcSlot = 0) {
     const k = String(inputKey || '').toLowerCase();
     if (k.includes('model')) return 'MODEL';
@@ -6335,52 +6402,57 @@
     const localLoras = Array.isArray(state.lorasCache) ? state.lorasCache : [];
     const mountedList = Array.isArray(wf?.loras) ? wf.loras : [];
     const mountedByName = new Map(mountedList.map((l, idx) => [l.name, { l, idx }]));
-    const filter = state.loraLibFilter || 'character';
-    const famFilter = state.loraLibFamily || 'all';
-    const q = String(state.loraLibQuery || '').trim().toLowerCase();
-
+    const rosterByName = new Map(localLoras.map((x) => [x.name, parseLoraRoster(x.notes)]));
     const charCount = localLoras.filter((l) => l.category === 'character').length;
     const styleCount = localLoras.length - charCount;
     const newCount = localLoras.filter((l) => l.isNew).length;
     const families = [...new Set(localLoras.map((l) => String(l.family || '').trim()).filter(Boolean))];
+    const filter = state.loraLibFilter || 'character';
+    const famFilter = state.loraLibFamily || 'all';
 
-    const filtered = localLoras.filter((item) => {
-      const isMounted = mountedByName.has(item.name);
-      if (filter === 'character' && item.category !== 'character') return false;
-      if (filter === 'style' && item.category === 'character') return false;
-      if (filter === 'mounted' && !isMounted) return false;
-      if (famFilter !== 'all' && String(item.family || '').trim() !== famFilter) return false;
-      if (q) {
-        const hay = `${item.name} ${item.aliases || ''} ${item.triggerWords || ''} ${item.family || ''} ${item.notes || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    }).sort((a, b) => {
-      const an = a.isNew ? 0 : 1;
-      const bn = b.isNew ? 0 : 1;
-      if (an !== bn) return an - bn;
-      if (filter === 'newest') {
-        const tsDiff = (Number(b.importedAt || b.updatedAt || 0)) - (Number(a.importedAt || a.updatedAt || 0));
-        if (tsDiff !== 0) return tsDiff;
-      } else if (a.isNew && b.isNew) {
-        const impDiff = (Number(b.importedAt || 0)) - (Number(a.importedAt || 0));
-        if (impDiff !== 0) return impDiff;
-      }
-      const am = mountedByName.has(a.name) ? 0 : 1;
-      const bm = mountedByName.has(b.name) ? 0 : 1;
-      if (am !== bm) return am - bm;
-      const ap = parseLoraRoster(a.notes).length > 0 ? 0 : 1;
-      const bp = parseLoraRoster(b.notes).length > 0 ? 0 : 1;
-      if (ap !== bp) return ap - bp;
-      return String(a.aliases || a.name).localeCompare(String(b.aliases || b.name), 'zh-CN');
-    });
+    const getFilteredLoras = () => {
+      const activeFilter = state.loraLibFilter || 'character';
+      const activeFamFilter = state.loraLibFamily || 'all';
+      const q = String(state.loraLibQuery || '').trim().toLowerCase();
+      return localLoras.filter((item) => {
+        const isMounted = mountedByName.has(item.name);
+        if (activeFilter === 'character' && item.category !== 'character') return false;
+        if (activeFilter === 'style' && item.category === 'character') return false;
+        if (activeFilter === 'mounted' && !isMounted) return false;
+        if (activeFamFilter !== 'all' && String(item.family || '').trim() !== activeFamFilter) return false;
+        if (q) {
+          const hay = `${item.name} ${item.aliases || ''} ${item.triggerWords || ''} ${item.family || ''} ${item.notes || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      }).sort((a, b) => {
+        const an = a.isNew ? 0 : 1;
+        const bn = b.isNew ? 0 : 1;
+        if (an !== bn) return an - bn;
+        if (activeFilter === 'newest') {
+          const tsDiff = (Number(b.importedAt || b.updatedAt || 0)) - (Number(a.importedAt || a.updatedAt || 0));
+          if (tsDiff !== 0) return tsDiff;
+        } else if (a.isNew && b.isNew) {
+          const impDiff = (Number(b.importedAt || 0)) - (Number(a.importedAt || 0));
+          if (impDiff !== 0) return impDiff;
+        }
+        const am = mountedByName.has(a.name) ? 0 : 1;
+        const bm = mountedByName.has(b.name) ? 0 : 1;
+        if (am !== bm) return am - bm;
+        const ap = (rosterByName.get(a.name)?.length || 0) > 0 ? 0 : 1;
+        const bp = (rosterByName.get(b.name)?.length || 0) > 0 ? 0 : 1;
+        if (ap !== bp) return ap - bp;
+        return String(a.aliases || a.name).localeCompare(String(b.aliases || b.name), 'zh-CN');
+      });
+    };
+    const filtered = getFilteredLoras();
 
     const renderLibCardHtml = (item) => {
       const mInfo = mountedByName.get(item.name);
       const isMounted = Boolean(mInfo);
       const isChar = item.category === 'character';
       const primaryAlias = String(item.aliases || '').split(/[,，、/|;\s]+/).find(Boolean) || '';
-      const roster = parseLoraRoster(item.notes);
+      const roster = rosterByName.get(item.name) || [];
       const isPack = roster.length >= 2;
       const strength = Number(mInfo?.l?.strengthModel ?? item.recommendedStrength ?? 0.75);
       const actMode = mInfo?.l?.activationMode === 'always' ? 'always' : 'mention';
@@ -6414,7 +6486,7 @@
               </div>
               ${isChar ? `<button type="button" class="cs-btn sm" data-lib-act="${esc(item.name)}" title="切换触发方式：按点名 / 始终锁死">${actMode === 'always' ? '锁死中' : '按点名'}</button>` : ''}
             ` : ''}
-            ${!isPack && item.triggerWords && wf ? `<button type="button" class="cs-btn sm lavender" data-lib-use-char="${esc(item.name)}" data-lib-use-trig="${esc(item.triggerWords)}" data-lib-use-alias="${esc(primaryAlias || item.triggerWords)}" title="自动挂载该角色卡、把触发词填入提示词并切回工作台">点名去生图</button>` : ''}
+            ${!isPack && (item.triggerWords || primaryAlias) && wf ? `<button type="button" class="cs-btn sm lavender" data-lib-use-char="${esc(item.name)}" data-lib-use-trig="${esc(item.triggerWords || '')}" data-lib-use-alias="${esc(primaryAlias || item.triggerWords || '')}" title="自动挂载该角色卡、把触发词填入提示词并切回工作台">点名去生图</button>` : ''}
           </div>
           <details class="cs-read cs-fold" data-read="edit-${esc(item.name)}"><summary>编辑资料与分类</summary>
           <div class="cs-fold-body">          <div class="cs-lora-meta-row" style="gap:6px;">
@@ -6456,6 +6528,10 @@
         </article>
       `;
     };
+
+    const renderLoraGridInnerHtml = (list) => (list.length
+      ? list.map((item) => renderLibCardHtml(item)).join('')
+      : '<div class="cs-empty-box" style="grid-column:1/-1;padding:30px;">没有匹配的 LoRA，试试切换上方分组或清空搜索词。</div>');
 
     container.innerHTML = `
       <div class="cs-lora-lib-page">
@@ -6516,9 +6592,7 @@
         </div>
 
         <div class="cs-lora-lib-grid">
-          ${filtered.length
-            ? filtered.map((item) => renderLibCardHtml(item)).join('')
-            : '<div class="cs-empty-box" style="grid-column:1/-1;padding:30px;">没有匹配的 LoRA，试试切换上方分组或清空搜索词。</div>'}
+          ${renderLoraGridInnerHtml(filtered)}
         </div>
       </div>
     `;
@@ -6654,12 +6728,25 @@
     }
     const searchIn = $('#cs-lib-search', container);
     if (searchIn) {
-      searchIn.addEventListener('input', () => {
+      let libSearchComposing = false;
+      const applyLibSearch = () => {
         state.loraLibQuery = searchIn.value;
-        const pos = searchIn.selectionStart;
-        renderLoraLibraryView(container);
-        const nextIn = $('#cs-lib-search', container);
-        if (nextIn) { nextIn.focus(); try { nextIn.setSelectionRange(pos, pos); } catch {} }
+        const gridEl = container.querySelector('.cs-lora-lib-grid');
+        if (gridEl) {
+          gridEl.innerHTML = renderLoraGridInnerHtml(getFilteredLoras());
+          bindLoraCardEvents(gridEl);
+        } else {
+          renderLoraLibraryView(container);
+        }
+      };
+      searchIn.addEventListener('compositionstart', () => { libSearchComposing = true; });
+      searchIn.addEventListener('compositionend', () => {
+        libSearchComposing = false;
+        applyLibSearch();
+      });
+      searchIn.addEventListener('input', (e) => {
+        if (e.isComposing || libSearchComposing) return;
+        applyLibSearch();
       });
     }
     container.querySelectorAll('[data-lib-filter]').forEach((btn) => {
@@ -6710,50 +6797,51 @@
       }
     };
 
-    container.querySelectorAll('[data-lib-mount]').forEach((btn) => {
-      btn.onclick = async () => {
-        const name = btn.dataset.libMount;
-        const info = localLoras.find((x) => x.name === name);
-        if (!wf || !info) return;
-        const next = [...(wf.loras || []).filter((x) => x.name !== name), {
-          name,
-          enabled: true,
-          strengthModel: Number(info.recommendedStrength ?? 0.75),
-          strengthClip: Number(info.recommendedStrength ?? 0.75),
-          category: info.category === 'character' ? 'character' : 'style',
-          activationMode: info.category === 'character' ? 'mention' : 'always',
-          aliases: info.aliases || '',
-          triggerWords: info.triggerWords || '',
-        }];
-        await saveWfLoras(next, `已挂载：${info.aliases?.split(/[,，]/)[0] || name}`);
-      };
-    });
-    container.querySelectorAll('[data-lib-unmount]').forEach((btn) => {
-      btn.onclick = async () => {
-        const name = btn.dataset.libUnmount;
-        if (!wf) return;
-        const next = (wf.loras || []).filter((x) => x.name !== name);
-        await saveWfLoras(next, `已卸载：${name}`);
-      };
-    });
-    container.querySelectorAll('[data-lib-toggle-cat]').forEach((btn) => {
-      btn.onclick = async () => {
-        const name = btn.dataset.libToggleCat;
-        const nextCat = btn.dataset.nextCat === 'character' ? 'character' : 'style';
-        await saveLibMeta(name, { category: nextCat });
-        showToast(`已切换为${nextCat === 'character' ? '角色卡' : '画风/通用'}`, 'ok');
-        renderLoraLibraryView(container);
-      };
-    });
-    // DELETE-LORA（2026-12-19）：删除按钮 → 确认弹窗（要手动输入「删除」）→ 调后端。
-    // 后端只把文件挪进 loras/_trash/，并拒绝删除还挂在工作流上的 LoRA。
-    container.querySelectorAll('[data-lib-delete]').forEach((btn) => {
-      btn.onclick = () => {
-        const name = btn.dataset.libDelete;
-        const info = localLoras.find((x) => x.name === name);
-        const label = (info?.aliases || '').split(/[,，]/)[0]?.trim() || name;
-        const mounted = Boolean(wf && (wf.loras || []).some((x) => x.name === name));
-        showModal('删除 LoRA', `
+    const bindLoraCardEvents = (scope) => {
+      scope.querySelectorAll('[data-lib-mount]').forEach((btn) => {
+        btn.onclick = async () => {
+          const name = btn.dataset.libMount;
+          const info = localLoras.find((x) => x.name === name);
+          if (!wf || !info) return;
+          const next = [...(wf.loras || []).filter((x) => x.name !== name), {
+            name,
+            enabled: true,
+            strengthModel: Number(info.recommendedStrength ?? 0.75),
+            strengthClip: Number(info.recommendedStrength ?? 0.75),
+            category: info.category === 'character' ? 'character' : 'style',
+            activationMode: info.category === 'character' ? 'mention' : 'always',
+            aliases: info.aliases || '',
+            triggerWords: info.triggerWords || '',
+          }];
+          await saveWfLoras(next, `已挂载：${info.aliases?.split(/[,，]/)[0] || name}`);
+        };
+      });
+      scope.querySelectorAll('[data-lib-unmount]').forEach((btn) => {
+        btn.onclick = async () => {
+          const name = btn.dataset.libUnmount;
+          if (!wf) return;
+          const next = (wf.loras || []).filter((x) => x.name !== name);
+          await saveWfLoras(next, `已卸载：${name}`);
+        };
+      });
+      scope.querySelectorAll('[data-lib-toggle-cat]').forEach((btn) => {
+        btn.onclick = async () => {
+          const name = btn.dataset.libToggleCat;
+          const nextCat = btn.dataset.nextCat === 'character' ? 'character' : 'style';
+          await saveLibMeta(name, { category: nextCat });
+          showToast(`已切换为${nextCat === 'character' ? '角色卡' : '画风/通用'}`, 'ok');
+          renderLoraLibraryView(container);
+        };
+      });
+      // DELETE-LORA（2026-12-19）：删除按钮 → 确认弹窗（要手动输入「删除」）→ 调后端。
+      // 后端只把文件挪进 loras/_trash/，并拒绝删除还挂在工作流上的 LoRA。
+      scope.querySelectorAll('[data-lib-delete]').forEach((btn) => {
+        btn.onclick = () => {
+          const name = btn.dataset.libDelete;
+          const info = localLoras.find((x) => x.name === name);
+          const label = (info?.aliases || '').split(/[,，]/)[0]?.trim() || name;
+          const mounted = Boolean(wf && (wf.loras || []).some((x) => x.name === name));
+          showModal('删除 LoRA', `
           <div class="cs-field">
             <div style="line-height:1.7;font-size:13px;">
               即将从 LoRA 库删除：<b>${esc(label)}</b><br>
@@ -6769,164 +6857,195 @@
             <button type="button" class="cs-btn danger" data-del-ok disabled>确认删除</button>
           </div>
         `, (backdrop, close) => {
-          const input = backdrop.querySelector('#cs-lib-del-confirm');
-          const ok = backdrop.querySelector('[data-del-ok]');
-          const cancel = backdrop.querySelector('[data-del-cancel]');
-          const sync = () => { ok.disabled = mounted || String(input?.value || '').trim() !== '删除'; };
-          input?.addEventListener('input', sync);
-          cancel.onclick = close;
-          ok.onclick = async () => {
-            if (ok.disabled) return;
-            ok.disabled = true;
-            ok.textContent = '删除中…';
-            try {
-              const res = await comfyApi('/api/collab/comfy/loras/delete', {
-                method: 'POST',
-                body: JSON.stringify({ loraName: name, confirm: '删除' }),
-              });
-              if (!res?.ok) throw new Error(res?.error || '删除失败');
-              // 重新拉库列表，否则缓存里的旧条目会让卡片继续显示
+            const input = backdrop.querySelector('#cs-lib-del-confirm');
+            const ok = backdrop.querySelector('[data-del-ok]');
+            const cancel = backdrop.querySelector('[data-del-cancel]');
+            const sync = () => { ok.disabled = mounted || String(input?.value || '').trim() !== '删除'; };
+            input?.addEventListener('input', sync);
+            cancel.onclick = close;
+            ok.onclick = async () => {
+              if (ok.disabled) return;
+              ok.disabled = true;
+              ok.textContent = '删除中…';
               try {
-                const fresh = await comfyApi('/api/collab/comfy/loras?limit=300');
-                if (Array.isArray(fresh?.items)) state.lorasCache = fresh.items;
-              } catch {}
-              showToast(`已删除：${label}`, 'ok');
-              close();
-              renderLoraLibraryView(container);
-            } catch (e) {
-              ok.disabled = false;
-              ok.textContent = '确认删除';
-              showToast(`删除失败：${e?.message || e}`, 'err');
-            }
-          };
-          setTimeout(() => input?.focus(), 30);
-        });
-      };
-    });
-    container.querySelectorAll('[data-lib-act]').forEach((btn) => {
-      btn.onclick = async () => {
-        const name = btn.dataset.libAct;
-        if (!wf) return;
-        const next = (wf.loras || []).map((x) => (x.name === name ? {
-          ...x,
-          activationMode: x.activationMode === 'always' ? 'mention' : 'always',
-        } : x));
-        await saveWfLoras(next, '已切换角色触发模式');
-      };
-    });
-    container.querySelectorAll('.cs-lora-lib-card').forEach((card) => {
-      const name = card.dataset.libLora;
-      const aliasIn = card.querySelector('.cs-lib-alias-in');
-      const famIn = card.querySelector('.cs-lib-family-in');
-      const trigIn = card.querySelector('.cs-lib-trig-in');
-      const lookIn = card.querySelector('.cs-lib-look-in');
-      const fixed = card.querySelector('[data-lib-fixed]');
-      if (fixed) fixed.onclick = () => openFixedPrompt(wf, [resolveLoraMetaForEntry({ name })], name, (value) => {
-        fixed.textContent = value ? '已固定 · 编辑' : '固定提示词';
-      });
-      const saveRow = async () => {
-        await saveLibMeta(name, {
-          aliases: aliasIn?.value ?? '',
-          family: famIn?.value ?? '',
-          triggerWords: trigIn?.value ?? '',
-          ...(lookIn ? { appearance: lookIn.value } : {}),
-        });
-        showToast('已保存资料并同步', 'ok');
-        renderLoraLibraryView(container);
-      };
-      aliasIn?.addEventListener('change', saveRow);
-      famIn?.addEventListener('change', saveRow);
-      trigIn?.addEventListener('change', saveRow);
-      lookIn?.addEventListener('change', saveRow);
-      card.querySelector('[data-lib-save-meta]')?.addEventListener('click', saveRow);
-      const sl = card.querySelector('.cs-lib-strength');
-      const sv = card.querySelector('.cs-lib-strength-val');
-      const commitLibStrength = async (rawVal) => {
-        if (!wf) return;
-        const parsed = Number(rawVal);
-        if (!Number.isFinite(parsed)) {
-          if (sv && sl) sv.value = Number(sl.value).toFixed(2);
-          return;
-        }
-        const v = Math.round(Math.max(-2, Math.min(2, parsed)) * 100) / 100;
-        if (sl) sl.value = String(Math.max(-1.5, Math.min(1.8, v)));
-        if (sv) sv.value = v.toFixed(2);
-        const next = (wf.loras || []).map((x) => (x.name === name ? { ...x, strengthModel: v, strengthClip: v } : x));
-        await saveWfLoras(next, `权重已调为 ${v.toFixed(2)}`);
-      };
-      if (sl) {
-        sl.addEventListener('input', () => { if (sv) sv.value = Number(sl.value).toFixed(2); });
-        sl.addEventListener('change', () => commitLibStrength(sl.value));
-      }
-      if (sv) {
-        sv.addEventListener('input', () => {
-          const n = Number(sv.value);
-          if (sl && Number.isFinite(n)) sl.value = String(Math.max(-1.5, Math.min(1.8, n)));
-        });
-        sv.addEventListener('change', () => commitLibStrength(sv.value));
-        sv.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sv.blur(); } });
-      }
-      const rSearch = card.querySelector('.cs-lib-roster-search');
-      if (rSearch) {
-        rSearch.addEventListener('input', () => {
-          const rq = rSearch.value.trim().toLowerCase();
-          card.querySelectorAll('.cs-lora-roster-chip').forEach((ch) => {
-            ch.style.display = (!rq || String(ch.dataset.rosterHay || '').includes(rq)) ? '' : 'none';
+                const res = await comfyApi('/api/collab/comfy/loras/delete', {
+                  method: 'POST',
+                  body: JSON.stringify({ loraName: name, confirm: '删除' }),
+                });
+                if (!res?.ok) throw new Error(res?.error || '删除失败');
+                // 重新拉库列表，否则缓存里的旧条目会让卡片继续显示
+                try {
+                  const fresh = await comfyApi('/api/collab/comfy/loras?limit=300');
+                  if (Array.isArray(fresh?.items)) state.lorasCache = fresh.items;
+                } catch {}
+                showToast(`已删除：${label}`, 'ok');
+                close();
+                renderLoraLibraryView(container);
+              } catch (e) {
+                ok.disabled = false;
+                ok.textContent = '确认删除';
+                showToast(`删除失败：${e?.message || e}`, 'err');
+              }
+            };
+            setTimeout(() => input?.focus(), 30);
           });
+        };
+      });
+      scope.querySelectorAll('[data-lib-act]').forEach((btn) => {
+        btn.onclick = async () => {
+          const name = btn.dataset.libAct;
+          if (!wf) return;
+          const next = (wf.loras || []).map((x) => (x.name === name ? {
+            ...x,
+            activationMode: x.activationMode === 'always' ? 'mention' : 'always',
+          } : x));
+          await saveWfLoras(next, '已切换角色触发模式');
+        };
+      });
+      scope.querySelectorAll('.cs-lora-lib-card').forEach((card) => {
+        const name = card.dataset.libLora;
+        const aliasIn = card.querySelector('.cs-lib-alias-in');
+        const famIn = card.querySelector('.cs-lib-family-in');
+        const trigIn = card.querySelector('.cs-lib-trig-in');
+        const lookIn = card.querySelector('.cs-lib-look-in');
+        const fixed = card.querySelector('[data-lib-fixed]');
+        if (fixed) fixed.onclick = () => openFixedPrompt(wf, [resolveLoraMetaForEntry({ name })], name, (value) => {
+          fixed.textContent = value ? '已固定 · 编辑' : '固定提示词';
         });
-      }
-    });
-    container.querySelectorAll('[data-lib-use-char]').forEach((btn) => {
-      btn.onclick = async () => {
-        const name = btn.dataset.libUseChar;
-        const trig = String(btn.dataset.libUseTrig || '').trim();
-        const alias = String(btn.dataset.libUseAlias || trig).trim();
-        const imgWf = (wf && wf.kind !== 'video')
-          ? wf
-          : (state.bootstrap?.workflows || []).find((w) => w.kind !== 'video');
-        if (!imgWf) {
-          showToast('请先在生图创作中部署一个生图基底工作流', 'warn');
-          return;
+        const saveRow = async () => {
+          await saveLibMeta(name, {
+            aliases: aliasIn?.value ?? '',
+            family: famIn?.value ?? '',
+            triggerWords: trigIn?.value ?? '',
+            ...(lookIn ? { appearance: lookIn.value } : {}),
+          });
+          showToast('已保存资料并同步', 'ok');
+          renderLoraLibraryView(container);
+        };
+        aliasIn?.addEventListener('change', saveRow);
+        famIn?.addEventListener('change', saveRow);
+        trigIn?.addEventListener('change', saveRow);
+        lookIn?.addEventListener('change', saveRow);
+        card.querySelector('[data-lib-save-meta]')?.addEventListener('click', saveRow);
+        const sl = card.querySelector('.cs-lib-strength');
+        const sv = card.querySelector('.cs-lib-strength-val');
+        const commitLibStrength = async (rawVal) => {
+          if (!wf) return;
+          const parsed = Number(rawVal);
+          if (!Number.isFinite(parsed)) {
+            if (sv && sl) sv.value = Number(sl.value).toFixed(2);
+            return;
+          }
+          const v = Math.round(Math.max(-2, Math.min(2, parsed)) * 100) / 100;
+          if (sl) sl.value = String(Math.max(-1.5, Math.min(1.8, v)));
+          if (sv) sv.value = v.toFixed(2);
+          const next = (wf.loras || []).map((x) => (x.name === name ? { ...x, strengthModel: v, strengthClip: v } : x));
+          await saveWfLoras(next, `权重已调为 ${v.toFixed(2)}`);
+        };
+        if (sl) {
+          sl.addEventListener('input', () => { if (sv) sv.value = Number(sl.value).toFixed(2); });
+          sl.addEventListener('change', () => commitLibStrength(sl.value));
         }
-        // Ensure mounted as character card (mention mode)
-        if (!(imgWf.loras || []).some((x) => x.name === name)) {
-          const info = localLoras.find((x) => x.name === name) || {};
-          const next = [...(imgWf.loras || []), {
-            name,
-            enabled: true,
-            strengthModel: Number(info.recommendedStrength ?? 0.75),
-            strengthClip: Number(info.recommendedStrength ?? 0.75),
-            category: 'character',
-            activationMode: 'mention',
-            aliases: info.aliases || alias,
-            triggerWords: info.triggerWords || trig,
-          }];
-          await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(imgWf.id)}/loras`, {
-            method: 'POST',
-            body: JSON.stringify({ loras: next }),
+        if (sv) {
+          sv.addEventListener('input', () => {
+            const n = Number(sv.value);
+            if (sl && Number.isFinite(n)) sl.value = String(Math.max(-1.5, Math.min(1.8, n)));
+          });
+          sv.addEventListener('change', () => commitLibStrength(sv.value));
+          sv.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sv.blur(); } });
+        }
+        const rSearch = card.querySelector('.cs-lib-roster-search');
+        if (rSearch) {
+          rSearch.addEventListener('input', () => {
+            const rq = rSearch.value.trim().toLowerCase();
+            card.querySelectorAll('.cs-lora-roster-chip').forEach((ch) => {
+              ch.style.display = (!rq || String(ch.dataset.rosterHay || '').includes(rq)) ? '' : 'none';
+            });
+          });
+        }
+      });
+      scope.querySelectorAll('[data-lib-use-char]').forEach((btn) => {
+        btn.onclick = async () => {
+          const name = btn.dataset.libUseChar;
+          const trig = String(btn.dataset.libUseTrig || '').trim();
+          const alias = String(btn.dataset.libUseAlias || trig).trim();
+          const insertToken = trig || alias;
+          const imgWf = (wf && wf.kind !== 'video')
+            ? wf
+            : (state.bootstrap?.workflows || []).find((w) => w.kind !== 'video');
+          if (!imgWf) {
+            showToast('请先在生图创作中部署一个生图基底工作流', 'warn');
+            return;
+          }
+          // Ensure mounted as character card (on_mention mode)
+          if (!(imgWf.loras || []).some((x) => x.name === name)) {
+            const info = localLoras.find((x) => x.name === name) || {};
+            const next = [...(imgWf.loras || []), {
+              name,
+              enabled: true,
+              strengthModel: Number(info.recommendedStrength ?? 0.75),
+              strengthClip: Number(info.recommendedStrength ?? 0.75),
+              category: 'character',
+              activationMode: 'on_mention',
+              aliases: info.aliases || alias,
+              triggerWords: info.triggerWords || trig,
+            }];
+            await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(imgWf.id)}/loras`, {
+              method: 'POST',
+              body: JSON.stringify({ loras: next }),
+            }).then((r) => { if (r?.workflow) replaceWorkflowInCache(r.workflow); }).catch(() => {});
+          }
+          // Strip leftover triggers / appearance tokens from OTHER mounted character cards before switching
+          const metaByName = new Map(localLoras.map((x) => [x.name, x]));
+          const splitCsv = (s) => String(s || '').split(/[,，\n]+/).map((t) => t.trim().toLowerCase()).filter(Boolean);
+          const ownInfo = metaByName.get(name) || {};
+          const ownTokens = new Set([
+            ...splitCsv(trig), ...splitCsv(alias),
+            ...splitCsv(ownInfo.triggerWords), ...splitCsv(ownInfo.aliases), ...splitCsv(ownInfo.appearance),
+          ]);
+          const otherCharTokens = new Set();
+          for (const mounted of (imgWf.loras || [])) {
+            if (!mounted || mounted.name === name) continue;
+            const mInfo = metaByName.get(mounted.name) || {};
+            const isOtherChar = mounted.category === 'character' || mounted.activationMode === 'on_mention' || mounted.activationMode === 'mention' || mInfo.category === 'character';
+            if (!isOtherChar) continue;
+            for (const rawTok of [
+              ...splitCsv(mounted.triggerWords), ...splitCsv(mInfo.triggerWords),
+              ...splitCsv(mounted.appearance), ...splitCsv(mInfo.appearance),
+            ]) {
+              if (rawTok && !ownTokens.has(rawTok)) otherCharTokens.add(rawTok);
+            }
+          }
+          const curPosRaw = String(imgWf.params?.positive || '').trim();
+          const cleanedCurPos = curPosRaw
+            ? curPosRaw.split(/[,，\n]+/).map((s) => s.trim()).filter((seg) => {
+              if (!seg) return false;
+              const low = seg.toLowerCase();
+              return !otherCharTokens.has(low);
+            }).join(', ')
+            : '';
+          const hasInsert = insertToken && cleanedCurPos.toLowerCase().split(/[,，\n]+/).map((s) => s.trim()).includes(insertToken.toLowerCase());
+          const nextPos = hasInsert
+            ? cleanedCurPos
+            : (insertToken ? (cleanedCurPos ? `${insertToken}, ${cleanedCurPos}` : `${insertToken}, 1girl, solo, masterpiece, best quality`) : cleanedCurPos);
+          await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(imgWf.id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ params: { positive: nextPos } }),
           }).then((r) => { if (r?.workflow) replaceWorkflowInCache(r.workflow); }).catch(() => {});
-        }
-        // Insert trigger into positive prompt and switch to workbench
-        const curPos = String(imgWf.params?.positive || '').trim();
-        const nextPos = curPos.toLowerCase().includes(trig.toLowerCase())
-          ? curPos
-          : (curPos ? `${trig}, ${curPos}` : `${trig}, 1girl, solo, masterpiece, best quality`);
-        await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(imgWf.id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ params: { positive: nextPos } }),
-        }).then((r) => { if (r?.workflow) replaceWorkflowInCache(r.workflow); }).catch(() => {});
-        state.studioMode = 'image';
-        state.selectedWorkflowId = imgWf.id;
-        state.viewTab = 'workbench';
-        state.rightTab = 'prompt';
-        state.polisherDraft = state.polisherDraft
-          ? (state.polisherDraft.includes(alias) ? state.polisherDraft : `${alias}，${state.polisherDraft}`)
-          : `${alias}，`;
-        updateHeaderPills();
-        showToast(`已点名「${alias}」(${trig}) 并切回生图工作台`, 'ok');
-        renderBody();
-      };
-    });
+          state.studioMode = 'image';
+          state.selectedWorkflowId = imgWf.id;
+          state.viewTab = 'workbench';
+          state.rightTab = 'prompt';
+          state.polisherDraft = state.polisherDraft
+            ? (state.polisherDraft.includes(alias) ? state.polisherDraft : `${alias}，${state.polisherDraft}`)
+            : `${alias}，`;
+          updateHeaderPills();
+          showToast(`已点名「${alias}」(${trig}) 并切回生图工作台`, 'ok');
+          renderBody();
+        };
+      });
+    };
+    bindLoraCardEvents(container);
   }
 
   function fixedPromptButton(sorted) {
@@ -7945,7 +8064,39 @@
           <label class="cs-check"><input type="checkbox" id="cs-p-cpuc" ${p.clipDevice === 'cpu' ? 'checked' : ''}> 使用 CPU 运行 CLIP</label>
           ${wf.kind === 'image' ? `<label class="cs-check"><input type="checkbox" id="cs-p-hires" ${p.hiresEnabled ? 'checked' : ''}> 高清放大（HiRes）</label>` : ''}
 </div></details>
-        ` : '<div class="cs-muted">外部工作流保留原图结构，可在「LoRA」页挂载调整，或直接在「提词」页交给协作室助手改词。</div>'}
+        ` : (() => {
+          const rawFields = extractEditableRawNodeFields(wf.rawGraph || wf.graph);
+          const hint = '<div class="cs-muted">外部工作流保留原图结构，可在「LoRA」页挂载调整，或在「提词」页交给协作室助手改词。</div>';
+          if (!rawFields.length) return hint;
+          return `${hint}
+            <details class="cs-read cs-fold" data-read="raw-nodes" open>
+              <summary>外部节点参数直调 (${rawFields.length} 项)</summary>
+              <div class="cs-fold-body" style="display:flex;flex-direction:column;gap:8px;">
+                ${rawFields.length > 6 ? `<input type="search" id="cs-raw-node-filter" class="cs-lora-meta-input" placeholder="按节点名或参数名筛选（如 switch / 1）…">` : ''}
+                <div id="cs-raw-nodes-list" style="display:flex;flex-direction:column;gap:6px;max-height:260px;overflow-y:auto;padding-right:2px;">
+                  ${rawFields.map((f) => {
+                    const hay = `${f.nodeId} ${f.nodeTitle} ${f.classType} ${f.key} ${f.value}`.toLowerCase();
+                    const origJson = JSON.stringify(f.value);
+                    const ctrl = f.type === 'boolean'
+                      ? `<input type="checkbox" data-raw-nid="${esc(f.nodeId)}" data-raw-key="${esc(f.key)}" data-raw-type="boolean" data-raw-orig="${esc(origJson)}" ${f.value ? 'checked' : ''}>`
+                      : f.type === 'number'
+                        ? `<input type="number" step="any" style="width:96px;padding:3px 6px;border-radius:6px;border:1px solid var(--cs-border,rgba(255,255,255,0.14));background:var(--cs-input,rgba(0,0,0,0.25));color:inherit;font-size:12px;" data-raw-nid="${esc(f.nodeId)}" data-raw-key="${esc(f.key)}" data-raw-type="number" data-raw-orig="${esc(origJson)}" value="${esc(String(f.value))}">`
+                        : `<input type="text" style="width:130px;padding:3px 6px;border-radius:6px;border:1px solid var(--cs-border,rgba(255,255,255,0.14));background:var(--cs-input,rgba(0,0,0,0.25));color:inherit;font-size:12px;" data-raw-nid="${esc(f.nodeId)}" data-raw-key="${esc(f.key)}" data-raw-type="string" data-raw-orig="${esc(origJson)}" value="${esc(f.value)}">`;
+                    return `
+                      <label class="cs-raw-node-row" data-raw-hay="${esc(hay)}" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;border-radius:8px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.07);font-size:11.5px;">
+                        <span style="min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="#${esc(f.nodeId)} ${esc(f.nodeTitle)} (${esc(f.classType)}).${esc(f.key)}">
+                          <span class="cs-muted">#${esc(f.nodeId)} ${esc(f.nodeTitle)}</span> · <b>${esc(f.key)}</b>
+                        </span>
+                        ${ctrl}
+                      </label>
+                    `;
+                  }).join('')}
+                </div>
+                <button type="button" class="cs-btn sm primary" id="cs-raw-nodes-apply">应用节点修改</button>
+              </div>
+            </details>
+          `;
+        })()}
         ${renderVideoI2vBoxHtml(wf)}
         <button type="button" class="cs-btn" id="cs-save-params-btn">${csIcon('save', 13)}<span>保存参数</span></button>
       `;
@@ -8349,7 +8500,15 @@
   }
 
   async function jumpToWorkflowCollabRoom(wf) {
-    const roomObj = await ensureBoundCollabRoom(wf);
+    const cached = wf?.id ? state.boundRoomByWfId.get(wf.id) : null;
+    const fastHit = cached?.id && String(cached.comfyWorkflowId || '').trim() === wf.id ? cached : null;
+    const roomObj = fastHit || await ensureBoundCollabRoom(wf);
+    if (fastHit) {
+      refreshBoundRooms().catch(() => {});
+    }
+    if (!window.AgentChatCollab?.openRoom && !window.AgentChatCollab?.open) {
+      throw new Error('协作室模块仍在加载中，请稍候 1 秒再试');
+    }
     closeStudio({ clearWorkspaceFlag: false });
     if (window.AgentChatCollab?.openRoom && roomObj?.id) {
       await window.AgentChatCollab.openRoom(roomObj.id);
@@ -8541,12 +8700,18 @@
       const btn = e.currentTarget;
       if (btn.disabled) return;
       btn.disabled = true;
+      const lbl = btn.querySelector('span');
+      const prevText = lbl ? lbl.textContent : '';
+      if (lbl) lbl.textContent = '进入中…';
       try {
         await jumpToWorkflowCollabRoom(wf);
       } catch (err) {
         showToast('打开协作室失败：' + err.message, 'error');
       } finally {
-        if (btn.isConnected) btn.disabled = false;
+        if (btn.isConnected) {
+          btn.disabled = false;
+          if (lbl && prevText) lbl.textContent = prevText;
+        }
       }
     });
 
@@ -10622,6 +10787,58 @@
       } catch (err) { showToast(err.message, 'error'); }
     });
 
+    $('#cs-raw-node-filter', root)?.addEventListener('input', (ev) => {
+      const q = String(ev.target.value || '').trim().toLowerCase();
+      root.querySelectorAll('.cs-raw-node-row').forEach((row) => {
+        const hay = String(row.dataset.rawHay || '');
+        row.style.display = (!q || hay.includes(q)) ? 'flex' : 'none';
+      });
+    });
+
+    $('#cs-raw-nodes-apply', root)?.addEventListener('click', async () => {
+      const patchByNode = new Map();
+      root.querySelectorAll('[data-raw-nid][data-raw-key]').forEach((el) => {
+        const nid = String(el.dataset.rawNid || '').trim();
+        const key = String(el.dataset.rawKey || '').trim();
+        const type = el.dataset.rawType;
+        if (!nid || !key) return;
+        let orig;
+        try { orig = JSON.parse(el.dataset.rawOrig || 'null'); } catch { orig = el.dataset.rawOrig; }
+        let nextVal;
+        if (type === 'boolean') nextVal = Boolean(el.checked);
+        else if (type === 'number') {
+          const n = Number(el.value);
+          if (!Number.isFinite(n)) return;
+          nextVal = n;
+        } else {
+          nextVal = String(el.value ?? '');
+        }
+        if (nextVal === orig) return;
+        if (!patchByNode.has(nid)) patchByNode.set(nid, {});
+        patchByNode.get(nid)[key] = nextVal;
+      });
+      if (!patchByNode.size) {
+        showToast('未改动任何节点参数', 'warn');
+        return;
+      }
+      const nodePatches = [...patchByNode.entries()].map(([nodeId, inputs]) => ({ nodeId, inputs }));
+      try {
+        const res = await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(wf.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ nodePatches }),
+        });
+        if (res?.workflow) replaceWorkflowInCache(res.workflow);
+        renderBody();
+        if (res?.validation?.requiresUserTrust) {
+          showToast('节点参数已保存；因修改了外部自定义节点，请点「确认信任」后再运行', 'warn');
+        } else {
+          showToast('外部节点参数已保存', 'ok');
+        }
+      } catch (err) {
+        showToast(err.message || '保存节点参数失败', 'error');
+      }
+    });
+
     $('#cs-adapt-btn', root)?.addEventListener('click', async () => {
       try {
         const res = await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(wf.id)}/validate`, {
@@ -11080,7 +11297,7 @@
               const mediaBox = document.querySelector('#cs-graph-nodes .cs-node[data-group="output"] .cs-node-media');
               if (mediaBox) {
                 mediaBox.innerHTML = `<img src="${esc(payload.previewDataUrl)}" data-live-preview="1" alt="实时去噪预览"><span class="cs-node-media-badge is-live">实时预览</span>`;
-              } else {
+              } else if (state.studioMode !== 'comic' && state.viewTab === 'workbench' && state.activeJob?.workflowId === currentWorkflow()?.id) {
                 refreshLiveView();
               }
             }
@@ -13095,11 +13312,20 @@
       <label class="cs-check"><input type="checkbox" id="cs-cfg-autostart" ${cfg.autoStartComfy === true ? 'checked' : ''}> 离线点击「开始生成」时自动拉起本机 ComfyUI</label>
       <label class="cs-check"><input type="checkbox" id="cs-cfg-autofree" ${cfg.autoFreeVramBeforeRun === true ? 'checked' : ''}> 运行前显存紧张时自动释放空闲缓存（默认关闭，仅独占本机 ComfyUI 时勾选）</label>
       <div class="cs-cfg-accel-box">
-        <div class="cs-cfg-accel-title">${csIcon('zap', 13)}<span>ComfyUI 启动硬件加速参数（保存后重启 ComfyUI 生效）</span></div>
-        <label class="cs-check"><input type="checkbox" id="cs-cfg-fast-fp16" ${cfg.comfyLaunchFastFp16 === true ? 'checked' : ''}> <b>FP16 快速累加</b>（<code>--fast fp16_accumulation</code> · 部分模型提速 8~15%）</label>
-        <div class="cs-muted" style="font-size:11px;line-height:1.5;margin:2px 0 4px 24px;color:var(--airy-danger, #ff9aa5);">⚠ 开启后 <b>Wan2.2 视频生成会报错</b>「cutlass_fp16_linear: K mismatch」而无法出片（2026-12-19 实测）。要用视频生成请保持关闭。</div>
-        <label class="cs-check"><input type="checkbox" id="cs-cfg-sage-attn" ${cfg.comfyLaunchSageAttention === true ? 'checked' : ''}> <b>SageAttention 2</b>（<code>--use-sage-attention</code> · RTX 30 / 40 / 50 专属，视频提速 1.5~2.2×）</label>
-        <label class="cs-check"><input type="checkbox" id="cs-cfg-fast-fp8" ${cfg.comfyLaunchFastFp8 === true ? 'checked' : ''}> <b>FP8 矩阵加速</b>（<code>--fast fp8_matrix_mult</code> · RTX 40 / 50 专属，提速 15~30%）</label>
+        ${(() => {
+          const hw = state.bootstrap?.hardware || {};
+          const isAmdGpu = hw.family === 'amd' || /\b(?:radeon|rx\s*\d{4}|amd)\b/i.test(String(hw.gpuName || ''));
+          const sageDisabled = isAmdGpu && cfg.comfyLaunchSageAttention !== true;
+          const fp8Disabled = isAmdGpu && cfg.comfyLaunchFastFp8 !== true;
+          return `
+            <div class="cs-cfg-accel-title">${csIcon('zap', 13)}<span>ComfyUI 启动硬件加速参数（保存后重启 ComfyUI 生效）</span></div>
+            ${isAmdGpu ? `<div class="cs-muted" style="font-size:11.5px;line-height:1.55;margin:4px 0 6px;padding:7px 9px;border-radius:8px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.35);color:#fbbf24;">检测到 AMD 显卡（${esc(hw.gpuName || 'AMD Radeon')}）：请勿勾选下方 NVIDIA RTX 专属加速参数；Windows 推荐使用原生 ROCm 或 ComfyUI-Zluda 启动 ComfyUI 后，直接填上方地址接入即可使用全部创作功能。</div>` : ''}
+            <label class="cs-check"><input type="checkbox" id="cs-cfg-fast-fp16" ${cfg.comfyLaunchFastFp16 === true ? 'checked' : ''}> <b>FP16 快速累加</b>（<code>--fast fp16_accumulation</code> · 部分模型提速 8~15%）</label>
+            <div class="cs-muted" style="font-size:11px;line-height:1.5;margin:2px 0 4px 24px;color:var(--airy-danger, #ff9aa5);">⚠ 开启后 <b>Wan2.2 视频生成会报错</b>「cutlass_fp16_linear: K mismatch」而无法出片（2026-12-19 实测）。要用视频生成请保持关闭。</div>
+            <label class="cs-check" ${sageDisabled ? 'style="opacity:0.55;cursor:not-allowed;"' : ''}><input type="checkbox" id="cs-cfg-sage-attn" ${cfg.comfyLaunchSageAttention === true ? 'checked' : ''} ${sageDisabled ? 'disabled' : ''}> <b>SageAttention 2</b>（<code>--use-sage-attention</code> · ${isAmdGpu ? '仅限 NVIDIA RTX · ' : ''}RTX 30 / 40 / 50 专属，视频提速 1.5~2.2×）</label>
+            <label class="cs-check" ${fp8Disabled ? 'style="opacity:0.55;cursor:not-allowed;"' : ''}><input type="checkbox" id="cs-cfg-fast-fp8" ${cfg.comfyLaunchFastFp8 === true ? 'checked' : ''} ${fp8Disabled ? 'disabled' : ''}> <b>FP8 矩阵加速</b>（<code>--fast fp8_matrix_mult</code> · ${isAmdGpu ? '仅限 NVIDIA RTX · ' : ''}RTX 40 / 50 专属，提速 15~30%）</label>
+          `;
+        })()}
       </div>
       <div class="cs-modal-foot"><button type="button" class="cs-btn" id="cs-cfg-cancel">取消</button><button type="button" class="cs-btn primary" id="cs-cfg-save">保存并刷新</button></div>
     `, (modal, close) => {
@@ -15001,10 +15227,17 @@
       ? state.polisherModelPath
       : (ps?.defaultModelPath || polModels[0]?.path || '');
     const polReady = Boolean(ps?.llamaServerFound && chosenPolModel);
-    const charQuery = String(state.comicCharSearch || '').trim().toLowerCase();
-    const filteredSyncedChars = charQuery
+  function renderComicSyncCharsHtml(syncedChars, proj, queryRaw) {
+    const charQuery = String(queryRaw || '').trim().toLowerCase();
+    const filtered = charQuery
       ? syncedChars.filter((c) => `${c.name} ${c.aliases} ${c.triggerWords} ${c.loraName} ${c.notes}`.toLowerCase().includes(charQuery))
       : syncedChars;
+    if (!filtered.length) return '<span class="cs-muted" style="font-size:11px;">没有匹配的角色卡</span>';
+    return filtered.map((c) => {
+      const inProj = proj ? (proj.characterIds || []).includes(c.id) : false;
+      return `<button type="button" class="cs-tag-chip ${inProj ? 'is-on' : ''}" data-comic-sync-char="${esc(c.id)}" title="${esc(c.name)}${c.triggerWords ? ` · 触发词: ${c.triggerWords}` : ''} (${esc(c.loraName)} @ ${c.loraStrength})&#10;点击勾选为本话主角；剧情里直接点名也会自动触发">${esc(c.name)}</button>`;
+    }).join('');
+  }
 
     const statusTextMap = { idle: '待生图', queued: '排队中', running: '绘制中…', done: '已出图', error: '失败' };
     const statusClsMap = { idle: '', queued: 'warn', running: 'warn', done: 'ok', error: 'danger' };
@@ -15059,11 +15292,8 @@
           </div>
           ${syncedChars.length ? `
             ${syncedChars.length > 6 ? `<input type="text" id="cs-comic-char-search" value="${esc(state.comicCharSearch || '')}" placeholder="搜索角色名 / 别名 / 鸣潮角色…" style="height:26px;font-size:11px;margin:4px 0 6px;">` : ''}
-            <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:210px;overflow-y:auto;padding-right:2px;">
-              ${filteredSyncedChars.map((c) => {
-                const inProj = proj ? (proj.characterIds || []).includes(c.id) : false;
-                return `<button type="button" class="cs-tag-chip ${inProj ? 'is-on' : ''}" data-comic-sync-char="${esc(c.id)}" title="${esc(c.name)}${c.triggerWords ? ` · 触发词: ${c.triggerWords}` : ''} (${esc(c.loraName)} @ ${c.loraStrength})&#10;点击勾选为本话主角；剧情里直接点名也会自动触发">${esc(c.name)}</button>`;
-              }).join('')}
+            <div id="cs-comic-sync-chars" style="display:flex;flex-wrap:wrap;gap:5px;max-height:210px;overflow-y:auto;padding-right:2px;">
+              ${renderComicSyncCharsHtml(syncedChars, proj, state.comicCharSearch)}
             </div>
 
           ` : '<div class="cs-empty-box" style="padding:10px;">当前生图工作流尚未挂载角色 LoRA，可前往「LoRA 角色库」挂载或点上方「自定义」。</div>'}
@@ -15096,7 +15326,7 @@
 
     if (!proj) {
       root.innerHTML = `<div class="cs-comic-layout">${leftPaneHtml}<div class="cs-pane" style="grid-column:2 / -1;justify-content:center;align-items:center;"><div class="cs-empty-box" style="max-width:440px;"><b>漫画创作台已同步生图配置</b><p class="cs-muted" style="margin:8px 0 12px;">直接复用你在生图创作中配好的画风 LoRA、角色 LoRA 与参数，只需点「新建漫画」、输入一段中文剧情即可自动拆镜、逐格生成并叠加可拖动气泡导出整页。</p><button type="button" class="cs-btn primary" id="cs-comic-empty-create">${csIcon('plus', 13)}<span>立即创建第一部漫画</span></button></div></div></div>`;
-      bindComicEvents(root, null);
+      bindComicEvents(root, null, syncedChars);
       return;
     }
 
@@ -15296,10 +15526,10 @@
       $('.cs-comic-layout',root).dataset.current=state.comicPane;
       root.querySelectorAll('.cs-comic-nav button').forEach(el=>el.setAttribute('aria-pressed',String(el===btn)));
     });
-    bindComicEvents(root, proj);
+    bindComicEvents(root, proj, syncedChars);
   }
 
-  function bindComicEvents(root, proj) {
+  function bindComicEvents(root, proj, syncedChars = []) {
     const createDefaultProj = async () => {
       const chars = state.comicState?.characters || [];
       const imgWfs = (state.bootstrap?.workflows || []).filter((w) => wfDomain(w) === 'image');
@@ -15373,20 +15603,41 @@
       updateHeaderPills();
       renderBody();
     });
+    const bindSyncCharButtons = (scope) => {
+      if (!proj) return;
+      scope.querySelectorAll('[data-comic-sync-char]').forEach((btn) => {
+        btn.onclick = async () => {
+          const cid = btn.dataset.comicSyncChar;
+          const set = new Set(proj.characterIds || []);
+          if (set.has(cid)) set.delete(cid);
+          else set.add(cid);
+          await saveComicProject({ ...collectProjDraft(), characterIds: Array.from(set) }).catch((e) => showToast(e.message, 'error'));
+        };
+      });
+    };
+
     const charSearchEl = $('#cs-comic-char-search', root);
     if (charSearchEl) {
-      charSearchEl.oninput = () => {
-        const pos = charSearchEl.selectionStart;
+      let comicSearchComposing = false;
+      const applyComicCharSearch = () => {
         state.comicCharSearch = charSearchEl.value;
-        renderBody();
-        const nextIn = $('#cs-comic-char-search', root);
-        if (nextIn) {
-          nextIn.focus();
-          if (typeof pos === 'number') {
-            try { nextIn.setSelectionRange(pos, pos); } catch {}
-          }
+        const box = $('#cs-comic-sync-chars', root);
+        if (box) {
+          box.innerHTML = renderComicSyncCharsHtml(syncedChars, proj, state.comicCharSearch);
+          bindSyncCharButtons(box);
+        } else {
+          renderBody();
         }
       };
+      charSearchEl.addEventListener('compositionstart', () => { comicSearchComposing = true; });
+      charSearchEl.addEventListener('compositionend', () => {
+        comicSearchComposing = false;
+        applyComicCharSearch();
+      });
+      charSearchEl.addEventListener('input', (e) => {
+        if (e.isComposing || comicSearchComposing) return;
+        applyComicCharSearch();
+      });
     }
 
     if (!proj) return;
@@ -15454,15 +15705,7 @@
       saveComicProject({ ...collectProjDraft(), useAnchorAsPanel1: Boolean(e.currentTarget.checked) }).catch((err) => showToast(err.message, 'error'));
     });
 
-    root.querySelectorAll('[data-comic-sync-char]').forEach((btn) => {
-      btn.onclick = async () => {
-        const cid = btn.dataset.comicSyncChar;
-        const set = new Set(proj.characterIds || []);
-        if (set.has(cid)) set.delete(cid);
-        else set.add(cid);
-        await saveComicProject({ ...collectProjDraft(), characterIds: Array.from(set) }).catch((e) => showToast(e.message, 'error'));
-      };
-    });
+    bindSyncCharButtons(root);
     root.querySelectorAll('[data-comic-insert-name]').forEach((btn) => {
       btn.onclick = () => {
         const name = String(btn.dataset.comicInsertName || '').trim();
@@ -15885,10 +16128,11 @@
   function syncDirectorRunPolling() {
     const runs = Array.isArray(state.bootstrap?.directorRuns) ? state.bootstrap.directorRuns : [];
     const jobsList = Array.isArray(state.bootstrap?.jobs) ? state.bootstrap.jobs : [];
-    const active = runs.some((r) => (
+    const hasActiveDirector = runs.some((r) => (
       ['running_keyframes', 'running_video'].includes(r.status)
       || (r.shots || []).some((s) => s.status === 'running')
-    )) || jobsList.some((j) => j && ['running', 'queued'].includes(j.status));
+    ));
+    const active = hasActiveDirector || (!state.jobEventSource && jobsList.some((j) => j && ['running', 'queued'].includes(j.status)));
     if (!active || !state.open) {
       stopDirectorPolling();
       return;
@@ -15949,6 +16193,7 @@
     stopDirectorPolling();
     closeJobStream();
     closeAiStream();
+    invalidateApiBaseCache();
     revokeObjectUrls();
     const rootEl = document.documentElement;
     rootEl.classList.remove('airy-comfy-open');
@@ -16105,7 +16350,7 @@
             await loadCollabPanelData({ force: true });
             return;
           }
-          renderCollabCreativePanel();
+          if (!syncCollabPanelProgressDom(panelState.activeJob)) renderCollabCreativePanel();
         }
       }
     } catch { /* a closed stream will be rechecked below */ }
@@ -16117,6 +16362,39 @@
         }, 5000);
       }
     }
+  }
+
+  function syncCollabPanelProgressDom(job) {
+    const box = panelState.container?.querySelector('.cs-cp-progress');
+    if (!box || !job) return false;
+    if (!['running', 'queued', 'starting'].includes(job.status)) return false;
+    const attempt = Number(job.attempt) || 1;
+    const attemptEl = box.querySelector('[data-cp-attempt]');
+    if (attempt > 1 && !attemptEl) return false;
+    const titleEl = box.querySelector('.cs-cp-prog-top span');
+    const pctEl = box.querySelector('.cs-cp-prog-top b');
+    const fillEl = box.querySelector('.cs-prog-fill');
+    if (!titleEl || !pctEl || !fillEl) return false;
+    titleEl.textContent = job.progress?.nodeTitle || '执行中…';
+    const pct = Number(job.progress?.percent || 0);
+    pctEl.textContent = `${pct}%`;
+    fillEl.style.width = `${Number(job.progress?.percent || 5)}%`;
+    if (attemptEl && attempt > 1) {
+      attemptEl.textContent = `自动防爆显存第 ${attempt}/${job.maxAttempts || 3} 档执行中`;
+    }
+    if (job.previewDataUrl) {
+      let prevImg = box.querySelector('img.cs-cp-live-preview');
+      if (!prevImg) {
+        prevImg = document.createElement('img');
+        prevImg.className = 'cs-cp-live-preview';
+        prevImg.alt = '实时采样预览';
+        box.appendChild(prevImg);
+      }
+      if (prevImg.getAttribute('src') !== job.previewDataUrl) {
+        prevImg.src = job.previewDataUrl;
+      }
+    }
+    return true;
   }
 
   function renderCollabCreativePanel() {
@@ -16268,7 +16546,7 @@
                   <b>${Number(job.progress?.percent || 0)}%</b>
                 </div>
                 <div class="cs-prog-bar"><div class="cs-prog-fill" style="width:${Number(job.progress?.percent || 5)}%"></div></div>
-                ${job.attempt > 1 ? `<div class="cs-cp-muted">自动防爆显存第 ${job.attempt}/${job.maxAttempts || 3} 档执行中</div>` : ''}
+                ${job.attempt > 1 ? `<div class="cs-cp-muted" data-cp-attempt="1">自动防爆显存第 ${job.attempt}/${job.maxAttempts || 3} 档执行中</div>` : ''}
                 ${job.previewDataUrl ? `<img class="cs-cp-live-preview" src="${esc(job.previewDataUrl)}" alt="实时采样预览">` : ''}
               </div>
             ` : ''}

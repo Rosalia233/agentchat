@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createComfyStudioManager } from './studio-manager.js';
-import { applyFixedCharacterPrompts, applyFixedCharacterNegative, composeCharacterPromptInjection, listLoras, selectWorkflowLorasForExecution, updateLoraMeta } from './lora-manager.js';
+import { applyFixedCharacterPrompts, applyFixedCharacterNegative, composeCharacterPromptInjection, extractCleanLoraStem, listLoras, normalizePinyinFuzzy, selectMentionedCharacters, selectWorkflowLorasForExecution, updateLoraMeta } from './lora-manager.js';
 import { planComfyAction } from './creative-collab.js';
 
 test('card prompts persist across workflows, trigger only on selection and leave other metadata intact',async t=>{
@@ -147,4 +147,55 @@ test('single-char alias 心 never misfires over strong trigger or common words, 
     promptTexts: ['1girl, tank top', '穿白色背心'],
   });
   assert.deepEqual(selCompound.matchedCharacters.map((c) => c.name), []);
+});
+
+test('extractCleanLoraStem and Tier 1.5 filename stem / pinyin fuzzy matching work safely without misfires', () => {
+  assert.equal(extractCleanLoraStem('agentchat-external/xiaoxingchen-_4.safetensors'), 'xiaoxingchen');
+  assert.equal(extractCleanLoraStem('abby_anima_v1.safetensors'), 'abby');
+  assert.equal(extractCleanLoraStem('style_v1.safetensors'), '');
+  assert.equal(normalizePinyinFuzzy('xiaoxingchen'), 'xiaoxinchen');
+  assert.equal(normalizePinyinFuzzy('abby'), 'abby');
+
+  const xinglin = {
+    name: 'agentchat-external/xiaoxingchen-_4.safetensors',
+    aliases: '星临者',
+    triggerWords: '',
+    category: 'character',
+  };
+  const styleCard = {
+    name: 'style_v1.safetensors',
+    aliases: '某画风',
+    triggerWords: 'custom_style',
+    category: 'character',
+  };
+  const abby = {
+    name: 'abby_anima_v1.safetensors',
+    aliases: '阿比',
+    triggerWords: 'abby',
+    category: 'character',
+  };
+
+  // Exact filename stem fallback match when triggerWords / aliases don't match
+  assert.deepEqual(
+    selectMentionedCharacters([xinglin, styleCard, abby], '1girl, xiaoxingchen, silver hair').map((c) => c.name),
+    [xinglin.name],
+  );
+
+  // Pinyin fuzzy match (`ing` -> `in`) matches uniquely even with typo `xiaoxinchen`
+  assert.deepEqual(
+    selectMentionedCharacters([xinglin, styleCard, abby], '1girl, xiaoxinchen, silver hair').map((c) => c.name),
+    [xinglin.name],
+  );
+
+  // Explicit Tier 1 alias/trigger still beats Tier 1.5 stem match
+  assert.deepEqual(
+    selectMentionedCharacters([xinglin, styleCard, abby], '阿比, xiaoxinchen').map((c) => c.name),
+    [abby.name],
+  );
+
+  // Generic filename stem never misfires on "style"
+  assert.deepEqual(
+    selectMentionedCharacters([xinglin, styleCard], 'anime style, 1girl'),
+    [],
+  );
 });

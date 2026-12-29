@@ -9,7 +9,8 @@ import { createScanCache, dirSizeBytes, probeDrives, scanGgufModels } from './co
 
 const drive = {blocks:100, bavail:40, bsize:1073741824};
 async function fixture(t) {
-  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), '算力 测试-'));
+  // Windows TEMP 可能是 8.3 短路径，扫描器使用规范路径。统一后再限定 mock 的范围。
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), '算力 测试-')));
   const dir = path.join(tmp, '本地 模型');
   await fs.mkdir(dir);
   let time = Date.now(), reads = 0, drives = 0, block;

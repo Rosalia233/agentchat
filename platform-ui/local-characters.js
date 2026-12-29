@@ -2,11 +2,148 @@
 (function(){
   'use strict';
   const user=()=>typeof state!=='undefined' && state.myId;
-  let current;
-  function open(file){
+  const sessionKey=()=>typeof state!=='undefined' && state.token;
+  let current,contactOwner,contactSession,rows=[],revision=0,refreshAt=0,loading,online=false;
+  const remote=()=>!!window.AgentChatBridge||(!window.AgentChatDesktop&&/Android|iPhone|iPad|Mobile|HarmonyOS/i.test(navigator.userAgent));
+  async function request(action,body,retry=true){
+    const opts=body?{method:'POST',body:JSON.stringify(body)}:{};
+    if(!remote()){
+      const api=window.AgentChatCollabBridge?.privateLocalApi;
+      if(!api)throw Error('本机引擎正在加载，请稍后重试');
+      return api('/api/collab/comfy/characters/'+action,opts);
+    }
+    const token=state.token;
+    if(!token)throw Error('请先登录 AC');
+    const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),action==='chat'?135000:action==='import'?90000:20000);
+    try{
+      const res=await fetch('/studio/characters/'+action,{...opts,signal:ctrl.signal,credentials:'omit',redirect:'error',cache:'no-store',
+        headers:{authorization:'Bearer '+token,'content-type':'application/json'}});
+      const result=await res.json().catch(()=>null);
+      if(token!==state.token)throw Object.assign(Error('请重新登录'),{status:401});
+      if(res.ok&&result?.ok)return result;
+      // A gateway registration can be briefly absent after reconnect. Never replay a write.
+      if(retry&&['overview','detail','avatar'].includes(action)&&res.status===403&&result?.error==='当前账号未连接到已授权的电脑'){
+        await new Promise(ok=>setTimeout(ok,650));
+        if(token===state.token&&remote()&&!document.hidden)return request(action,body,false);
+      }
+      const hint={401:'请重新登录 AC',403:'请用同一账号登录电脑，并在创作台打开同账号访问',404:'请先更新电脑端角色功能，或重新打开角色列表',413:'图片太大，请选择较小的 PNG 原图',503:'请确认电脑已联网且 AC 正在运行'};
+      throw Object.assign(Error(hint[res.status]||result?.error||'电脑未响应，请检查电脑上的模型'),{status:res.status});
+    }catch(e){throw e.status?e:Error('与电脑的连接中断，请确认电脑在线后重新打开角色查看结果')}
+    finally{clearTimeout(timer)}
+  }
+  function redraw(){if(typeof renderConversations==='function'&&['recent','friends'].includes(state.view))renderConversations()}
+  async function thumbnail(avatar){
+    const img=new Image();
+    img.src='data:image/png;base64,'+avatar;
+    await img.decode();
+    const c=document.createElement('canvas');c.width=c.height=96;
+    const side=Math.min(img.width,img.height);
+    c.getContext('2d').drawImage(img,(img.width-side)/2,(img.height-side)/2,side,side,0,0,96,96);
+    return c.toDataURL();
+  }
+  const thumbRequests=new Map();
+  // Keep a bounded per-session cache, only consulted after an authorized list response.
+  const icons=new Map();
+  // Short-lived, in-memory previews only. Recheck the account before displaying any live controls.
+  const recentChats=new Map();
+  function rememberChat(item){
+    if(!remote()||!item?.compact||!state.token||!item.id||!Array.isArray(item.messages))return;
+    recentChats.delete(item.id);
+    if(recentChats.size>=5)recentChats.delete(recentChats.keys().next().value);
+    const messages=item.messages.slice(-16);
+    if(messages.reduce((n,m)=>n+(m.content?.length||0),0)>65536)return;
+    recentChats.set(item.id,{owner:user(),token:state.token,at:Date.now(),
+      data:{...item,more:item.more||item.messages.length>16,messages,detailsJob:undefined}});
+  }
+  let paintPending=false;
+  function batchRedraw(){
+    if(paintPending)return;
+    paintPending=true;
+    requestAnimationFrame(()=>{paintPending=false;redraw()});
+  }
+  function portrait(id,owner,item){
+    const key=JSON.stringify([owner,id]);
+    if(!item?.avatar&&icons.has(key))return Promise.resolve(icons.get(key));
+    if(!thumbRequests.has(key)){
+      const gen=contactOwner,session=sessionKey();
+      const job=(item?.avatar?thumbnail(item.avatar):request('avatar',{id,small:true}).then(d=>thumbnail(d.avatar)))
+        .then(data=>{
+          if(gen===contactOwner&&user()===owner&&session===sessionKey()){
+            if(icons.size>=48)icons.delete(icons.keys().next().value);
+            icons.set(key,data);
+          }
+          return data;
+        }).finally(()=>{if(thumbRequests.get(key)===job)thumbRequests.delete(key)});
+      thumbRequests.set(key,job);
+    }
+    return thumbRequests.get(key);
+  }
+  function publish(list,owner,item){
+    if(owner!==user())return;
+    const seq=++revision;
+    const prev=new Map((owner===contactOwner?rows:[]).map(b=>[b.id,b]));
+    contactOwner=owner;contactSession=sessionKey();online=true;refreshAt=Date.now()+30000;
+    rows=list.map(b=>({...b,thumb:prev.get(b.id)?.thumb,preview:prev.get(b.id)?.preview}));
+    redraw();
+    let cursor=0;
+    const queue=rows.filter(b=>!b.thumb);
+    async function fill(){
+      while(cursor<queue.length && seq===revision && owner===user()){
+        const b=queue[cursor++];
+        try{
+          b.thumb=await portrait(b.id,owner,item?.id===b.id?item:null);
+          if(seq===revision&&owner===user())batchRedraw();
+        }catch(e){if(e?.status===401||e?.status===403)cursor=queue.length}
+      }
+    }
+    for(let i=0;i<Math.min(3,queue.length);i++)void fill();
+  }
+  function contacts(){
+    const owner=user();
+    if(owner!==contactOwner||contactSession!==sessionKey()){
+      contactSession=sessionKey();online=false;
+      contactOwner=owner;revision++;rows=[];refreshAt=0;loading=null;icons.clear();thumbRequests.clear();recentChats.clear();
+    }
+    if(!owner||!['friends','recent'].includes(state.view))return [];
+    if(!loading&&Date.now()>=refreshAt&&!document.hidden){
+      const seq=revision;
+      refreshAt=Date.now()+30000;
+      const job=loading=request('overview').then(({bots})=>{
+        if(seq===revision&&Array.isArray(bots))publish(bots,owner);
+      }).catch(e=>{
+        if(seq!==revision||owner!==user())return;
+        if([401,403].includes(e.status)){icons.clear();recentChats.clear();rows=[];revision++;current?.close()}
+        online=false;redraw();
+      }).finally(()=>{if(loading===job)loading=null});
+    }
+    return rows.map(b=>({kind:'character',id:b.id,name:b.name,avatar:b.thumb||'',latestAt:b.updatedAt||1,online,sub:online?(b.preview||'酒馆角色 · 私聊'):'电脑暂时离线'}));
+  }
+  function installCardEntry(){
+    const search=document.getElementById('conversation-search');
+    if(!search||document.getElementById('ac-role-entry'))return;
+    const b=document.createElement('button');
+    b.id='ac-role-entry';b.type='button';b.dataset.openCharacters='';
+    b.textContent='角色卡';b.title='导入角色卡、选择开场白或开始聊天';
+    search.parentNode.classList.add('ac-with-roles');
+    search.after(b);
+  }
+  installCardEntry();
+  function reload(){refreshAt=0;redraw()}
+  window.addEventListener('agent-chat-login',()=>{recentChats.clear();reload()});
+  window.addEventListener('online',reload);
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)reload()});
+  window.ACCharacterFriends={contacts,open:id=>open(null,id),close:()=>{if(current?.friend)current.close()}};
+  queueMicrotask(()=>{if(user())contacts()});
+  function open(file,friend){
+    if(current?.friend)current.close();
     if(current?.dialog.open) {
       if(file)current.load(file);
       return;
+    }
+    if(!document.querySelector('link[data-local-kb-css]')){
+      const css=document.createElement('link');
+      css.rel='stylesheet';css.href='/local-kb.css?v=h1b59e1ed';css.dataset.localKbCss='true';
+      document.head.append(css);
     }
     const owner=user();
     const dialog=document.createElement('dialog');
@@ -14,61 +151,188 @@
     dialog.className='lkb-root';
     dialog.setAttribute('aria-labelledby','ac-card-title');
     dialog.innerHTML=`
-      <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-close>关闭</button></header>
+      <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
       <div class="ac-card-body">
         <section class="ac-card-library">
-          <label class="ac-card-drop"><b>选一张角色卡，或拖到这里</b><small>酒馆 PNG · V2 / V3 · 最大 8 MB</small>
+          <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 8 MB</small>
             <input aria-label="选择角色卡" type="file" accept="image/png,.png"></label>
           <label><input type="checkbox" data-lore checked> 同时导入世界书，让角色记住背景设定</label>
           <label>本机角色<select class="lkb-input" data-bots aria-label="本机角色"></select></label>
-          <small>导入后即可创建助手。角色、资料和对话只保留在这台电脑。</small>
+          <small>请用原始 PNG，截图和转发压缩图通常没有角色设定。角色和对话只保存在本机。</small>
         </section>
         <section class="ac-card-chat" hidden>
           <header class="ac-card-bar"><img width="44" height="44" alt=""><div><strong></strong><div data-book></div></div>
             <button type="button" class="lkb-btn danger" data-delete>删除</button></header>
-          <details><summary>角色设定与本机模型</summary>
+          <div id="ac-role-controls"><div class="ac-model-row">
+            <label for="ac-role-model">模型</label>
+            <select id="ac-role-model" class="lkb-input" data-model aria-label="切换角色使用的模型"></select>
+            <button type="button" class="lkb-btn" data-model-refresh>刷新</button>
+          </div>
+          <details data-config><summary>角色设定与模型设置</summary>
             <p data-profile></p>
-            <label>模型<select class="lkb-input" data-model></select></label>
             <div data-direct><label>本机 OpenAI 接口<input class="lkb-input" data-endpoint placeholder="http://127.0.0.1:18088/v1"></label>
-              <label>模型名<input class="lkb-input" data-name maxlength="160"></label></div>
+              <label>模型名<input class="lkb-input" data-name maxlength="160"></label><button type="button" class="lkb-btn primary" data-save-model>保存此模型</button></div>
           </details>
+          <details data-card-info><summary>开场白与世界书</summary><div data-preview></div></details>
+          <label data-opening hidden>选择开场白<select class="lkb-input" data-greeting></select></label>
+          </div><button type="button" class="lkb-btn" data-earlier hidden>查看更早消息</button>
           <div data-messages role="log" aria-label="本机对话"></div>
           <form class="ac-card-bar"><input class="lkb-input" aria-label="消息" data-text required maxlength="4000" placeholder="发送给本机角色…" autocomplete="off">
             <button type="submit" class="lkb-btn primary">发送</button></form>
         </section>
       </div><output role="status"></output>`;
-    document.body.append(dialog);
+    dialog.classList.toggle('card-private',!!friend);
+    const pane=document.querySelector('#home main.conversation');
+    (friend?pane:document.body).append(dialog);
     const q=selector=>dialog.querySelector(selector);
     const pick=q('[type=file]'), bots=q('[data-bots]'), model=q('[data-model]'), status=q('output');
-    let bot, busy=false;
-    const alive=()=>dialog.open && owner && owner===user();
+    let bot, busy=false,queuedFile,choices=[],customChanged=false;
+    const dialogSession=sessionKey();
+    const alive=()=>dialog.open && owner && owner===user() && dialogSession===sessionKey();
     function check(){
       if(!alive()){if(dialog.open)dialog.close();throw new Error('本机账号已切换');}
     }
     async function call(action,body){
       check();
-      const api=window.AgentChatCollabBridge?.privateLocalApi;
-      if(!api)throw new Error('本机引擎正在加载，请稍后重试');
-      const result=await api('/api/collab/comfy/characters/'+action,body?{method:'POST',body:JSON.stringify(body)}:{});
+      const result=await request(action,body);
       check();return result;
     }
     async function run(action){
       if(busy)return;
       busy=true;
-      status.textContent='正在处理…';
+      status.textContent=friend && bot?'正在同步最新消息…':'正在处理…';
       const inputs=dialog.querySelectorAll('button:not([data-close]),select,input');
       inputs.forEach(n=>n.disabled=true);
       try{status.textContent=await action()||'';}
-      catch(e){status.textContent=window.AgentChatUX?.explain(e,'characters') || e.message || '请检查角色卡和本机模型后重试。';}
-      finally {busy=false;inputs.forEach(n=>n.disabled=false);bots.disabled=!bots.options.length;}
+      catch(e){
+        status.textContent=(remote()?e.message:window.AgentChatUX?.explain(e,'characters')) || e.message || '请检查角色卡和本机模型后重试。';
+        if(remote()&&[401,403].includes(e.status)){
+          q('.ac-card-chat').hidden=true;bot=null;rows=[];recentChats.clear();revision++;redraw();
+        }
+      }
+      finally {
+        busy=false;inputs.forEach(n=>n.disabled=false);bots.disabled=!bots.options.length;
+        if(queuedFile&&alive()){const f=queuedFile;queuedFile=null;load(f);}
+      }
+    }
+    const lazy=new IntersectionObserver(entries=>{
+      for(const entry of entries)if(entry.isIntersecting){
+        lazy.unobserve(entry.target);entry.target.loadCardPhoto?.();
+      }
+    },{rootMargin:'100px'});
+    function picture(photo,index){
+
+      const img=document.createElement('img');
+      img.alt=photo.name;img.loading='lazy';
+      if(!photo.src){
+        const target=bot;
+        img.className='pending-photo';
+        img.loadCardPhoto=async()=>{
+          if(!img.isConnected||target!==bot)return;
+          try{
+            photo.job||=call('detail',{id:target.id,view:'image',image:index});
+            const result=await photo.job;
+            if(!img.isConnected||bot!==target)return;
+            if(!/^data:image\/(?:png|jpeg|gif|webp);base64,/.test(result.photo?.src))throw Error();
+            photo.src=result.photo.src;img.src=photo.src;img.className='';
+          }catch{photo.job=null;img.alt='配图未加载，点击重试'}
+        };
+        lazy.observe(img);
+      }
+      if(/^data:image\/(?:png|jpeg|gif|webp);base64,/.test(photo.src))img.src=photo.src;
+      img.onclick=()=>{
+        if(!img.hasAttribute('src'))return img.loadCardPhoto?.();
+        const view=document.createElement('dialog'),full=img.cloneNode(),back=document.createElement('button');
+        view.className='card-lightbox';back.textContent='关闭';full.loading='eager';
+        view.append(full,back);dialog.append(view);view.onclick=()=>view.close();view.onclose=()=>view.remove();view.showModal();
+      };
+      return img;
+    }
+    function illustration(ref,label){
+      const key=ref.trim(),i=bot.gallery?.findIndex(p=>p.name===key)??-1;
+      if(i>=0)return picture(bot.gallery[i],i+1);
+      const btn=document.createElement('button');
+      btn.type='button';btn.className='lkb-btn card-illustration';
+      if(/^https:\/\//i.test(key)){
+        let url;
+        try{url=new URL(key)}catch{return document.createTextNode('配图链接无效')}
+        if(url.username||url.password||!url.hostname.includes('.')||/^[\d.]+$|\.local$|\.localhost$/i.test(url.hostname))return document.createTextNode('配图地址不可用');
+        btn.textContent='加载配图 · '+url.hostname;
+        btn.title='点击后会连接外部图床';
+        btn.onclick=()=>{
+          const img=picture({name:label||'外部配图',src:url.href});
+          img.referrerPolicy='no-referrer';img.crossOrigin='anonymous';
+          img.onerror=()=>{btn.textContent='配图加载失败，点击重试';img.replaceWith(btn)};
+          btn.replaceWith(img);img.src=url.href;
+        };
+      }else if(/^[^\\/<>\r\n]{1,180}\.(?:jpg|jpeg|png|webp|gif)$/i.test(key)){
+        btn.textContent='补配图 · '+key;
+        btn.onclick=()=>{
+          const pick=document.createElement('input');pick.type='file';pick.accept='image/png,image/jpeg,image/gif,image/webp';
+          const target=bot;
+          pick.onchange=()=>{
+            const f=pick.files[0];if(!f||target!==bot)return;
+            if(f.name!==key&&!confirm('使用所选图片替代「'+key+'」吗？'))return;
+            run(async()=>{
+              if(f.size>4*1024*1024)throw Error('配图需小于 4 MB');
+              const src=await new Promise((ok,no)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result);reader.onerror=no;reader.readAsDataURL(f)});
+              const saved=await call('import',{attach:true,id:target.id,name:key,src});
+              target.gallery??=[];target.gallery[saved.image-1]={name:key,src};
+              btn.replaceWith(picture(target.gallery[saved.image-1],saved.image));
+              return '配图已保存，下次自动显示';
+            });
+          };
+          pick.click();
+        };
+      }else return document.createTextNode('配图缺少可用地址');
+      return btn;
+    }
+    function renderText(el,s){
+      const pattern=/<img>\s*([^<>]{1,2048}?)\s*<\/img>|!\[([^\]\r\n]{0,160})\]\((https:\/\/[^\s)]{1,2048})\)|<img\s+[^>]{0,300}?\bsrc=["']([^"']{1,2048})["'][^>]{0,300}>/gi;
+      let last=0,count=0;
+      for(const m of s.matchAll(pattern)){
+        if(++count>32)break;
+        el.append(s.slice(last,m.index),illustration(m[1]||m[3]||m[4],m[2]));last=m.index+m[0].length;
+      }
+      el.append(s.slice(last));
     }
     function history(messages) {
       const log=q('[data-messages]');
+      for(const old of log.querySelectorAll('.pending-photo'))lazy.unobserve(old);
       log.replaceChildren(...messages.map(m=>{
         const el=document.createElement('div');
-        el.dataset.role=m.role;el.textContent=m.content;return el;
+        el.dataset.role=m.role;renderText(el,m.content);
+        const photo=m.role==='assistant'&&bot.gallery?.[m.image-1];
+        if(photo)el.append(picture(photo,m.image));
+        return el;
       }));
-      log.scrollTop=log.scrollHeight;
+      log.scrollTop=messages.length<=1?0:log.scrollHeight;
+      const last=log.lastElementChild?.querySelector('.pending-photo');
+      if(last){lazy.unobserve(last);last.loading='eager';void last.loadCardPhoto()}
+    }
+    const managed=id=>/^(group|pipe|slot|engine):/.test(id);
+    function modelMenu(){
+      const selected=managed(bot.model);
+      const custom=selected?bot.custom:bot;
+      const label=custom?.model&&custom.model!=='local'?custom.model:'电脑默认模型';
+      model.replaceChildren(...choices.map(m=>new Option(m.name||m.id,m.id)));
+      if(!selected||custom)model.add(new Option(label,selected?'@custom':''));
+      if(!remote())model.add(new Option('自定义本机模型…','@edit'));
+      if(selected&&!choices.some(m=>m.id===bot.model))model.add(new Option('原模型已移除，请切换',bot.model));
+      model.value=selected?bot.model:'';
+      model.title=model.selectedOptions[0]?.textContent||'';
+      q('[data-name]').value=custom?.model||'local';
+      q('[data-endpoint]').value=custom?.endpoint||'';
+      q('[data-direct]').hidden=remote()||selected;
+      q('[data-config] summary').textContent=remote()?'角色设定':'角色设定与模型设置';
+      customChanged=false;
+    }
+    async function saveModel(key){
+      const payload=key?{model:key}:{model:q('[data-name]').value.trim()||'local',endpoint:q('[data-endpoint]').value.trim()};
+      const saved=await call('model',{id:bot.id,...payload});
+      Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom});
+      modelMenu();
+      return '已保存 · '+model.title+'，下条消息生效';
     }
     function show(item){
       bot=item;
@@ -77,41 +341,133 @@
       q('[data-text]').value='';
       if(!bot)return;
       bots.value=bot.id;
-      q('img').src='data:image/png;base64,'+bot.avatar;
+      const prior=rows.find(b=>b.id===item.id)?.thumb;
+      const icon=q('.ac-card-chat header img')||q('.ac-card-bar img');
+      icon.removeAttribute('src');
+      if(prior)icon.src=prior;
+      else portrait(item.id,owner,item).then(src=>{if(bot===item&&alive())icon.src=src}).catch(()=>{});
+      if(friend){
+        q('#ac-card-title').textContent=bot.name;
+        q('#ac-card-title').before(icon);
+        q('[data-settings]').hidden=false;
+        q('.ac-card-chat header').hidden=true;
+      }
+      q('[data-earlier]').hidden=!bot.more;
+      modelMenu();history(bot.messages);
+      if(!bot.compact)describe();
+    }
+    function describe(){
       q('strong').textContent=bot.name;
       q('[data-book]').textContent=bot.spec.endsWith('v3')?'V3':'V2';
-      q('[data-book]').textContent+=bot.kbId?' · 世界书 '+bot.bookSize+' 条':' · 未绑定世界书';
-      q('[data-profile]').textContent=[bot.description,bot.personality].filter(Boolean).join('\n');
-      const fleet=/^(group|pipe):/.test(bot.model);
-      model.value=fleet?bot.model:'';
-      q('[data-name]').value=fleet?'local':bot.model;
-      q('[data-endpoint]').value=bot.endpoint;
-      q('[data-direct]').hidden=!!model.value;
-      history(bot.messages);
+      const lore=bot.kbId?'世界书 '+bot.bookSize+' 条':bot.availableEntries===0?'卡片无可用世界书':bot.availableEntries?'世界书未导入，勾选后重新导入原图':'未绑定世界书';
+      const lines=bot.greetings||[];
+      q('[data-book]').textContent+=' · '+lore+(lines.length?' · '+lines.length+' 条开场白':'');
+      q('[data-profile]').textContent=[bot.description,bot.personality,bot.scenario].filter(Boolean).join('\n');
+      const preview=q('[data-preview]');
+      preview.replaceChildren();q('[data-card-info]').open=false;
+      function paragraph(title,text){
+        const p=document.createElement('p'),b=document.createElement('b');
+        b.textContent=title;p.append(b,document.createElement('br'),document.createTextNode(text));preview.append(p);
+      }
+      lines.forEach((line,i)=>paragraph('开场白 '+(i+1),line));
+      if(!lines.length)paragraph('开场白',bot.greetings?'这张卡没有开场白，可以直接发消息。':'请更新本机引擎后查看。');
+      if(bot.example)paragraph('示例对话',bot.example);
+      paragraph(bot.bookName||'世界书',lore+(bot.kbId?' · 聊天时按内容检索相关设定。以下为导入摘要，最多显示 20 条。':''));
+      bot.bookPreview?.forEach((e,i)=>paragraph(e.title||'条目 '+(i+1),e.text));
+      if(bot.gallery?.length){
+        paragraph('图库 · '+bot.gallery.length+' 张','聊天时可以请角色发图。');
+        const grid=document.createElement('div');grid.className='card-gallery';grid.append(...bot.gallery.map((p,i)=>picture(p,i+1)));preview.append(grid);
+      }
+      q('[data-card-info] summary').textContent='开场白与世界书'+(bot.gallery?.length?' · 图库 '+bot.gallery.length:'');
+      const greeting=q('[data-greeting]');
+      greeting.replaceChildren(...lines.map((line,i)=>new Option((i+1)+' · '+line.slice(0,26),String(i))));
+      greeting.selectedIndex=lines.indexOf(bot.messages[0]?.content);
+      q('[data-opening]').hidden=lines.length<2||bot.messages.length!==1||greeting.selectedIndex<0;
+      greeting.onchange=()=>history([{role:'assistant',content:lines[greeting.selectedIndex]}]);
+
     }
+    const controls=q('#ac-role-controls'),toggle=q('[data-settings]');
+    controls.hidden=!!friend;
+    toggle.onclick=()=>{
+      controls.hidden=!controls.hidden;
+      toggle.setAttribute('aria-expanded',String(!controls.hidden));
+      toggle.textContent=controls.hidden?'角色设置 ▾':'收起 ▴';
+      if(!controls.hidden&&bot?.compact&&!bot.detailsJob){
+        q('[data-profile]').textContent='正在读取角色设定…';
+        const target=bot;
+        target.detailsJob=call('detail',{id:target.id,view:'settings'}).then(({bot:info})=>{
+          if(target!==bot)return;
+          for(const key of ['greetings','description','personality','scenario','example','bookPreview','bookName','availableEntries'])target[key]=info[key];
+          target.compact=false;describe();
+        }).catch(()=>{target.detailsJob=null;status.textContent='设置未加载，收起后再试。'});
+      }
+    };
+    q('[data-earlier]').onclick=()=>run(async()=>{
+      const log=q('[data-messages]'),old=log.scrollHeight-log.scrollTop;
+      bot.messages=(await call('detail',{id:bot.id,view:'history'})).messages;
+      bot.more=false;history(bot.messages);log.scrollTop=log.scrollHeight-old;q('[data-earlier]').hidden=true;
+    });
     async function refresh(item){
+      if(friend&&!item){
+        const res=await call('detail',{id:friend,view:'chat'});
+        const log=q('[data-messages]'),wasReading=bot && log.scrollHeight-log.scrollTop-log.clientHeight>48;
+        const top=log.scrollTop;
+        choices=res.models||[];rememberChat(res.bot);show(res.bot);
+        if(wasReading)log.scrollTop=top;
+        return;
+      }
       const {bots:list,models}=await call('overview');
+      publish(list,owner,item);
       bots.replaceChildren(...list.map(b=>new Option(b.name,b.id)));
-      model.replaceChildren(new Option('指定本机端点',''),...models.map(m=>new Option(m.name||m.id,m.id)));
-      show(item || (list[0] && (await call('detail',{id:list[0].id})).bot));
+      choices=models;
+      const id=friend||list[0]?.id;
+      show(item || (id && (await call('detail',{id,view:'settings'})).bot));
     }
-    const load=f=>run(async()=>{
-      if(!f || !/\.png$/i.test(f.name) || f.size>8*1024*1024)throw new Error('请选择 8 MB 内的 PNG 角色卡');
+    const load=f=>busy?(queuedFile=f):run(async()=>{
+      if(!f || (!/\.png$/i.test(f.name)&&f.type!=='image/png') || f.size>8*1024*1024)throw new Error('请选择 8 MB 内的 PNG 角色卡');
       const png=await new Promise((resolve,reject)=>{
         const reader=new FileReader();
         reader.onload=()=>resolve(reader.result.split(',')[1]);
         reader.onerror=()=>reject(new Error('读卡失败，请重新选择文件'));
         reader.readAsDataURL(f);
       });
-      const data=await call('import',{png,importLore:q('[data-lore]').checked});
+      const data=await call('import',{png,view:'settings',importLore:q('[data-lore]').checked});
       await refresh(data.bot);
-      return data.reused?'已打开已有角色':'已创建助手。展开「角色设定与本机模型」选模型，再发消息。';
+      return data.reused?'已打开已有角色':'已添加到好友。在顶部选择模型即可聊天。';
     });
-    current={dialog,load};
-    q('[data-close]').onclick=close;
+    current={dialog,load,friend,close};
+    q('[data-delete]').hidden=remote()||!!friend;
+    if(remote()){
+      q('[data-direct]').hidden=true;
+      q('.ac-card-library small:last-child').textContent='通过同账号连接电脑。请使用原始 PNG，角色和对话保存在电脑。';
+    }
+    q('[data-close]').onclick=()=>{
+      if(friend&&innerWidth<760&&window.history.state?.chatOpen)window.history.back();
+      else close();
+    };
     pick.onchange=()=>{const f=pick.files[0];pick.value='';if(f)load(f);};
-    bots.onchange=()=>run(async()=>show((await call('detail',{id:bots.value})).bot));
-    model.onchange=()=>{q('[data-direct]').hidden=!!model.value;};
+    bots.onchange=()=>run(async()=>show((await call('detail',{id:bots.value,view:'settings'})).bot));
+    model.onchange=()=>{
+      if(model.value==='@edit'){
+        model.value=managed(bot.model)?bot.model:'';
+        q('[data-direct]').hidden=false;q('[data-config]').open=true;q('[data-name]').focus();return;
+      }
+      run(async()=>{
+        try{return await saveModel(model.value)}
+        catch(e){modelMenu();throw e}
+      });
+    };
+    q('[data-direct]').oninput=()=>{customChanged=true};
+    q('[data-save-model]').onclick=()=>run(()=>saveModel(''));
+    q('[data-model-refresh]').onclick=()=>run(async()=>{
+      if(customChanged)return '请先保存当前修改，再刷新模型列表。';
+      const result=await call('overview');
+      choices=result.models;
+      const fresh=result.bots.find(b=>b.id===bot.id);
+      if(fresh)Object.assign(bot,{model:fresh.model,endpoint:fresh.endpoint});
+      modelMenu();
+      return choices.length?'已更新模型列表':'可在电脑算力中枢添加模型实例，或在电脑上设置本机接口。';
+    });
     q('[data-delete]').onclick=()=>{
       if(!bot || !confirm('从本机删除此角色、对话和专属世界书？'))return;
       run(async()=>{await call('delete',{id:bot.id});await refresh();return '已删除本机角色';});
@@ -119,17 +475,42 @@
     q('form').onsubmit=e=>{
       e.preventDefault();
       const input=q('[data-text]');
-      if(!bot || !input.value.trim())return;
+      if(!bot || busy || !input.value.trim())return;
       run(async()=>{
-        const result=await call('chat',{id:bot.id,text:input.value,model:model.value||q('[data-name]').value.trim()||'local',endpoint:q('[data-endpoint]').value.trim()});
-        history(result.messages);input.value='';
+        const greeting=q('[data-opening]').hidden?undefined:q('[data-greeting]').selectedIndex;
+        if(customChanged&&!remote())await saveModel('');
+        status.textContent='等待角色回复…';
+        const result=await call('chat',{id:bot.id,greeting,text:input.value,view:'chat'});
+        if(result.delta){
+          if(bot.more)q('[data-earlier]').hidden=false;
+          if(greeting!=null)bot.messages[0].content=bot.greetings[greeting];
+          result.messages=bot.messages.concat(result.messages).slice(-60);
+        }
+        bot.messages=result.messages;
+        const contact=rows.find(b=>b.id===bot.id);
+        if(contact){contact.updatedAt=Date.now();contact.preview=result.messages.at(-1)?.content.slice(0,70);redraw()}
+        rememberChat({...bot,messages:result.messages});history(result.messages);q('[data-opening]').hidden=true;input.value='';
         return result.hitCount?'已引用 '+result.hitCount+' 条私密资料':'本机回复完成';
       }).then(()=>{if(alive()&&!input.disabled)input.focus();});
     };
-    dialog.showModal();
+    if(friend){
+      q('#ac-card-title').textContent=rows.find(b=>b.id===friend)?.name||'角色私聊';
+      q('[data-close]').textContent='返回';
+      if(innerWidth<760){
+        document.body.classList.add('chat-open');
+        if(!window.history.state?.chatOpen)window.history.pushState({chatOpen:true},'');
+      }
+      dialog.show();
+      const cached=recentChats.get(friend);
+      if(cached && remote() && online && cached.owner===owner && cached.token===state.token &&
+          Date.now()-cached.at<60000 && rows.some(b=>b.id===friend)){
+        show({...cached.data});
+      }
+    }else dialog.showModal();
     const watchdog=setInterval(()=>{if(!alive())close();},500);
     function close(){
-      clearInterval(watchdog);
+      lazy.disconnect();clearInterval(watchdog);
+      if(friend&&current?.dialog===dialog&&innerWidth<760)document.body.classList.remove('chat-open');
       if(current?.dialog===dialog)current=null;
       if(dialog.open)dialog.close();
       dialog.remove();
@@ -138,15 +519,24 @@
     dialog.oncancel=e=>{e.preventDefault();close();};
     if(file)load(file);else run(async()=>{await refresh();});
   }
-  document.addEventListener('click',e=>{if(e.target.closest('[data-open-characters]'))open();});
+  document.addEventListener('click',e=>{
+    const btn=e.target.closest('[data-open-characters]');
+    if(!btn)return;
+    btn.closest('#add-bot-dialog')?.close();
+    open();
+  });
   for(const type of ['dragenter','dragover','drop'])document.addEventListener(type,e=>{
-    if(!e.target.closest('#workspace-memory,#workspace-apibots,#ac-characters') ||
+    if(e.target.closest('#ac-characters.card-private'))return;
+    if(!e.target.closest('#workspace-memory,#workspace-apibots,#add-bot-dialog,#ac-characters') ||
         !e.dataTransfer?.types.includes('Files'))return;
     const files=Array.from(e.dataTransfer.files || []);
     const png=Array.from(e.dataTransfer.items || []).some(i=>i.type==='image/png') ||
       files.some(f=>/\.png$/i.test(f.name));
     if(!e.target.closest('#ac-characters') && !png)return;
     e.preventDefault();e.stopPropagation();
-    if(type==='drop')open(files.find(f=>/\.png$/i.test(f.name)) || files[0]);
+    if(type==='drop'){
+      e.target.closest('#add-bot-dialog')?.close();
+      open(files.find(f=>/\.png$/i.test(f.name)) || files[0]);
+    }
   },true);
 })();

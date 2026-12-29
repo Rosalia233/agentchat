@@ -1,0 +1,32 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {AccountStore} from './platform-auth.js';
+
+test('active relay wins over stale browser heartbeat, even after reload, until takeover or expiry',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-relay-order-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'accounts.json');
+  let db=new AccountStore(file);
+  db.accounts.push({id:'one'}, {id:'two'});
+  const old={url:'https://pc.invalid',token:'a'.repeat(64)};
+  const active={...old,token:'b'.repeat(64),source:'local-web-bridge'};
+  await Promise.all([db.registerGateway('one',active),db.registerGateway('one',old)]);
+  db=new AccountStore(file);
+  assert.equal((await db.registerGateway('one',old)).retained,true);
+  assert.equal(db.gatewayOf('one').token,active.token);
+  await db.registerGateway('two',old);
+  assert.equal(db.gatewayOf('two').token,old.token);
+  await db.registerGateway('one',{...active,token:'c'.repeat(64)});
+  assert.equal(db.gatewayOf('one').token,'c'.repeat(64));
+  db.accounts.find(a=>a.id==='one').gateway.relayAt-=271000;
+  await db.registerGateway('one',old);
+  assert.equal(db.gatewayOf('one').token,old.token);
+  await db.registerGateway('one',active);
+  await db.clearGateway('one');
+  assert.equal(db.gatewayOf('one'),null);
+  await db.registerGateway('one',old);
+  assert.equal(db.gatewayOf('one').token,old.token);
+});

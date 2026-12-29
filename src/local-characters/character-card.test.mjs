@@ -79,6 +79,13 @@ test('local import is idempotent, supports optional lore, blocks other owners an
 test('private character dialogue uses one real loopback request with matching worldbook and survives restart',async t=>{
   const {api,restart}=fixture(t);
   let valid=false,requests=0;
+  // A custom loopback slot must never probe or wake the default Gemma instance.
+  const originalFetch=globalThis.fetch;
+  let defaultProbes=0;
+  t.mock.method(globalThis,'fetch',(input,options)=>{
+    if(new URL(input?.url||input).port==='18088'){ defaultProbes++; return Promise.resolve(Response.json({})); }
+    return originalFetch(input,options);
+  });
   const model=http.createServer(async(req,res)=>{
     requests++;
     let body='';for await(const b of req)body+=b;
@@ -94,8 +101,88 @@ test('private character dialogue uses one real loopback request with matching wo
     assert.equal((await api('chat',{...input,endpoint:url})).status,400);
   }
   const chat=await api('chat',{...input,endpoint:'http://127.0.0.1:'+model.address().port+'/v1'});
-  assert.equal(chat.status,200);assert.equal(requests,1);assert.ok(valid && chat.payload.hitCount>0);
+  assert.equal(chat.status,200);assert.equal(defaultProbes,0);assert.equal(requests,1);assert.ok(valid && chat.payload.hitCount>0);
   restart();
   const result=await api('detail',{id:bot.id});
   assert.ok(result.payload.bot.messages.length===3 && result.payload.bot.messages.at(-1).content==='fixture-reply');
+});
+
+test('alternate openings upgrade an existing card without duplicating it and are committed on first successful reply',async t=>{
+  const {api,restart}=fixture(t);
+  const initial=(await api('import',{png:cardPng().toString('base64')})).payload.bot;
+  const png=cardPng({data:{alternate_greetings:['','{{char}}问候{{user}}','{{char}}问候{{user}}']}}).toString('base64');
+  const {bot,reused}=(await api('import',{png})).payload;
+  assert.ok(reused);assert.equal(bot.id,initial.id);
+  assert.deepEqual(bot.greetings,['星河欢迎你','星河问候你']);
+  assert.equal(bot.bookName,'星图');assert.equal(bot.bookPreview.length,1);
+  let opening;
+  const model=http.createServer(async(req,res)=>{
+    let body='';for await(const b of req)body+=b;
+    opening=JSON.parse(body).messages.find(m=>m.role==='assistant')?.content;
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'收到'}}]}));
+  });
+  await new Promise(ok=>model.listen(0,'127.0.0.1',ok));t.after(()=>model.close());
+  const input={id:bot.id,text:'你好',endpoint:'http://127.0.0.1:'+model.address().port+'/v1'};
+  assert.equal((await api('chat',{...input,greeting:5})).status,400);
+  assert.equal((await api('chat',{...input,greeting:1})).status,200);
+  assert.equal(opening,'星河问候你');
+  assert.equal((await api('chat',{...input,greeting:0})).status,409);
+  restart();
+  assert.equal((await api('import',{png})).payload.bot.messages[0].content,opening);
+  const noBook=(await api('import',{png:cardPng({version:2,data:{first_mes:'',alternate_greetings:['你好']}}).toString('base64'),importLore:false})).payload.bot;
+  assert.equal(noBook.messages[0].content,'你好');assert.deepEqual(noBook.bookPreview,[]);
+});
+
+test('gallery accepts embedded raster assets once and ignores links, file paths and SVG',()=>{
+ const raw=cardPng();
+ const uri='data:image/png;base64,'+raw.toString('base64');
+ const {gallery}=parseCharacterPng(cardPng({data:{assets:[
+  {name:'星河',uri:'embedded://picture.png'},{uri},{uri:'file:///missing'},{uri:'https://example.org/a.png'},
+  {uri:'data:image/svg+xml;base64,PHN2Zz4='},{uri:'data:image/png;base64,PHN2Zz4='}
+ ]},extra:[['picture.png',raw]]}));
+ assert.deepEqual(gallery,[{name:'星河',src:uri}]);
+});
+
+test('model preferences persist per character and reject other accounts, unknown slots and non-local addresses',async t=>{
+ const {api,restart}=fixture(t);
+ const add=async name=>(await api('import',{png:cardPng({data:{name}}).toString('base64')})).payload.bot.id;
+ const id=await add('a'),second=await add('b');
+ const cfg={id,model:'test-model',endpoint:'http://127.0.0.1:19009/v1'};
+ assert.equal((await api('model',cfg,'other')).status,404);
+ assert.equal((await api('model',{...cfg,endpoint:'https://example.org'})).status,400);
+ assert.equal((await api('model',{...cfg,model:'slot:unknown'})).status,400);
+ assert.equal((await api('model',cfg)).status,200);
+ restart();
+ const saved=(await api('detail',{id})).payload.bot;
+ assert.equal(saved.model,'test-model');assert.equal(saved.endpoint,cfg.endpoint);
+ assert.equal(saved.messages.length,1);assert.equal((await api('detail',{id:second})).payload.bot.model,'local');
+});
+
+test('compact chat omits heavy fields, supports later picture repair and loads only the selected asset',async t=>{
+ const {api,restart}=fixture(t);
+ const raw=cardPng();
+ const png=cardPng({data:{first_mes:'欢迎\\n<img>sea.jpg</img>',description:'x'.repeat(18000),
+  assets:[{name:'sky',uri:'__asset:sky.png'}]},extra:[['chara-ext-asset_:sky.png',raw]]}).toString('base64');
+ const {bot}=(await api('import',{png,view:'settings'})).payload;
+ const id=bot.id;
+ assert.ok(!bot.avatar&&!bot.gallery[0].src);
+ const small=(await api('detail',{id,view:'chat'})).payload;
+ assert.ok(small.bot.compact&&!small.bot.description&&!small.bot.greetings&&!small.bot.avatar);
+ assert.equal(small.bot.gallery[0].name,'sky');
+ assert.ok(JSON.stringify(small).length<2048);
+ const src='data:image/png;base64,'+raw.toString('base64');
+ const attach={id,attach:true,name:'sea.jpg',src};
+ assert.equal((await api('import',attach,'two')).status,404);
+ assert.equal((await api('import',{...attach,name:'../sea.jpg'})).status,400);
+ assert.equal((await api('import',{...attach,src:'https://example.org/image.jpg'})).status,400);
+ assert.equal((await api('import',attach)).payload.image,2);
+ restart();
+ const updated=(await api('detail',{id,view:'chat'})).payload.bot;
+ assert.equal(updated.gallery[1].name,'sea.jpg');
+ assert.equal((await api('detail',{id,view:'image',image:2})).payload.photo.src,src);
+ assert.equal((await api('detail',{id,view:'image',image:3})).status,404);
+ assert.equal((await api('detail',{id,view:'image',image:1},'two')).status,404);
+ const thumb=(await api('avatar',{id,small:true})).payload.avatar;
+ assert.equal(Buffer.from(thumb,'base64').readUInt32BE(16),80);
+ assert.equal((await api('avatar',{id,small:true})).payload.avatar,thumb);
 });

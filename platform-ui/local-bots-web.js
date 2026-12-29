@@ -19,6 +19,7 @@
     try{document.cookie=KEY_COOKIE+'='+encodeURIComponent(raw)+';path=/;max-age=31536000;Secure;SameSite=None';}catch{}
   }
   binding=readBinding();
+  let launcherBinding=null;
   const hash=new URLSearchParams(location.hash.slice(1));
   if(hash.has('local-bots')){
     try{
@@ -27,7 +28,7 @@
         // 收到新令牌就自动启用（用户不用再点一次「接入本机 Bot」）
         // 关键：remoteBase 也要带上（2026-11-05）。之前漏了，
         // 启动器传过来的隧道地址在这里被丢掉，登记逻辑就没有公网地址可用。
-        binding={
+        binding=launcherBinding={
           token:incoming.token,
           ownerId:String(incoming.ownerId),
           enabled:true,
@@ -309,7 +310,9 @@
  * 每 2 分钟续一次心跳（服务器 10 分钟没收到就算电脑关了）。
  */
 async function registerGatewayToServer() {
-  if (!binding?.enabled) return;
+  // 手机与从账号同步的网页只读，防止旧缓存每两分钟覆盖电脑的新连接。
+  if (!binding?.enabled || isMobileUa || binding.adopted) return;
+  if (!onComputer(location.hostname) && binding!==launcherBinding) return;
   if (typeof state === 'undefined' || !state.myId) return;
   if (String(state.myId) !== String(binding.ownerId)) return;
 
@@ -319,18 +322,19 @@ async function registerGatewayToServer() {
   //
   // 之前只认 ①，从旧标签页进来时 binding 里没有 remoteBase，
   // 登记就永远不触发，手机那边一直看不到 Bot。
-  let remoteBase = binding.remoteBase || '';
+  const source = binding;
+  let remoteBase = source.remoteBase || '';
   if (!remoteBase) {
     try {
       const info = await api('/api/local-bot-status');
       remoteBase = String(info?.tunnel?.url || info?.publicOrigin || '').replace(/\/+$/, '');
     } catch { /* 本机服务没开就下次再试 */ }
   }
-  // 固定域名兜底：这台机器的隧道就是 bot.agent-chat.top
-  if (!remoteBase) remoteBase = 'https://bot.agent-chat.top';
+  // 普通桌面端也有本机凭据，不能用它抢占转发服务的公网地址。
+  if (!remoteBase || source !== binding || String(state.myId) !== String(source.ownerId)) return;
 
   try {
-    const resp = await api('/api/account/gateway', {
+    await api('/api/account/gateway', {
       method: 'POST',
       body: JSON.stringify({
         url: remoteBase,
@@ -338,7 +342,7 @@ async function registerGatewayToServer() {
         label: '电脑'
       })
     });
-    console.log('[gateway] 登记成功:', remoteBase, JSON.stringify(resp).slice(0, 100));
+    console.log('[gateway] 电脑连接已登记');
   } catch (error) {
     console.warn('[gateway] 登记失败:', error?.message || error, '| remoteBase=' + remoteBase);
   }
@@ -365,13 +369,13 @@ setInterval(() => {
 async function adoptGatewayFromServer() {
   if (typeof state === 'undefined' || !state.myId) return false;
   // 电脑端自己不需要（它已经有 127.0.0.1）
-  if (binding?.enabled && !binding?.remoteBase) return false;
+  if (!isMobileUa && binding?.enabled && (binding===launcherBinding || !binding.remoteBase)) return false;
   try {
     const data = await api('/api/account/gateway');
     const gw = data?.gateway;
     if (!gw || !gw.url) return false;
     // 用服务器登记的地址 + 令牌建立绑定
-    binding = { token: gw.token, ownerId: String(state.myId), enabled: true, remoteBase: String(gw.url).replace(/\/+$/, '') };
+    binding = { adopted: true, token: gw.token, ownerId: String(state.myId), enabled: true, remoteBase: String(gw.url).replace(/\/+$/, '') };
     writeBinding(binding);
     try { localStorage.setItem('agent-chat-local-bots-paired-at', String(Date.now())); } catch { /* 忽略 */ }
     await refreshApiBotContacts?.();

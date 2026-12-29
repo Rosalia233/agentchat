@@ -215,3 +215,26 @@ test('Android cold entry retries a temporary outage on network return', async t=
   return [retry,await waitForStudio(loaded),bootstraps];
  `),[true,true,0]);
 });
+
+test('temporary gateway denial reconnects without repeating any task',async t=>{
+ const {js}=await phone(t);
+ const res=await js(`
+  window.answer=403;
+  await AgentChatComfyStudio.open();
+  const blocked=!getFrame()&&stage().innerText.includes('同一账号');
+  window.answer=200;
+  const resumed=await waitForStudio(loaded);
+  if(!resumed)return [blocked,false];
+  const frame=getFrame().contentWindow, original=frame.fetch.bind(frame);
+  let gets=0,writes=0;
+  frame.fetch=async(u,o)=>{
+    if(o.method==='POST')writes++;
+    if(u.pathname==='/studio/state' && ++gets===1)return new Response('',{status:403});
+    return original(u,o);
+  };
+  mobileDoc().getElementById('refresh').click();
+  const hidden=await waitForStudio(()=>mobileDoc().getElementById('app').hidden);
+  return [blocked,resumed,hidden,await waitForStudio(loaded),gets,writes];
+ `);
+ assert.deepEqual(res,[true,true,true,true,2,0]);
+});

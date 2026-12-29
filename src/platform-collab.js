@@ -84,6 +84,7 @@ import {
   snapshotVendorForMember,
 } from './platform-collab-usage.js';
 import { prepareBenchmarkRun, runMemberBenchmark } from './collab/benchmark.js';
+import { coalesceMessageDeltaEvent } from './collab/delta-coalesce.js';
 import { formatIsolationLevel } from './collab/benchmark-isolation.js';
 import { createCliBotManager } from './collab/cli-bot-bridge.js';
 import { EXTRA_COLLAB_CLI_SPECS } from './collab/cli-bot-adapters.js';
@@ -7257,7 +7258,14 @@ export function createCollabRoutes({
       const targetId = sequencedEvent.payload.id;
       const prevIdx = arr.findIndex((e) => e?.event === 'message-delta' && e?.payload?.id === targetId);
       if (prevIdx >= 0) {
-        arr[prevIdx] = sequencedEvent;
+        const msgText = room.messages?.find((m) => m.id === targetId)?.text || '';
+        const merged = coalesceMessageDeltaEvent(arr[prevIdx], sequencedEvent, msgText);
+        if (merged) {
+          arr.splice(prevIdx, 1);
+          arr.push(merged);
+        } else {
+          arr.push(sequencedEvent);
+        }
       } else {
         arr.push(sequencedEvent);
       }
@@ -7378,12 +7386,17 @@ export function createCollabRoutes({
     for (const res of [...set]) {
       if (uidStr && String(res._collabViewerUserId || '') !== uidStr) continue;
       if (res._collabViewerRole && res._collabViewerRole !== 'owner') continue;
+      if (res.destroyed || res.writableEnded || Number(res.writableLength || 0) > 1024 * 1024) {
+        set.delete(res);
+        continue;
+      }
       try {
         res.write(frame);
       } catch {
         set.delete(res);
       }
     }
+    if (!set.size && sseClients.get(roomId) === set) sseClients.delete(roomId);
   }
 
   function emitGroupEvent(groupId, event, payload) {
@@ -7391,12 +7404,17 @@ export function createCollabRoutes({
     if (!set || !set.size) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify({ ...(payload || {}), at: Date.now() })}\n\n`;
     for (const res of [...set]) {
+      if (res.destroyed || res.writableEnded || Number(res.writableLength || 0) > 1024 * 1024) {
+        set.delete(res);
+        continue;
+      }
       try {
         res.write(frame);
       } catch {
         set.delete(res);
       }
     }
+    if (!set.size && groupSseClients.get(groupId) === set) groupSseClients.delete(groupId);
   }
 
   function requestRoomApproval(room, {
@@ -9198,7 +9216,8 @@ export function createCollabRoutes({
       const silentSec = Math.max(0, Math.round((now - lastOut) / 1000));
       const waitingOutput = Boolean(opts.waitingOutput);
       const routeTag = buildRouteTag();
-      const clean = String(stderrText || '').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+      const tail = String(stderrText || '').slice(-8192);
+      const clean = tail.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
       const lines = clean
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -9545,6 +9564,8 @@ export function createCollabRoutes({
         });
       };
 
+      const MAX_RUN_STDOUT_CHARS = 8 * 1024 * 1024;
+      const MAX_RUN_STDERR_CHARS = 256 * 1024;
       child.stdout.on('data', (chunk) => {
         armIdleTimer();
         const s = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -9556,6 +9577,9 @@ export function createCollabRoutes({
         const fbHit = detectCliModelFallback(s, configuredModel);
         if (fbHit) noteModelFallback(fbHit);
         stdoutBuf += s;
+        if (stdoutBuf.length > MAX_RUN_STDOUT_CHARS + 65536) {
+          stdoutBuf = stdoutBuf.slice(-MAX_RUN_STDOUT_CHARS);
+        }
         onChunk?.(s, stdoutBuf);
       });
       child.stderr.on('data', (chunk) => {
@@ -9566,6 +9590,9 @@ export function createCollabRoutes({
           streamParser?.noteExternalOutput(lastRealOutputAt);
         }
         stderrBuf += s;
+        if (stderrBuf.length > MAX_RUN_STDERR_CHARS + 16384) {
+          stderrBuf = stderrBuf.slice(-MAX_RUN_STDERR_CHARS);
+        }
         if (streamParser) {
           streamParser.inspectFallbackText(s);
         } else {
@@ -19864,17 +19891,23 @@ export function createCollabRoutes({
             const msgId = String(res?.assistantMessage?.id || '');
             const until = Date.now() + 10 * 60 * 1000;
             const timer = setInterval(() => {
+              if (!rooms.includes(room)) {
+                clearInterval(timer);
+                return;
+              }
               const th = ensureAssistantThread(room, uidStr);
               const m = (th.messages || []).find((x) => x.id === msgId);
-              if ((m && m.status !== 'streaming') || Date.now() > until) {
+              if (!m || m.status !== 'streaming' || Date.now() > until) {
                 clearInterval(timer);
-                const text = String(m?.text || '');
+                if (!m) return;
+                const text = String(m.text || '');
                 const verdict = /comfy-action|batchRun|有问题|不符合|需要修正|建议/.test(text) ? 'issues' : 'pass';
                 if (verdict === 'pass') room.lastReviewedComfyOutputs = null;
                 const brief = text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```[\s\S]*?```/g, '').trim().slice(0, 300);
                 for (const id of ids) comfyStudio.setJobReviewStatus(uidStr, id, { status: 'done', verdict, summary: brief, finishedAt: Date.now() });
               }
             }, 3000);
+            timer.unref?.();
           })
           .catch(() => {
             for (const id of ids) comfyStudio.setJobReviewStatus(uidStr, id, { status: 'unavailable', summary: '批量看图未能启动', finishedAt: Date.now() });
@@ -19929,16 +19962,22 @@ export function createCollabRoutes({
         const msgId = String(res?.assistantMessage?.id || '');
         const until = Date.now() + 8 * 60 * 1000;
         const timer = setInterval(() => {
+          if (!rooms.includes(room)) {
+            clearInterval(timer);
+            return;
+          }
           const th = ensureAssistantThread(room, uidStr);
           const m = (th.messages || []).find((x) => x.id === msgId);
-          if ((m && m.status !== 'streaming') || Date.now() > until) {
+          if (!m || m.status !== 'streaming' || Date.now() > until) {
             clearInterval(timer);
-            const text = String(m?.text || '');
+            if (!m) return;
+            const text = String(m.text || '');
             const verdict = /comfy-action|有问题|不符合|需要修正|修正只改|应该|建议改/.test(text) ? 'issues' : 'pass';
             if (verdict === 'pass') room.lastReviewedComfyOutputs = null;
             comfyStudio.setJobReviewStatus(uidStr, jobId, { status: 'done', verdict, summary: text.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```[\s\S]*?```/g, '').trim().slice(0, 300), finishedAt: Date.now() });
           }
         }, 3000);
+        timer.unref?.();
       })
       .catch(() => {
         comfyStudio.setJobReviewStatus(uidStr, jobId, { status: 'unavailable', summary: '云端看图未能启动', finishedAt: Date.now() });
@@ -23200,10 +23239,22 @@ export function createCollabRoutes({
           if (!groupSseClients.has(groupId)) groupSseClients.set(groupId, new Set());
           const set = groupSseClients.get(groupId);
           set.add(res);
+          const detachGroupSse = () => {
+            clearInterval(ping);
+            set.delete(res);
+            if (!set.size && groupSseClients.get(groupId) === set) groupSseClients.delete(groupId);
+            res.off?.('close', detachGroupSse);
+            res.off?.('error', detachGroupSse);
+            req.off?.('aborted', detachGroupSse);
+          };
           const ping = setInterval(() => {
-            try { res.write(': ping\n\n'); } catch { clearInterval(ping); }
+            if (res.destroyed || res.writableEnded) return detachGroupSse();
+            try { if (!res.writableNeedDrain) res.write(': ping\n\n'); } catch { detachGroupSse(); }
           }, 20000);
-          req.on('close', () => { clearInterval(ping); set.delete(res); });
+          ping.unref?.();
+          if (res.once) { res.once('close', detachGroupSse); res.once('error', detachGroupSse); }
+          else req.on('close', detachGroupSse);
+          req.once?.('aborted', detachGroupSse);
           return true;
         }
         if (subPath === 'members' && req.method === 'POST') {
@@ -23918,6 +23969,15 @@ export function createCollabRoutes({
     if (action === 'prepare-memory-apply' && req.method === 'POST') {
       if (!requireOwner()) return true;
       try {
+        const nowTs = Date.now();
+        for (const [pid, p] of pendingMemoryApplyPlans) {
+          if (!p || (p.expiresAt && nowTs > Number(p.expiresAt))) pendingMemoryApplyPlans.delete(pid);
+        }
+        while (pendingMemoryApplyPlans.size >= 64) {
+          const oldest = pendingMemoryApplyPlans.keys().next().value;
+          if (oldest === undefined) break;
+          pendingMemoryApplyPlans.delete(oldest);
+        }
         const plan = await collabUpdateManager.createExplicitMemoryApplyPlan({ room, ownerId });
         pendingMemoryApplyPlans.set(plan.id, plan);
         json(res, 200, { ok: true, planId: plan.id, expiresAt: plan.expiresAt, files: plan.files, conflicts: plan.conflicts || [], canApply: !plan.conflicts?.length, confirmation: 'APPLY MEMORY PHASE 1 TO THIS DEVICE' });
@@ -23929,8 +23989,12 @@ export function createCollabRoutes({
       if (!requireOwner()) return true;
       const input = await body(req, 4096);
       try {
-        const plan = pendingMemoryApplyPlans.get(String(input?.planId || ''));
-        if (!plan) throw Object.assign(new Error('PLAN_NOT_FOUND_OR_EXPIRED'), { code: 'PLAN_NOT_FOUND_OR_EXPIRED', status: 409 });
+        const pid = String(input?.planId || '');
+        const plan = pendingMemoryApplyPlans.get(pid);
+        if (!plan || (plan.expiresAt && Date.now() > Number(plan.expiresAt))) {
+          if (plan) pendingMemoryApplyPlans.delete(pid);
+          throw Object.assign(new Error('PLAN_NOT_FOUND_OR_EXPIRED'), { code: 'PLAN_NOT_FOUND_OR_EXPIRED', status: 409 });
+        }
         const result = await collabUpdateManager.applyExplicitMemoryPlan({ room, ownerId, planId: plan.id, plan, confirmation: input?.confirmation });
         pendingMemoryApplyPlans.delete(plan.id);
         saveRooms();
@@ -24694,6 +24758,7 @@ export function createCollabRoutes({
       sandboxStateByRoom.delete(room.id);
       latestRunByRoom.delete(room.id);
       lastRelaySnapshotAt.delete(room.id);
+      roomRelaySyncVersion.delete(room.id);
       pendingRelayEvents.delete(room.id);
       for (const res of sseClients.get(room.id) || []) res.end?.();
       sseClients.delete(room.id);

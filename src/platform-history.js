@@ -19,6 +19,10 @@ function redactRevoked(item) {
 }
 
 export class HistoryStore {
+  #saveEpoch = 0;
+  #writeSeq = 0;
+  #writingAsync = false;
+
   constructor(file) {
     this.file = file;
     // 分片目录：<file>.d/ ，每个会话一个 json。
@@ -27,11 +31,27 @@ export class HistoryStore {
     this.timer = null;
     this.dirty = new Set();
     this.cacheRevision = 0;
+    this.chatRevisions = new Map();
+    this.chatsByUser = new Map();
     this.writing = false;
     const data = this.#load();
-    this.chats = data.chats && typeof data.chats === 'object' ? data.chats : {};
+    const rawChats = data.chats && typeof data.chats === 'object' ? data.chats : {};
+    this.chatsByUser = new Map();
+    this.chats = new Proxy(rawChats, {
+      set: (target, prop, value) => {
+        target[prop] = value;
+        if (typeof prop === 'string') this.#indexKey(prop);
+        return true;
+      },
+      deleteProperty: (target, prop) => {
+        const ok = delete target[prop];
+        if (typeof prop === 'string') this.#unindexKey(prop);
+        return ok;
+      },
+    });
     this.#migrateIfNeeded();
-    for (const [key, messages] of Object.entries(this.chats)) {
+    for (const [key, messages] of Object.entries(rawChats)) {
+      this.#indexKey(key);
       if (!Array.isArray(messages)) continue;
       for (const item of messages) {
         if (!item.revoked || (!item.text && !item.attachment && !item.attachments && !item.quote)) continue;
@@ -41,6 +61,26 @@ export class HistoryStore {
     }
     if (this.dirty.size) this.#saveSoon();
   }
+  #indexKey(key) {
+    const sep = key.indexOf('\u0000');
+    if (sep <= 0) return;
+    const userId = key.slice(0, sep);
+    let set = this.chatsByUser.get(userId);
+    if (!set) {
+      set = new Set();
+      this.chatsByUser.set(userId, set);
+    }
+    set.add(key);
+  }
+  #unindexKey(key) {
+    const sep = key.indexOf('\u0000');
+    if (sep <= 0) return;
+    const userId = key.slice(0, sep);
+    const set = this.chatsByUser.get(userId);
+    if (!set) return;
+    set.delete(key);
+    if (!set.size) this.chatsByUser.delete(userId);
+  }
   #load() {
     // 优先读分片目录；没有就退回老的单体文件。
     try {
@@ -48,11 +88,15 @@ export class HistoryStore {
         const chats = {};
         for (const name of fs.readdirSync(this.dir)) {
           if (!name.endsWith('.json')) continue;
-          const raw = JSON.parse(fs.readFileSync(path.join(this.dir, name), 'utf8'));
-          const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.messages) ? raw.messages : []);
-          if (!list.length) continue;
-          const key = raw?.__chatKey || name.replace(/\.json$/, '');
-          chats[key] = list;
+          try {
+            const raw = JSON.parse(fs.readFileSync(path.join(this.dir, name), 'utf8'));
+            const list = Array.isArray(raw) ? raw : (Array.isArray(raw?.messages) ? raw.messages : []);
+            if (!list.length) continue;
+            const key = raw?.__chatKey || name.replace(/\.json$/, '');
+            chats[key] = list;
+          } catch (shardErr) {
+            console.error('[history] 跳过损坏分片:', name, shardErr?.message || shardErr);
+          }
         }
         return { version: 1, chats };
       }
@@ -97,11 +141,52 @@ export class HistoryStore {
   #saveSoon() {
     this.cacheRevision++;
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.#save(), 300);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.#saveAsync().catch(() => {});
+    }, 300);
     this.timer.unref?.();
+  }
+  async #saveAsync() {
+    if (this.#writingAsync || !this.dirty.size) return;
+    this.#writingAsync = true;
+    try {
+      await fs.promises.mkdir(this.dir, { recursive: true });
+      while (this.dirty.size) {
+        const myEpoch = this.#saveEpoch;
+        const keys = [...this.dirty];
+        this.dirty.clear();
+        for (const key of keys) {
+          if (myEpoch !== this.#saveEpoch) {
+            this.dirty.add(key);
+            continue;
+          }
+          const list = this.chats[key];
+          if (!Array.isArray(list)) continue;
+          const target = path.join(this.dir, this.#fileName(key));
+          const temp = `${target}.${process.pid}.${++this.#writeSeq}.tmp`;
+          try {
+            const payload = JSON.stringify({ __chatKey: key, messages: list });
+            await fs.promises.writeFile(temp, payload, 'utf8');
+            if (myEpoch !== this.#saveEpoch) {
+              await fs.promises.unlink(temp).catch(() => {});
+              continue;
+            }
+            await fs.promises.rename(temp, target);
+          } catch (err) {
+            await fs.promises.unlink(temp).catch(() => {});
+            this.dirty.add(key);
+            console.error('[history] 异步保存失败:', err?.message || err);
+          }
+        }
+      }
+    } finally {
+      this.#writingAsync = false;
+    }
   }
   #save() {
     if (this.writing) return false;
+    this.#saveEpoch += 1;
     const keys = [...this.dirty];
     this.dirty.clear();
     if (!keys.length) return true;
@@ -112,10 +197,15 @@ export class HistoryStore {
         const list = this.chats[key];
         if (!Array.isArray(list)) continue;
         const target = path.join(this.dir, this.#fileName(key));
-        const temp = `${target}.${process.pid}.tmp`;
+        const temp = `${target}.${process.pid}.${++this.#writeSeq}.tmp`;
         // 每条都带 chatKey（不影响前端字段，只用于分片识别）
-        fs.writeFileSync(temp, JSON.stringify({ __chatKey: key, messages: list }), 'utf8');
-        fs.renameSync(temp, target);
+        try {
+          fs.writeFileSync(temp, JSON.stringify({ __chatKey: key, messages: list }), 'utf8');
+          fs.renameSync(temp, target);
+        } catch (fileErr) {
+          try { fs.unlinkSync(temp); } catch {}
+          throw fileErr;
+        }
       }
       return true;
     } catch (error) {
@@ -129,10 +219,25 @@ export class HistoryStore {
   }
 
   /** 标记某个会话需要落盘。 */
-  #touch(key) { this.dirty.add(key); this.#saveSoon(); }
+  #touch(key) {
+    this.dirty.add(key);
+    this.chatRevisions.set(key, (this.chatRevisions.get(key) || 0) + 1);
+    this.#saveSoon();
+  }
+  getChatRevision(userId, chat, also = []) {
+    const uid = String(userId || '');
+    const keys = [this.#key(uid, chat)];
+    for (const extra of Array.isArray(also) ? also : []) {
+      if (extra && extra !== chat) keys.push(this.#key(uid, extra));
+    }
+    return keys.map((k) => this.chatRevisions.get(k) || 0).join(':');
+  }
   append(userId, chat, entry) {
     const key = this.#key(userId, chat);
-    if (!this.chats[key]) this.chats[key] = [];
+    if (!this.chats[key]) {
+      this.chats[key] = [];
+      this.#indexKey(key);
+    }
     const list = this.chats[key];
     const id = String(entry.id || '');
     if (id && list.some((item) => item.id === id)) return null;
@@ -239,14 +344,13 @@ export class HistoryStore {
   revokeForUsers(userIds, chat, id, options = {}) {
     const results = [];
     const groupChat = chat.startsWith('group:') ? chat.split(':').slice(0, 2).join(':') : '';
-    const keys = groupChat === chat ? Object.keys(this.chats) : [];
 
     for (const userId of userIds) {
       const chats = [chat];
       if (groupChat && groupChat !== chat) chats.push(groupChat);
       if (groupChat === chat) {
         const prefix = this.#key(userId, chat) + ':';
-        for (const key of keys) {
+        for (const key of this.chatsByUser.get(String(userId)) || []) {
           if (key.startsWith(prefix)) chats.push(key.slice(String(userId).length + 1));
         }
       }
@@ -296,7 +400,7 @@ export class HistoryStore {
   search(userId, chat, { type = 'all', keyword = '', limit = 200, offset = 0, also = [] } = {}) {
     const prefix = this.#key(userId, '');
     const keys = chat ? [...new Set([chat, ...also.filter(Boolean)])]
-      : Object.keys(this.chats).filter(key => key.startsWith(prefix)).map(key => key.slice(prefix.length));
+      : [...(this.chatsByUser.get(String(userId)) || [])].map((key) => key.slice(prefix.length));
     const word = String(keyword || '').trim().toLowerCase();
     const kindOf = (item) => {
       const att = item.attachment || null;
@@ -328,8 +432,9 @@ export class HistoryStore {
   summaries(userId) {
     const prefix = `${userId}\u0000`;
     const result = {};
-    for (const [key, list] of Object.entries(this.chats)) {
-      if (!key.startsWith(prefix) || !list.length) continue;
+    for (const key of this.chatsByUser.get(String(userId)) || []) {
+      const list = this.chats[key];
+      if (!list || !list.length) continue;
       const last = list[list.length - 1];
       const attachment = last.attachment;
       result[key.slice(prefix.length)] = {

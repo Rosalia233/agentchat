@@ -68,6 +68,8 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
       method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',
       signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
       body:JSON.stringify({model, messages:history, max_tokens:maxTokens, stream:false,
+        // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；关闭思考
+        reasoning_effort:'none',
         ...(Number.isFinite(temperature) ? {temperature} : {}),
         ...(table.size ? {tools:[...table.values()].map(t=>t.definition),tool_choice:'auto'} : {})}),
     });

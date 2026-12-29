@@ -4,10 +4,11 @@ import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 const mac=(secret,fields)=>createHmac('sha256',secret).update(JSON.stringify(fields)).digest('hex');
 const equal=(x,y)=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x)&&timingSafeEqual(Buffer.from(x),Buffer.from(y));
-const allowed=/^\/studio\/(?:available|state|polish|run|cancel|(?:thumb|file|save)\/[\w.-]+)$/;
+const allowed=/^\/studio\/(?:available|state|polish|run|cancel|characters\/(?:overview|avatar|detail|model|import|chat)|(?:thumb|file|save)\/[\w.-]+)$/;
 const reject=(res,status)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:status===401?'请先登录 AC':'当前账号未连接到已授权的电脑'}))};
 async function read(req){
- let b='';req.setEncoding('utf8');for await(const c of req){b+=c;if(b.length>16384)throw Error('limit')}return b;
+ const limit=req.url==='/studio/characters/import'?12*1024*1024:16384;
+ let b='';req.setEncoding('utf8');for await(const c of req){b+=c;if(b.length>limit)throw Error('limit')}return b;
 }
 export function testRelay({accounts,origin,pc,secret,botKey,handle,fetchFn=fetch}){
  const used=new Map();
@@ -16,6 +17,7 @@ export function testRelay({accounts,origin,pc,secret,botKey,handle,fetchFn=fetch
   const method=req.method,range=req.headers.range||'';
   if(!['GET','HEAD','POST'].includes(method)||method==='POST'&&req.headers.origin!==origin)return reject(res,403);
   try{
+   if(!botKey&&!auth.current())return reject(res,401);
    const raw=method==='POST'?await read(req):'';
    const fields=[method,req.url,range,raw];
    if(botKey){

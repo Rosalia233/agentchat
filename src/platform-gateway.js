@@ -24,7 +24,7 @@ const START_DELAY_MS = 5000;
  * @param {string} opts.botToken  - 本机 Bot 服务的令牌
  * @param {function} opts.log     - 日志函数
  */
-export function startGatewayHeartbeat({ dataDir, publicUrl, botToken, log = console.log }) {
+export function startGatewayHeartbeat({ dataDir, publicUrl, botToken, relay = false, log = console.log }) {
   if (!publicUrl) {
     log('[gateway] 没有公网地址，跳过心跳');
     return { stop() {} };
@@ -113,6 +113,7 @@ export function startGatewayHeartbeat({ dataDir, publicUrl, botToken, log = cons
         body: JSON.stringify({
           url: publicUrl,
           token: botToken,
+          ...(relay ? { source: 'local-web-bridge' } : {}),
           label: '电脑',
         }),
         signal: AbortSignal.any([current.controller.signal, AbortSignal.timeout(15000)]),

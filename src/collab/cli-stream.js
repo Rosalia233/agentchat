@@ -475,7 +475,12 @@ export function createCliStreamParser({
   isReadOnlyCommand = null,
 }) {
   let buffer = '';
+  const MAX_CLI_STREAM_TEXT = 1024 * 1024;
+  const MAX_CLI_RAW_NON_JSON = 256 * 1024;
+  const MAX_CLI_LINE_BUFFER = 2 * 1024 * 1024;
   const committedBlocks = [];
+  let committedText = '';
+  let lastCommittedBlock = '';
   let streamingText = '';
   let finalResult = '';
   let resultError = '';
@@ -540,13 +545,25 @@ export function createCliStreamParser({
     return `> ⏳ \`${headerText}\`${lines}`;
   };
 
-  const composeBody = () => {
-    const parts = [...committedBlocks];
-    const st = streamingText;
-    if (st.trim() && st.trim() !== committedBlocks[committedBlocks.length - 1]) {
-      parts.push(st);
+  const appendCommittedBlock = (clean) => {
+    if (!clean || lastCommittedBlock === clean) return;
+    lastCommittedBlock = clean;
+    committedBlocks.push(clean);
+    committedText = committedText ? `${committedText}\n\n${clean}` : clean;
+    if (committedText.length > MAX_CLI_STREAM_TEXT) {
+      committedText = committedText.slice(-MAX_CLI_STREAM_TEXT);
     }
-    return parts.join('\n\n');
+    if (committedBlocks.length > 256) {
+      committedBlocks.splice(0, committedBlocks.length - 128);
+    }
+  };
+
+  const composeBody = () => {
+    const st = streamingText;
+    if (st.trim() && st.trim() !== lastCommittedBlock) {
+      return committedText ? `${committedText}\n\n${st}` : st;
+    }
+    return committedText;
   };
 
   const emitStreamingText = (force = false) => {
@@ -561,6 +578,9 @@ export function createCliStreamParser({
   const appendTextDelta = (delta) => {
     if (typeof delta !== 'string' || !delta) return;
     streamingText += delta;
+    if (streamingText.length > MAX_CLI_STREAM_TEXT) {
+      streamingText = streamingText.slice(-MAX_CLI_STREAM_TEXT);
+    }
     onChunk?.('', undefined, delta);
     emitStreamingText(false);
   };
@@ -569,7 +589,7 @@ export function createCliStreamParser({
     if (typeof partial !== 'string' || !partial.trim()) return;
     if (partial !== streamingText) {
       const suffix = partial.startsWith(streamingText) ? partial.slice(streamingText.length) : partial;
-      streamingText = partial;
+      streamingText = partial.length > MAX_CLI_STREAM_TEXT ? partial.slice(-MAX_CLI_STREAM_TEXT) : partial;
       if (suffix) onChunk?.('', undefined, suffix.slice(-300));
     }
     emitStreamingText(false);
@@ -578,17 +598,15 @@ export function createCliStreamParser({
   const flushStreamingToCommitted = () => {
     const clean = streamingText.trim();
     streamingText = '';
-    if (clean && committedBlocks[committedBlocks.length - 1] !== clean) {
-      committedBlocks.push(clean);
-    }
+    appendCommittedBlock(clean);
   };
 
   const commitTextBlock = (text) => {
     const clean = String(text || '').trim();
     streamingText = '';
     if (!clean) return;
-    if (committedBlocks[committedBlocks.length - 1] !== clean) {
-      committedBlocks.push(clean);
+    if (lastCommittedBlock !== clean) {
+      appendCommittedBlock(clean);
       onChunk?.('', undefined, `${clean.slice(0, 300)}\n`);
     }
     emitStreamingText(true);
@@ -1215,6 +1233,9 @@ export function createCliStreamParser({
       event = JSON.parse(trimmed);
     } catch {
       rawNonJson += `${trimmed}\n`;
+      if (rawNonJson.length > MAX_CLI_RAW_NON_JSON) {
+        rawNonJson = rawNonJson.slice(-MAX_CLI_RAW_NON_JSON);
+      }
       const fb = inspectFallbackText(trimmed);
       if (!sawJsonEvent && !fb) {
         onChunk?.('', undefined, `${trimmed.slice(0, 400)}\n`);
@@ -1314,8 +1335,15 @@ export function createCliStreamParser({
     feed(chunkStr) {
       const s = typeof chunkStr === 'string' ? chunkStr : String(chunkStr || '');
       if (s.trim()) lastOutputAt = Date.now();
-      const lines = (buffer + s).split('\n');
+      let combined = buffer + s;
+      if (combined.length > MAX_CLI_LINE_BUFFER && !combined.includes('\n')) {
+        combined = combined.slice(-MAX_CLI_LINE_BUFFER);
+      }
+      const lines = combined.split('\n');
       buffer = lines.pop() ?? '';
+      if (buffer.length > MAX_CLI_LINE_BUFFER) {
+        buffer = buffer.slice(-MAX_CLI_LINE_BUFFER);
+      }
       for (const line of lines) handleLine(line);
     },
     flush() {

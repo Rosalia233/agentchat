@@ -31,6 +31,10 @@ function setup() {
     const p = url.pathname;
     if (url.origin === location.origin && /\.(js|css|svg)$/.test(p)) return nativeFetch(input, options);
     requests[p] = 1 + (requests[p] || 0);
+    if(url.origin===location.origin&&p.startsWith('/studio/characters/')){
+      if(p.endsWith('/overview')&&requests[p]===1)return Response.json({error:'当前账号未连接到已授权的电脑'},{status:403});
+      return nativeFetch(input,options);
+    }
     if (url.origin===location.origin && /^\/api\/collab\/comfy\/(kb|characters|mcp|automation)\//.test(p)) return nativeFetch(input, options);
     const data = { ok: true, list: [], groups: [], friends: [], users: [], rooms: [], bots: [], workflows: [],
       adapters: [], items: [], agents: [], messages: [], members: [], cliTools: [], models: [],
@@ -176,11 +180,25 @@ async function exercise(theme) {
       /显存/.test(AgentChatUX.explain('CUDA out of memory','comfy')) &&
       /刷新/.test(AgentChatUX.explain('Failed to fetch','compute')) &&
       /额度/.test(AgentChatUX.explain('429 quota exceeded','chat'));
+    const until=async(label,fn)=>{
+      report.stage=label;
+      for(let i=0;i<80;i++){if(fn()){delete report.stage;return;}await wait(40);}
+      throw new Error('Timed out');
+    };
     report.stage='ai';
     state.view='apibots'; syncWorkspace();
     await measure('ai','#workspace-apibots');
     report.checks.aiActions=hit(q('#apibot-create')) && hit(q('#workspace-apibots [data-open-characters]'))
       && !q('#workspace-apibots').innerText.includes('还没有 Bot');
+    q('#apibot-create').click();
+    await until('chooser',()=>visible(q('#add-bot-dialog [data-open-characters]')));
+    const cardLink=q('#add-bot-dialog [data-open-characters]');
+    report.checks.cardChooser=hit(cardLink);
+    cardLink.click();
+    await until('card-dialog',()=>q('#ac-characters input[type=file]:not(:disabled)'));
+    report.checks.cardReady=!q('#add-bot-dialog').open && hit(q('#ac-characters .ac-card-drop'));
+    q('#ac-characters [data-close]').click();
+    await until('card-closed',()=>!q('#ac-characters'));
     report.stage='collab';
     state.view='recent'; syncWorkspace();
     window.fixtureNoRooms=true;
@@ -280,11 +298,6 @@ async function exercise(theme) {
     state.view='memory';syncWorkspace();
     await wait();
     report.checks.memoryReturned = visible(q('#workspace-memory .mh-stage'));
-    const until=async(label,fn)=>{
-      report.stage=label;
-      for(let i=0;i<80;i++){if(fn()){delete report.stage;return;}await wait(40);}
-      throw new Error('Timed out');
-    };
     const change=(sel,value)=>{
       const n=q(sel);n.value=value;n.dispatchEvent(new Event('input',{bubbles:true}));
     };
@@ -317,6 +330,8 @@ async function exercise(theme) {
     report.checks.roomClosed=!q('#lkb-room-dialog');
     const png=new File([Uint8Array.from(atob(window.fixturePng),c=>c.charCodeAt(0))],'fixture.png',{type:'image/png'});
     const transfer=new DataTransfer();transfer.items.add(png);
+    const mobile=innerWidth<760;
+    if(mobile){window.AgentChatBridge={};state.token='fixture';}
     const memoryCard=q('#workspace-memory [data-open-characters]');
     report.checks.memoryEntry=visible(memoryCard);
     memoryCard.click();
@@ -324,13 +339,25 @@ async function exercise(theme) {
     const picker=q('#ac-characters input[type=file]');
     picker.files=transfer.files;picker.dispatchEvent(new Event('change',{bubbles:true}));
     await until('import',()=>q('#ac-characters [data-book]')?.textContent.includes('世界书 1'));
+    const greeting=q('#ac-characters [data-greeting]');
+    greeting.selectedIndex=1;greeting.dispatchEvent(new Event('change'));
+    const preview=q('#ac-characters [data-preview]').textContent;
+    report.checks.cardPreview=preview.includes('星图')&&preview.includes('sapphire')&&!preview.includes('discarded')
+      && q('#ac-characters [data-messages]').textContent==='星河的另一个开场';
+    if(mobile){
+      report.checks.mobileCardImport=window.fixtureRequests['/studio/characters/import']===1&&window.fixtureRequests['/studio/characters/overview']>=2;
+      delete window.AgentChatBridge;
+      q('#ac-characters [data-close]').click();memoryCard.click();
+      await until('desktop-after-mobile',()=>q('#ac-characters [data-greeting]')?.options.length===2);
+      const pick=q('#ac-characters [data-greeting]');pick.selectedIndex=1;pick.dispatchEvent(new Event('change'));
+    }
     q('#ac-characters details').open=true;
     await measure('characters','#ac-characters');
     change('#ac-characters [data-endpoint]',location.origin+'/v1');
     change('#ac-characters [data-text]','lighthouse signal');
     q('#ac-characters [type=submit]').click();
     await until('reply',()=>q('#ac-characters [data-messages]')?.children.length===3);
-    report.checks.worldbook=q('#ac-characters output').textContent.includes('已引用') && q('#ac-characters img').naturalWidth===1;
+    report.checks.worldbook=q('#ac-characters output').textContent.includes('已引用') && q('#ac-characters img').naturalWidth===96;
     q('#ac-characters [data-close]').click();
     await until('close',()=>!q('#ac-characters'));
     state.view='apibots';syncWorkspace();await wait();
@@ -338,12 +365,49 @@ async function exercise(theme) {
     report.checks.aiEntry=visible(aiCard);
     aiCard.click();
     await until('history',()=>q('#ac-characters [data-messages]')?.children.length===3);
+    report.checks.greetingRetained=q('#ac-characters [data-opening]').hidden&&q('#ac-characters [data-messages]').firstChild.textContent==='星河的另一个开场';
     const drop=new DataTransfer();drop.items.add(png);
     report.checks.dropHandled=!q('#ac-characters').dispatchEvent(new DragEvent('drop',{dataTransfer:drop,bubbles:true,cancelable:true}));
     await until('drop',()=>q('#ac-characters output')?.textContent.includes('已有角色'));
     report.checks.singleBot=q('#ac-characters [data-bots]').options.length===1;
     q('#ac-characters [data-close]').click();
     await until('close-again',()=>!q('#ac-characters'));
+    state.view='friends';document.body.classList.remove('chat-open');renderConversations();
+    const friendSel='#conversations [data-chat-kind=character]';
+    await until('avatar',()=>q(friendSel+' img')?.naturalWidth);
+    if(mobile)window.AgentChatBridge={};
+    const overviewPath=mobile?'/studio/characters/overview':'/api/collab/comfy/characters/overview';
+    const listBefore=window.fixtureRequests[overviewPath];
+    q(friendSel).click();
+    await until('friend-chat',()=>q('.card-private [data-messages] img')?.naturalWidth);
+    await measure('character-chat','#ac-characters');
+    report.checks.characterChat=hit(q('#ac-characters [data-text]'))&&!visible(q('#ac-characters .ac-card-library'));
+    q('.card-private [data-messages] img').click();
+    await until('full-image',()=>q('.card-lightbox img')?.naturalWidth);
+    q('.card-lightbox button').click();
+    const toggle=q('.card-private [data-settings]');
+    report.checks.collapsed=hit(toggle)&&!visible(q('#ac-role-controls'))&&listBefore===window.fixtureRequests[overviewPath];
+    toggle.click();
+    await until('card-options',()=>q('.card-private [data-preview]')?.textContent.includes('星图'));
+    const choice=q('.card-private [data-model]');
+    report.checks.modelVisible=visible(choice)&&!!choice.querySelector('[value="slot:second"]');
+    choice.value='slot:second';choice.dispatchEvent(new Event('change'));
+    await until('saved-model',()=>q('.card-private output')?.textContent.includes('已保存'));
+    q('#ac-characters [data-close]').click();
+    await until('friend-list-again',()=>!q('#ac-characters'));
+    q(friendSel).click();
+    await until('reopen-model',()=>q('.card-private [data-model]')?.value==='slot:second');
+    report.checks.foldAgain=!visible(q('#ac-role-controls'));
+    report.checks.modelKeptHistory=q('.card-private [data-messages]').children.length===3;
+    change('#ac-characters [data-text]','lighthouse signal');
+    q('#ac-characters [type=submit]').click();
+    await until('private-reply',()=>q('.card-private [data-messages]')?.children.length===5);
+    if(mobile){
+      report.checks.mobileChat=!!window.fixtureRequests['/studio/characters/chat'];
+      delete window.AgentChatBridge;
+    }
+    q('#ac-characters [data-close]').click();
+    await until('return-list',()=>!q('#ac-characters'));
     state.view='plugins';syncWorkspace();await wait();
     q('[data-plug-tab=mcp]').click();
     await until('stdio-tools',()=>q('[data-mcp-private]'));
@@ -436,6 +500,22 @@ async function exercise(theme) {
 for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+width+' '+theme, async t => {
   assert.ok(edge);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-site-'));
+  let switched=0;
+  const slotServer=http.createServer(async(req,res)=>{
+    let raw='';for await(const b of req)raw+=b;
+    const msg=JSON.parse(raw);
+    if(msg.model==='fixture-model' && raw.includes('星河的另一个开场') && raw.includes('sapphire'))switched++;
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'换模型成功'}}]}));
+  });
+  await new Promise(ok=>slotServer.listen(0,'127.0.0.1',ok));
+  t.after(()=>{slotServer.closeAllConnections();slotServer.close()});
+  fs.mkdirSync(path.join(dir,'data','comfy-studio'),{recursive:true});
+  fs.writeFileSync(path.join(dir,'data','comfy-studio','compute-hub.json'),JSON.stringify({modelFleet:[
+    {id:'second',name:'第二个模型',selectedModel:'fixture-model',engine:'external',port:slotServer.address().port}
+  ]}));
+  const oldOwner=process.env.QQA_LOCAL_WEB_OWNER;
+  process.env.QQA_LOCAL_WEB_OWNER='one';
+  t.after(()=>{if(oldOwner==null)delete process.env.QQA_LOCAL_WEB_OWNER;else process.env.QQA_LOCAL_WEB_OWNER=oldOwner});
   const manager=createComfyStudioManager({dataDir:path.join(dir,'data'),listKnowledgeRooms:()=>[{id:'r',name:'研发协作室'}]});
   const mcp=manager.getLocalMcpHub();
   let server, hit=false;
@@ -459,10 +539,11 @@ for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+wid
   server = http.createServer(async(req,res) => {
     const p = new URL(req.url, 'http://localhost').pathname;
     res.setHeader('Content-Security-Policy',"default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; object-src 'none'; form-action 'none'");
+    if(p.startsWith('/studio/characters/'))return manager.handleDevice(req,res,{origin:'http://'+req.headers.host,sessionId:'fixture',current:()=>req.headers.authorization==='Bearer fixture'?'one':''});
     if (p === '/v1/chat/completions') {
       let raw=''; for await(const buf of req) raw+=buf;
-      hit=raw.includes('sapphire') && !raw.includes('discarded');
-      return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'mock'}}]}));
+      hit=raw.includes('sapphire') && !raw.includes('discarded') && raw.includes('星空') && !raw.includes('base64,');
+      return res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'mock [图片:1]'}}]}));
     }
     if (/^\/api\/collab\/comfy\/(?:kb|characters|mcp|automation)\//.test(p)){
       res.setHeader('Content-Type','application/json');
@@ -481,7 +562,7 @@ for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+wid
       res.setHeader('Content-Type','text/html;charset=utf-8');
       if (p === '/') return res.end('<!doctype html><style>body{margin:0;overflow:hidden}iframe{border:0}</style><script>addEventListener("message",e=>{if(e.data?.kind==="complete")document.body.dataset.result=encodeURIComponent(JSON.stringify(e.data.report))})</script><body><iframe src="/app" width="'+width+'" height="800"></iframe>');
       const html = fs.readFileSync(path.join(ui,'index.html'),'utf8')
-        .replace(/<head[^>]*>/i, tag => tag+'<script>window.fixturePng="'+cardPng().toString('base64')+'";('+setup.toString()+')()</script>')
+        .replace(/<head[^>]*>/i, tag => tag+'<script>window.fixturePng="'+cardPng({data:{alternate_greetings:['星河的另一个开场'],assets:[{name:'星空',uri:'data:image/png;base64,'+cardPng().toString('base64')}]}}).toString('base64')+'";('+setup.toString()+')()</script>')
         .replace(/<\/body>/i, () => '<script>window.addEventListener("load",()=>('+exercise.toString()+')("'+theme+'"))</script></body>');
       return res.end(html);
     }
@@ -500,7 +581,8 @@ for (const [width,theme] of [[360,'light'],[1280,'dark']]) test('Edge site '+wid
   assert.deepEqual(result.errors,[]);
   assert.equal(result.fatal,undefined);
   assert.equal(hit,true);
-  assert.equal(Object.keys(result.pages).length,20);
+  assert.equal(switched,1);
+  assert.equal(Object.keys(result.pages).length,21);
   for (const [name,view] of Object.entries(result.pages)) {
     assert.ok(view.visible && view.width>150 && view.text>0,name+' content');
     assert.ok(view.colors?.length && view.colors.every(sample => sample[1] >= 4.5),name+' text contrast');

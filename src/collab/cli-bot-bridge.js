@@ -3,7 +3,7 @@
  * 负责将本机/远程 CLI 会话挂载为 AgentChat 外部 Bot（`wss://.../connect?role=agent&...`），
  * 保证同一原生会话严格串行执行，支持首轮自动捕获 sessionId 及聊天内热切换。
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -153,7 +153,9 @@ function killChildTree(child) {
   const pid = child.pid;
   if (process.platform === 'win32' && pid) {
     try {
-      execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 4000, stdio: 'ignore' });
+      const tk = spawn('taskkill.exe', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      tk.on('error', () => {});
+      tk.unref?.();
       return;
     } catch {}
   }

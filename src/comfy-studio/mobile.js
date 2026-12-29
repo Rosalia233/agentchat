@@ -537,8 +537,11 @@ async function refresh(){
   if(ended||current!==loading)return;
   connected=false;$('status').className='';$('run').disabled=true;$('refresh').textContent='重新连接';
   if([401,403].includes(e.status)){
-   retry=false;accessVersion++;requests.clear();
+   // Clear private state immediately on denial. Re-check only an unchanged login's state.
+   retry=e.status===403 && session()===initial && failures<10;
+   failures++;accessVersion++;requests.clear();
    $('status').textContent='请确认手机和电脑登录同一账号，且电脑已开启同账号访问。';
+   if(retry)$('status').textContent+=' 正在重新检查连接…';
    release($('files'));mediaCache.clear();cachedBytes=0;$('app').hidden=true;$('viewer').close();
    document.getElementById('exportImage')?.close();data=null;$('files').replaceChildren();signature='';return
   }

@@ -27,6 +27,7 @@ import { createGroupDiscussionHandlers, sanitizeDiscussionSession } from './coll
 import { sanitizeSharedFolder, sanitizeSharedFileName, readBoundedRawBody } from './platform-collab-groups.js';
 import { normalizeLedgerVendor, sanitizeRelayUsageSummary, parseRangeDays, localDayKey, localDayLabel } from './platform-usage-ledger.js';
 import { stripPrivateSessionFields } from './collab/member-sessions.js';
+import { coalesceMessageDeltaEvent } from './collab/delta-coalesce.js';
 
 const DEFAULT_MAX_ARTIFACT_BYTES = 100 * 1024 * 1024; // 100MB
 const DEFAULT_MAX_WORKSPACE_UPLOAD_BYTES = 20 * 1024 * 1024; // 20MB 副指挥上传工作区单文件上限
@@ -1667,9 +1668,21 @@ export function createCollabRelayServer({
           }
         }
         if (item.event === 'message-delta' && safePayload && safePayload.id) {
-          sr.events = sr.events.filter((e) => !(e && e.event === 'message-delta' && e.payload?.id === safePayload.id));
+          const prevIdx = sr.events.findIndex((e) => e && e.event === 'message-delta' && e.payload?.id === safePayload.id);
+          if (prevIdx >= 0) {
+            const merged = coalesceMessageDeltaEvent(sr.events[prevIdx], item);
+            if (merged) {
+              sr.events.splice(prevIdx, 1);
+              sr.events.push(merged);
+            } else {
+              sr.events.push(item);
+            }
+          } else {
+            sr.events.push(item);
+          }
+        } else {
+          sr.events.push(item);
         }
-        sr.events.push(item);
         if (sr.events.length > MAX_RELAY_EVENT_BUFFER) sr.events.splice(0, sr.events.length - MAX_RELAY_EVENT_BUFFER);
         const wirePayload = (typeof safePayload === 'object' && safePayload)
           ? { ...safePayload, seq }

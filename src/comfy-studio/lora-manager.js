@@ -17,10 +17,9 @@ const MAX_LOCAL_LORA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const MAX_UPLOAD_LORA_BYTES = 256 * 1024 * 1024; // 256 MiB
 const MAX_HEADER_BYTES = 64n * 1024n * 1024n; // 64 MiB
 const MAX_TRIGGER_HEADER_BYTES = 2n * 1024n * 1024n; // 2 MiB
-const MAX_TRIGGER_CACHE_ENTRIES = 500;
-const LORA_TRIGGER_CACHE = new Map();
-const LORA_HEADER_CACHE = new Map();
-const MAX_LORA_HEADER_CACHE_ENTRIES = 500;
+const MAX_INSPECT_CACHE_ENTRIES = 500;
+// Only cache compact extracted `{ family, triggers }` metadata instead of full multi-MB parsed safetensors header ASTs.
+const LORA_INSPECT_CACHE = new Map();
 
 /** 底模家族的展示名（导入面板 / 跳过提示用）。 */
 export const LORA_FAMILY_LABELS = {
@@ -39,7 +38,7 @@ export const LORA_FAMILY_LABELS = {
 
 /**
  * 读取 .safetensors 的 JSON 文件头（只读前 8 字节长度 + 头部，不加载权重）。
- * 结果按「路径|mtime|size」缓存；文件损坏 / 过大时返回 null。
+ * 超过 2 MiB 或损坏时返回 null（不常驻整份大 JSON AST）。
  */
 export function readSafetensorsHeaderJson(filePath = '') {
   const rawPath = String(filePath || '').trim();
@@ -51,8 +50,6 @@ export function readSafetensorsHeaderJson(filePath = '') {
   } catch {
     return null;
   }
-  const cacheKey = `${rawPath}|${st.mtimeMs}|${st.size}`;
-  if (LORA_HEADER_CACHE.has(cacheKey)) return LORA_HEADER_CACHE.get(cacheKey);
 
   let out = null;
   let fd = null;
@@ -82,11 +79,6 @@ export function readSafetensorsHeaderJson(filePath = '') {
       try { fs.closeSync(fd); } catch {}
     }
   }
-  if (LORA_HEADER_CACHE.size >= MAX_LORA_HEADER_CACHE_ENTRIES) {
-    const oldestKey = LORA_HEADER_CACHE.keys().next().value;
-    if (oldestKey !== undefined) LORA_HEADER_CACHE.delete(oldestKey);
-  }
-  LORA_HEADER_CACHE.set(cacheKey, out);
   return out;
 }
 
@@ -220,26 +212,32 @@ export function detectWorkflowFamilyFromGraph(graph = null) {
  * 2026-12-22 评审 P1-1：所有词都加了边界，避免 `animal`→anima、`axl_test`→sdxl、`ponyTail`→sdxl、`flux.2`→flux 这类误杀。
  * 认不出来返回 ''；明确的 'general' 原样返回。
  */
+function compileFamilyWords(...words) {
+  return words.map((w) => new RegExp(`(^|[^a-z0-9])(?:${w})([^a-z0-9]|$)`));
+}
+
+const FAMILY_WORD_REGEX_RULES = [
+  ['sdxl', compileFamilyWords('pony', 'illustrious', 'noobai', 'noob', 'animagine', 'sdxl', 'sd[-_. ]?xl', 'xl')],
+  ['sd15', compileFamilyWords('sd[-_. ]?1(?:[-_. ]?5)?', 'sd15', 'sdv1', 'stable-diffusion-v1')],
+  ['anima', compileFamilyWords('anima')],
+  ['flux2', compileFamilyWords('flux[-_. ]?2', 'klein')],
+  ['flux', compileFamilyWords('flux')],
+  ['moss', compileFamilyWords('moss')],
+  ['wan', compileFamilyWords('wan(?:2(?:[._-]?[12])?|[-_. ]?[12])?', 'lightx2v', 'causvid')],
+  ['hunyuan', compileFamilyWords('hunyuan')],
+  ['ltx', compileFamilyWords('ltx')],
+  ['qwen', compileFamilyWords('qwen')],
+  ['sd3', compileFamilyWords('sd3', 'stable-diffusion-3')],
+];
+
 export function normalizeLoraFamily(raw = '') {
   const s = String(raw || '').trim().toLowerCase();
   if (!s) return '';
   if (s === 'general') return 'general';
-  // 分隔边界：开头 / 结尾 / 非字母数字（_ - . 空格 等）。
-  // 必须对每个词单独加边界：把 `a|b` 整组放进 (^|[^a-z0-9])(a|b)([^a-z0-9]|$) 时，
-  // alternation 会让 `axl_test` 被 `xl` 分支命中（x 前面的 a 被当作前一个分支），实测踩过。
-  // 调用方要把每个「独立词」作为单独参数传入（不要把含 | 的正则塞进一个参数里再盲切，会把括号切碎）。
-  const M = (...words) => words.some((w) => new RegExp(`(^|[^a-z0-9])(?:${w})([^a-z0-9]|$)`).test(s));
-  if (M('pony', 'illustrious', 'noobai', 'noob', 'animagine', 'sdxl', 'sd[-_. ]?xl', 'xl')) return 'sdxl';
-  if (M('sd[-_. ]?1(?:[-_. ]?5)?', 'sd15', 'sdv1', 'stable-diffusion-v1')) return 'sd15';
-  if (M('anima')) return 'anima';
-  if (M('flux[-_. ]?2', 'klein')) return 'flux2';
-  if (M('flux')) return 'flux';
-  if (M('moss')) return 'moss';
-  if (M('wan(?:2(?:[._-]?[12])?|[-_. ]?[12])?', 'lightx2v', 'causvid')) return 'wan';
-  if (M('hunyuan')) return 'hunyuan';
-  if (M('ltx')) return 'ltx';
-  if (M('qwen')) return 'qwen';
-  if (M('sd3', 'stable-diffusion-3')) return 'sd3';
+  // Precompiled word-boundary matchers prevent per-call RegExp allocation while keeping exact boundaries.
+  for (const [family, matchers] of FAMILY_WORD_REGEX_RULES) {
+    if (matchers.some((re) => re.test(s))) return family;
+  }
   return '';
 }
 
@@ -284,15 +282,8 @@ export function detectLoraFamilyFromKeys(keys = []) {
   return '';
 }
 
-/**
- * 从 LoRA 文件内容判断它训练自哪个底模家族（2026-12-21，2026-12-22 按评审改为置信度分层）。
- * 顺序：① 训练器写的 ss_base_model_version（最可靠）→ ② modelspec.architecture → ③ 张量键名结构
- * → ④ 文件头里的模型名 / 输出名（最弱，仅在前面都没结论时使用）。
- * 把张量结构提到标题之前：标题里的普通单词（如 "animal"）不应覆盖更可靠的架构证据。
- */
-export function detectLoraFamilyFromHeader(filePath = '') {
-  const header = readSafetensorsHeaderJson(filePath);
-  if (!header) return '';
+function detectLoraFamilyFromHeaderObject(header) {
+  if (!header || typeof header !== 'object') return '';
   const meta = header.__metadata__ && typeof header.__metadata__ === 'object' ? header.__metadata__ : {};
 
   // 先单独看 ss_base_model_version：它最可靠。不能和 architecture 拼在一起判——
@@ -311,6 +302,109 @@ export function detectLoraFamilyFromHeader(filePath = '') {
   ].filter(Boolean).join(' '));
   if (byName && byName !== 'general') return byName;
   return '';
+}
+
+function extractTriggersFromHeaderObject(parsed) {
+  try {
+    const meta = parsed && typeof parsed === 'object' ? parsed.__metadata__ : null;
+    if (!meta || typeof meta !== 'object') return '';
+
+    if (typeof meta['modelspec.trigger_phrase'] === 'string' && meta['modelspec.trigger_phrase'].trim()) {
+      return meta['modelspec.trigger_phrase'].trim().slice(0, 200);
+    }
+
+    const tagFreq = parseMetaJsonField(meta.ss_tag_frequency);
+    if (tagFreq) {
+      const concepts = [];
+      const tagMap = new Map(); // lowerTag -> { tag, count }
+      for (const [folderKey, inner] of Object.entries(tagFreq)) {
+        const concept = String(folderKey || '').replace(/^\d+_/, '').trim();
+        if (concept && !GENERIC_LORA_DIRS.has(concept.toLowerCase()) && !concepts.includes(concept)) {
+          concepts.push(concept);
+        }
+        if (inner && typeof inner === 'object') {
+          for (const [rawTag, rawCnt] of Object.entries(inner)) {
+            const tag = String(rawTag || '').trim();
+            if (!tag) continue;
+            const lower = tag.toLowerCase();
+            if (GENERIC_LORA_TAGS.has(lower)) continue;
+            const cnt = Number(rawCnt) || 0;
+            const prev = tagMap.get(lower);
+            if (prev) prev.count += cnt;
+            else tagMap.set(lower, { tag, count: cnt });
+          }
+        }
+      }
+
+      const conceptMatched = [];
+      for (const concept of concepts) {
+        const matched = tagMap.get(concept.toLowerCase());
+        if (matched && !conceptMatched.includes(matched.tag)) {
+          conceptMatched.push(matched.tag);
+        }
+      }
+      if (conceptMatched.length) {
+        return conceptMatched.slice(0, 3).join(', ');
+      }
+      const uniqueTags = [...tagMap.values()].sort((a, b) => b.count - a.count);
+      if (uniqueTags.length > 0 && uniqueTags.length <= 5) {
+        return uniqueTags.slice(0, 2).map((t) => t.tag).join(', ');
+      }
+    }
+
+    const datasetDirs = parseMetaJsonField(meta.ss_dataset_dirs);
+    if (datasetDirs) {
+      const dirTokens = [];
+      for (const folderKey of Object.keys(datasetDirs)) {
+        const concept = String(folderKey || '').replace(/^\d+_/, '').trim();
+        if (concept && !GENERIC_LORA_DIRS.has(concept.toLowerCase()) && !dirTokens.includes(concept)) {
+          dirTokens.push(concept);
+        }
+      }
+      if (dirTokens.length) return dirTokens.slice(0, 3).join(', ');
+    }
+
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function inspectSafetensorsMeta(filePath = '') {
+  const rawPath = String(filePath || '').trim();
+  if (!rawPath) return { family: '', triggers: '' };
+  let st;
+  try {
+    st = fs.statSync(rawPath);
+    if (!st.isFile() || st.size < 16) return { family: '', triggers: '' };
+  } catch {
+    return { family: '', triggers: '' };
+  }
+  const cacheKey = `${rawPath}|${st.mtimeMs}|${st.size}`;
+  if (LORA_INSPECT_CACHE.has(cacheKey)) {
+    return LORA_INSPECT_CACHE.get(cacheKey);
+  }
+  const header = readSafetensorsHeaderJson(rawPath);
+  const meta = {
+    family: header ? detectLoraFamilyFromHeaderObject(header) : '',
+    triggers: header ? extractTriggersFromHeaderObject(header) : '',
+  };
+  if (LORA_INSPECT_CACHE.size >= MAX_INSPECT_CACHE_ENTRIES) {
+    const oldestKey = LORA_INSPECT_CACHE.keys().next().value;
+    if (oldestKey !== undefined) LORA_INSPECT_CACHE.delete(oldestKey);
+  }
+  LORA_INSPECT_CACHE.set(cacheKey, meta);
+  return meta;
+}
+
+/**
+ * 从 LoRA 文件内容判断它训练自哪个底模家族（2026-12-21，2026-12-22 按评审改为置信度分层）。
+ * 顺序：① 训练器写的 ss_base_model_version（最可靠）→ ② modelspec.architecture → ③ 张量键名结构
+ * → ④ 文件头里的模型名 / 输出名（最弱，仅在前面都没结论时使用）。
+ * 把张量结构提到标题之前：标题里的普通单词（如 "animal"）不应覆盖更可靠的架构证据。
+ */
+export function detectLoraFamilyFromHeader(filePath = '') {
+  return inspectSafetensorsMeta(filePath).family;
 }
 
 /** 兜底：仅凭文件名猜（文件头读不到时使用；弱证据）。 */
@@ -336,9 +430,12 @@ export function resolveLoraFamily({ filePath = '', metaFamily = '', name = '' } 
  * 只做家族过滤，不做角色匹配、不改权重和顺序。`general`（未识别）不参与拦截，避免误杀。
  * 返回 `{ kept, familyMismatch, workflowFamily }`。
  */
-export function filterLorasByWorkflowFamily({ loras = [], workflow = null, dataDir = '', comfyDir = '', extraModelsDir = '' } = {}) {
+export function filterLorasByWorkflowFamily({ loras = [], workflow = null, dataDir = '', comfyDir = '', extraModelsDir = '', searchRoots = null, metaMap: passedMetaMap = null } = {}) {
   const workflowFamily = resolveWorkflowLoaderFamily(workflow);
-  const metaMap = dataDir ? readLoraMetaMap(dataDir) : {};
+  const metaMap = passedMetaMap || (dataDir ? readLoraMetaMap(dataDir) : {});
+  const sharedRoots = Array.isArray(searchRoots)
+    ? searchRoots
+    : ((comfyDir || extraModelsDir) ? resolveModelSearchRoots({ comfyDir, comfyModelsDir: extraModelsDir }) : null);
   const kept = [];
   const familyMismatch = [];
   // 工作流家族未知（无法识别的自定义图）：不拦截任何 LoRA，宁可不拦也不能误杀。
@@ -346,7 +443,7 @@ export function filterLorasByWorkflowFamily({ loras = [], workflow = null, dataD
     for (const l of Array.isArray(loras) ? loras : []) {
       if (!l || l.enabled === false) continue;
       const name = normalizeRelPosix(l.name);
-      if (name) kept.push({ ...l, name, family: resolveLoraFamily({ filePath: (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir }) : '', metaFamily: (metaMap[name] || {}).family, name }) });
+      if (name) kept.push({ ...l, name, family: resolveLoraFamily({ filePath: (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir, searchRoots: sharedRoots }) : '', metaFamily: (metaMap[name] || {}).family, name }) });
     }
     return { kept, familyMismatch, workflowFamily };
   }
@@ -355,7 +452,7 @@ export function filterLorasByWorkflowFamily({ loras = [], workflow = null, dataD
     const name = normalizeRelPosix(l.name);
     if (!name) continue;
     const meta = metaMap[name] || {};
-    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir }) : '';
+    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir, searchRoots: sharedRoots }) : '';
     const family = resolveLoraFamily({ filePath: absPath, metaFamily: meta.family, name });
     if (family && family !== 'general' && family !== workflowFamily) {
       familyMismatch.push({ name, family, workflowFamily, aliases: String(l.aliases || meta.aliases || '').trim(), triggerWords: String(l.triggerWords || meta.triggerWords || '').trim() });
@@ -456,15 +553,17 @@ function parseMetaJsonField(val) {
   }
 }
 
-export function resolveLoraFilePath(comfyDir = '', relName = '', { extraModelsDir = '' } = {}) {
+export function resolveLoraFilePath(comfyDir = '', relName = '', { extraModelsDir = '', searchRoots = null } = {}) {
   const rootRaw = String(comfyDir || '').trim();
   const extraRaw = String(extraModelsDir || '').trim();
   const norm = normalizeRelPosix(relName);
   if ((!rootRaw && !extraRaw) || !norm || norm.includes('\0') || norm.includes(':')) return '';
   const segs = norm.split('/').filter(Boolean);
   if (!segs.length || segs.some((s) => s === '.' || s === '..')) return '';
-  const searchRoots = resolveModelSearchRoots({ comfyDir: rootRaw, comfyModelsDir: extraRaw });
-  for (const root of searchRoots) {
+  const roots = Array.isArray(searchRoots)
+    ? searchRoots
+    : resolveModelSearchRoots({ comfyDir: rootRaw, comfyModelsDir: extraRaw });
+  for (const root of roots) {
     const lorasDir = path.join(root.modelsDir, 'loras');
     const full = path.join(lorasDir, ...segs);
     const rel = path.relative(lorasDir, full);
@@ -488,94 +587,7 @@ export function resolveLoraFilePath(comfyDir = '', relName = '', { extraModelsDi
  * Bounded header-only extraction of LoRA trigger words from `.safetensors` `__metadata__`.
  */
 export function extractSafetensorsTriggers(filePath = '') {
-  const rawPath = String(filePath || '').trim();
-  if (!rawPath) return '';
-  let st;
-  try {
-    st = fs.statSync(rawPath);
-    if (!st.isFile() || st.size < 16) return '';
-  } catch {
-    return '';
-  }
-
-  const cacheKey = `${rawPath}|${st.mtimeMs}|${st.size}`;
-  if (LORA_TRIGGER_CACHE.has(cacheKey)) {
-    return LORA_TRIGGER_CACHE.get(cacheKey);
-  }
-
-  const cacheSet = (val) => {
-    if (LORA_TRIGGER_CACHE.size >= MAX_TRIGGER_CACHE_ENTRIES) {
-      const oldestKey = LORA_TRIGGER_CACHE.keys().next().value;
-      if (oldestKey !== undefined) LORA_TRIGGER_CACHE.delete(oldestKey);
-    }
-    LORA_TRIGGER_CACHE.set(cacheKey, val);
-    return val;
-  };
-
-  try {
-    const parsed = readSafetensorsHeaderJson(rawPath);
-    const meta = parsed && typeof parsed === 'object' ? parsed.__metadata__ : null;
-    if (!meta || typeof meta !== 'object') return cacheSet('');
-
-    if (typeof meta['modelspec.trigger_phrase'] === 'string' && meta['modelspec.trigger_phrase'].trim()) {
-      return cacheSet(meta['modelspec.trigger_phrase'].trim().slice(0, 200));
-    }
-
-    const tagFreq = parseMetaJsonField(meta.ss_tag_frequency);
-    if (tagFreq) {
-      const concepts = [];
-      const tagMap = new Map(); // lowerTag -> { tag, count }
-      for (const [folderKey, inner] of Object.entries(tagFreq)) {
-        const concept = String(folderKey || '').replace(/^\d+_/, '').trim();
-        if (concept && !GENERIC_LORA_DIRS.has(concept.toLowerCase()) && !concepts.includes(concept)) {
-          concepts.push(concept);
-        }
-        if (inner && typeof inner === 'object') {
-          for (const [rawTag, rawCnt] of Object.entries(inner)) {
-            const tag = String(rawTag || '').trim();
-            if (!tag) continue;
-            const lower = tag.toLowerCase();
-            if (GENERIC_LORA_TAGS.has(lower)) continue;
-            const cnt = Number(rawCnt) || 0;
-            const prev = tagMap.get(lower);
-            if (prev) prev.count += cnt;
-            else tagMap.set(lower, { tag, count: cnt });
-          }
-        }
-      }
-
-      const conceptMatched = [];
-      for (const concept of concepts) {
-        const matched = tagMap.get(concept.toLowerCase());
-        if (matched && !conceptMatched.includes(matched.tag)) {
-          conceptMatched.push(matched.tag);
-        }
-      }
-      if (conceptMatched.length) {
-        return cacheSet(conceptMatched.slice(0, 3).join(', '));
-      }
-      const uniqueTags = [...tagMap.values()].sort((a, b) => b.count - a.count);
-      if (uniqueTags.length > 0 && uniqueTags.length <= 5) {
-        return cacheSet(uniqueTags.slice(0, 2).map((t) => t.tag).join(', '));
-      }
-    }
-
-    const datasetDirs = parseMetaJsonField(meta.ss_dataset_dirs);
-    if (datasetDirs) {
-      const dirTokens = [];
-      for (const folderKey of Object.keys(datasetDirs)) {
-        const concept = String(folderKey || '').replace(/^\d+_/, '').trim();
-        if (concept && !GENERIC_LORA_DIRS.has(concept.toLowerCase()) && !dirTokens.includes(concept)) {
-          dirTokens.push(concept);
-        }
-      }
-      if (dirTokens.length) return cacheSet(dirTokens.slice(0, 3).join(', '));
-    }
-
-    return cacheSet('');
-  } catch {
-    return cacheSet('');
-  }
+  return inspectSafetensorsMeta(filePath).triggers;
 }
 
 export function sanitizeLoraFilename(rawName = '') {
@@ -699,12 +711,41 @@ function metaFilePath(dataDir) {
   return dataDir ? path.join(dataDir, 'comfy-studio', 'lora-meta.json') : '';
 }
 
+const LORA_META_CACHE = new Map();
+const MAX_LORA_META_CACHE_ENTRIES = 16;
+
+function cloneLoraMetaMap(map) {
+  const out = {};
+  for (const [k, v] of Object.entries(map || {})) {
+    out[k] = v && typeof v === 'object' && !Array.isArray(v) ? { ...v } : v;
+  }
+  return out;
+}
+
 export function readLoraMetaMap(dataDir = '') {
   const file = metaFilePath(dataDir);
-  if (!file || !fs.existsSync(file)) return {};
+  if (!file) return {};
+  let st;
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+    st = fs.statSync(file);
+    if (!st.isFile()) return {};
+  } catch {
+    LORA_META_CACHE.delete(file);
+    return {};
+  }
+  const hit = LORA_META_CACHE.get(file);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
+    return cloneLoraMetaMap(hit.data);
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    if (LORA_META_CACHE.size >= MAX_LORA_META_CACHE_ENTRIES) {
+      const oldest = LORA_META_CACHE.keys().next().value;
+      if (oldest !== undefined) LORA_META_CACHE.delete(oldest);
+    }
+    LORA_META_CACHE.set(file, { mtimeMs: st.mtimeMs, size: st.size, data });
+    return cloneLoraMetaMap(data);
   } catch {
     return {};
   }
@@ -715,8 +756,20 @@ function writeLoraMetaMap(dataDir, map) {
   if (!file) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${crypto.randomBytes(4).toString('hex')}`;
-  fs.writeFileSync(tmp, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, file);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, file);
+    try {
+      const st = fs.statSync(file);
+      LORA_META_CACHE.set(file, { mtimeMs: st.mtimeMs, size: st.size, data: cloneLoraMetaMap(map) });
+    } catch {
+      LORA_META_CACHE.delete(file);
+    }
+  } catch (err) {
+    LORA_META_CACHE.delete(file);
+    try { fs.unlinkSync(tmp); } catch {}
+    throw err;
+  }
 }
 
 const STYLE_HINT_RE = /(?:^|[\s_\-/])(?:style|slider|detail|details|light|lighting|color|lineart|turbo|lcm|lightning|distill|causvid|lightx2v|upscale|fix|hand|quality|aesthetic|vace|control|lora)(?:$|[\s_\-/.0-9])/i;
@@ -838,6 +891,38 @@ export function doesPromptMatchLora(entry = {}, ...promptTexts) {
 // 常见含「心」的日常中文双字词：防止「背心/小心/核心/重心/放心/开心」等普通词误触发单字角色别名「心」。
 const COMMON_XIN_COMPOUNDS_RE = /(?:背心|小心|开心|放心|担心|核心|中心|安心|爱心|耐心|专心|细心|贴心|诚心|真心|狠心|伤心|关心|留心|顺心|省心|随心|舒心|甜心|动心|分心|用心|居心|良心|内心|重心|心理|心态|心情|心意|心里|心中|心跳|心动|心脏|掌心|手心|脚心|眉心|点心|空心|实心|偏心|操心|费心|粗心|灰心|寒心|黑心|红心|同心|齐心|全心|一心|花心|变心|走心|上心|交心|谈心|知心|暖心|揪心|痛心|恶心|善心|野心|雄心|决心|信心|恒心|童心|私心|热心|好心|虚心|忠心|苦心|痴心|多心|疑心|戒心|死心|甘心|忍心|违心|初心|本心)/g;
 
+/**
+ * Extract a clean Latin character stem from a LoRA filename by stripping folder paths,
+ * `.safetensors`, and trailing version/epoch/base-model noise (e.g. `agentchat-external/xiaoxingchen-_4.safetensors` -> `xiaoxingchen`).
+ */
+const GENERIC_LORA_STEMS = new Set([
+  'style', 'detail', 'anime', 'character', 'lora', 'model', 'girl', 'boy',
+  'test', 'pack', 'master', 'quality', 'face', 'hand', 'eye', 'hair',
+  'cloth', 'dress', 'nsfw', 'sfw', 'enhancer', 'tweaker', 'slider',
+]);
+
+export function extractCleanLoraStem(loraName = '') {
+  const base = path.posix.basename(normalizeRelPosix(loraName)).replace(/\.safetensors$/i, '');
+  let stem = base.replace(/[-_.]+$/g, '');
+  let prev = '';
+  while (stem !== prev) {
+    prev = stem;
+    stem = stem
+      .replace(/(?:[-_.]+(?:v\d+(?:\.\d+)?(?:e\d+)?|e\d+|ep\d+|epoch\d+|step\d+|anima|sdxl|xl|il|illustrious|pony|flux|wan|lora|v\d+e\d+|\d{1,3})|v\d+e\d+)$/i, '')
+      .replace(/[-_.]+$/g, '');
+  }
+  const clean = stem.toLowerCase();
+  if (clean.length < 4 || !/[a-z]{3}/i.test(clean) || GENERIC_LORA_STEMS.has(clean)) return '';
+  return clean;
+}
+
+/** Normalize Chinese pinyin nasal endings (`ing->in`, `eng->en`, `ang->an`, `ong->on`) for Latin terms >= 6 chars. */
+export function normalizePinyinFuzzy(term = '') {
+  const s = String(term || '').trim().toLowerCase();
+  if (!s || s.length < 6 || /[^a-z0-9_-]/.test(s)) return s;
+  return s.replace(/([aeio])ng/g, '$1n');
+}
+
 export function selectMentionedCharacters(entries = [], ...promptTexts) {
   const list = (Array.isArray(entries) ? entries : []).filter(Boolean);
   const strong = list.filter((e) => doesPromptMatchLora(e, ...promptTexts));
@@ -857,6 +942,25 @@ export function selectMentionedCharacters(entries = [], ...promptTexts) {
   }
   const combined = promptTexts.map((t) => String(t || '').trim()).filter(Boolean).join('\n').toLowerCase();
   if (!combined) return [];
+
+  // Tier 1.5: filename-stem fallback when triggerWords / multi-char aliases did not match
+  const stemCandidates = list
+    .map((e) => ({ e, stem: extractCleanLoraStem(e?.name || '') }))
+    .filter((x) => x.stem);
+  const stemExact = stemCandidates
+    .filter((x) => textMatchesTerm(combined, x.stem, { isAlias: false }))
+    .map((x) => x.e);
+  if (stemExact.length) return stemExact;
+
+  const promptWords = (combined.match(/[a-z][a-z0-9_-]{5,}/g) || []).map((w) => normalizePinyinFuzzy(w));
+  if (promptWords.length) {
+    const fuzzyMatches = stemCandidates
+      .filter((x) => x.stem.length >= 6 && promptWords.includes(normalizePinyinFuzzy(x.stem)))
+      .map((x) => x.e);
+    if (fuzzyMatches.length === 1) return fuzzyMatches;
+  }
+
+  // Tier 2: bare single-char CJK aliases (weakest signal, compound-filtered for 心)
   const scrubbedForSingle = combined.replace(COMMON_XIN_COMPOUNDS_RE, ' ');
   return list.filter((e) => {
     const terms = tokenizeMatcherTerms(e?.aliases, { isAlias: true }).map((a) => stripAliasNotes(a)).filter(Boolean);
@@ -957,7 +1061,8 @@ export function deleteLora({ dataDir = '', comfyDir = '', extraModelsDir = '', l
   if ((mountedNames || []).some((n) => normalizeRelPosix(n) === key)) {
     throw new Error('这个 LoRA 还挂在工作流上，请先卸载再删除');
   }
-  const abs = resolveLoraFilePath(comfyDir, key, { extraModelsDir });
+  const sharedRoots = (comfyDir || extraModelsDir) ? resolveModelSearchRoots({ comfyDir, comfyModelsDir: extraModelsDir }) : null;
+  const abs = resolveLoraFilePath(comfyDir, key, { extraModelsDir, searchRoots: sharedRoots });
   if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) throw new Error('找不到这个 LoRA 文件');
   if (!dataDir) throw new Error('缺少数据目录，无法安全删除');
   const map = readLoraMetaMap(dataDir);
@@ -966,7 +1071,17 @@ export function deleteLora({ dataDir = '', comfyDir = '', extraModelsDir = '', l
   const trashRoot = path.join(dataDir, 'comfy-studio', 'lora-trash');
   const trashDir = path.join(trashRoot, `${Date.now()}_${path.basename(abs).replace(/[^\w.-]+/g, '_').slice(0, 80)}`);
   fs.mkdirSync(trashDir, { recursive: true });
-  fs.renameSync(abs, path.join(trashDir, path.basename(abs)));
+  const trashFile = path.join(trashDir, path.basename(abs));
+  try {
+    fs.renameSync(abs, trashFile);
+  } catch (err) {
+    if (err?.code === 'EXDEV') {
+      fs.copyFileSync(abs, trashFile);
+      fs.unlinkSync(abs);
+    } else {
+      throw err;
+    }
+  }
   if (meta) fs.writeFileSync(path.join(trashDir, 'meta.json'), JSON.stringify(meta, null, 2));
   delete map[key];
   writeLoraMetaMap(dataDir, map);
@@ -988,6 +1103,7 @@ export function listLoras({
   limit = 200,
 } = {}) {
   const metaMap = readLoraMetaMap(dataDir);
+  const sharedRoots = (comfyDir || extraModelsDir) ? resolveModelSearchRoots({ comfyDir, comfyModelsDir: extraModelsDir }) : null;
   const names = Array.isArray(inventory?.loras) ? inventory.loras : [];
   const q = String(query || '').trim().toLowerCase();
   const fam = String(family || '').trim().toLowerCase();
@@ -999,7 +1115,7 @@ export function listLoras({
     const name = normalizeRelPosix(rawName);
     if (!name) continue;
     const meta = metaMap[name] || {};
-    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir }) : '';
+    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir, searchRoots: sharedRoots }) : '';
     const inferredFamily = resolveLoraFamily({ filePath: absPath, metaFamily: meta.family, name });
     if (fam && fam !== 'all' && inferredFamily.toLowerCase() !== fam) continue;
     const inferredCategory = inferLoraCategory(name, meta);
@@ -1264,6 +1380,7 @@ export function selectWorkflowLorasForExecution({
   basePositive = null,
 } = {}) {
   const metaMap = readLoraMetaMap(dataDir);
+  const sharedRoots = (comfyDir || extraModelsDir) ? resolveModelSearchRoots({ comfyDir, comfyModelsDir: extraModelsDir }) : null;
   const executionLoras = [];
   const styleLoras = [];
   const matchedCharacters = [];
@@ -1286,7 +1403,7 @@ export function selectWorkflowLorasForExecution({
     const name = normalizeRelPosix(l.name);
     if (!name) continue;
     const meta = metaMap[name] || {};
-    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir }) : '';
+    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir, searchRoots: sharedRoots }) : '';
     const detected = absPath ? extractSafetensorsTriggers(absPath) : '';
     const explicitTrig = String(l.triggerWords || meta.triggerWords || '').trim();
     const triggerWords = explicitTrig || detected;
@@ -1312,7 +1429,7 @@ export function selectWorkflowLorasForExecution({
   // 只对实际会生效的 LoRA 做；不兼容的 LoRA 在这里就被剔除，不进入后面的角色匹配，也不会贡献触发词。
   const { kept: keptActive, familyMismatch, workflowFamily } = filterLorasByWorkflowFamily({
     loras: activePre.filter((p) => !p.preInactive).map((p) => ({ ...p.l, name: p.name })),
-    workflow, dataDir, comfyDir, extraModelsDir,
+    workflow, dataDir, comfyDir, extraModelsDir, searchRoots: sharedRoots, metaMap,
   });
   const keptNames = new Set(keptActive.map((k) => k.name));
   const familyByName = new Map(keptActive.map((k) => [k.name, k.family]));
@@ -1320,18 +1437,17 @@ export function selectWorkflowLorasForExecution({
     .filter((p) => p.preInactive || keptNames.has(p.name))
     .map((p) => ({ ...p.l, name: p.name, _family: familyByName.get(p.name), _preInactive: Boolean(p.preInactive) }));
 
+  const preByName = new Map(preEntries.map((p) => [p.name, p]));
   for (const l of wfLoras) {
     const name = l.name;
     if (!name) continue;
     const family = l._family || 'general';
-    const meta = metaMap[name] || {};
-    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir }) : '';
-    const detected = absPath ? extractSafetensorsTriggers(absPath) : '';
-    const explicitTrig = String(l.triggerWords || meta.triggerWords || '').trim();
-    const triggerWords = explicitTrig || detected;
-    const aliases = String(l.aliases || meta.aliases || '').trim();
-    const category = inferLoraCategory(name, { ...meta, aliases, category: l.category || meta.category });
-    const activationMode = normalizeLoraActivationMode(l.activationMode, category);
+    const preEntry = preByName.get(name);
+    const meta = preEntry?.meta || metaMap[name] || {};
+    const triggerWords = preEntry ? preEntry.triggerWords : '';
+    const aliases = preEntry ? preEntry.aliases : String(l.aliases || meta.aliases || '').trim();
+    const category = preEntry ? preEntry.category : inferLoraCategory(name, { ...meta, aliases, category: l.category || meta.category });
+    const activationMode = preEntry ? preEntry.activationMode : normalizeLoraActivationMode(l.activationMode, category);
 
     // 2026-12-22 反向别名（suppressAliases）：LoRA 可以常驻，但提示词明确提到「薄白丝」这类抑制词时自动跳过。
     // 典型用法：白丝质感 LoRA 默认开启，用户特意写「薄白丝 / 薄丝袜」时才关掉。
@@ -1469,7 +1585,7 @@ export function selectWorkflowLorasForExecution({
       // unknown 工作流沿用统一过滤器的保守放行策略（不拦截）。
       if (effective.preInactive && workflowFamily !== 'unknown' && workflowFamily) {
         const meta = metaMap[effective.name] || {};
-        const fam = resolveLoraFamily({ filePath: (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, effective.name, { extraModelsDir }) : '', metaFamily: meta.family, name: effective.name });
+        const fam = resolveLoraFamily({ filePath: (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, effective.name, { extraModelsDir, searchRoots: sharedRoots }) : '', metaFamily: meta.family, name: effective.name });
         if (fam && fam !== 'general' && fam !== workflowFamily) {
           familyMismatch.push({ name: effective.name, family: fam, workflowFamily, aliases: effective.aliases, triggerWords: effective.triggerWords });
           effective.family = fam;
@@ -1560,6 +1676,7 @@ export function resolveWorkflowLoraContext({
   previousPositive = '',
 } = {}) {
   const metaMap = readLoraMetaMap(dataDir);
+  const sharedRoots = (comfyDir || extraModelsDir) ? resolveModelSearchRoots({ comfyDir, comfyModelsDir: extraModelsDir }) : null;
   const enabledNames = new Set();
   const activeLoras = [];
   const matchedCharacters = [];
@@ -1570,7 +1687,7 @@ export function resolveWorkflowLoraContext({
   // 不兼容的 LoRA 不进 activeLoras，因此也不会把触发词注入到提示词里。
   const { kept: wfLoras, familyMismatch } = filterLorasByWorkflowFamily({
     loras: Array.isArray(workflow?.loras) ? workflow.loras : [],
-    workflow, dataDir, comfyDir, extraModelsDir,
+    workflow, dataDir, comfyDir, extraModelsDir, searchRoots: sharedRoots, metaMap,
   });
 
   for (const l of wfLoras) {
@@ -1578,7 +1695,7 @@ export function resolveWorkflowLoraContext({
     if (!name) continue;
     enabledNames.add(name);
     const meta = metaMap[name] || {};
-    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir }) : '';
+    const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir, searchRoots: sharedRoots }) : '';
     const detected = absPath ? extractSafetensorsTriggers(absPath) : '';
     const explicitTrig = String(l.triggerWords || meta.triggerWords || '').trim();
     const triggerWords = explicitTrig || detected;
@@ -1632,7 +1749,7 @@ export function resolveWorkflowLoraContext({
       const aliasStr = String(meta.aliases || '').trim();
       if (!aliasStr) continue;
       if (!doesPromptMatchLora({ aliases: aliasStr, triggerWords: '' }, userPrompt)) continue;
-      const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir }) : '';
+      const absPath = (comfyDir || extraModelsDir) ? resolveLoraFilePath(comfyDir, name, { extraModelsDir, searchRoots: sharedRoots }) : '';
       const detected = absPath ? extractSafetensorsTriggers(absPath) : '';
       seenHints.add(name);
       unmountedHints.push({

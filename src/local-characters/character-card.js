@@ -30,6 +30,44 @@ function field(value,limit=32000) {
   if(s.length>limit)invalid('角色卡字段过长，请精简后重试');
   return s;
 }
+// Only embedded raster bytes are eligible. Never resolve file paths, scripts or network URLs.
+function cardGallery(data,records){
+  const images=[],seen=new Set(),resolved=new Set();
+  let total=0;
+  function add(name,uri){
+    if(typeof uri!=='string'||images.length>=32)return;
+    const legacy=/^__asset:(.+)$/i.exec(uri);
+    const embedded=legacy||/^embed{1,2}ed:\/\/([a-z0-9._/-]{1,79})$/i.exec(uri);
+    if(embedded){
+      const key=embedded[1].toLowerCase();
+      if(resolved.has(key)||key==='chara'||key==='ccv3')return;
+      resolved.add(key);
+      uri=records.get('chara-ext-asset_:'+key)||records.get(key)||'';
+    }
+    const match=/^data:image\/(?:png|jpe?g|webp|gif);base64,([a-z0-9+/=\s]+)$/i.exec(uri);
+    if(!match&&!embedded)return;
+    let b;
+    try{b=base64(match?.[1]||uri,4*1024*1024)}catch{return}
+    const mime=b.subarray(0,8).equals(signature)?'png':b[0]===255&&b[1]===216&&b[2]===255?'jpeg':
+      /^GIF8[79]a/.test(b.toString('latin1',0,6))?'gif':
+      b.toString('latin1',0,4)==='RIFF'&&b.toString('latin1',8,12)==='WEBP'?'webp':'';
+    if(!mime||total+b.length>6*1024*1024)return;
+    const src='data:image/'+mime+';base64,'+b.toString('base64');
+    if(seen.has(src))return;
+    total+=b.length;seen.add(src);
+    images.push({name:String(name||'图片 '+(images.length+1)).replace(/[\r\n<>[\]]/g,' ').slice(0,48),src});
+  }
+  for(const group of [data.assets,data.gallery,data.extensions?.gallery,data.extensions?.images]){
+    if(!Array.isArray(group))continue;
+    for(const x of group.slice(0,128))add(x?.name||x?.title,typeof x==='string'?x:x?.uri||x?.src||x?.url);
+  }
+  return images;
+}
+export function singleIllustration(name,src){
+  const [image]=cardGallery({gallery:[{name,src}]},new Map());
+  if(!image)invalid('请选择 4 MB 以内的 PNG、JPG、GIF 或 WebP 配图');
+  return {...image,name};
+}
 function normalize(json) {
   const data=json?.data;
   if(!['chara_card_v2','chara_card_v3'].includes(json?.spec) || !data || !field(data.name,96))invalid('请使用带名称的 V2 或 V3 角色卡');
@@ -41,7 +79,10 @@ function normalize(json) {
     const keys=['keys','secondary_keys'].flatMap(k=>Array.isArray(e[k])?e[k]:[]).map(k=>field(k,180)).filter(Boolean);
     entries.push({name:field(e.name || e.comment,300),keys,content:field(e.content,120000),constant:e.constant===true});
   }
-  return {spec:json.spec,name:field(data.name,96),description:field(data.description),personality:field(data.personality),
+  const greetings=Array.isArray(data.alternate_greetings)?data.alternate_greetings:[];
+  if(greetings.length>256)invalid('备用开场白超过 256 条，请精简后重试');
+  const alternate_greetings=[...new Set(greetings.map(v=>field(v)).filter(Boolean))];
+  return {alternate_greetings,spec:json.spec,name:field(data.name,96),description:field(data.description),personality:field(data.personality),
     scenario:field(data.scenario),first_mes:field(data.first_mes),mes_example:field(data.mes_example,65000),
     character_book:{name:field(data.character_book?.name,180),entries}};
 }
@@ -69,18 +110,18 @@ export function parseCharacterPng(input) {
       if(key==='chara'||key==='ccv3') {
         if(records.has(key))invalid('角色卡包含重复字段');
         records.set(key,payload.toString('latin1',sep+1));
-      }
+      }else if(key && !records.has(key)) records.set(key,payload.toString('latin1',sep+1));
     }
     if(['IHDR','PLTE','tRNS','IDAT','IEND'].includes(type))avatar.push(png.subarray(pos,end+4));
     pos=end+4;
     if(type==='IEND'){if(len)invalid();ended=true;break;}
   }
   if(!ended || !image || pos!==png.length)invalid();
-  if(!records.size)invalid('这张 PNG 不含酒馆角色卡');
+  if(!records.has("chara")&&!records.has("ccv3"))invalid('这张 PNG 不含酒馆角色卡');
   let json;
   try { json=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(base64(records.get('ccv3') || records.get('chara'),MAX_JSON))); }
   catch {invalid('角色卡元数据无法解析');}
-  return {card:normalize(json),avatar:Buffer.concat(avatar)};
+  return {card:normalize(json),gallery:cardGallery(json.data,records),avatar:Buffer.concat(avatar)};
 }
 
 export function loreText(entries) {
