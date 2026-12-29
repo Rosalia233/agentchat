@@ -37,6 +37,7 @@ import {
 import { reviewImage, normalizeRefineLevel, REFINE_LEVELS, DEFAULT_VISION_URL, DEFAULT_VISION_MODEL } from './image-refiner.js';
 import { wakeLocalModel, isLocalModelUp } from '../local-model-wake.js'; // 模块在 src/ 下，这里在 src/comfy-studio/
 import { createModelVault, ModelVaultError } from '../local-models/model-vault.js';
+import { createEnvDoctor, EnvDoctorError } from '../local-models/env-doctor.js';
 import { beginPolisherLogTurn } from './polisher-log.js';
 import {
   buildPanelLoras,
@@ -2318,6 +2319,65 @@ async function polishForStudio(ownerId,wf,input) {
     dataDir,
     getCompute: () => config.disabledStudioExtensions?.includes('compute-hub') ? null : computeHub,
     cliBridge,
+  });
+  const envDoctor = createEnvDoctor({
+    getCompute: () => config.disabledStudioExtensions?.includes('compute-hub') ? null : computeHub,
+    modelVault,
+    cliBridge,
+    getComfyHealth: () => comfyClientFactory(config.comfyUrl).health(),
+    getComfyConfig: () => config,
+    processManager,
+    getMobileStatus: (ownerId) => deviceHub.admin(ownerId || gatewayOwner, 'status', {}),
+    getAppVersion: () => {
+      try {
+        return JSON.parse(fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', '..', 'package.json'), 'utf8')).version || '';
+      } catch { return ''; }
+    },
+  });
+  extensionHost.registerBuiltInExtension({
+    manifest: {
+      manifestVersion: 1,
+      id: 'env-doctor',
+      name: '一键环境体检与自愈',
+      version: '1.0.0',
+      description: '3 秒检测引擎、显卡、本地模型、CLI、云端 API、ComfyUI 与手机中继，异常一键修复',
+      category: 'monitor',
+      permissions: ['read_status', 'config'],
+      capabilities: ['env_doctor'],
+    },
+    routes: [
+      {
+        method: 'GET',
+        path: '/api/collab/comfy/env-doctor/check',
+        actionType: 'read_status',
+        localOnly: true,
+        allowWhenDisabled: true,
+        handler: async ({ json, ownerId }) => {
+          try {
+            return json(200, await envDoctor.runCheck({ ownerId }));
+          } catch (err) {
+            const safe = err instanceof EnvDoctorError;
+            json(safe ? err.status : 500, { ok: false, error: safe ? err.message : '环境体检执行失败，请稍后重试' });
+          }
+        },
+      },
+      {
+        method: 'POST',
+        path: '/api/collab/comfy/env-doctor/heal',
+        actionType: 'config',
+        localOnly: true,
+        allowWhenDisabled: true,
+        handler: async ({ json, ownerId, readBody }) => {
+          try {
+            const input = await readBody(8192);
+            return json(200, await envDoctor.runHeal({ actionId: input?.actionId, ownerId }));
+          } catch (err) {
+            const safe = err instanceof EnvDoctorError;
+            json(safe ? err.status : 400, { ok: false, error: safe ? err.message : '自动修复执行失败，请重试' });
+          }
+        },
+      },
+    ],
   });
   const characters = createCharacterHub({
     dataDir,

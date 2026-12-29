@@ -213,6 +213,7 @@
             <select id="ac-role-model" class="lkb-input" data-model aria-label="切换角色使用的模型"></select>
             <button type="button" class="lkb-btn" data-model-refresh>刷新</button>
             <button type="button" class="lkb-btn" data-open-vault title="统一管理云端 API / 本机模型方案，一处配置全处复用">🗂 模型库</button>
+            <button type="button" class="lkb-btn" data-open-doctor title="3 秒一键体检引擎、显卡、本地模型、CLI 与手机中继">🩺 体检</button>
           </div>
           <div class="ac-model-row ac-username-row">
             <label for="ac-role-username">称呼</label>
@@ -1701,6 +1702,10 @@
           },
         });
       };
+    }
+    if(q('[data-open-doctor]')){
+      q('[data-open-doctor]').hidden=remote();
+      q('[data-open-doctor]').onclick=()=>window.AgentChatEnvDoctor?.open?.();
     }
     q('[data-model-refresh]').onclick=()=>run(async()=>{
       if(customChanged)return '请先保存当前修改，再刷新模型列表。';

@@ -137,7 +137,10 @@
             <h3>🗂 我的模型库</h3>
             <small>本机统一配置，酒馆角色卡 / 协作室 / 本地 Bot 处处复用 · API Key 仅存本机绝不上传云端</small>
           </div>
-          <button type="button" class="mv-btn" data-mv-close>关闭</button>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <button type="button" class="mv-btn" data-mv-doctor title="3 秒检测显卡、本地模型、CLI、云端 API 与手机中继">🩺 环境体检</button>
+            <button type="button" class="mv-btn" data-mv-close>关闭</button>
+          </div>
         </header>
         <div class="mv-body">
           <div class="mv-summary">
@@ -375,6 +378,9 @@
     }
 
     q('[data-mv-close]').onclick = () => dialog.close();
+    if (q('[data-mv-doctor]')) {
+      q('[data-mv-doctor]').onclick = () => window.AgentChatEnvDoctor?.open?.();
+    }
     q('[data-mv-reset]').onclick = () => { resetForm(); setStatus('已取消编辑。'); };
 
     q('[data-mv-fetch-models]').onclick = async () => {
