@@ -695,7 +695,7 @@
                 if(isViewing()){
                   const activeBot=current.getBot();
                   if(activeBot)activeBot.messages=freshMsgs;
-                  current.renderHistory(freshMsgs);
+                  current.renderHistory(freshMsgs,{preserveScroll:true});
                   current.syncStop?.();
                   const st=current.dialog.querySelector('output');
                   if(st)st.textContent='已自动同步最新回复';
@@ -722,7 +722,7 @@
       }).finally(()=>{
         stopMobileStream();
         if(isViewing())current.syncStop?.();
-        if(alive()&&input&&!input.disabled&&isViewing())input.focus();
+        // 生成完成后不再自动 focus 输入框，避免手机端弹出软键盘或桌面端强行跳底打断阅读长文
       });
     }
     function history(messages,opts) {
@@ -1745,10 +1745,9 @@
         const pendingBubble=onlyPartialGrew?log?.querySelector('[data-pending="true"] .ac-msg-body'):null;
         if(pendingBubble&&remotePending?.partial){
           pendingBubble.textContent=remotePending.partial;
-          if(!wasReading&&log)log.scrollTop=log.scrollHeight;
         }else{
-          history(displayMsgs);
-          if(wasReading&&log)log.scrollTop=oldTop;
+          history(displayMsgs,{preserveScroll:true});
+          if(log)log.scrollTop=oldTop;
         }
         if(!remotePending&&status.textContent.includes('生成'))status.textContent='已同步最新回复';
       }catch{}finally{syncingBg=false;}
