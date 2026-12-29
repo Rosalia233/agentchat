@@ -18,8 +18,35 @@ function persist(file,value) {
   } finally {try {fs.unlinkSync(tmp);} catch {}}
 }
 const hash=value=>createHash('sha256').update(value).digest('hex');
-const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint});
+const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
+  ? {endpoint:bot.cloud.endpoint,model:bot.cloud.model,hasApiKey:Boolean(bot.cloud.apiKey)}
+  : null;
+const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,cloud:publicCloud(bot)});
 const substitute=(s,name)=>String(s||'').replace(/\{\{char\}\}/gi,()=>name).replace(/\{\{user\}\}/gi,'你');
+
+function sanitizeCloudEndpoint(value){
+  const raw=String(value||'').trim();
+  if(!raw||raw.length>400)fail('请填写有效的云端 API 地址（如 https://api.deepseek.com/v1）');
+  let url;
+  try{url=new URL(raw)}catch{fail('云端 API 地址格式不正确')}
+  if(!['https:','http:'].includes(url.protocol)||url.username||url.password||!url.hostname)fail('云端 API 地址仅支持标准 http/https 地址');
+  return url.href.replace(/\/+$/,'');
+}
+
+function resolveCloudChatUrl(endpoint){
+  const clean=String(endpoint||'').replace(/\/+$/,'');
+  if(/\/chat\/completions$/i.test(clean))return clean;
+  if(/\/v\d+(?:alpha\d*|beta\d*)?$/i.test(clean))return clean+'/chat/completions';
+  return clean+'/v1/chat/completions';
+}
+
+function extractCloudReply(msg){
+  let raw=typeof msg?.content==='string'?msg.content:'';
+  if(Array.isArray(msg?.content))raw=msg.content.map(p=>typeof p==='string'?p:(p?.text||'')).join('');
+  const stripped=raw.replace(/<think>[\s\S]*?<\/think>/gi,'').trim();
+  if(stripped)return stripped;
+  return raw.trim()||(typeof msg?.reasoning_content==='string'?msg.reasoning_content.trim():'');
+}
 
 function openings(bot){
   return [...new Set([bot.first_mes,...(bot.alternate_greetings||[])].filter(Boolean).map(s=>substitute(s,bot.name)))];
@@ -65,10 +92,29 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
     const bot=load(owner,input.id);
     if(active.has(location(owner,input.id)))fail('请等当前回复结束再切换模型',409);
     const key=String(input.model||'').trim();
+    if(input.cloud===true){
+      if(remote)fail('请在电脑上配置云端模型和密钥',403);
+      const endpoint=sanitizeCloudEndpoint(input.endpoint);
+      const cloudModel=String(input.cloudModel||key||'').trim().slice(0,160);
+      if(!cloudModel||cloudModel==='cloud:custom')fail('请填写云端模型名（如 deepseek-chat）');
+      const rawKey=typeof input.apiKey==='string'?input.apiKey.trim().slice(0,400):'';
+      const apiKey=rawKey || (bot.cloud?.apiKey || '');
+      bot.cloud={endpoint,model:cloudModel,apiKey};
+      bot.model='cloud:custom';
+      bot.endpoint='';
+      save(owner,bot);
+      return {ok:true,model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
+    }
+    if(key==='cloud:custom'){
+      if(!bot.cloud?.endpoint||!bot.cloud?.model)fail('请先在电脑上填写并保存云端模型地址与模型名');
+      bot.model='cloud:custom';bot.endpoint='';
+      save(owner,bot);
+      return {ok:true,model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
+    }
     if(!key||key.length>160)fail('请选择模型或填写模型名');
     if(/^(group|pipe|slot|engine):/.test(key)){
       if(!models().some(m=>m.id===key))fail('模型已移除，请刷新列表并重新选择');
-      if(!/^(group|pipe|slot|engine):/.test(bot.model))bot.custom={model:bot.model,endpoint:bot.endpoint};
+      if(!/^(group|pipe|slot|engine|cloud):/.test(bot.model))bot.custom={model:bot.model,endpoint:bot.endpoint};
       bot.model=key;bot.endpoint='';
     }else if(key==='@custom'){
       if(!bot.custom)fail('请先在电脑上保存自定义模型');
@@ -79,7 +125,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
       bot.model=key;bot.custom={model:key,endpoint:bot.endpoint};
     }
     save(owner,bot);
-    return {ok:true,model:bot.model,endpoint:bot.endpoint,custom:bot.custom};
+    return {ok:true,model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
   }
   function overview(owner) {
     const dir=folder(owner),bots=[];
@@ -241,7 +287,44 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
       const compute=getCompute();
       let reply='',hitCount=0;
-      if (/^(group|pipe):/.test(model)) {
+      const injectRag = async () => {
+        const kb=getKb();
+        if(bot.kbId && kb) {
+          const matches=await kb.searchHybrid({targetType:'bot',targetId:bot.id,ownerId:owner,query:text,topK:5,minScore:0.01},signal);
+          hitCount=matches.hits.length;
+          if(hitCount)messages[messages.length-1]={role:'user',content:text+'\n'+kb.formatRagInjectionBlock(matches.hits)};
+        }
+      };
+      if (model === 'cloud:custom') {
+        if (!bot.cloud?.endpoint || !bot.cloud?.model) fail('请先在模型设置里填写云端 API 地址和模型名');
+        await injectRag();
+        const chatUrl = resolveCloudChatUrl(bot.cloud.endpoint);
+        const headers = { 'Content-Type': 'application/json' };
+        if (bot.cloud.apiKey) headers.Authorization = 'Bearer ' + bot.cloud.apiKey;
+        const timeout = AbortSignal.timeout(120000);
+        let resp;
+        try {
+          resp = await fetchImpl(chatUrl, {
+            method: 'POST',
+            headers,
+            signal: AbortSignal.any([signal, timeout]),
+            body: JSON.stringify({ model: bot.cloud.model, messages, max_tokens: 2048, stream: false }),
+          });
+        } catch (err) {
+          if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型响应超时，请稍后重试', 504);
+          fail('无法连接云端模型接口，请检查 API 地址和网络', 502);
+        }
+        if (!resp.ok) {
+          if (resp.status === 401 || resp.status === 403) fail('云端模型密钥无效或无权限（HTTP ' + resp.status + '）', 502);
+          if (resp.status === 404) fail('云端接口地址或模型名不存在（HTTP 404），请检查 Base URL 和模型名', 502);
+          if (resp.status === 429) fail('云端模型请求限流或额度不足（HTTP 429），请稍后再试', 502);
+          fail('云端模型返回错误（HTTP ' + resp.status + '）', 502);
+        }
+        const data = await resp.json().catch(() => null);
+        const msg = data?.choices?.[0]?.message;
+        if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
+        reply = extractCloudReply(msg);
+      } else if (/^(group|pipe):/.test(model)) {
         if(!compute?.listFleetGatewayModels().some(m=>m.id===model))fail('请重新选择本机模型组');
         const result=await compute.executeFleetGroupChat({model,messages},{botId:bot.id,ownerId:owner,privateData:true,signal});
         if(result.x_tool_events?.some(e=>e.code==='model_unavailable'))fail('本机模型暂不可用',503);
@@ -253,19 +336,42 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
         const slot=managed?compute?.characterSlots?.().find(s=>s.id===model):null;
         if(managed&&!slot)fail('当前模型已移除，点顶部模型菜单重新选择');
         const endpoint=directUrl(slot?.endpoint||input.endpoint||bot.endpoint);
-        // 本地模型是冷启动的（空闲 5 分钟自动退出），请求前先确保它已就绪
-        if(endpoint.protocol==='http:' && endpoint.port===new URL(LOCAL_MODEL_URL).port && /^(127\.0\.0\.1|localhost)$/.test(endpoint.hostname) && !(await isLocalModelUp())){
+        const probeEndpointUp = async (ep) => {
+          const base = ep.href.replace(/\/+$/, '').replace(/\/v1$/, '');
+          try {
+            const r = await fetchImpl(base + '/v1/models', { signal: AbortSignal.any([signal, AbortSignal.timeout(1800)]) });
+            return r.ok || r.status === 401 || r.status === 403;
+          } catch { return false; }
+        };
+        // 自动唤醒本机模型：既支持固定端口 18088 冷唤醒，也支持按需自动启动算力中枢的 slot / engine 实例
+        if (managed && slot && !(await probeEndpointUp(endpoint))) {
+          let startPromise = null;
+          if (model.startsWith('slot:') && typeof compute?.startFleetSlot === 'function') {
+            startPromise = compute.startFleetSlot(model.slice(5));
+          } else if (model === 'engine:llama' && typeof compute?.startLlamaServer === 'function') {
+            startPromise = compute.startLlamaServer();
+          } else if (model === 'engine:strata' && typeof compute?.startStrataServer === 'function') {
+            startPromise = compute.startStrataServer();
+          }
+          if (startPromise) {
+            await startPromise.catch(() => {});
+            const deadline = Date.now() + 90000;
+            while (Date.now() < deadline && !signal.aborted) {
+              if (await probeEndpointUp(endpoint)) break;
+              await new Promise((ok) => setTimeout(ok, 1000));
+            }
+          }
+        } else if(endpoint.protocol==='http:' && endpoint.port===new URL(LOCAL_MODEL_URL).port && /^(127\.0\.0\.1|localhost)$/.test(endpoint.hostname) && !(await isLocalModelUp())){
           const woke=await wakeLocalModel({timeoutMs:150000});
           if(!woke)fail('本机模型启动失败，请在算力中枢检查实例状态',503);
         }
-        const kb=getKb();
-        if(bot.kbId && kb) {
-          const matches=await kb.searchHybrid({targetType:'bot',targetId:bot.id,ownerId:owner,query:text,topK:5,minScore:0.01},signal);
-          hitCount=matches.hits.length;
-          if(hitCount)messages[messages.length-1]={role:'user',content:text+'\n'+kb.formatRagInjectionBlock(matches.hits)};
-        }
+        await injectRag();
         const result=await runLocalToolChat({endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:getMcp(),privateData:true,signal})
-          .catch(()=>fail('未收到本机模型回复，请在顶部切换模型，或在算力中枢启动对应实例',502));
+          .catch((err)=>{
+            if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
+            if(err?.httpStatus)fail(`本机模型返回错误（HTTP ${err.httpStatus}），请检查模型名和算力中枢状态`,502);
+            fail('未收到本机模型回复，请确认算力中枢中对应模型已启动，或在顶部切换其他模型/云端模型',502);
+          });
         reply=result.reply;
         bot.endpoint=managed?'':endpoint.href;
       }

@@ -49,6 +49,19 @@ async function invoke(hub, tool, args, privateData, parent) {
   return {ok:!result.isError, ...(result.isError ? {code:'tool_failed'} : {output:result.output.slice(0,8192)})};
 }
 
+function extractReplyText(msg) {
+  let raw = typeof msg?.content === 'string' ? msg.content : '';
+  if (Array.isArray(msg?.content)) {
+    raw = msg.content.map((part) => (typeof part === 'string' ? part : (part?.text || ''))).join('');
+  }
+  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (stripped) return stripped;
+  const trimmedRaw = raw.trim();
+  if (trimmedRaw) return trimmedRaw;
+  const reasoning = typeof msg?.reasoning_content === 'string' ? msg.reasoning_content.trim() : '';
+  return reasoning;
+}
+
 // Session-local state is shared by all rounds, including calls in the same response.
 // The model sees only the current authorization snapshot. The hub rechecks on use.
 export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=globalThis.fetch, hub, privateData=false,
@@ -63,22 +76,34 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
   for (let round=1; round<=MAX_ROUNDS; round++) {
     signal?.throwIfAborted();
     const table = modelToolCatalog(hub,privateData);
-    const timeout=AbortSignal.timeout(45000);
-    const resp = await fetchImpl(base + '/v1/chat/completions', {
+    const timeout=AbortSignal.timeout(120000);
+    const reqSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
+    const basePayload = {
+      model, messages:history, max_tokens:maxTokens, stream:false,
+      ...(Number.isFinite(temperature) ? {temperature} : {}),
+      ...(table.size ? {tools:[...table.values()].map(t=>t.definition),tool_choice:'auto'} : {}),
+    };
+    const sendCompletion = (payload) => fetchImpl(base + '/v1/chat/completions', {
       method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',
-      signal:signal ? AbortSignal.any([signal,timeout]) : timeout,
-      body:JSON.stringify({model, messages:history, max_tokens:maxTokens, stream:false,
-        // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；关闭思考
-        reasoning_effort:'none',
-        ...(Number.isFinite(temperature) ? {temperature} : {}),
-        ...(table.size ? {tools:[...table.values()].map(t=>t.definition),tool_choice:'auto'} : {})}),
+      signal:reqSignal,
+      body:JSON.stringify(payload),
     });
-    if (!resp.ok) throw new Error('本机模型调用失败 HTTP '+resp.status);
+    // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；优先尝试关闭思考，
+    // 若后端不识别 reasoning_effort（HTTP 400/422），自动去掉该字段重试一次。
+    let resp = await sendCompletion({ ...basePayload, reasoning_effort:'none' });
+    if (resp.status === 400 || resp.status === 422) {
+      try { await resp.body?.cancel?.(); } catch {}
+      resp = await sendCompletion(basePayload);
+    }
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => '');
+      throw Object.assign(new Error('本机模型调用失败 HTTP ' + resp.status + (detail ? ' · ' + detail.slice(0, 120) : '')), { httpStatus: resp.status });
+    }
     const data=await resp.json();
     const msg=data?.choices?.[0]?.message;
     if (!msg) throw new Error('本机模型响应格式错误');
     tokens+=Number(data.usage?.completion_tokens)||0;
-    if (!Array.isArray(msg.tool_calls) || !msg.tool_calls.length) return done(String(msg.content||'').trim());
+    if (!Array.isArray(msg.tool_calls) || !msg.tool_calls.length) return done(extractReplyText(msg));
     if (round===MAX_ROUNDS || events.length+msg.tool_calls.length>MAX_CALLS) {
       events.push({ok:false,round,code:'tool_limit'});
       return done('已达到本轮工具调用上限，未执行后续操作。');

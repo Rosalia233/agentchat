@@ -207,8 +207,8 @@
     return plat ? { authorization: 'Bearer ' + plat } : {};
   }
 
-  async function ensureDesktopCollabBridge() {
-    if (studio.desktopBridge !== undefined) return studio.desktopBridge;
+  async function ensureDesktopCollabBridge({ force = false } = {}) {
+    if (!force && studio.desktopBridge?.baseUrl && studio.desktopBridge?.token) return studio.desktopBridge;
     try {
       const fn = window.AgentChatDesktop?.collabBridge;
       if (typeof fn === 'function') {
@@ -219,7 +219,7 @@
         }
       }
     } catch { /* ignore */ }
-    studio.desktopBridge = null;
+    if (force) studio.desktopBridge = null;
     return null;
   }
 
@@ -18590,28 +18590,44 @@
   // retry a failed POST on another engine or follow an HTTP redirect.
   async function privateLocalApi(route, options = {}, retryAuth = true) {
     if (!/^\/api\/collab\/comfy\/(?:kb|mcp|automation|compute|characters)\/[\w/-]+$/.test(route) || route.includes('..')) throw new Error('本机请求路径无效');
-    await ensureDesktopCollabBridge();
-    const target=baseCandidates().find(row=>{
+    const isReadMethod = !options.method || String(options.method).toUpperCase() === 'GET';
+    await ensureDesktopCollabBridge({ force: !retryAuth });
+    const pickLocalTarget = () => baseCandidates().find(row => {
       try {
-        const u=new URL(row.base || location.origin);
-        return ['http:','https:'].includes(u.protocol) && ['localhost','127.0.0.1','[::1]'].includes(u.hostname)
-          && !u.username && !u.password && u.pathname==='/' && !u.hash && !u.search;
-      } catch {return false;}
+        const u = new URL(row.base || location.origin);
+        return ['http:', 'https:'].includes(u.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname)
+          && !u.username && !u.password && u.pathname === '/' && !u.hash && !u.search;
+      } catch { return false; }
     });
-    if (!target) throw new Error('请连接本机 Agent Chat 引擎');
-    const auth=target.isDesktopCollab && target.bridgeToken ? {authorization:'Bearer '+target.bridgeToken} : authHeaderFor(target.isLocalBridge);
-    const res=await fetch((target.base||'').replace(/\/+$/,'')+route,{
-      method:options.method || 'GET',body:options.body,headers:{...auth,'Content-Type':'application/json'},
-      credentials:target.base?'omit':'same-origin',signal:options.signal || AbortSignal.timeout(150000),
-      redirect:'error',cache:'no-store',targetAddressSpace:'loopback'
-    });
-    if(res.status===401 && retryAuth && target.isDesktopCollab) {
-      studio.desktopBridge=undefined;
-      if(studio.activeEngine?.isDesktopCollab)studio.activeEngine=null;
-      return privateLocalApi(route,options,false);
+    let target = pickLocalTarget();
+    if (!target && retryAuth && typeof window.AgentChatDesktop?.collabBridge === 'function') {
+      await ensureDesktopCollabBridge({ force: true });
+      target = pickLocalTarget();
     }
-    const data=await res.json().catch(()=>null);
-    if(!res.ok || !data || (data.ok===false && !data.run))throw new Error(data?.error || '本机请求失败 '+res.status);
+    if (!target) throw new Error('请连接本机 Agent Chat 引擎');
+    const auth = target.isDesktopCollab && target.bridgeToken ? { authorization: 'Bearer ' + target.bridgeToken } : authHeaderFor(target.isLocalBridge);
+    let res;
+    try {
+      res = await fetch((target.base || '').replace(/\/+$/, '') + route, {
+        method: options.method || 'GET', body: options.body, headers: { ...auth, 'Content-Type': 'application/json' },
+        credentials: target.base ? 'omit' : 'same-origin', signal: options.signal || AbortSignal.timeout(150000),
+        redirect: 'error', cache: 'no-store', targetAddressSpace: 'loopback',
+      });
+    } catch (netErr) {
+      if (target.isDesktopCollab) {
+        studio.desktopBridge = undefined;
+        if (studio.activeEngine?.isDesktopCollab) studio.activeEngine = null;
+        if (retryAuth && isReadMethod) return privateLocalApi(route, options, false);
+      }
+      throw netErr;
+    }
+    if ((res.status === 401 || res.status === 403) && retryAuth && target.isDesktopCollab) {
+      studio.desktopBridge = undefined;
+      if (studio.activeEngine?.isDesktopCollab) studio.activeEngine = null;
+      return privateLocalApi(route, options, false);
+    }
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || (data.ok === false && !data.run)) throw new Error(data?.error || '本机请求失败 ' + res.status);
     return data;
   }
   window.AgentChatCollabBridge = { apiJson, collabFetch, ensureDesktopCollabBridge, privateLocalApi };

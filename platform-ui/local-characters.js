@@ -7,29 +7,40 @@
   const remote=()=>!!window.AgentChatBridge||(!window.AgentChatDesktop&&/Android|iPhone|iPad|Mobile|HarmonyOS/i.test(navigator.userAgent));
   async function request(action,body,retry=true){
     const opts=body?{method:'POST',body:JSON.stringify(body)}:{};
+    const callRemote = async (canRetry) => {
+      const token=state.token;
+      if(!token)throw Error('请先登录 AC');
+      const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),action==='chat'?135000:action==='import'?90000:20000);
+      try{
+        const res=await fetch('/studio/characters/'+action,{...opts,signal:ctrl.signal,credentials:'omit',redirect:'error',cache:'no-store',
+          headers:{authorization:'Bearer '+token,'content-type':'application/json'}});
+        const result=await res.json().catch(()=>null);
+        if(token!==state.token)throw Object.assign(Error('请重新登录'),{status:401});
+        if(res.ok&&result?.ok)return result;
+        // A gateway registration can be briefly absent after reconnect. Never replay a write.
+        if(canRetry&&['overview','detail','avatar'].includes(action)&&res.status===403&&result?.error==='当前账号未连接到已授权的电脑'){
+          await new Promise(ok=>setTimeout(ok,650));
+          if(token===state.token&&!document.hidden)return callRemote(false);
+        }
+        const hint={401:'请重新登录 AC',403:'请用同一账号登录电脑，并在创作台打开同账号访问',404:'请先更新电脑端角色功能，或重新打开角色列表',413:'图片太大，请选择较小的 PNG 原图',503:'请确认电脑已联网且 AC 正在运行'};
+        throw Object.assign(Error(hint[res.status]||result?.error||'电脑未响应，请检查电脑上的模型'),{status:res.status});
+      }catch(e){throw e.status?e:Error('与电脑的连接中断，请确认电脑在线后重新打开角色查看结果')}
+      finally{clearTimeout(timer)}
+    };
     if(!remote()){
       const api=window.AgentChatCollabBridge?.privateLocalApi;
       if(!api)throw Error('本机引擎正在加载，请稍后重试');
-      return api('/api/collab/comfy/characters/'+action,opts);
-    }
-    const token=state.token;
-    if(!token)throw Error('请先登录 AC');
-    const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),action==='chat'?135000:action==='import'?90000:20000);
-    try{
-      const res=await fetch('/studio/characters/'+action,{...opts,signal:ctrl.signal,credentials:'omit',redirect:'error',cache:'no-store',
-        headers:{authorization:'Bearer '+token,'content-type':'application/json'}});
-      const result=await res.json().catch(()=>null);
-      if(token!==state.token)throw Object.assign(Error('请重新登录'),{status:401});
-      if(res.ok&&result?.ok)return result;
-      // A gateway registration can be briefly absent after reconnect. Never replay a write.
-      if(retry&&['overview','detail','avatar'].includes(action)&&res.status===403&&result?.error==='当前账号未连接到已授权的电脑'){
-        await new Promise(ok=>setTimeout(ok,650));
-        if(token===state.token&&remote()&&!document.hidden)return request(action,body,false);
+      try{
+        return await api('/api/collab/comfy/characters/'+action,opts);
+      }catch(e){
+        // 电脑浏览器未绑定本机桥接时，自动回退同账号转发通道，避免直接报错打不开
+        if(!window.AgentChatDesktop && state.token && /请连接本机|Failed to fetch|NetworkError/i.test(String(e?.message||''))){
+          return callRemote(retry);
+        }
+        throw e;
       }
-      const hint={401:'请重新登录 AC',403:'请用同一账号登录电脑，并在创作台打开同账号访问',404:'请先更新电脑端角色功能，或重新打开角色列表',413:'图片太大，请选择较小的 PNG 原图',503:'请确认电脑已联网且 AC 正在运行'};
-      throw Object.assign(Error(hint[res.status]||result?.error||'电脑未响应，请检查电脑上的模型'),{status:res.status});
-    }catch(e){throw e.status?e:Error('与电脑的连接中断，请确认电脑在线后重新打开角色查看结果')}
-    finally{clearTimeout(timer)}
+    }
+    return callRemote(retry);
   }
   function redraw(){if(typeof renderConversations==='function'&&['recent','friends'].includes(state.view))renderConversations()}
   async function thumbnail(avatar){
@@ -171,7 +182,13 @@
           <details data-config><summary>角色设定与模型设置</summary>
             <p data-profile></p>
             <div data-direct><label>本机 OpenAI 接口<input class="lkb-input" data-endpoint placeholder="http://127.0.0.1:18088/v1"></label>
-              <label>模型名<input class="lkb-input" data-name maxlength="160"></label><button type="button" class="lkb-btn primary" data-save-model>保存此模型</button></div>
+              <label>模型名<input class="lkb-input" data-name maxlength="160"></label><button type="button" class="lkb-btn primary" data-save-model>保存本机模型</button></div>
+            <div data-cloud hidden>
+              <label>云端 API 地址（Base URL）<input class="lkb-input" data-cloud-endpoint placeholder="https://api.deepseek.com/v1"></label>
+              <label>API Key（仅保存在本机）<input class="lkb-input" type="password" data-cloud-key autocomplete="off" placeholder="sk-..."></label>
+              <label>云端模型名<input class="lkb-input" data-cloud-model maxlength="160" placeholder="deepseek-chat / gpt-4o-mini"></label>
+              <button type="button" class="lkb-btn primary" data-save-cloud>保存并使用云端模型</button>
+            </div>
           </details>
           <details data-card-info><summary>开场白与世界书</summary><div data-preview></div></details>
           <label data-opening hidden>选择开场白<select class="lkb-input" data-greeting></select></label>
@@ -205,7 +222,9 @@
       inputs.forEach(n=>n.disabled=true);
       try{status.textContent=await action()||'';}
       catch(e){
-        status.textContent=(remote()?e.message:window.AgentChatUX?.explain(e,'characters')) || e.message || '请检查角色卡和本机模型后重试。';
+        const rawMsg = String(e?.message || '').trim();
+        const isActionableMsg = /未收到|超时|密钥|无权限|不存在|限流|已移除|启动失败|格式|地址|模型名|请先/.test(rawMsg);
+        status.textContent=(remote() || isActionableMsg ? rawMsg : window.AgentChatUX?.explain(e,'characters')) || rawMsg || '请检查角色卡和模型设置后重试。';
         if(remote()&&[401,403].includes(e.status)){
           q('.ac-card-chat').hidden=true;bot=null;rows=[];recentChats.clear();revision++;redraw();
         }
@@ -311,28 +330,46 @@
       if(last){lazy.unobserve(last);last.loading='eager';void last.loadCardPhoto()}
     }
     const managed=id=>/^(group|pipe|slot|engine):/.test(id);
+    const isCloud=id=>id==='cloud:custom';
     function modelMenu(){
       const selected=managed(bot.model);
-      const custom=selected?bot.custom:bot;
+      const usingCloud=isCloud(bot.model);
+      const custom=(selected||usingCloud)?bot.custom:bot;
       const label=custom?.model&&custom.model!=='local'?custom.model:'电脑默认模型';
       model.replaceChildren(...choices.map(m=>new Option(m.name||m.id,m.id)));
-      if(!selected||custom)model.add(new Option(label,selected?'@custom':''));
+      if(bot.cloud?.model)model.add(new Option('☁ 云端 · '+bot.cloud.model,'cloud:custom'));
+      if(!remote())model.add(new Option(bot.cloud?.model?'编辑云端模型 (OpenAI API)…':'☁ 配置云端模型 (OpenAI API)…','@cloud'));
+      if((!selected&&!usingCloud)||custom)model.add(new Option(label,(selected||usingCloud)?'@custom':''));
       if(!remote())model.add(new Option('自定义本机模型…','@edit'));
       if(selected&&!choices.some(m=>m.id===bot.model))model.add(new Option('原模型已移除，请切换',bot.model));
-      model.value=selected?bot.model:'';
+      model.value=usingCloud?'cloud:custom':(selected?bot.model:'');
       model.title=model.selectedOptions[0]?.textContent||'';
       q('[data-name]').value=custom?.model||'local';
       q('[data-endpoint]').value=custom?.endpoint||'';
-      q('[data-direct]').hidden=remote()||selected;
+      q('[data-cloud-endpoint]').value=bot.cloud?.endpoint||'';
+      q('[data-cloud-model]').value=bot.cloud?.model||'';
+      q('[data-cloud-key]').value='';
+      q('[data-cloud-key]').placeholder=bot.cloud?.hasApiKey?'已保存密钥，留空则沿用':'sk-...';
+      q('[data-direct]').hidden=remote()||selected||usingCloud;
+      q('[data-cloud]').hidden=remote()||!usingCloud;
       q('[data-config] summary').textContent=remote()?'角色设定':'角色设定与模型设置';
       customChanged=false;
     }
     async function saveModel(key){
       const payload=key?{model:key}:{model:q('[data-name]').value.trim()||'local',endpoint:q('[data-endpoint]').value.trim()};
       const saved=await call('model',{id:bot.id,...payload});
-      Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom});
+      Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom,cloud:saved.cloud});
       modelMenu();
       return '已保存 · '+model.title+'，下条消息生效';
+    }
+    async function saveCloudModel(){
+      const endpoint=q('[data-cloud-endpoint]').value.trim();
+      const cloudModel=q('[data-cloud-model]').value.trim();
+      const apiKey=q('[data-cloud-key]').value.trim();
+      const saved=await call('model',{id:bot.id,cloud:true,endpoint,cloudModel,apiKey});
+      Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom,cloud:saved.cloud});
+      modelMenu();
+      return '已保存云端模型 · '+cloudModel+'，下条消息生效';
     }
     function show(item){
       bot=item;
@@ -449,8 +486,12 @@
     bots.onchange=()=>run(async()=>show((await call('detail',{id:bots.value,view:'settings'})).bot));
     model.onchange=()=>{
       if(model.value==='@edit'){
-        model.value=managed(bot.model)?bot.model:'';
-        q('[data-direct]').hidden=false;q('[data-config]').open=true;q('[data-name]').focus();return;
+        model.value=isCloud(bot.model)?'cloud:custom':(managed(bot.model)?bot.model:'');
+        q('[data-direct]').hidden=false;q('[data-cloud]').hidden=true;q('[data-config]').open=true;q('[data-name]').focus();return;
+      }
+      if(model.value==='@cloud'){
+        model.value=isCloud(bot.model)?'cloud:custom':(managed(bot.model)?bot.model:'');
+        q('[data-direct]').hidden=true;q('[data-cloud]').hidden=false;q('[data-config]').open=true;q('[data-cloud-endpoint]').focus();return;
       }
       run(async()=>{
         try{return await saveModel(model.value)}
@@ -459,12 +500,13 @@
     };
     q('[data-direct]').oninput=()=>{customChanged=true};
     q('[data-save-model]').onclick=()=>run(()=>saveModel(''));
+    q('[data-save-cloud]').onclick=()=>run(()=>saveCloudModel());
     q('[data-model-refresh]').onclick=()=>run(async()=>{
       if(customChanged)return '请先保存当前修改，再刷新模型列表。';
       const result=await call('overview');
       choices=result.models;
       const fresh=result.bots.find(b=>b.id===bot.id);
-      if(fresh)Object.assign(bot,{model:fresh.model,endpoint:fresh.endpoint});
+      if(fresh)Object.assign(bot,{model:fresh.model,endpoint:fresh.endpoint,cloud:fresh.cloud});
       modelMenu();
       return choices.length?'已更新模型列表':'可在电脑算力中枢添加模型实例，或在电脑上设置本机接口。';
     });
