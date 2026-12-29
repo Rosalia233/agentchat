@@ -163,7 +163,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h375d2baa';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h9d4f39c4';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
