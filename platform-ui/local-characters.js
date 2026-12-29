@@ -153,7 +153,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=ha453dadb';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h53d0a434';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -167,6 +167,18 @@
         <section class="ac-card-library">
           <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 8 MB</small>
             <input aria-label="选择角色卡" type="file" accept="image/png,.png"></label>
+          <div class="ac-chub-entry" data-chub-entry>
+            <button type="button" class="lkb-btn primary" data-open-chub style="width:100%">🌐 社区搜卡（Chub.ai 一键导入）</button>
+            <div class="ac-chub-url-row">
+              <input class="lkb-input" data-chub-url placeholder="或粘贴 Chub.ai 角色链接导入…" autocomplete="off">
+              <button type="button" class="lkb-btn" data-import-chub-url>导入</button>
+            </div>
+            <div class="ac-chub-links">
+              <a href="https://chub.ai/characters" target="_blank" rel="noopener noreferrer">Chub.ai ↗</a>
+              <a href="https://realm.risuai.net" target="_blank" rel="noopener noreferrer">RisuRealm ↗</a>
+              <a href="https://character-tavern.com" target="_blank" rel="noopener noreferrer">Character Tavern ↗</a>
+            </div>
+          </div>
           <label><input type="checkbox" data-lore checked> 同时导入世界书，让角色记住背景设定</label>
           <label>本机角色<select class="lkb-input" data-bots aria-label="本机角色"></select></label>
           <small>请用原始 PNG，截图和转发压缩图通常没有角色设定。角色和对话只保存在本机。</small>
@@ -178,6 +190,11 @@
             <label for="ac-role-model">模型</label>
             <select id="ac-role-model" class="lkb-input" data-model aria-label="切换角色使用的模型"></select>
             <button type="button" class="lkb-btn" data-model-refresh>刷新</button>
+          </div>
+          <div class="ac-model-row ac-username-row">
+            <label for="ac-role-username">称呼</label>
+            <input id="ac-role-username" class="lkb-input" data-user-name maxlength="40" placeholder="角色对你的称呼（默认：你，替换 {{user}}）" autocomplete="off">
+            <button type="button" class="lkb-btn" data-save-username>保存称呼</button>
           </div>
           <details data-config><summary>角色设定与模型设置</summary>
             <p data-profile></p>
@@ -315,7 +332,10 @@
       el.append(s.slice(last));
     }
     function renderMessageBody(el,s){
-      const text=String(s||'');
+      const userLabel=String(bot?.userName||'').trim()||'你';
+      const text=String(s||'')
+        .replace(/\{\{user\}\}/gi,()=>userLabel)
+        .replace(/\{\{char\}\}/gi,()=>bot?.name||'角色');
       const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;
       let last=0,hit=false;
       for(const m of text.matchAll(blockRe)){
@@ -557,6 +577,8 @@
         q('.ac-card-chat header').hidden=true;
       }
       q('[data-earlier]').hidden=!bot.more;
+      const uNameIn=q('[data-user-name]');
+      if(uNameIn)uNameIn.value=bot.userName||'';
       modelMenu();history(bot.messages);
       if(!bot.compact)describe();
     }
@@ -641,6 +663,7 @@
     });
     current={dialog,load,friend,close};
     q('[data-delete]').hidden=remote()||!!friend;
+    if(q('[data-chub-entry]'))q('[data-chub-entry]').hidden=remote();
     if(remote()){
       q('[data-direct]').hidden=true;
       q('.ac-card-library small:last-child').textContent='通过同账号连接电脑。请使用原始 PNG，角色和对话保存在电脑。';
@@ -668,6 +691,144 @@
     q('[data-direct]').oninput=()=>{customChanged=true};
     q('[data-save-model]').onclick=()=>run(()=>saveModel(''));
     q('[data-save-cloud]').onclick=()=>run(()=>saveCloudModel());
+    const saveUserName=()=>run(async()=>{
+      if(!bot)return;
+      const nextName=String(q('[data-user-name]')?.value||'').trim().slice(0,40);
+      const saved=await call('model',{id:bot.id,userName:nextName});
+      bot.userName=saved.userName||'';
+      if(Array.isArray(saved.messages))bot.messages=saved.messages;
+      rememberChat({...bot,messages:bot.messages});
+      history(bot.messages);
+      return bot.userName?`已设置称呼为「${bot.userName}」`:'已恢复默认称呼「你」';
+    });
+    if(q('[data-save-username]'))q('[data-save-username]').onclick=saveUserName;
+    if(q('[data-user-name]'))q('[data-user-name]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();saveUserName();}};
+
+    const importByChubPath=(chubPath)=>run(async()=>{
+      status.textContent='正在从 Chub.ai 下载并导入原卡…';
+      const data=await call('import',{chubPath,view:'settings',importLore:q('[data-lore]').checked});
+      await refresh(data.bot);
+      return data.reused?'已打开已有角色':'已从 Chub.ai 导入角色卡，选择模型即可聊天';
+    });
+    if(q('[data-import-chub-url]')){
+      const doUrlImport=()=>{
+        const u=String(q('[data-chub-url]')?.value||'').trim();
+        if(!u){status.textContent='请先粘贴 Chub.ai 角色链接';return;}
+        importByChubPath(u).then(()=>{if(q('[data-chub-url]'))q('[data-chub-url]').value='';});
+      };
+      q('[data-import-chub-url]').onclick=doUrlImport;
+      q('[data-chub-url]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();doUrlImport();}};
+    }
+    function openChubModal(){
+      const modal=document.createElement('dialog');
+      modal.className='lkb-root ac-chub-modal';
+      modal.innerHTML=`
+        <header class="ac-card-bar">
+          <h3>🌐 社区搜卡 · Chub.ai（本机直连）</h3>
+          <button type="button" class="lkb-btn" data-chub-close>关闭</button>
+        </header>
+        <div class="ac-chub-toolbar">
+          <input class="lkb-input" data-chub-q placeholder="搜索角色名 / 作品 / 英文标签（如 maid, anime, genshin）…" autocomplete="off">
+          <select class="lkb-input" data-chub-sort>
+            <option value="download_count">热门下载</option>
+            <option value="star_count">最多收藏</option>
+            <option value="rating">最高评分</option>
+            <option value="created_at">最新发布</option>
+          </select>
+          <label class="ac-chub-nsfw"><input type="checkbox" data-chub-nsfw> 显示 NSFW</label>
+          <button type="button" class="lkb-btn primary" data-chub-go>搜索</button>
+        </div>
+        <div class="ac-chub-status" data-chub-status>正在连接 Chub.ai 公开角色库…</div>
+        <div class="ac-chub-grid" data-chub-grid></div>
+        <footer class="ac-chub-foot">
+          <small>所有角色卡均由你本机直连 Chub.ai 官方公开源下载，不经中转存储。</small>
+          <div class="ac-chub-pager">
+            <button type="button" class="lkb-btn" data-chub-prev disabled>上一页</button>
+            <span data-chub-page>第 1 页</span>
+            <button type="button" class="lkb-btn" data-chub-next disabled>下一页</button>
+          </div>
+        </footer>`;
+      dialog.append(modal);
+      const mq=s=>modal.querySelector(s);
+      let page=1,loadingChub=false;
+      const closeM=()=>{if(modal.open)modal.close();modal.remove();};
+      mq('[data-chub-close]').onclick=closeM;
+      modal.oncancel=e=>{e.preventDefault();closeM();};
+      async function search(nextPage=1){
+        if(loadingChub)return;
+        loadingChub=true;page=Math.max(1,nextPage);
+        mq('[data-chub-status]').textContent='正在从 Chub.ai 加载角色卡…';
+        mq('[data-chub-go]').disabled=true;
+        try{
+          const res=await call('community',{
+            query:mq('[data-chub-q]').value.trim(),
+            sort:mq('[data-chub-sort]').value,
+            nsfw:mq('[data-chub-nsfw]').checked,
+            page,
+            limit:18,
+          });
+          const list=Array.isArray(res.items)?res.items:[];
+          mq('[data-chub-status]').textContent=list.length?`共找到 ${res.total||list.length} 张角色卡 · 当前第 ${page} 页`:'没有搜到匹配的角色卡，试试换个英文关键词或开启 NSFW。';
+          mq('[data-chub-page]').textContent=`第 ${page} 页`;
+          mq('[data-chub-prev]').disabled=page<=1;
+          mq('[data-chub-next]').disabled=list.length<18;
+          const grid=mq('[data-chub-grid]');
+          grid.replaceChildren(...list.map(item=>{
+            const card=document.createElement('article');
+            card.className='ac-chub-card';
+            const imgWrap=document.createElement('div');
+            imgWrap.className='ac-chub-cover';
+            if(item.avatarUrl){
+              const img=document.createElement('img');
+              img.src=item.avatarUrl;img.alt=item.name;img.loading='lazy';img.referrerPolicy='no-referrer';
+              imgWrap.append(img);
+            }
+            const info=document.createElement('div');
+            info.className='ac-chub-info';
+            const title=document.createElement('b');title.textContent=item.name;
+            const meta=document.createElement('small');
+            meta.textContent=`@${item.author} · ★${item.starCount}${item.nTokens?` · ${item.nTokens} tok`:''}`;
+            const desc=document.createElement('p');desc.textContent=item.tagline||'暂无简介';
+            const tags=document.createElement('div');tags.className='ac-chub-tags';
+            (item.topics||[]).slice(0,4).forEach(t=>{const sp=document.createElement('span');sp.textContent=t;tags.append(sp);});
+            const foot=document.createElement('div');foot.className='ac-chub-actions';
+            const link=document.createElement('a');
+            link.href=item.sourceUrl;link.target='_blank';link.rel='noopener noreferrer';link.textContent='原站 ↗';
+            const impBtn=document.createElement('button');
+            impBtn.type='button';impBtn.className='lkb-btn primary';impBtn.textContent='一键导入';
+            impBtn.onclick=async()=>{
+              impBtn.disabled=true;impBtn.textContent='导入中…';
+              try{
+                const data=await call('import',{chubPath:item.fullPath,view:'settings',importLore:q('[data-lore]').checked});
+                closeM();
+                await refresh(data.bot);
+                status.textContent=data.reused?'已打开已有角色':'已从 Chub.ai 导入「'+item.name+'」，选择模型即可聊天';
+              }catch(err){
+                impBtn.disabled=false;impBtn.textContent='一键导入';
+                mq('[data-chub-status]').textContent=err?.message||'导入失败，可点原站手动下载 PNG 拖入';
+              }
+            };
+            foot.append(link,impBtn);
+            info.append(title,meta,desc,tags,foot);
+            card.append(imgWrap,info);
+            return card;
+          }));
+        }catch(err){
+          mq('[data-chub-status]').textContent=err?.message||'搜索 Chub.ai 失败，请检查网络或代理';
+        }finally{
+          loadingChub=false;mq('[data-chub-go]').disabled=false;
+        }
+      }
+      mq('[data-chub-go]').onclick=()=>search(1);
+      mq('[data-chub-q]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search(1);}};
+      mq('[data-chub-sort]').onchange=()=>search(1);
+      mq('[data-chub-nsfw]').onchange=()=>search(1);
+      mq('[data-chub-prev]').onclick=()=>search(page-1);
+      mq('[data-chub-next]').onclick=()=>search(page+1);
+      modal.showModal();
+      void search(1);
+    }
+    if(q('[data-open-chub]'))q('[data-open-chub]').onclick=openChubModal;
     q('[data-model-refresh]').onclick=()=>run(async()=>{
       if(customChanged)return '请先保存当前修改，再刷新模型列表。';
       const result=await call('overview');

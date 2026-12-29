@@ -6,6 +6,7 @@
  * supporting both standard OpenAI `tool_calls` and inline DSML / `<tool_call>` blocks.
  */
 import { inlineInstructions, protocolOf, rejectsTools } from './collab/api-capabilities.js';
+import { planEdits, gitDiff, definitions } from './collab/code-tools.js';
 import { checkLayout } from './collab/layout-check.js';
 import { engineeringTools, createReceipts, outline, testCommand, referenceQuery } from './collab/engineering-tools.js';
 import { boundToolContext } from './collab/tool-context.js';
@@ -85,6 +86,8 @@ export const COLLAB_OPENAI_TOOLS = [
           path: { type: 'string', description: '相对工作目录的文件路径' },
           target: { type: 'string', description: '文件中原封不动的待替换片段（包含缩进和换行）' },
           replacement: { type: 'string', description: '替换后的新片段' },
+          additional_edits: { type: 'array', description: '可再传最多 23 处同文件替换，基于同一份原文，任何一处定位失败都不写入。不可与 replace_all 合用。',
+            items: { type: 'object', properties: {target:{type:'string'},replacement:{type:'string'}},required:['target','replacement'] } },
           replace_all: { type: 'boolean', description: '当 target 在文件中出现多处时是否全部替换（默认 false，多处匹配会报错提示补充上下文）' },
           plan_deviation_reason: { type: 'string', description: '仅在严格规划模式需修改白名单外文件时填写：向监工和总指挥说明必须修改该文件的用意与影响范围' },
         },
@@ -1081,7 +1084,7 @@ function countExactOccurrences(haystack, needle) {
   return count;
 }
 
-function runEditFile(workspaceDir, { path: relPath, target, replacement, replace_all = false, replaceAll = false }, { writeGuard = null, actorName = '', onBeforeWrite = null, allowOutside = false, strictSandbox = false } = {}) {
+function runEditFile(workspaceDir, { path: relPath, target, replacement, additional_edits, replace_all = false, replaceAll = false }, { writeGuard = null, actorName = '', onBeforeWrite = null, allowOutside = false, strictSandbox = false } = {}) {
   if (!relPath) return '错误：path 不能为空';
   const full = resolveInsideWorkspace(workspaceDir, relPath, { allowOutside, strictSandbox });
   if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
@@ -1094,7 +1097,11 @@ function runEditFile(workspaceDir, { path: relPath, target, replacement, replace
   const doReplaceAll = Boolean(replace_all || replaceAll);
   let next = '';
   let replacedCount = 1;
-  if (src.includes(tgt)) {
+  if (additional_edits !== undefined) {
+    if (!Array.isArray(additional_edits) || doReplaceAll || typeof target !== 'string') return '错误：多处编辑请传替换数组且关闭全部替换。';
+    next = planEdits(src,[{target,replacement},...additional_edits]);
+    replacedCount = 1 + additional_edits.length;
+  } else if (src.includes(tgt)) {
     const hits = countExactOccurrences(src, tgt);
     if (hits > 1 && !doReplaceAll) {
       return `错误：${relPath} 中共有 ${hits} 处匹配 target 文本，无法安全定位。请补充更多前后上下文使其唯一，或显式传 replace_all: true 替换全部。`;
@@ -1364,6 +1371,13 @@ export async function executeCollabTool(rawName, rawArgs, { workspaceDir, signal
       return '错误：当前权限禁止重启服务或修改技能库。';
     }
     switch (normalizedName) {
+      case 'git_diff':
+      case 'goto_definition': {
+        if (typeof args.path !== 'string' || !args.path.trim()) return '错误：请选择具体文件。';
+        const file = resolveInsideWorkspace(workspaceDir,args.path,{strictSandbox:true});
+        return normalizedName === 'git_diff' ? await gitDiff(workspaceDir,file,args.offset,signal)
+          : await definitions(file,args.symbol,signal);
+      }
       case 'work_scope': {
         const paths = items => Array.isArray(items) ? items.slice(0, 40).map(p => String(p).slice(0, 200)) : [];
         return redactSecrets(JSON.stringify({ permissionMode, assigned: paths(taskAllowedFiles),
@@ -1469,7 +1483,9 @@ export async function executeCollabTool(rawName, rawArgs, { workspaceDir, signal
         }
         let expandedPlan = false;
         if (planScopeGuard) {
-          const preview = isEdit
+          const preview = isEdit && args.additional_edits !== undefined
+            ? '多处编辑（同一文件）：' + JSON.stringify([args.target,args.replacement,args.additional_edits]).slice(0,1800)
+            : isEdit
             ? `target:\n${String(args.target ?? '').slice(0, 220)}\nreplacement:\n${String(args.replacement ?? '').slice(0, 220)}`
             : `${fs.existsSync(abs) ? '覆盖写入' : '新建文件'}（${String(args.content ?? '').length} 字）：\n${String(args.content ?? '').slice(0, 400)}`;
           const gate = await planScopeGuard.checkWrite({
@@ -2107,7 +2123,7 @@ export async function runOpenAiToolLoop({
     const isWriteTool = fnName === 'write_file' || fnName === 'edit_file';
     const isWriteErr = isWriteTool && BLOCKED_WRITE_OUTPUT_RE.test(outStr.trim());
     // Never infer replay safety from an empty diff or a shell command string.
-    if (!['read_file','list_dir','search_text','code_outline','find_references','work_receipts','work_scope','find_skills','check_layout'].includes(fnName)) inspectedOnly = false;
+    if (!['read_file','list_dir','search_text','code_outline','find_references','work_receipts','work_scope','find_skills','check_layout','goto_definition','git_diff'].includes(fnName)) inspectedOnly = false;
     if (feedbackFocus && isWriteTool && !isWriteErr) {
       const key = extractToolPathKey(rawArgs)?.key || '';
       if (key && !/(^|\/)\.collab-scratch(\/|$)/.test(key)) projectEdit = true;

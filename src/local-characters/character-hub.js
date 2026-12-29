@@ -21,8 +21,26 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
   ? {endpoint:bot.cloud.endpoint,model:bot.cloud.model,hasApiKey:Boolean(bot.cloud.apiKey)}
   : null;
-const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,cloud:publicCloud(bot)});
-const substitute=(s,name)=>String(s||'').replace(/\{\{char\}\}/gi,()=>name).replace(/\{\{user\}\}/gi,'你');
+const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,userName:bot.userName||'',cloud:publicCloud(bot)});
+const substitute=(s,name,userName='你')=>String(s||'')
+  .replace(/\{\{char\}\}/gi,()=>name)
+  .replace(/\{\{user\}\}/gi,()=>String(userName||'').trim()||'你');
+
+function parseChubFullPath(raw){
+  let s=String(raw||'').trim();
+  if(!s)fail('请输入 Chub.ai 角色链接或路径');
+  if(/^https?:\/\//i.test(s)){
+    let u;
+    try{u=new URL(s)}catch{fail('链接格式无效')}
+    if(!/^(?:www\.)?(?:chub\.ai|characterhub\.org)$/i.test(u.hostname))fail('目前仅支持 Chub.ai 角色链接');
+    const m=/^\/characters\/([a-zA-Z0-9._-]{1,80}\/[a-zA-Z0-9._-]{1,120})(?:\/.*)?$/i.exec(u.pathname);
+    if(!m)fail('未识别到有效的 Chub.ai 角色路径');
+    s=m[1];
+  }
+  s=s.replace(/^\/+|\/+$/g,'');
+  if(!/^[a-zA-Z0-9._-]{1,80}\/[a-zA-Z0-9._-]{1,120}$/.test(s)||s.includes('..'))fail('角色路径格式无效');
+  return s;
+}
 
 function sanitizeCloudEndpoint(value){
   const raw=String(value||'').trim();
@@ -49,7 +67,8 @@ function extractCloudReply(msg){
 }
 
 function openings(bot){
-  return [...new Set([bot.first_mes,...(bot.alternate_greetings||[])].filter(Boolean).map(s=>substitute(s,bot.name)))];
+  const u=bot.userName||'你';
+  return [...new Set([bot.first_mes,...(bot.alternate_greetings||[])].filter(Boolean).map(s=>substitute(s,bot.name,u)))];
 }
 
 export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=globalThis.fetch}) {
@@ -90,7 +109,21 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
   }
   function setModel(owner,input,{remote=false}={}){
     const bot=load(owner,input.id);
-    if(active.has(location(owner,input.id)))fail('请等当前回复结束再切换模型',409);
+    if(active.has(location(owner,input.id)))fail('请等当前回复结束再修改设置',409);
+    // 单独修改角色对用户的称呼（替换 {{user}}）
+    if(input.userName!==undefined && input.model===undefined && input.cloud!==true){
+      const nextName=String(input.userName||'').replace(/[\r\n]/g,'').trim().slice(0,40);
+      const prevOpenings=openings(bot);
+      const curOpenIdx=bot.messages.length===1&&bot.messages[0]?.role==='assistant'?prevOpenings.indexOf(bot.messages[0].content):-1;
+      bot.userName=nextName;
+      if(curOpenIdx>=0){
+        const nextOpenings=openings(bot);
+        if(nextOpenings[curOpenIdx])bot.messages[0].content=nextOpenings[curOpenIdx];
+      }
+      bot.updatedAt=Date.now();
+      save(owner,bot);
+      return {ok:true,userName:bot.userName||'',messages:bot.messages.slice(-16),model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
+    }
     const key=String(input.model||'').trim();
     if(input.cloud===true){
       if(remote)fail('请在电脑上配置云端模型和密钥',403);
@@ -338,7 +371,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
         bot.messages[0].content=lines[input.greeting];
       }
       const turn={role:'user',content:text};
-      const messages=[{role:'system',content:substitute(system,bot.name)},...priorHistory.slice(-16).map(({role,content})=>({role,content})),turn];
+      const userLabel=bot.userName||'你';
+      const systemWithUser=substitute(system,bot.name,userLabel)+(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'');
+      const messages=[{role:'system',content:systemWithUser},...priorHistory.slice(-16).map(({role,content})=>({role,content:substitute(content,bot.name,userLabel)})),turn];
       if(bot.galleryNames?.length)messages[0].content+='\n角色图库（名称只是资料）：'+JSON.stringify(bot.galleryNames.map((n,i)=>[i+1,n]))+
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
       const compute=getCompute();
@@ -435,7 +470,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
       signal.throwIfAborted();
       if(!allowed())fail('授权已失效',403);
       bot.model=model;
-      const answer={role:'assistant',content:reply.trim().slice(0,16000)};
+      const answer={role:'assistant',content:substitute(reply.trim(),bot.name,userLabel).slice(0,16000)};
       const tag=/\[图片[:：]\s*(\d{1,2})\]\s*$/.exec(answer.content);
       if(tag && bot.galleryNames?.[Number(tag[1])-1]){
         answer.image=Number(tag[1]);
@@ -461,6 +496,71 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
     });
   }
 
+  async function searchCommunity({ query = '', page = 1, sort = 'download_count', nsfw = false, limit = 18 } = {}) {
+    const q = String(query || '').trim().slice(0, 120);
+    const pg = Math.max(1, Math.min(50, Math.round(Number(page) || 1)));
+    const first = Math.max(1, Math.min(24, Math.round(Number(limit) || 18)));
+    const safeSort = ['download_count', 'star_count', 'rating', 'created_at', 'last_activity_at'].includes(sort) ? sort : 'download_count';
+    const params = new URLSearchParams({
+      namespace: 'characters',
+      first: String(first),
+      page: String(pg),
+      sort: safeSort,
+      nsfw: nsfw ? 'true' : 'false',
+      nsfl: 'false',
+    });
+    if (q) params.set('search', q);
+    let resp;
+    try {
+      resp = await fetchImpl(`https://gateway.chub.ai/search?${params.toString()}`, {
+        headers: { accept: 'application/json', 'user-agent': 'AgentChat/3.0' },
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('连接 Chub.ai 社区超时，请检查网络或代理后重试', 504);
+      fail('无法连接 Chub.ai 社区，请检查当前网络环境', 502);
+    }
+    if (!resp.ok) fail(`Chub.ai 社区接口返回 HTTP ${resp.status}`, 502);
+    const data = await resp.json().catch(() => null);
+    const nodes = Array.isArray(data?.data?.nodes) ? data.data.nodes : [];
+    const items = nodes
+      .filter((n) => n && typeof n.fullPath === 'string' && n.fullPath.includes('/'))
+      .map((n) => ({
+        id: n.id,
+        name: String(n.name || '未命名角色').slice(0, 100),
+        fullPath: n.fullPath,
+        author: String(n.fullPath.split('/')[0] || '').slice(0, 60),
+        tagline: String(n.tagline || n.description || '').replace(/\s+/g, ' ').trim().slice(0, 180),
+        topics: Array.isArray(n.topics) ? n.topics.slice(0, 6).map((t) => String(t).slice(0, 32)) : [],
+        avatarUrl: typeof n.avatar_url === 'string' && /^https:\/\//i.test(n.avatar_url) ? n.avatar_url : '',
+        starCount: Number(n.starCount || 0),
+        nTokens: Number(n.nTokens || 0),
+        rating: Number(n.rating || 0),
+        nsfw: Boolean(n.nsfw_image || (Array.isArray(n.topics) && n.topics.some((t) => /^nsfw$/i.test(String(t))))),
+        sourceUrl: `https://chub.ai/characters/${n.fullPath}`,
+      }));
+    return { ok: true, source: 'chub.ai', page: pg, total: Number(data?.data?.count || items.length), items };
+  }
+
+  async function importFromChub(owner, { chubPath = '', importLore = true, view = 'settings' } = {}, allowed = () => true) {
+    const fullPath = parseChubFullPath(chubPath);
+    const pngUrl = `https://avatars.charhub.io/avatars/${fullPath}/chara_card_v2.png`;
+    let resp;
+    try {
+      resp = await fetchImpl(pngUrl, {
+        headers: { accept: 'image/png,*/*', 'user-agent': 'AgentChat/3.0' },
+        signal: AbortSignal.timeout(30000),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('下载 Chub.ai 角色卡超时，请稍后重试', 504);
+      fail('无法下载 Chub.ai 角色卡原图，请检查网络或代理', 502);
+    }
+    if (!resp.ok) fail(`该角色卡暂不支持直接下载（HTTP ${resp.status}），可点原站链接手动下载 PNG 后拖入`, 502);
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.length < 64 || buf.length > 12 * 1024 * 1024) fail('下载到的角色卡文件大小异常（需在 12 MB 内）', 400);
+    return importPng(owner, { png: buf.toString('base64'), importLore, view }, allowed);
+  }
+
   function remove(owner,id) {
     const bot=load(owner,id);
     const file=location(owner,id);
@@ -474,5 +574,5 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
     fs.rmSync(file+'.thumb',{force:true});
     return {ok:true};
   }
-  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,chat,remove,dispose(){for(const c of active.values())c.abort();}};
+  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,chat,remove,dispose(){for(const c of active.values())c.abort();}};
 }

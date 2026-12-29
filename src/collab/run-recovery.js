@@ -21,7 +21,7 @@ export function startRecovery(room, run, prompt) {
 export function recordStep(room, run, entry) {
   const info = room.runRecovery;
   if (!info || !run || info.originalRunId !== run.runId || run.controller.signal.aborted) return;
-  const uncertain = !['read_file', 'list_dir', 'search_text', 'load_skill', 'find_skills', 'code_outline', 'find_references', 'work_scope', 'work_receipts', 'check_layout', 'memory_get', 'memory_search'].includes(entry.tool);
+  const uncertain = !['read_file', 'list_dir', 'search_text', 'load_skill', 'find_skills', 'goto_definition', 'git_diff', 'code_outline', 'find_references', 'work_scope', 'work_receipts', 'check_layout', 'memory_get', 'memory_search'].includes(entry.tool);
   if (entry.status === 'running') {
     if (uncertain) info.pending.push(entry.id);
     return uncertain;

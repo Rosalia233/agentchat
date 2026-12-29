@@ -2309,24 +2309,26 @@ async function polishForStudio(ownerId,wf,input) {
     manifest:{manifestVersion:1,id:'local-characters',name:'本机酒馆角色',version:'1.0.0',
       description:'本机 PNG 角色卡、世界书与私密对话',category:'knowledge',
       permissions:['read_status','config'],capabilities:['local_characters']},
-    routes:['overview','detail','avatar','model','import','chat','delete'].map(action=>({
+    routes:['overview','detail','avatar','model','import','chat','delete','community'].map(action=>({
       method:action==='overview'?'GET':'POST',path:'/api/collab/comfy/characters/'+action,
-      actionType:['detail','avatar','overview'].includes(action)?'read_status':'config',
+      actionType:['detail','avatar','overview','community'].includes(action)?'read_status':'config',
       localOnly:true,allowWhenDisabled:false,
       handler:async({json,ownerId,readBody})=>{
         try {
           if(action==='overview')return json(200,characters.overview(ownerId));
           const input=await readBody(action==='import'?12*1024*1024:32768);
+          if(action==='community')return json(200,await characters.searchCommunity(input));
           if(action==='avatar')return json(200,input.small?await characters.smallAvatar(ownerId,input.id):characters.avatar(ownerId,input.id));
           if(action==='model')return json(200,characters.setModel(ownerId,input));
           if(action==='import'&&input.attach===true)return json(200,await characters.attach(ownerId,input));
+          if(action==='import'&&input.chubPath)return json(200,await characters.importFromChub(ownerId,input));
           if(action==='import')return json(200,await characters.importPng(ownerId,input));
           if(action==='chat')return json(200,await characters.chat(ownerId,input));
           if(action==='delete')return json(200,characters.remove(ownerId,input.id));
           return json(200,await characters.detail(ownerId,input.id,input));
         } catch (err) {
           // Never echo provider errors, card content or local paths.
-          const safe=[400,401,404,409,502,503].includes(err.status) && err instanceof CharacterError;
+          const safe=[400,401,404,409,502,503,504].includes(err.status) && err instanceof CharacterError;
           json(safe?err.status:400,{ok:false,error:safe?err.message:'本机角色操作失败，请检查文件、模型或存储空间'});
         }
       },
