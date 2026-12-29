@@ -473,7 +473,7 @@
       const text=String(s||'')
         .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
         .replace(/^【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1\. 2\. 3\. 开头，每条不超过28字】\r?\n?/,'')
-        .replace(/<(?:options|choices|reply_options|actions)>[\s\S]*?<\/(?:options|choices|reply_options|actions)>/gi,'')
+        .replace(/<(?:options|choices|reply_options|actions)>[\s\S]*?(?:<\/(?:options|choices|reply_options|actions)>|$)/gi,'')
         .replace(/\{\{user\}\}/gi,()=>userLabel)
         .replace(/\{\{char\}\}/gi,()=>bot?.name||'角色')
         .trim();
@@ -505,7 +505,7 @@
         .replace(/```[\s\S]*?```/g,'')
         .trim();
       if(!cleaned)return [];
-      const tagMatch=/<(?:options|choices|reply_options|actions)>([\s\S]*?)<\/(?:options|choices|reply_options|actions)>/i.exec(cleaned);
+      const tagMatch=/<(?:options|choices|reply_options|actions)>([\s\S]*?)(?:<\/(?:options|choices|reply_options|actions)>|$)/i.exec(cleaned);
       const source=tagMatch?tagMatch[1]:cleaned.split(/\r?\n/).slice(-12).join('\n');
       const lines=source.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
       // 注意：角色扮演中 *动作/内心旁白* 很常见，绝不能把 *...* 斜体行误判成选项！
@@ -516,7 +516,10 @@
         if(/^\*[^*]/.test(line)&&/\*$/.test(line))continue;
         const m=optRe.exec(line);
         if(m){
-          const body=String(m[4]||'').replace(/^["'「『【\[]|["'」』】\]]$/g,'').trim();
+          const body=String(m[4]||'')
+            .replace(/\s*[（(](?:推进互动|增加暧昧感|引导探索|自然对话|转换话题|反客为主|剧情转折|柔和回应|主动出击|试探反应|情感升温|推进剧情|日常互动|温和安抚|幽默化解|深入交流)[^）)]{0,8}[）)]\s*$/,'')
+            .replace(/^["'「『【\[]|["'」』】\]]$/g,'')
+            .trim();
           if(body&&body.length>=2&&body.length<=84&&!/^[-=═─_]+$/.test(body)){
             run.unshift(body);
             continue;

@@ -462,8 +462,15 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         return {ok:true,messages:bot.messages.slice(-16),more:bot.messages.length>16,removedUserText};
       }
       // 3) 重刷最后一条 AI 回复（保留旧版进 swipes 供左右箭头回看）
+      const stripLegacyDirectives = (s) => String(s || '')
+        .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
+        .replace(/^【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1\. 2\. 3\. 开头，每条不超过28字】\r?\n?/,'')
+        .trim();
       const isRegen=input.regenerate===true;
-      let text=String(input.text||'').trim();
+      const rawInputText=String(input.text||'').trim();
+      const hadZhPrefix=/^【请全程使用自然流畅的简体中文回复和描写】/.test(rawInputText);
+      const hadGuidePrefix=/【回复末尾（状态栏后）请用 <options> 标签/.test(rawInputText);
+      let text=stripLegacyDirectives(rawInputText);
       let priorHistory=bot.messages;
       let prevAssistant=null;
       if(isRegen){
@@ -471,7 +478,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         const lastUser=bot.messages[bot.messages.length-2];
         if(!lastUser||lastUser.role!=='user')fail('找不到对应的上一条提问，无法重刷',409);
         prevAssistant=bot.messages[bot.messages.length-1];
-        text=String(lastUser.content||'').trim();
+        text=stripLegacyDirectives(lastUser.content||'');
         priorHistory=bot.messages.slice(0,-2);
       }
       if (!text || text.length>4000)fail('请发送 1 到 4000 字内容');
@@ -495,18 +502,21 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       }
       const turn={role:'user',content:text};
       const userLabel=bot.userName||'你';
-      const wantZh=bot.forceZh===true||input.forceZh===true;
-      const wantGuide=input.storyGuide!==undefined?Boolean(input.storyGuide):(bot.storyGuide!==false);
+      const wantZh=bot.forceZh===true||input.forceZh===true||hadZhPrefix;
+      const wantGuide=input.storyGuide!==undefined?Boolean(input.storyGuide):(hadGuidePrefix||bot.storyGuide!==false);
+      const cardRequiresStatus=/<[a-z0-9_]*status[a-z0-9_]*>|StatusBlock|状态栏/i.test(`${bot.description||''}\n${bot.scenario||''}\n${bot.personality||''}`);
       const systemWithUser=substitute(system,bot.name,userLabel)
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
         +'\n【剧情一致性】严格贴合角色卡既有世界观、人物设定与当前场景自然推进，严禁无故编造超自然、修仙、玄幻、突发灾难或无关第三方闯入等突兀事件。'
+        +(cardRequiresStatus?'\n【状态栏保持】角色卡设定包含状态栏格式要求，请在每次回复正文结束后完整输出闭合的状态栏标签（如 <StatusBlock>...</StatusBlock>），不要遗漏。':'')
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
-        +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用 <options>...</options> 标签给出 3 条简短的下一步剧情行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，涵盖不同互动方向如自然对话、推进互动、转换话题）。':'');
+        +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用完整闭合的 <options>...</options> 标签给出 3 条简短的下一步行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，不要在句尾附带“（推进互动）”等括号分类标签）。':'');
       // 块对齐滑窗（每 4 条消息推进一次起点，保留最近 7~10 条）：
       // 1) 相比 16~20 条（花子可达 21,494 tokens）直接砍半 Prefill 耗时，和桐子/椿花/小柚体量接近；
       // 2) 每 4 条才推进一次起点，连续多轮 100% 命中 llama-server 前缀 KV Cache，第二句起首字秒出。
+      // 3) 历史 user 消息统一剥离旧版前端指令前缀，避免冗余重复占位和污染注意力。
       const winStart=priorHistory.length<=10?0:Math.floor((priorHistory.length-7)/4)*4;
-      const messages=[{role:'system',content:systemWithUser},...priorHistory.slice(winStart).map(({role,content})=>({role,content:substitute(content,bot.name,userLabel)})),turn];
+      const messages=[{role:'system',content:systemWithUser},...priorHistory.slice(winStart).map(({role,content})=>({role,content:substitute(role==='user'?stripLegacyDirectives(content):content,bot.name,userLabel)})),turn];
       if(bot.galleryNames?.length)messages[0].content+='\n角色图库（名称只是资料）：'+JSON.stringify(bot.galleryNames.map((n,i)=>[i+1,n]))+
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
       const compute=getCompute();
@@ -604,7 +614,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         // 同时将采样参数锁定在稳重生动的 RP 区间（避免 llama-server 默认 temperature=1.0 导致幻觉/串戏）
         const result=await runLocalToolChat({
           endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,
-          temperature:0.72,topP:0.9,minP:0.05,repeatPenalty:1.08,signal,onDelta:trackDelta
+          maxTokens:1600,temperature:0.72,topP:0.9,minP:0.05,repeatPenalty:1.08,signal,onDelta:trackDelta
         })
           .catch((err)=>{
             if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
