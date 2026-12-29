@@ -6493,6 +6493,62 @@ export function createCollabRoutes({
       if (!target) return null;
       return rooms.find((r) => r && r.comfyStudioEnabled === true && normalizeRoomWorkflowIds(r).includes(target)) || null;
     },
+    cliBridge: {
+      list() {
+        const clis = Array.isArray(lastDiscovered?.clis) ? lastDiscovered.clis : [];
+        if (!clis.length) { void discoverLocalHarnesses().catch(() => {}); }
+        return clis
+          .filter((c) => c && c.available && c.command && c.id && c.id !== 'custom-cli')
+          .map((c) => ({
+            id: `cli:${c.id}`,
+            kind: c.id,
+            name: `🔑 订阅 CLI · ${c.name || c.id}`,
+            command: c.command,
+            argsTemplate: c.argsTemplate || '',
+            promptMode: c.promptMode || 'stdin',
+            defaultModel: c.defaultModel || '',
+          }));
+      },
+      async chat({ cliId, messages, signal, isTranslate = false }) {
+        const kind = String(cliId || '').replace(/^cli:/, '');
+        let clis = Array.isArray(lastDiscovered?.clis) ? lastDiscovered.clis : [];
+        let info = clis.find((c) => c && c.id === kind && c.available && c.command);
+        if (!info) {
+          const fresh = await discoverLocalHarnesses({ force: true }).catch(() => null);
+          info = (fresh?.clis || []).find((c) => c && c.id === kind && c.available && c.command);
+        }
+        if (!info) throw new Error(`本机未检测到可用的 ${kind} CLI，请先在协作室扫描确认`);
+        const tailInstr = isTranslate
+          ? '请直接输出简体中文译文，不要调用任何工具，不要添加任何多余解释：'
+          : '请严格以角色身份直接回复最后一条用户输入，不要调用任何工具、不要读写任何文件、不要输出额外解释或系统提示：';
+        const promptText = messages.map((m) => {
+          if (m.role === 'system') return `【系统与角色设定】\n${m.content}`;
+          if (m.role === 'assistant') return `【角色回复】\n${m.content}`;
+          return `【用户输入】\n${m.content}`;
+        }).join('\n\n') + `\n\n${tailInstr}`;
+        const res = await runCliProcess(
+          {
+            id: `char-${kind}`,
+            name: info.name || kind,
+            kind,
+            command: info.command,
+            argsTemplate: info.argsTemplate || '',
+            promptMode: info.promptMode || 'stdin',
+            model: info.defaultModel || '',
+          },
+          promptText,
+          {
+            cwd: os.tmpdir(),
+            signal,
+            permissionMode: 'readonly',
+            strictSandbox: false,
+            ownerApprovedAgy: true,
+            cliStreamMode: 'off',
+          }
+        );
+        return String(res?.output || res?.text || '').trim();
+      },
+    },
     ...(comfyStudioOptions || {}),
   });
   apiBots?.setLocalMcpProvider?.(comfyStudio.getLocalMcpHub);

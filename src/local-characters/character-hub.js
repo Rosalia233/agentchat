@@ -71,7 +71,7 @@ function openings(bot){
   return [...new Set([bot.first_mes,...(bot.alternate_greetings||[])].filter(Boolean).map(s=>substitute(s,bot.name,u)))];
 }
 
-export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=globalThis.fetch}) {
+export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,fetchImpl=globalThis.fetch}) {
   const active=new Map();
   const folder=owner=>{
     if(!owner || typeof owner!=='string')fail('请先登录',401);
@@ -96,10 +96,15 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
   }
   function models(){
     const hub=getCompute();
-    return [...(hub?.listFleetGatewayModels()||[]),...(hub?.characterSlots?.()||[]).map(({id,name,model,engine})=>{
-      const label=model.split(/[\\/]/).pop();
-      return {id,name:[name,engine!==name?engine:'',label!=='local'?label:''].filter(Boolean).join(' · ')};
-    })];
+    const clis=(cliBridge?.list?.()||[]).map(({id,name})=>({id,name}));
+    return [
+      ...(hub?.listFleetGatewayModels()||[]),
+      ...(hub?.characterSlots?.()||[]).map(({id,name,model,engine})=>{
+        const label=model.split(/[\\/]/).pop();
+        return {id,name:[name,engine!==name?engine:'',label!=='local'?label:''].filter(Boolean).join(' · ')};
+      }),
+      ...clis,
+    ];
   }
   function directUrl(value){
     let url;
@@ -148,9 +153,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
       return {ok:true,model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
     }
     if(!key||key.length>160)fail('请选择模型或填写模型名');
-    if(/^(group|pipe|slot|engine):/.test(key)){
+    if(/^(group|pipe|slot|engine|cli):/.test(key)){
       if(!models().some(m=>m.id===key))fail('模型已移除，请刷新列表并重新选择');
-      if(!/^(group|pipe|slot|engine|cloud):/.test(bot.model))bot.custom={model:bot.model,endpoint:bot.endpoint};
+      if(!/^(group|pipe|slot|engine|cloud|cli):/.test(bot.model))bot.custom={model:bot.model,endpoint:bot.endpoint};
       bot.model=key;bot.endpoint='';
     }else if(key==='@custom'){
       if(!bot.custom)fail('请先在电脑上保存自定义模型');
@@ -421,6 +426,16 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
         const msg = data?.choices?.[0]?.message;
         if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
         reply = extractCloudReply(msg);
+      } else if (model.startsWith('cli:')) {
+        if (!cliBridge?.chat) fail('当前运行环境暂不支持订阅 CLI 模型，请更新桌面客户端', 503);
+        await injectRag();
+        try {
+          reply = await cliBridge.chat({ cliId: model, messages, signal, isTranslate: false });
+        } catch (err) {
+          if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('订阅 CLI 响应超时，请稍后重试', 504);
+          fail(err?.message || '订阅 CLI 调用失败，请先在协作室检查该 CLI 是否已登录', 502);
+        }
+        bot.endpoint = '';
       } else if (/^(group|pipe):/.test(model)) {
         if(!compute?.listFleetGatewayModels().some(m=>m.id===model))fail('请重新选择本机模型组');
         const result=await compute.executeFleetGroupChat({model,messages},{botId:bot.id,ownerId:owner,privateData:true,signal});
@@ -606,6 +621,14 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,fetchImpl=gl
       const msg = data?.choices?.[0]?.message;
       if (!msg) fail('云端模型响应格式异常', 502);
       reply = extractCloudReply(msg);
+    } else if (model.startsWith('cli:')) {
+      if (!cliBridge?.chat) fail('当前运行环境暂不支持订阅 CLI 翻译', 503);
+      try {
+        reply = await cliBridge.chat({ cliId: model, messages, signal, isTranslate: true });
+      } catch (err) {
+        if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('订阅 CLI 翻译超时，请稍后重试', 504);
+        fail(err?.message || '订阅 CLI 翻译失败，请检查登录状态', 502);
+      }
     } else if (/^(group|pipe):/.test(model)) {
       if (!compute?.listFleetGatewayModels().some((m) => m.id === model)) fail('请重新选择本机模型组');
       const result = await compute.executeFleetGroupChat({ model, messages }, { botId: bot.id, ownerId: owner, privateData: true, signal });

@@ -156,7 +156,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h7bd578ad';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h179be6f4';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -668,7 +668,7 @@
       const last=log.lastElementChild?.querySelector('.pending-photo');
       if(last){lazy.unobserve(last);last.loading='eager';void last.loadCardPhoto()}
     }
-    const managed=id=>/^(group|pipe|slot|engine):/.test(id);
+    const managed=id=>/^(group|pipe|slot|engine|cli):/.test(id);
     const isCloud=id=>id==='cloud:custom';
     let activeCfgTab='direct';
     function applyCfgTab(tab){

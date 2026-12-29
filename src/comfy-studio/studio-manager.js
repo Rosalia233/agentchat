@@ -1164,6 +1164,7 @@ export function createComfyStudioManager({
   detectComfyDirFn = detectDefaultComfyDir,
   listKnowledgeRooms = () => [],
   resolveWorkflowRoom = null,mobileRoom=null,mobileOrigin="",mobileSync=null,
+  cliBridge = null,
   statfsFn = (p) => fs.promises.statfs(p),
   mirrorOutputMaxBytes = MIRROR_OUTPUT_MAX_BYTES,
   stitchVideosFn = null,
@@ -2314,6 +2315,7 @@ async function polishForStudio(ownerId,wf,input) {
     getKb: () => config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
     getMcp: () => config.disabledStudioExtensions?.includes('local-mcp') ? null : mcpHub,
     getCompute: () => config.disabledStudioExtensions?.includes('compute-hub') ? null : computeHub,
+    cliBridge,
   });
   extensionHost.registerBuiltInExtension({
     manifest:{manifestVersion:1,id:'local-characters',name:'本机酒馆角色',version:'1.0.0',
