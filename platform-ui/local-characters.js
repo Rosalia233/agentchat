@@ -5,6 +5,8 @@
   const sessionKey=()=>typeof state!=='undefined' && state.token;
   let current,contactOwner,contactSession,rows=[],revision=0,refreshAt=0,loading,online=false;
   const inFlightChats=new Map();
+  const chubZhCache=new Map();
+  const chubDetailCache=new Map();
   const remote=()=>!!window.AgentChatBridge||(!window.AgentChatDesktop&&/Android|iPhone|iPad|Mobile|HarmonyOS/i.test(navigator.userAgent));
   async function request(action,body,retry=true){
     const opts=body?{method:'POST',body:JSON.stringify(body)}:{};
@@ -154,7 +156,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h28ea8050';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=hc83d0136';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -1017,13 +1019,18 @@
       const modal=document.createElement('dialog');
       modal.id='ac-chub-modal';
       modal.className='lkb-root ac-chub-modal';
+      let autoZh=false;
+      try{autoZh=localStorage.getItem('ac_chub_auto_zh')==='1';}catch{}
       modal.innerHTML=`
         <header class="ac-card-bar">
           <h3>🌐 社区搜卡 · Chub.ai（本机直连）</h3>
-          <button type="button" class="lkb-btn" data-chub-close>关闭</button>
+          <div class="ac-chub-head-acts">
+            <button type="button" class="lkb-btn${autoZh?' primary':''}" data-chub-zh title="开启后列表、详情与中文搜索全程自动翻译（类似 Edge 自动翻译）">${autoZh?'🌐 全程汉化：开':'🌐 全程汉化'}</button>
+            <button type="button" class="lkb-btn" data-chub-close>关闭</button>
+          </div>
         </header>
-        <div class="ac-chub-toolbar">
-          <input class="lkb-input" data-chub-q placeholder="搜索角色名 / 作品 / 英文标签（如 maid, anime, genshin）…" autocomplete="off">
+        <div class="ac-chub-toolbar" data-chub-toolbar>
+          <input class="lkb-input" data-chub-q placeholder="搜索角色名 / 作品 / 标签（开启汉化支持直接搜中文）…" autocomplete="off">
           <select class="lkb-input" data-chub-sort>
             <option value="download_count">热门下载</option>
             <option value="star_count">最多收藏</option>
@@ -1035,8 +1042,9 @@
         </div>
         <div class="ac-chub-status" data-chub-status>正在连接 Chub.ai 公开角色库…</div>
         <div class="ac-chub-grid" data-chub-grid></div>
-        <footer class="ac-chub-foot">
-          <small>所有角色卡均由你本机直连 Chub.ai 官方公开源下载，不经中转存储。</small>
+        <div class="ac-chub-detail" data-chub-detail hidden></div>
+        <footer class="ac-chub-foot" data-chub-foot>
+          <small>点击封面或标题查看详情 · 所有角色卡均由你本机直连 Chub.ai 官方公开源下载。</small>
           <div class="ac-chub-pager">
             <button type="button" class="lkb-btn" data-chub-prev disabled>上一页</button>
             <span data-chub-page>第 1 页</span>
@@ -1045,18 +1053,267 @@
         </footer>`;
       document.body.append(modal);
       const mq=s=>modal.querySelector(s);
-      let page=1,loadingChub=false;
-      const closeM=()=>{if(modal.open)modal.close();modal.remove();};
+      let page=1,loadingChub=false,currentItems=[],activeDetailItem=null,zhRunToken=0;
+      const closeM=()=>{zhRunToken++;if(modal.open)modal.close();modal.remove();};
       mq('[data-chub-close]').onclick=closeM;
-      modal.oncancel=e=>{e.preventDefault();closeM();};
+      modal.oncancel=e=>{
+        e.preventDefault();
+        if(activeDetailItem){exitDetail();return;}
+        closeM();
+      };
+      async function googleTrans(text,sl='auto',tl='zh-CN'){
+        const r=await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=${tl}&dt=t&q=`+encodeURIComponent(text));
+        if(!r.ok)throw new Error('HTTP '+r.status);
+        const j=await r.json();
+        return Array.isArray(j?.[0])?j[0].map(x=>x?.[0]||'').join(''):text;
+      }
+      async function ensureZhBatch(rawList){
+        const uniq=[...new Set(rawList.map(s=>String(s||'').trim()).filter(s=>s&&!chubZhCache.has(s)&&!/^[\d\s\W]+$/.test(s)))];
+        if(!uniq.length)return;
+        const SEP=' ||| ';
+        const batches=[];
+        let cur=[],curLen=0;
+        for(const s of uniq){
+          const clipped=s.slice(0,900);
+          if(cur.length&&(curLen+clipped.length+SEP.length>1200||cur.length>=14)){
+            batches.push(cur);cur=[];curLen=0;
+          }
+          cur.push(s);curLen+=clipped.length+SEP.length;
+        }
+        if(cur.length)batches.push(cur);
+        for(const batch of batches){
+          if(!modal.isConnected)return;
+          try{
+            const joined=batch.map(s=>s.slice(0,900).replace(/\r?\n+/g,' ')).join(SEP);
+            const res=await googleTrans(joined,'auto','zh-CN');
+            const parts=res.split(/\s*\|\|\|\s*/);
+            if(parts.length===batch.length){
+              batch.forEach((orig,i)=>chubZhCache.set(orig,(parts[i]||orig).trim()));
+            }else{
+              await Promise.all(batch.map(async orig=>{
+                try{chubZhCache.set(orig,(await googleTrans(orig.slice(0,900),'auto','zh-CN')).trim());}
+                catch{chubZhCache.set(orig,orig);}
+              }));
+            }
+          }catch{
+            // ignore transient network error
+          }
+        }
+      }
+      const tx=s=>{const k=String(s||'').trim();return (autoZh&&k&&chubZhCache.has(k))?chubZhCache.get(k):s;};
+      async function doImportItem(item,btn){
+        btn.disabled=true;btn.textContent='导入中…';
+        try{
+          const data=await importChubCard(item.fullPath,q('[data-lore]').checked);
+          closeM();
+          await refresh(data.bot);
+          status.textContent=data.reused?'已打开已有角色':'已从 Chub.ai 导入「'+item.name+'」，选择模型即可聊天';
+        }catch(err){
+          btn.disabled=false;btn.textContent='一键导入';
+          mq('[data-chub-status]').textContent=err?.message||'导入失败，可点原站手动下载 PNG 拖入';
+        }
+      }
+      function exitDetail(){
+        activeDetailItem=null;
+        mq('[data-chub-detail]').hidden=true;
+        mq('[data-chub-grid]').hidden=false;
+        mq('[data-chub-foot]').hidden=false;
+        mq('[data-chub-toolbar]').hidden=false;
+        renderGrid();
+      }
+      async function openDetail(item){
+        activeDetailItem=item;
+        mq('[data-chub-grid]').hidden=true;
+        mq('[data-chub-foot]').hidden=true;
+        mq('[data-chub-toolbar]').hidden=true;
+        const box=mq('[data-chub-detail]');
+        box.hidden=false;
+        const renderDetailBody=(detailNode)=>{
+          if(activeDetailItem!==item||!modal.isConnected)return;
+          const coverSrc=detailNode?.max_res_url||detailNode?.avatar_url||item.avatarUrl||'';
+          const fullDesc=String(detailNode?.description||'').trim();
+          const fullTagline=String(detailNode?.tagline||item.tagline||'').trim();
+          const firstMsg=String(detailNode?.definition?.first_message||'').trim();
+          const altCount=Array.isArray(detailNode?.definition?.alternate_greetings)?detailNode.definition.alternate_greetings.length:0;
+          const topics=Array.isArray(detailNode?.topics)&&detailNode.topics.length?detailNode.topics:(item.topics||[]);
+          const ratingTxt=detailNode?.rating?` · ⭐ ${Number(detailNode.rating).toFixed(1)}`:'';
+          box.innerHTML='';
+          const top=document.createElement('div');
+          top.className='ac-chub-detail-top';
+          const backBtn=document.createElement('button');
+          backBtn.type='button';backBtn.className='lkb-btn';backBtn.textContent='← 返回列表';
+          backBtn.onclick=exitDetail;
+          const topRight=document.createElement('div');
+          topRight.className='ac-chub-head-acts';
+          const link=document.createElement('a');
+          link.className='lkb-btn';link.href=item.sourceUrl;link.target='_blank';link.rel='noopener noreferrer';link.textContent='查看原站 ↗';
+          const impBtn=document.createElement('button');
+          impBtn.type='button';impBtn.className='lkb-btn primary';impBtn.textContent='一键导入';
+          impBtn.onclick=()=>doImportItem(item,impBtn);
+          topRight.append(link,impBtn);
+          top.append(backBtn,topRight);
+
+          const body=document.createElement('div');
+          body.className='ac-chub-detail-body';
+          const left=document.createElement('div');
+          left.className='ac-chub-detail-cover';
+          if(coverSrc){
+            const img=document.createElement('img');
+            img.src=coverSrc;img.alt=item.name;img.referrerPolicy='no-referrer';
+            left.append(img);
+          }
+          const right=document.createElement('div');
+          right.className='ac-chub-detail-info';
+          const h4=document.createElement('h4');h4.textContent=tx(item.name);
+          const meta=document.createElement('div');
+          meta.className='ac-chub-detail-meta';
+          meta.textContent=`@${item.author} · ★${item.starCount}${item.nTokens?` · ${item.nTokens} tok`:''}${ratingTxt}${altCount?` · ${altCount+1} 条开场白`:''}`;
+          const tagsEl=document.createElement('div');tagsEl.className='ac-chub-tags';
+          topics.slice(0,12).forEach(t=>{const sp=document.createElement('span');sp.textContent=tx(t);tagsEl.append(sp);});
+          right.append(h4,meta,tagsEl);
+          if(fullTagline){
+            const tg=document.createElement('p');tg.className='ac-chub-detail-tagline';tg.textContent=tx(fullTagline);
+            right.append(tg);
+          }
+          if(fullDesc&&fullDesc!==fullTagline){
+            const sec=document.createElement('div');sec.className='ac-chub-detail-sec';
+            const lb=document.createElement('b');lb.textContent='作者简介';
+            const pre=document.createElement('pre');pre.textContent=tx(fullDesc);
+            sec.append(lb,pre);
+            right.append(sec);
+          }
+          if(firstMsg){
+            const sec=document.createElement('div');sec.className='ac-chub-detail-sec';
+            const lb=document.createElement('b');lb.textContent='开场白预览';
+            const pre=document.createElement('pre');pre.textContent=tx(firstMsg.slice(0,1200));
+            sec.append(lb,pre);
+            right.append(sec);
+          }
+          if(!detailNode){
+            const loadingHint=document.createElement('small');
+            loadingHint.style.opacity='.7';
+            loadingHint.textContent='正在加载完整角色简介与开场白…';
+            right.append(loadingHint);
+          }
+          body.append(left,right);
+          box.append(top,body);
+        };
+        let detailNode=chubDetailCache.get(item.fullPath)||null;
+        renderDetailBody(detailNode);
+        if(!detailNode){
+          try{
+            const r=await fetch(`https://gateway.chub.ai/api/characters/${item.fullPath}?full=true`,{headers:{Accept:'application/json'}});
+            if(r.ok){
+              const j=await r.json().catch(()=>null);
+              if(j?.node){detailNode=j.node;chubDetailCache.set(item.fullPath,detailNode);}
+            }
+          }catch{}
+          if(activeDetailItem===item)renderDetailBody(detailNode||{});
+        }
+        if(autoZh&&activeDetailItem===item){
+          const tok=++zhRunToken;
+          const texts=[
+            item.name,
+            detailNode?.tagline||item.tagline||'',
+            detailNode?.description||'',
+            String(detailNode?.definition?.first_message||'').slice(0,1200),
+            ...((detailNode?.topics||item.topics||[]).slice(0,12)),
+          ];
+          await ensureZhBatch(texts);
+          if(tok===zhRunToken&&activeDetailItem===item)renderDetailBody(detailNode||{});
+        }
+      }
+      function renderGrid(){
+        const grid=mq('[data-chub-grid]');
+        grid.replaceChildren(...currentItems.map(item=>{
+          const card=document.createElement('article');
+          card.className='ac-chub-card';
+          const imgWrap=document.createElement('div');
+          imgWrap.className='ac-chub-cover is-clickable';
+          imgWrap.title='点击查看角色卡详情';
+          imgWrap.onclick=()=>openDetail(item);
+          if(item.avatarUrl){
+            const img=document.createElement('img');
+            img.src=item.avatarUrl;img.alt=item.name;img.loading='lazy';img.referrerPolicy='no-referrer';
+            imgWrap.append(img);
+          }
+          const info=document.createElement('div');
+          info.className='ac-chub-info';
+          const title=document.createElement('b');
+          title.className='is-clickable';
+          title.title='点击查看角色卡详情';
+          title.textContent=tx(item.name);
+          title.onclick=()=>openDetail(item);
+          const meta=document.createElement('small');
+          meta.textContent=`@${item.author} · ★${item.starCount}${item.nTokens?` · ${item.nTokens} tok`:''}`;
+          const desc=document.createElement('p');desc.textContent=tx(item.tagline||'暂无简介');
+          const tags=document.createElement('div');tags.className='ac-chub-tags';
+          (item.topics||[]).slice(0,4).forEach(t=>{const sp=document.createElement('span');sp.textContent=tx(t);tags.append(sp);});
+          const foot=document.createElement('div');foot.className='ac-chub-actions';
+          const link=document.createElement('a');
+          link.href=item.sourceUrl;link.target='_blank';link.rel='noopener noreferrer';link.textContent='原站 ↗';
+          const impBtn=document.createElement('button');
+          impBtn.type='button';impBtn.className='lkb-btn primary';impBtn.textContent='一键导入';
+          impBtn.onclick=()=>doImportItem(item,impBtn);
+          foot.append(link,impBtn);
+          info.append(title,meta,desc,tags,foot);
+          card.append(imgWrap,info);
+          return card;
+        }));
+      }
+      async function translateCurrentView(){
+        if(!autoZh)return;
+        const tok=++zhRunToken;
+        if(activeDetailItem){
+          const item=activeDetailItem;
+          const detailNode=chubDetailCache.get(item.fullPath)||{};
+          await ensureZhBatch([
+            item.name,
+            detailNode.tagline||item.tagline||'',
+            detailNode.description||'',
+            String(detailNode.definition?.first_message||'').slice(0,1200),
+            ...((detailNode.topics||item.topics||[]).slice(0,12)),
+          ]);
+          if(tok===zhRunToken&&activeDetailItem===item)openDetail(item);
+          return;
+        }
+        const texts=[];
+        for(const it of currentItems){
+          texts.push(it.name);
+          if(it.tagline)texts.push(it.tagline);
+          for(const t of (it.topics||[]).slice(0,4))texts.push(t);
+        }
+        await ensureZhBatch(texts);
+        if(tok===zhRunToken&&!activeDetailItem)renderGrid();
+      }
+      mq('[data-chub-zh]').onclick=()=>{
+        autoZh=!autoZh;
+        try{localStorage.setItem('ac_chub_auto_zh',autoZh?'1':'0');}catch{}
+        const btn=mq('[data-chub-zh]');
+        btn.classList.toggle('primary',autoZh);
+        btn.textContent=autoZh?'🌐 全程汉化：开':'🌐 全程汉化';
+        if(autoZh){
+          void translateCurrentView();
+        }else{
+          zhRunToken++;
+          if(activeDetailItem)openDetail(activeDetailItem);
+          else renderGrid();
+        }
+      };
       async function search(nextPage=1){
         if(loadingChub)return;
         loadingChub=true;page=Math.max(1,nextPage);
+        if(activeDetailItem)exitDetail();
         mq('[data-chub-status]').textContent='正在从 Chub.ai 加载角色卡…';
         mq('[data-chub-go]').disabled=true;
         try{
+          let rawQ=mq('[data-chub-q]').value.trim();
+          let searchQ=rawQ;
+          if(autoZh&&rawQ&&/[\u4e00-\u9fff]/.test(rawQ)){
+            try{searchQ=(await googleTrans(rawQ,'zh-CN','en')).trim()||rawQ;}catch{}
+          }
           const params={
-            query:mq('[data-chub-q]').value.trim(),
+            query:searchQ,
             sort:mq('[data-chub-sort]').value,
             nsfw:mq('[data-chub-nsfw]').checked,
             page,
@@ -1070,52 +1327,14 @@
               res=await searchChubDirect(params);
             }else throw e;
           }
-          const list=Array.isArray(res.items)?res.items:[];
-          mq('[data-chub-status]').textContent=list.length?`共找到 ${res.total||list.length} 张角色卡 · 当前第 ${page} 页`:'没有搜到匹配的角色卡，试试换个英文关键词或开启 NSFW。';
+          currentItems=Array.isArray(res.items)?res.items:[];
+          const qHint=(searchQ&&searchQ!==rawQ)?`（已自动转英文词「${searchQ}」搜索）`:'';
+          mq('[data-chub-status]').textContent=currentItems.length?`共找到 ${res.total||currentItems.length} 张角色卡 · 当前第 ${page} 页${qHint}`:'没有搜到匹配的角色卡，试试换个关键词或开启 NSFW。';
           mq('[data-chub-page]').textContent=`第 ${page} 页`;
           mq('[data-chub-prev]').disabled=page<=1;
-          mq('[data-chub-next]').disabled=list.length<18;
-          const grid=mq('[data-chub-grid]');
-          grid.replaceChildren(...list.map(item=>{
-            const card=document.createElement('article');
-            card.className='ac-chub-card';
-            const imgWrap=document.createElement('div');
-            imgWrap.className='ac-chub-cover';
-            if(item.avatarUrl){
-              const img=document.createElement('img');
-              img.src=item.avatarUrl;img.alt=item.name;img.loading='lazy';img.referrerPolicy='no-referrer';
-              imgWrap.append(img);
-            }
-            const info=document.createElement('div');
-            info.className='ac-chub-info';
-            const title=document.createElement('b');title.textContent=item.name;
-            const meta=document.createElement('small');
-            meta.textContent=`@${item.author} · ★${item.starCount}${item.nTokens?` · ${item.nTokens} tok`:''}`;
-            const desc=document.createElement('p');desc.textContent=item.tagline||'暂无简介';
-            const tags=document.createElement('div');tags.className='ac-chub-tags';
-            (item.topics||[]).slice(0,4).forEach(t=>{const sp=document.createElement('span');sp.textContent=t;tags.append(sp);});
-            const foot=document.createElement('div');foot.className='ac-chub-actions';
-            const link=document.createElement('a');
-            link.href=item.sourceUrl;link.target='_blank';link.rel='noopener noreferrer';link.textContent='原站 ↗';
-            const impBtn=document.createElement('button');
-            impBtn.type='button';impBtn.className='lkb-btn primary';impBtn.textContent='一键导入';
-            impBtn.onclick=async()=>{
-              impBtn.disabled=true;impBtn.textContent='导入中…';
-              try{
-                const data=await importChubCard(item.fullPath,q('[data-lore]').checked);
-                closeM();
-                await refresh(data.bot);
-                status.textContent=data.reused?'已打开已有角色':'已从 Chub.ai 导入「'+item.name+'」，选择模型即可聊天';
-              }catch(err){
-                impBtn.disabled=false;impBtn.textContent='一键导入';
-                mq('[data-chub-status]').textContent=err?.message||'导入失败，可点原站手动下载 PNG 拖入';
-              }
-            };
-            foot.append(link,impBtn);
-            info.append(title,meta,desc,tags,foot);
-            card.append(imgWrap,info);
-            return card;
-          }));
+          mq('[data-chub-next]').disabled=currentItems.length<18;
+          renderGrid();
+          if(autoZh)void translateCurrentView();
         }catch(err){
           mq('[data-chub-status]').textContent=err?.message||'搜索 Chub.ai 失败，请检查网络或代理';
         }finally{
