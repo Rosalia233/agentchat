@@ -213,6 +213,8 @@
             <select id="ac-role-model" class="lkb-input" data-model aria-label="切换角色使用的模型"></select>
             <button type="button" class="lkb-btn" data-model-refresh>刷新</button>
             <button type="button" class="lkb-btn" data-open-vault title="统一管理云端 API / 本机模型方案，一处配置全处复用">🗂 模型库</button>
+            <button type="button" class="lkb-btn" data-open-memory title="查看/提炼本角色专属长期记忆（与小柚/桐子/椿花完全隔离）">🧠 记忆</button>
+            <button type="button" class="lkb-btn" data-open-gallery title="管理角色图库并一键导入 ComfyUI 创作台成品图">🖼️ 图库</button>
             <button type="button" class="lkb-btn" data-open-doctor title="3 秒一键体检引擎、显卡、本地模型、CLI 与手机中继">🩺 体检</button>
           </div>
           <div class="ac-model-row ac-username-row">
@@ -1700,6 +1702,24 @@
               return '已切换到模型库方案';
             });
           },
+        });
+      };
+    }
+    if(q('[data-open-memory]')){
+      q('[data-open-memory]').hidden=remote();
+      q('[data-open-memory]').onclick=()=>{
+        if(!bot)return;
+        window.AgentChatCharacterExtras?.openMemory?.({botId:bot.id,botName:bot.name});
+      };
+    }
+    if(q('[data-open-gallery]')){
+      q('[data-open-gallery]').hidden=remote();
+      q('[data-open-gallery]').onclick=()=>{
+        if(!bot)return;
+        window.AgentChatCharacterExtras?.openGallery?.({
+          botId:bot.id,
+          botName:bot.name,
+          onChanged:()=>{void call('detail',{id:bot.id,view:'chat'}).then(d=>{if(d?.bot?.gallery)bot.gallery=d.bot.gallery;}).catch(()=>{});},
         });
       };
     }

@@ -2379,6 +2379,46 @@ async function polishForStudio(ownerId,wf,input) {
       },
     ],
   });
+  const comfyOutputsBridge = {
+    listRecent(ownerId) {
+      const dir = path.join(outputsRoot, safeOwnerSlug(ownerId || gatewayOwner));
+      if (!fs.existsSync(dir)) return [];
+      const entries = fs.readdirSync(dir)
+        .filter((f) => /\.(?:png|jpe?g|webp)$/i.test(f))
+        .map((f) => {
+          try {
+            const st = fs.statSync(path.join(dir, f));
+            return { filename: f, mtimeMs: st.mtimeMs, size: st.size };
+          } catch { return null; }
+        })
+        .filter((x) => x && x.size > 64 && x.size <= 4 * 1024 * 1024)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, 20);
+      return entries.map((e) => {
+        const ext = path.extname(e.filename).toLowerCase().slice(1);
+        const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : (ext === 'webp' ? 'image/webp' : 'image/png');
+        let thumb = '';
+        try {
+          // 仅对 <= 1.2MB 的成品图直接内联缩略预览，大图仍支持一键导入
+          if (e.size <= 1.2 * 1024 * 1024) {
+            thumb = `data:${mime};base64,${fs.readFileSync(path.join(dir, e.filename)).toString('base64')}`;
+          }
+        } catch {}
+        return { filename: e.filename, size: e.size, mtimeMs: e.mtimeMs, thumb };
+      });
+    },
+    readImage(ownerId, filename) {
+      const safeName = path.basename(String(filename || '').trim());
+      if (!/\.(?:png|jpe?g|webp)$/i.test(safeName)) return null;
+      const full = path.join(outputsRoot, safeOwnerSlug(ownerId || gatewayOwner), safeName);
+      if (!fs.existsSync(full)) return null;
+      const buf = fs.readFileSync(full);
+      if (buf.length < 64 || buf.length > 4 * 1024 * 1024) return null;
+      const ext = path.extname(safeName).toLowerCase().slice(1);
+      const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : (ext === 'webp' ? 'image/webp' : 'image/png');
+      return { filename: safeName, src: `data:${mime};base64,${buf.toString('base64')}` };
+    },
+  };
   const characters = createCharacterHub({
     dataDir,
     getKb: () => config.disabledStudioExtensions?.includes('local-knowledge') ? null : knowledgeHub,
@@ -2386,6 +2426,7 @@ async function polishForStudio(ownerId,wf,input) {
     getCompute: () => config.disabledStudioExtensions?.includes('compute-hub') ? null : computeHub,
     cliBridge,
     modelVault,
+    comfyOutputs: comfyOutputsBridge,
   });
   extensionHost.registerBuiltInExtension({
     manifest: {
@@ -2424,14 +2465,16 @@ async function polishForStudio(ownerId,wf,input) {
     manifest:{manifestVersion:1,id:'local-characters',name:'本机酒馆角色',version:'1.0.0',
       description:'本机 PNG 角色卡、世界书与私密对话',category:'knowledge',
       permissions:['read_status','config'],capabilities:['local_characters']},
-    routes:['overview','detail','avatar','model','import','chat','delete','community','translate'].map(action=>({
+    routes:['overview','detail','avatar','model','import','chat','delete','community','translate','memory','gallery'].map(action=>({
       method:action==='overview'?'GET':'POST',path:'/api/collab/comfy/characters/'+action,
       actionType:['detail','avatar','overview','community'].includes(action)?'read_status':'config',
       localOnly:true,allowWhenDisabled:false,
       handler:async({req,res,json,ownerId,readBody})=>{
         try {
           if(action==='overview')return json(200,characters.overview(ownerId));
-          const input=await readBody(action==='import'?12*1024*1024:32768);
+          const input=await readBody(['import','gallery'].includes(action)?12*1024*1024:32768);
+          if(action==='memory')return json(200,await characters.memoryOp(ownerId,input));
+          if(action==='gallery')return json(200,await characters.galleryOp(ownerId,input));
           if(action==='community')return json(200,await characters.searchCommunity(input));
           if(action==='translate')return json(200,await characters.translate(ownerId,input));
           if(action==='avatar')return json(200,input.small?await characters.smallAvatar(ownerId,input.id):characters.avatar(ownerId,input.id));

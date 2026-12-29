@@ -7,6 +7,16 @@ import { parseCharacterPng, loreText, CharacterError, singleIllustration } from 
 import { localEndpoint } from '../local-knowledge/local-vectors.js';
 import { runLocalToolChat } from '../local-mcp/model-tools.js';
 import { LOCAL_MODEL_URL, wakeLocalModel, isLocalModelUp } from '../local-model-wake.js';
+import {
+  addCharacterMemory,
+  deleteCharacterMemory,
+  formatCharacterMemoryBlock,
+  loadCharacterMemories,
+  parseExtractedMemories,
+  recallCharacterMemories,
+  setCharacterMemoryEnabled,
+  updateCharacterMemory,
+} from './character-memory.js';
 
 function fail(message,status=400) {throw Object.assign(new CharacterError(message),{status});}
 function persist(file,value) {
@@ -71,7 +81,7 @@ function openings(bot){
   return [...new Set([bot.first_mes,...(bot.alternate_greetings||[])].filter(Boolean).map(s=>substitute(s,bot.name,u)))];
 }
 
-export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,modelVault=null,fetchImpl=globalThis.fetch}) {
+export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,modelVault=null,comfyOutputs=null,fetchImpl=globalThis.fetch}) {
   const active=new Map();
   const pendingTurns=new Map();
   const folder=owner=>{
@@ -510,8 +520,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const wantZh=bot.forceZh===true||input.forceZh===true||hadZhPrefix;
       const wantGuide=input.storyGuide!==undefined?Boolean(input.storyGuide):(hadGuidePrefix||bot.storyGuide!==false);
       const cardRequiresStatus=/<[a-z0-9_]*status[a-z0-9_]*>|StatusBlock|状态栏/i.test(`${bot.description||''}\n${bot.scenario||''}\n${bot.personality||''}`);
+      const recalledMemories=recallCharacterMemories(fileKey,`${text}\n${priorHistory.slice(-4).map(m=>m?.content||'').join('\n')}`);
+      const memoryBlock=formatCharacterMemoryBlock(recalledMemories);
       const systemWithUser=substitute(system,bot.name,userLabel)
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
+        +memoryBlock
         +'\n【剧情一致性】严格贴合角色卡既有世界观、人物设定与当前场景自然推进，严禁无故编造超自然、修仙、玄幻、突发灾难或无关第三方闯入等突兀事件。'
         +(cardRequiresStatus?'\n【状态栏保持】角色卡设定包含状态栏格式要求，请在每次回复正文结束后完整输出闭合的状态栏标签（如 <StatusBlock>...</StatusBlock>），不要遗漏。':'')
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
@@ -839,6 +852,177 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     return { ok: true, translated, engine: 'model' };
   }
 
+  async function memoryOp(owner, input = {}) {
+    const bot = load(owner, input.id);
+    const base = location(owner, bot.id);
+    const op = String(input.op || 'list').trim();
+    if (op === 'list') {
+      const store = loadCharacterMemories(base);
+      return { ok: true, enabled: store.enabled, items: store.items };
+    }
+    if (op === 'toggle') {
+      const store = setCharacterMemoryEnabled(base, input.enabled !== false);
+      return { ok: true, enabled: store.enabled, items: store.items };
+    }
+    if (op === 'add') {
+      const { item, store, deduplicated } = addCharacterMemory(base, input);
+      return { ok: true, item, deduplicated, enabled: store.enabled, items: store.items };
+    }
+    if (op === 'update') {
+      const { item, store } = updateCharacterMemory(base, input.memoryId, input);
+      return { ok: true, item, enabled: store.enabled, items: store.items };
+    }
+    if (op === 'delete') {
+      const { store } = deleteCharacterMemory(base, input.memoryId);
+      return { ok: true, enabled: store.enabled, items: store.items };
+    }
+    if (op === 'extract') {
+      const recent = (bot.messages || []).slice(-12);
+      if (recent.length < 2) fail('对话轮次太少，先和角色多聊几句再提炼长期记忆');
+      const userLabel = bot.userName || '你';
+      const transcript = recent
+        .map((m) => `${m.role === 'user' ? userLabel : bot.name}：${String(m.content || '').replace(/<([a-z0-9_]*status[a-z0-9_]*)>[\s\S]*?<\/\1>/gi, '').replace(/<options>[\s\S]*?(?:<\/options>|$)/gi, '').trim().slice(0, 420)}`)
+        .join('\n');
+      const promptMsgs = [
+        {
+          role: 'system',
+          content: '你是角色扮演长期记忆提炼助手。请从下面的对话片段中提炼 2 到 4 条最值得长期记住的关键事实（重要剧情事件、关系进展、双方约定、角色或用户的喜好）。只返回 JSON 数组，每项格式为 {"kind":"event|relation|preference|fact","summary":"30字以内的客观中文记忆","tags":["关键词"],"importance":3}，不要输出任何多余解释。',
+        },
+        { role: 'user', content: transcript },
+      ];
+      const model = String(bot.model || 'local').trim();
+      const signal = AbortSignal.timeout(90000);
+      let rawReply = '';
+      if (model === 'cloud:custom' || model.startsWith('vault:')) {
+        const cfg = model.startsWith('vault:')
+          ? modelVault?.resolve?.(model)
+          : (bot.cloud?.endpoint && bot.cloud?.model ? { endpoint: bot.cloud.endpoint, model: bot.cloud.model, apiKey: bot.cloud.apiKey || '', isLocal: false } : null);
+        if (!cfg) fail('当前角色未配置可用的模型，请先在顶部选择模型');
+        if (cfg.isLocal) {
+          const r = await runLocalToolChat({ endpoint: cfg.endpoint, model: cfg.model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 512, temperature: 0.2, signal });
+          rawReply = r.reply;
+        } else {
+          const headers = { 'Content-Type': 'application/json' };
+          if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
+          const resp = await fetchImpl(resolveCloudChatUrl(cfg.endpoint), {
+            method: 'POST', headers, signal,
+            body: JSON.stringify({ model: cfg.model, messages: promptMsgs, max_tokens: 512, temperature: 0.2, stream: false }),
+          });
+          if (!resp.ok) fail(`模型提炼记忆失败（HTTP ${resp.status}）`, 502);
+          const data = await resp.json().catch(() => null);
+          rawReply = extractCloudReply(data?.choices?.[0]?.message);
+        }
+      } else if (model.startsWith('cli:')) {
+        if (!cliBridge?.chat) fail('当前环境不支持 CLI 提炼记忆', 503);
+        rawReply = await cliBridge.chat({ cliId: model, messages: promptMsgs, signal, isTranslate: true });
+      } else {
+        const compute = getCompute();
+        const managed = /^(slot|engine):/.test(model);
+        const slot = managed ? compute?.characterSlots?.().find((s) => s.id === model) : null;
+        const endpoint = directUrl(slot?.endpoint || bot.endpoint);
+        const r = await runLocalToolChat({ endpoint: endpoint.href, model: slot?.model || model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 512, temperature: 0.2, signal })
+          .catch(() => fail('本机模型提炼记忆失败，请确认本地模型已启动', 502));
+        rawReply = r.reply;
+      }
+      const extracted = parseExtractedMemories(rawReply);
+      if (!extracted.length) fail('本轮对话暂未提炼出新的关键记忆，可手动添加');
+      let addedCount = 0;
+      let latestStore = loadCharacterMemories(base);
+      for (const item of extracted) {
+        try {
+          const res = addCharacterMemory(base, item);
+          if (!res.deduplicated) addedCount++;
+          latestStore = res.store;
+        } catch {}
+      }
+      return { ok: true, addedCount, extractedCount: extracted.length, enabled: latestStore.enabled, items: latestStore.items };
+    }
+    fail('未知记忆操作');
+  }
+
+  async function galleryOp(owner, input = {}) {
+    const bot = load(owner, input.id);
+    const file = location(owner, bot.id) + '.gallery';
+    const op = String(input.op || 'list').trim();
+    const readGallery = () => {
+      try {
+        return bot.galleryNames?.length ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+      } catch { return []; }
+    };
+    if (op === 'list') {
+      const list = readGallery();
+      const comfyRecent = (await Promise.resolve(comfyOutputs?.listRecent?.(owner)).catch(() => [])) || [];
+      return {
+        ok: true,
+        items: list.map((p, i) => ({ index: i + 1, name: p.name, src: p.src })),
+        comfyRecent,
+      };
+    }
+    return exclusive(owner, bot.id, async () => {
+      const list = readGallery();
+      if (op === 'upload' || op === 'import_comfy') {
+        let name = '';
+        let src = '';
+        if (op === 'import_comfy') {
+          if (!comfyOutputs?.readImage) fail('当前环境暂不支持从创作台导入图片', 503);
+          const fn = path.basename(String(input.filename || '').trim());
+          if (!fn) fail('请选择要导入的创作台成品图');
+          const img = await comfyOutputs.readImage(owner, fn);
+          if (!img?.src) fail('找不到该创作台成品图或格式不支持', 404);
+          const ext = path.extname(fn) || '.png';
+          const rawLabel = String(input.sceneName || '').replace(/[\\/<>:"|?*\r\n]/g, '').trim().slice(0, 80);
+          name = rawLabel ? (/\.(?:jpe?g|png|webp|gif)$/i.test(rawLabel) ? rawLabel : `${rawLabel}${ext}`) : fn;
+          src = img.src;
+        } else {
+          const rawLabel = String(input.name || '').replace(/[\\/<>:"|?*\r\n]/g, '').trim().slice(0, 120);
+          name = /\.(?:jpe?g|png|webp|gif)$/i.test(rawLabel) ? rawLabel : `${rawLabel || '角色立绘'}.png`;
+          src = String(input.src || '');
+        }
+        const photo = singleIllustration(name, src);
+        const idx = list.findIndex((p) => p.name === photo.name);
+        if (idx === -1) list.push(photo); else list[idx] = photo;
+        if (list.length > 32 || list.reduce((sum, p) => sum + p.src.length, 0) > 16 * 1024 * 1024) {
+          fail('角色图库容量已满（最多 32 张、合计约 12 MB）');
+        }
+        persist(file, JSON.stringify(list));
+        bot.galleryNames = list.map((p) => p.name);
+        bot.updatedAt = Date.now();
+        save(owner, bot);
+        return {
+          ok: true,
+          image: idx === -1 ? list.length : idx + 1,
+          items: list.map((p, i) => ({ index: i + 1, name: p.name, src: p.src })),
+        };
+      }
+      if (op === 'rename') {
+        const index = Number(input.index);
+        if (!Number.isInteger(index) || index < 1 || index > list.length) fail('图片编号无效');
+        const oldName = list[index - 1].name;
+        const ext = path.extname(oldName) || '.png';
+        const rawLabel = String(input.sceneName || '').replace(/[\\/<>:"|?*\r\n]/g, '').trim().slice(0, 80);
+        if (!rawLabel) fail('请输入新的场景名称');
+        const nextName = /\.(?:jpe?g|png|webp|gif)$/i.test(rawLabel) ? rawLabel : `${rawLabel}${ext}`;
+        list[index - 1].name = nextName;
+        persist(file, JSON.stringify(list));
+        bot.galleryNames = list.map((p) => p.name);
+        bot.updatedAt = Date.now();
+        save(owner, bot);
+        return { ok: true, items: list.map((p, i) => ({ index: i + 1, name: p.name, src: p.src })) };
+      }
+      if (op === 'delete') {
+        const index = Number(input.index);
+        if (!Number.isInteger(index) || index < 1 || index > list.length) fail('图片编号无效');
+        list.splice(index - 1, 1);
+        persist(file, JSON.stringify(list));
+        bot.galleryNames = list.map((p) => p.name);
+        bot.updatedAt = Date.now();
+        save(owner, bot);
+        return { ok: true, items: list.map((p, i) => ({ index: i + 1, name: p.name, src: p.src })) };
+      }
+      fail('未知图库操作');
+    });
+  }
+
   function abort(owner,id) {
     const file=location(owner,id);
     const ctrl=active.get(file);
@@ -856,7 +1040,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     fs.rmSync(file+'.png',{force:true});
     fs.rmSync(file+'.gallery',{force:true});
     fs.rmSync(file+'.thumb',{force:true});
+    fs.rmSync(file+'.memory.json',{force:true});
     return {ok:true};
   }
-  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,translate,chat,abort,remove,dispose(){for(const c of active.values())c.abort();}};
+  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,abort,remove,dispose(){for(const c of active.values())c.abort();}};
 }
