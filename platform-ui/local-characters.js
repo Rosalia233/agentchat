@@ -525,7 +525,7 @@
       return [...new Set(run)];
     }
     function syncStopButton(){
-      const active=Boolean(bot&&inFlightChats.has(bot.id));
+      const active=Boolean(bot&&(inFlightChats.has(bot.id)||bot.pending));
       const stopBtn=q('[data-stop-chat]');
       const sendBtn=q('[data-send-chat]');
       if(stopBtn)stopBtn.hidden=!active;
@@ -534,18 +534,20 @@
     if(q('[data-stop-chat]'))q('[data-stop-chat]').onclick=()=>{
       if(!bot)return;
       const entry=inFlightChats.get(bot.id);
-      if(!entry)return;
-      entry.aborted=true;
-      entry.stopMobileStream?.();
-      try{entry.ctrl?.abort();}catch{}
-      inFlightChats.delete(bot.id);
+      if(entry){
+        entry.aborted=true;
+        entry.stopMobileStream?.();
+        try{entry.ctrl?.abort();}catch{}
+        inFlightChats.delete(bot.id);
+        rememberChat({...bot,messages:entry.baseMessages});
+        bot.messages=entry.baseMessages;
+        const inp=q('[data-text]');
+        if(inp&&!inp.value&&entry.userText)inp.value=entry.userText;
+      }
+      bot.pending=null;
       request('chat',{id:bot.id,abort:true}).catch(()=>{});
-      rememberChat({...bot,messages:entry.baseMessages});
-      bot.messages=entry.baseMessages;
-      history(entry.baseMessages);
+      history(bot.messages||[]);
       syncStopButton();
-      const inp=q('[data-text]');
-      if(inp&&!inp.value&&entry.userText)inp.value=entry.userText;
       status.textContent='已停止生成';
     };
     function sendChatMessage(rawText){
@@ -1033,11 +1035,19 @@
       if(sgIn)sgIn.checked=sg;
       renderSessionMenu();
       modelMenu();
-      const pending=inFlightChats.get(bot.id);
-      if(pending&&pending.owner===owner){
-        const disp=[...(bot.messages||[]),{role:'user',content:pending.userText},{role:'assistant',content:pending.partial||'正在思考回复…',pending:true}];
+      const localPending=inFlightChats.get(bot.id);
+      const serverPending=bot.pending||null;
+      const activePending=(localPending&&localPending.owner===owner)
+        ? {userText:localPending.userText,partial:localPending.partial||serverPending?.partial||''}
+        : (serverPending?{userText:serverPending.userText||'',partial:serverPending.partial||''}:null);
+      if(activePending){
+        const disp=[
+          ...(bot.messages||[]),
+          ...(activePending.userText?[{role:'user',content:activePending.userText}]:[]),
+          {role:'assistant',content:activePending.partial||'正在思考回复…',pending:true},
+        ];
         history(disp);
-        status.textContent='等待角色回复…（后台生成中）';
+        status.textContent='等待角色回复…（后台持续流式生成中）';
       }else{
         history(bot.messages);
       }
@@ -1695,6 +1705,8 @@
         const nextMsgs=Array.isArray(res?.bot?.messages)?res.bot.messages:null;
         if(!nextMsgs)return;
         const remotePending=res?.bot?.pending||null;
+        bot.pending=remotePending;
+        syncStopButton();
         const displayMsgs=remotePending
           ? [
               ...nextMsgs,
@@ -1705,6 +1717,7 @@
         const prevKey=bot._syncSig||'';
         const nextKey=`${nextMsgs.length}|${nextMsgs.at(-1)?.role||''}|${nextMsgs.at(-1)?.content?.slice(-64)||''}|${remotePending?remotePending.userText.slice(0,32)+':'+remotePending.partial.length:''}`;
         if(prevKey===nextKey)return;
+        const onlyPartialGrew=Boolean(remotePending&&bot.messages?.length===nextMsgs.length&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content);
         bot._syncSig=nextKey;
         const log=q('[data-messages]');
         const wasReading=log&&(log.scrollHeight-log.scrollTop-log.clientHeight>64);
@@ -1715,8 +1728,15 @@
         const contact=rows.find(b=>b.id===targetId);
         if(contact){contact.updatedAt=Date.now();contact.preview=(remotePending?.partial||nextMsgs.at(-1)?.content||'').slice(0,70);redraw();}
         rememberChat({...bot,messages:displayMsgs});
-        history(displayMsgs);
-        if(wasReading&&log)log.scrollTop=oldTop;
+        const pendingBubble=onlyPartialGrew?log?.querySelector('[data-pending="true"] .ac-msg-body'):null;
+        if(pendingBubble&&remotePending?.partial){
+          pendingBubble.textContent=remotePending.partial;
+          if(!wasReading&&log)log.scrollTop=log.scrollHeight;
+        }else{
+          history(displayMsgs);
+          if(wasReading&&log)log.scrollTop=oldTop;
+        }
+        if(!remotePending&&status.textContent.includes('生成'))status.textContent='已同步最新回复';
       }catch{}finally{syncingBg=false;}
     }
     const onResumeSync=()=>{if(!document.hidden)void silentSync();};
@@ -1724,7 +1744,12 @@
     window.addEventListener('focus',onResumeSync);
     window.addEventListener('pageshow',onResumeSync);
     window.addEventListener('online',onResumeSync);
-    const syncTimer=setInterval(()=>{void silentSync();},4000);
+    let syncTick=0;
+    const syncTimer=setInterval(()=>{
+      syncTick++;
+      // 若远端正在流式生成（退出重进或另一端在生成），每 1.2s 顺滑拉取增量；空闲时每 3.6s 静默检查一次
+      if(bot?.pending||syncTick%3===0)void silentSync();
+    },1200);
     const watchdog=setInterval(()=>{if(!alive())close();},500);
     function close(){
       lazy.disconnect();clearInterval(watchdog);clearInterval(syncTimer);
