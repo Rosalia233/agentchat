@@ -2328,7 +2328,7 @@ async function polishForStudio(ownerId,wf,input) {
       method:action==='overview'?'GET':'POST',path:'/api/collab/comfy/characters/'+action,
       actionType:['detail','avatar','overview','community'].includes(action)?'read_status':'config',
       localOnly:true,allowWhenDisabled:false,
-      handler:async({res,json,ownerId,readBody})=>{
+      handler:async({req,res,json,ownerId,readBody})=>{
         try {
           if(action==='overview')return json(200,characters.overview(ownerId));
           const input=await readBody(action==='import'?12*1024*1024:32768);
@@ -2341,11 +2341,15 @@ async function polishForStudio(ownerId,wf,input) {
           if(action==='import')return json(200,await characters.importPng(ownerId,input));
           if(action==='chat'&&input.abort===true)return json(200,characters.abort(ownerId,input.id));
           if(action==='chat'&&input.stream===true&&res){
+            const corsOrigin=String(req?.headers?.origin||'').trim()||'*';
             res.writeHead(200,{
               'content-type':'text/event-stream; charset=utf-8',
               'cache-control':'no-cache, no-store',
               connection:'keep-alive',
               'x-accel-buffering':'no',
+              'access-control-allow-origin':corsOrigin,
+              'access-control-allow-private-network':'true',
+              vary:'Origin',
             });
             const sendEv=(obj)=>{if(!res.writableEnded)res.write(`data: ${JSON.stringify(obj)}\n\n`);};
             try{
