@@ -674,6 +674,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     return { ok: true, translated, engine: 'model' };
   }
 
+  function abort(owner,id) {
+    const file=location(owner,id);
+    const ctrl=active.get(file);
+    if(ctrl){try{ctrl.abort();}catch{}return {ok:true,aborted:true};}
+    return {ok:true,aborted:false};
+  }
   function remove(owner,id) {
     const bot=load(owner,id);
     const file=location(owner,id);
@@ -687,5 +693,5 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     fs.rmSync(file+'.thumb',{force:true});
     return {ok:true};
   }
-  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,translate,chat,remove,dispose(){for(const c of active.values())c.abort();}};
+  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,translate,chat,abort,remove,dispose(){for(const c of active.values())c.abort();}};
 }

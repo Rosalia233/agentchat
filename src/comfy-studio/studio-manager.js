@@ -1494,6 +1494,7 @@ async function polishForStudio(ownerId,wf,input) {
         if(action==='import')return await characters.importPng(owner,{png:input.png,importLore:input.importLore!==false,view:input.view},allowed);
         // The phone can select an existing fleet model but cannot redirect the PC to another endpoint.
         if(action==='translate')return await characters.translate(owner,{id:input.id,text:input.text});
+        if(action==='chat'&&input.abort===true)return characters.abort(owner,input.id);
         if(action==='chat')return await characters.chat(owner,{
           id:input.id,
           text:input.text,
@@ -2336,6 +2337,7 @@ async function polishForStudio(ownerId,wf,input) {
           if(action==='import'&&input.attach===true)return json(200,await characters.attach(ownerId,input));
           if(action==='import'&&input.chubPath)return json(200,await characters.importFromChub(ownerId,input));
           if(action==='import')return json(200,await characters.importPng(ownerId,input));
+          if(action==='chat'&&input.abort===true)return json(200,characters.abort(ownerId,input.id));
           if(action==='chat'&&input.stream===true&&res){
             res.writeHead(200,{
               'content-type':'text/event-stream; charset=utf-8',

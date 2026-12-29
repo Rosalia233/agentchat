@@ -8,13 +8,16 @@
   const chubZhCache=new Map();
   const chubDetailCache=new Map();
   const remote=()=>!!window.AgentChatBridge||(!window.AgentChatDesktop&&/Android|iPhone|iPad|Mobile|HarmonyOS/i.test(navigator.userAgent));
-  async function request(action,body,retry=true,onStream=null){
+  async function request(action,body,retry=true,onStream=null,extSignal=null){
     const opts=body?{method:'POST',body:JSON.stringify(body)}:{};
     if(typeof onStream==='function')opts.onStream=onStream;
+    if(extSignal)opts.signal=extSignal;
     const callRemote = async (canRetry) => {
       const token=state.token;
       if(!token)throw Error('请先登录 AC');
       const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),action==='chat'?135000:action==='import'?90000:20000);
+      const onExtAbort=()=>ctrl.abort();
+      if(extSignal){if(extSignal.aborted)ctrl.abort();else extSignal.addEventListener('abort',onExtAbort,{once:true});}
       try{
         const res=await fetch('/studio/characters/'+action,{...opts,signal:ctrl.signal,credentials:'omit',redirect:'error',cache:'no-store',
           headers:{authorization:'Bearer '+token,'content-type':'application/json'}});
@@ -28,8 +31,11 @@
         }
         const hint={401:'请重新登录 AC',403:'请用同一账号登录电脑，并在创作台打开同账号访问',404:'请先更新电脑端角色功能，或重新打开角色列表',413:'图片太大，请选择较小的 PNG 原图',503:'请确认电脑已联网且 AC 正在运行'};
         throw Object.assign(Error(hint[res.status]||result?.error||'电脑未响应，请检查电脑上的模型'),{status:res.status});
-      }catch(e){throw e.status?e:Error('与电脑的连接中断，请确认电脑在线后重新打开角色查看结果')}
-      finally{clearTimeout(timer)}
+      }catch(e){
+        if(extSignal?.aborted)throw Object.assign(Error('已停止生成'),{aborted:true});
+        throw e.status?e:Error('与电脑的连接中断，请确认电脑在线后重新打开角色查看结果');
+      }
+      finally{clearTimeout(timer);if(extSignal)extSignal.removeEventListener('abort',onExtAbort);}
     };
     if(!remote()){
       const api=window.AgentChatCollabBridge?.privateLocalApi;
@@ -222,7 +228,8 @@
           </div><button type="button" class="lkb-btn" data-earlier hidden>查看更早消息</button>
           <div data-messages role="log" aria-label="本机对话"></div>
           <form class="ac-card-bar"><input class="lkb-input" aria-label="消息" data-text required maxlength="4000" placeholder="发送给本机角色…" autocomplete="off">
-            <button type="submit" class="lkb-btn primary">发送</button></form>
+            <button type="button" class="lkb-btn danger" data-stop-chat hidden>⏹ 停止</button>
+            <button type="submit" class="lkb-btn primary" data-send-chat>发送</button></form>
         </section>
       </div><output role="status"></output>`;
     dialog.classList.toggle('card-private',!!friend);
@@ -503,12 +510,35 @@
       if(run.length<2||run.length>6)return [];
       return [...new Set(run)];
     }
+    function syncStopButton(){
+      const active=Boolean(bot&&inFlightChats.has(bot.id));
+      const stopBtn=q('[data-stop-chat]');
+      const sendBtn=q('[data-send-chat]');
+      if(stopBtn)stopBtn.hidden=!active;
+      if(sendBtn)sendBtn.hidden=active;
+    }
+    if(q('[data-stop-chat]'))q('[data-stop-chat]').onclick=()=>{
+      if(!bot)return;
+      const entry=inFlightChats.get(bot.id);
+      if(!entry)return;
+      entry.aborted=true;
+      try{entry.ctrl?.abort();}catch{}
+      inFlightChats.delete(bot.id);
+      request('chat',{id:bot.id,abort:true}).catch(()=>{});
+      rememberChat({...bot,messages:entry.baseMessages});
+      bot.messages=entry.baseMessages;
+      history(entry.baseMessages);
+      syncStopButton();
+      const inp=q('[data-text]');
+      if(inp&&!inp.value&&entry.userText)inp.value=entry.userText;
+      status.textContent='已停止生成';
+    };
     function sendChatMessage(rawText){
       const input=q('[data-text]');
       const msgText=String(rawText??input?.value??'').trim();
       if(!bot || !msgText)return;
       if(inFlightChats.has(bot.id)){
-        status.textContent='上一条消息正在等待回复，请稍候…';
+        status.textContent='上一条消息正在等待回复，可点「⏹ 停止」取消';
         return;
       }
       const targetBot=bot;
@@ -529,17 +559,20 @@
       ];
       if(input&&rawText==null)input.value='';
       q('[data-opening]').hidden=true;
-      status.textContent='已发送，等待角色回复…（可自由切换其他会话，回复会在后台继续生成）';
+      status.textContent='已发送，等待角色回复…（可点「⏹ 停止」中止，或自由切换其他会话）';
       history(optimistic);
       rememberChat({...targetBot,messages:optimistic});
-      const entry={owner:targetOwner,userText:msgText,startedAt:Date.now(),partial:''};
+      const ctrl=new AbortController();
+      const entry={owner:targetOwner,userText:msgText,startedAt:Date.now(),partial:'',ctrl,aborted:false,baseMessages};
       inFlightChats.set(targetBotId,entry);
+      syncStopButton();
       const isViewing=()=>Boolean(current?.dialog?.open&&current.getBot?.()?.id===targetBotId);
       const runSend=async()=>{
         if(customChanged&&!remote())await saveModel('');
         const useStream=!remote();
         let lastPaint=0;
         const onDelta=useStream?(delta)=>{
+          if(entry.aborted)return;
           entry.partial+=delta;
           const now=Date.now();
           if(now-lastPaint<60)return;
@@ -552,9 +585,10 @@
             if(log.scrollHeight-log.scrollTop-log.clientHeight<120)log.scrollTop=log.scrollHeight;
           }
         }:null;
-        return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,stream:useStream,view:'chat'},true,onDelta);
+        return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,stream:useStream,view:'chat'},true,onDelta,ctrl.signal);
       };
       runSend().then(result=>{
+        if(entry.aborted)return;
         inFlightChats.delete(targetBotId);
         const finalMessages=result.delta
           ? baseMessages.concat(result.messages).slice(-60)
@@ -573,10 +607,16 @@
             if(result.delta&&activeBot.more)current.dialog.querySelector('[data-earlier]').hidden=false;
           }
           current.renderHistory(finalMessages);
+          current.syncStop?.();
           const st=current.dialog.querySelector('output');
           if(st)st.textContent=result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成');
         }
       }).catch(async err=>{
+        if(entry.aborted||err?.aborted||ctrl.signal.aborted){
+          inFlightChats.delete(targetBotId);
+          if(isViewing())current.syncStop?.();
+          return;
+        }
         // 手机切后台/锁屏/网关超时（30-60s）时，电脑端通常仍在后台继续推理并保存：
         // 不要立刻回滚“吞掉”用户消息，而是保留气泡并每 3 秒静默轮询最多 90 秒，拿到回复立刻上屏！
         const isTransient=!err?.status||err.status>=500||err.status===408;
@@ -588,9 +628,10 @@
             if(pendingBubble&&!entry.partial)pendingBubble.textContent='电脑仍在生成回复，正在自动同步…';
           }
           const deadline=Date.now()+90000;
-          while(Date.now()<deadline){
+          while(Date.now()<deadline&&!entry.aborted){
             try{
               const fresh=await request('detail',{id:targetBotId,view:'chat'});
+              if(entry.aborted)return;
               const freshMsgs=Array.isArray(fresh?.bot?.messages)?fresh.bot.messages:null;
               if(freshMsgs&&(freshMsgs.length>baseMessages.length||freshMsgs.at(-1)?.content!==baseMessages.at(-1)?.content)){
                 inFlightChats.delete(targetBotId);
@@ -601,6 +642,7 @@
                   const activeBot=current.getBot();
                   if(activeBot)activeBot.messages=freshMsgs;
                   current.renderHistory(freshMsgs);
+                  current.syncStop?.();
                   const st=current.dialog.querySelector('output');
                   if(st)st.textContent='已自动同步最新回复';
                 }
@@ -609,6 +651,7 @@
             }catch{}
             await new Promise(ok=>setTimeout(ok,3000));
           }
+          if(entry.aborted)return;
         }
         inFlightChats.delete(targetBotId);
         rememberChat({...targetBot,messages:baseMessages});
@@ -616,12 +659,14 @@
           const activeBot=current.getBot();
           if(activeBot)activeBot.messages=baseMessages;
           current.renderHistory(baseMessages);
+          current.syncStop?.();
           const st=current.dialog.querySelector('output');
           if(st)st.textContent=String(err?.message||'').trim()||'回复失败，请检查模型状态后重试';
           const inp=current.dialog.querySelector('[data-text]');
           if(inp&&!inp.value)inp.value=msgText;
         }
       }).finally(()=>{
+        if(isViewing())current.syncStop?.();
         if(alive()&&input&&!input.disabled&&isViewing())input.focus();
       });
     }
@@ -868,6 +913,7 @@
       }else{
         history(bot.messages);
       }
+      syncStopButton();
       if(!bot.compact)describe();
     }
     function describe(){
@@ -993,7 +1039,7 @@
       await refresh(data.bot);
       return data.reused?'已打开已有角色':'已添加到好友。在顶部选择模型即可聊天。';
     });
-    current={dialog,load,friend,close,getBot:()=>bot,renderHistory:history};
+    current={dialog,load,friend,close,getBot:()=>bot,renderHistory:history,syncStop:syncStopButton};
     q('[data-delete]').hidden=remote()||!!friend;
     if(q('[data-chub-entry]'))q('[data-chub-entry]').hidden=remote();
     if(remote()){
