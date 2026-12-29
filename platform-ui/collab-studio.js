@@ -3189,8 +3189,8 @@
           <pre class="collab-approval-cmd">${esc(req.command || '')}</pre>
         </details>
         <div class="collab-approval-actions">
-          <button type="button" class="collab-btn sm primary" data-decision="approve-all" title="本轮后续所有需要确认的操作都自动放行，不再打断">✅ 本轮全部允许</button>
-          <button type="button" class="collab-btn sm" data-decision="approve-same" title="本轮后续同一类操作自动放行">同类都允许</button>
+          <button type="button" class="collab-btn sm primary" data-decision="approve-all" ${req.kind==='web-once'?'hidden':''} title="本轮后续所有需要确认的操作都自动放行，不再打断">✅ 本轮全部允许</button>
+          <button type="button" class="collab-btn sm" data-decision="approve-same" ${req.kind==='web-once'?'hidden':''} title="本轮后续同一类操作自动放行">同类都允许</button>
           <button type="button" class="collab-btn sm" data-decision="approve">仅允许这次</button>
           <button type="button" class="collab-btn sm rethink" data-decision="rethink" title="暂不执行，让模型再深度思考一轮是否真的需要此高危操作或改用更安全方案">🧠 复核</button>
           <button type="button" class="collab-btn sm danger" data-decision="reject">❌ 拒绝</button>
@@ -6479,7 +6479,7 @@
             <div class="cm-card-head"><b>${esc(a.actorName || '执行师')}</b><span class="collab-memory-state is-proposed">${esc(a.reason || '敏感操作')}</span></div>
             <p class="cm-card-text">${esc(a.summaryZh || summarizeApprovalCommandZh(a.command, a.reason))}</p>
             <div class="cm-card-actions">
-              <button type="button" class="collab-btn sm primary" data-inbox-appr="${esc(a.approvalId)}" data-dec="approve-all">✅ 本轮全部允许</button>
+              <button type="button" class="collab-btn sm primary" data-inbox-appr="${esc(a.approvalId)}" data-dec="approve-all" ${a.kind==='web-once'?'hidden':''}>✅ 本轮全部允许</button>
               <button type="button" class="collab-btn sm" data-inbox-appr="${esc(a.approvalId)}" data-dec="approve">仅允许这次</button>
               <button type="button" class="collab-btn sm danger" data-inbox-appr="${esc(a.approvalId)}" data-dec="reject">❌ 拒绝</button>
             </div>
@@ -12715,6 +12715,7 @@
           <div class="collab-deliverable-preview">${esc(previewText)}${String(shown.content || '').length > 220 && !splitDeliverableNextSteps(shown.content).nextSteps ? '…' : ''}</div>
           <div class="collab-deliverable-actions">
             <button type="button" class="collab-btn sm primary" id="collab-open-reader">📖 宽屏阅读</button>
+            ${del.lessonDraft && activeVer === del.version ? '<button type="button" class="collab-btn sm" id="collab-save-lesson">审核经验草稿</button>' : ''}
             <button type="button" class="collab-btn sm" id="collab-quote-del">↩ 引用追问</button>
             <button type="button" class="collab-btn sm" id="collab-copy-del">📋 复制</button>
           </div>
@@ -12741,6 +12742,7 @@
         renderInspectorBody();
       };
       $('#collab-open-reader').onclick = () => openDeliverableReaderModal(activeVer);
+      $('#collab-save-lesson')?.addEventListener('click', () => openSaveSkillModal(del.lessonDraft, '验收经验'));
       $('#collab-quote-del').onclick = () => {
         studio.pendingQuote = {
           id: `del-v${activeVer}`,
@@ -13141,10 +13143,10 @@
             ],
       },
       'deepseek-cli': {
-        docsUrl: 'https://www.npmjs.com/package/@deepseek/dsh',
+        docsUrl: 'https://www.npmjs.com/package/@deepseek-ai/dsh',
         loginHint: '装好后运行 dsh 完成授权或凭据配置，即可免填 Key 调用',
         commands: [
-          { id: 'dsh', label: 'npm 安装 DeepSeek Harness (dsh)（推荐）', cmd: 'npm i -g @deepseek/dsh' },
+          { id: 'dsh', label: 'npm 安装 DeepSeek Harness (dsh)（推荐）', cmd: 'npm i -g @deepseek-ai/dsh' },
           { id: 'opencode', label: '备选：安装 OpenCode CLI', cmd: 'npm i -g opencode-ai' },
         ],
       },
@@ -13890,7 +13892,11 @@
           </div>
           ${(isHttp || m.kind === 'apibot') ? `
             <label class="collab-check" style="margin:6px 0;"><input type="checkbox" class="cm-tools" ${m.enableTools !== false ? 'checked' : ''}> 启用工作区工具（受房间权限限制）</label>
-            <details><summary>工具调用方式</summary>
+            <details class="cm-capabilities" style="grid-column:1/-1;min-width:0;overflow-wrap:anywhere">
+              <summary style="cursor:pointer">工具与权限 · ${m.enableTools===false?'已关':({inline:'文本兼容',native:'原生调用'}[m.toolProtocol]||'自动识别')}</summary>
+              <div style="display:grid;gap:8px;padding:10px 0;font-size:12px;line-height:1.6">
+              <span>基础工具 · 代码定位、差异对比、定向测试与静态布局检查。写入和执行遵守房间权限。</span>
+              <span class="cm-probe-result" role="status">点「测试」验证调用和回传。</span>
               <label>协议 <select class="cm-tool-protocol">
                 <option value="auto">自动识别</option>
                 <option value="native" ${m.toolProtocol === 'native' ? 'selected' : ''}>原生调用</option>
@@ -13898,7 +13904,12 @@
               </select></label>
               ${m.kind === 'apibot' ? `<label class="collab-check"><input type="checkbox" class="cm-local-mcp" ${m.allowLocalMcp === true ? 'checked' : ''}> 允许本机扩展（MCP）</label>
                 <p>仅限本人独享、只用同一本地 Bot 的完全权限工作流。需先开启 Bot 命令模式，并在扩展中授权自动调用和本地私有数据。</p>` : ''}
-              <p>绑定工作目录后点「测试」，用临时回执验证工具调用，不读取项目。仅支持文本的模型可选文本兼容。</p>
+              <label class="collab-check"><input class="cm-browser" type="checkbox" ${m.allowBrowser?'checked':''}> 隔离 Edge 实操与截图</label>
+              <label class="collab-check"><input class="cm-research" type="checkbox" ${m.allowResearch?'checked':''}> 联网查资料（每次先确认）</label>
+              ${m.kind==='apibot'?`<label class="collab-check"><input class="cm-knowledge" type="checkbox" ${m.allowKnowledge?'checked':''}> 已绑定的知识库（限本地 Bot）</label>`:''}
+              <span>扩展仅在本机私人工作流中可用。Edge 仅运行独立 HTML，截图保存在 .collab-scratch。知识库仅限使用同一个本机 Bot 的房间。</span>
+              <button type="button" class="collab-btn sm cm-tool-log">查看调用记录</button>
+              </div>
             </details>
           ` : ''}
           ${isHttp && !needsInlineUrl ? `
@@ -14061,6 +14072,9 @@
           }
           if ($('.cm-tools', card)) m.enableTools = $('.cm-tools', card).checked;
           if ($('.cm-tool-protocol', card)) m.toolProtocol = $('.cm-tool-protocol', card).value;
+          for (const [key,cls] of [['allowBrowser','.cm-browser'],['allowResearch','.cm-research'],['allowKnowledge','.cm-knowledge']]) {
+            if ($(cls, card)) m[key] = $(cls, card).checked;
+          }
           if ($('.cm-local-mcp', card)) m.allowLocalMcp = $('.cm-local-mcp', card).checked;
           if ($('.cm-retries', card)) m.maxRetries = Number($('.cm-retries', card).value);
           if ($('.cm-spec', card)) m.specialty = $('.cm-spec', card).value;
@@ -14476,7 +14490,17 @@
             }
           };
         }
+        const logButton = $('.cm-tool-log', card);
+        if (logButton) logButton.onclick = () => {
+          studio.sandboxFilter = m.name;
+          $('#collab-ins-tabs [data-tab="sandbox"]')?.click();
+        };
+        const status = text => {
+          const el = $('.cm-probe-result', card);
+          if (el) el.textContent = text;
+        };
         $('.cm-test', card).onclick = async () => {
+          status('正在验证连接与工具回传…');
           syncCard();
           const btn = $('.cm-test', card);
           btn.disabled = true;
@@ -14490,6 +14514,8 @@
               body: JSON.stringify({ memberId: m.id }),
               signal: AbortSignal.timeout(140000),
             });
+            status(res.toolProbe?.roundTrip ? (res.toolProbe.mode==='native'?'原生':'文本兼容')+'调用和回传成功'
+              : res.toolProbe?.tested ? res.toolProbe.error || '工具未验证' : '仅验证了文本连接。请绑定工作目录并启用工具。');
             if (res.toolProbe?.tested && res.toolProbe.ok && res.toolProbe.roundTrip) {
               showToast(`「${m.name}」✅ 连通正常（文本 ✅ · ${res.toolProbe.mode === 'native' ? '原生' : '文本兼容'}工具调用与回传已验证）`, 'ok', 5000);
             } else if (res.toolProbe?.tested) {
@@ -14498,6 +14524,7 @@
               showToast(`「${m.name}」✅ 连接正常：${res.reply}`, 'ok', 4500);
             }
           } catch (err) {
+            status('测试未完成，请检查服务地址、模型和协议。');
             const msg = err?.name === 'TimeoutError' ? '测试超时（超过 140 秒未返回）' : err.message;
             showToast(`「${m.name}」测试失败：${msg}`, 'error', 5000);
           } finally {

@@ -197,8 +197,7 @@
             <button type="button" class="lkb-btn" data-save-username>保存称呼</button>
           </div>
           <label class="ac-zh-toggle"><input type="checkbox" data-force-zh> 强制角色用简体中文回复（英文卡也能直接中文聊）</label>
-          <details data-config><summary>角色设定与模型设置</summary>
-            <p data-profile></p>
+          <details data-config><summary>模型接口设置（本机 / 云端 API）</summary>
             <div data-direct><label>本机 OpenAI 接口<input class="lkb-input" data-endpoint placeholder="http://127.0.0.1:18088/v1"></label>
               <label>模型名<input class="lkb-input" data-name maxlength="160"></label><button type="button" class="lkb-btn primary" data-save-model>保存本机模型</button></div>
             <div data-cloud hidden>
@@ -208,6 +207,7 @@
               <button type="button" class="lkb-btn primary" data-save-cloud>保存并使用云端模型</button>
             </div>
           </details>
+          <details data-card-profile><summary>角色设定原文</summary><p data-profile></p></details>
           <details data-card-info><summary>开场白与世界书</summary><div data-preview></div></details>
           <label data-opening hidden>选择开场白<select class="lkb-input" data-greeting></select></label>
           </div><button type="button" class="lkb-btn" data-earlier hidden>查看更早消息</button>
@@ -612,7 +612,8 @@
       q('[data-cloud-key]').placeholder=bot.cloud?.hasApiKey?'已保存密钥，留空则沿用':'sk-...';
       q('[data-direct]').hidden=remote()||selected||usingCloud;
       q('[data-cloud]').hidden=remote()||!usingCloud;
-      q('[data-config] summary').textContent=remote()?'角色设定':'角色设定与模型设置';
+      q('[data-config]').hidden=remote();
+      q('[data-config] summary').textContent='模型接口设置（本机 / 云端 API）';
       customChanged=false;
     }
     async function saveModel(key){

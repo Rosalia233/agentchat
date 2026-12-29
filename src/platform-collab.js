@@ -67,7 +67,9 @@ import {
   runOpenAiToolLoop,
   splitShellCommandSegments,
 } from './platform-collab-tools.js';
-import { privateExtensions } from './collab/private-extensions.js';
+import { specificRework, balanceIndependent, handoffEvidence, lessonDraft } from './collab/agent-coordination.js';
+import { memberExtensions } from './collab/member-extensions.js';
+import { resolveInsideWorkspace } from './platform-collab-tools.js';
 import { probeMemberTools, protocolOf } from './collab/api-capabilities.js';
 import {
   aggregateRunUsage,
@@ -4346,10 +4348,10 @@ export function resolveCliInstallRecipe(id, platform = process.platform) {
           ],
     },
     'deepseek-cli': {
-      docsUrl: 'https://www.npmjs.com/package/@deepseek/dsh',
+      docsUrl: 'https://www.npmjs.com/package/@deepseek-ai/dsh',
       loginHint: '装好后运行 dsh 完成授权或凭据配置，即可免填 Key 调用',
       commands: [
-        { id: 'dsh', label: 'npm 安装 DeepSeek Harness (dsh)（推荐）', cmd: 'npm i -g @deepseek/dsh' },
+        { id: 'dsh', label: 'npm 安装 DeepSeek Harness (dsh)（推荐）', cmd: 'npm i -g @deepseek-ai/dsh' },
         { id: 'opencode', label: '备选：安装 OpenCode CLI', cmd: 'npm i -g opencode-ai' },
       ],
     },
@@ -5278,6 +5280,7 @@ export function isQuotaFailureTaskOutput(entry) {
 export function getMemberQuotaPoolKey(member) {
   if (!member) return '';
   const k = String(member.kind || '').trim().toLowerCase();
+  if (k === 'apibot' && member.botId) return 'apibot:' + member.botId;
   if (k === 'http-openai') {
     const base = String(member.baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
     const model = String(member.model || '').trim().toLowerCase();
@@ -5294,6 +5297,7 @@ export function sharesQuotaPool(a, b) {
   const ka = String(a.kind || '').trim().toLowerCase();
   const kb = String(b.kind || '').trim().toLowerCase();
   if (!ka || ka !== kb) return false;
+  if (ka === 'apibot') return Boolean(a.botId && a.botId === b.botId);
   if (ka !== 'custom-cli' && isCliMemberKind(ka)) {
     return true;
   }
@@ -5821,6 +5825,9 @@ function sanitizeMemberInput(m, prevMember = null, minTimeoutMs = 15000) {
       enableTools: src.enableTools !== false,
       toolProtocol: protocolOf(src.toolProtocol),
       allowLocalMcp: src.allowLocalMcp === true,
+      allowBrowser: src.allowBrowser === true,
+      allowKnowledge: src.allowKnowledge === true,
+      allowResearch: src.allowResearch === true,
       maxTokens: Number.isFinite(Number(src.maxTokens)) && Number(src.maxTokens) > 0 ? Math.min(262144, Math.round(Number(src.maxTokens))) : 32768,
       temperature: Number.isFinite(Number(src.temperature)) ? Math.max(0, Math.min(2, Number(src.temperature))) : 0.5,
       timeoutMs,
@@ -7450,7 +7457,7 @@ export function createCollabRoutes({
     // 集中授权：总指挥本轮已点过「本轮全部允许 / 同类全部允许」时直接放行，不再反复打断（规划闸门永不自动跳过）
     const runForGrant = activeRuns.get(room.id);
     const grant = runForGrant?.approvalGrant;
-    if (!isPlanGate && grant && (grant.all || grant.reasons?.has(reasonKey))) {
+    if (!isPlanGate && normKind !== 'web-once' && grant && (grant.all || grant.reasons?.has(reasonKey))) {
       pushRoomMessage(room, {
         type: 'system',
         senderName: '安全确认',
@@ -8659,6 +8666,9 @@ export function createCollabRoutes({
           enableTools: m.enableTools !== false,
           toolProtocol: protocolOf(m.toolProtocol),
           allowLocalMcp: m.allowLocalMcp === true,
+          allowBrowser: m.allowBrowser === true,
+          allowKnowledge: m.allowKnowledge === true,
+          allowResearch: m.allowResearch === true,
           contextWindow: Number(m.contextWindow) || 0,
           effectiveContextWindow: resolveMemberContextWindow(m, lastDiscovered, apiBotObj),
           priority: Math.max(1, Math.min(10, Math.round(Number(m.priority) || 5))),
@@ -8720,21 +8730,52 @@ export function createCollabRoutes({
 
   const mergeTempWorktree = applyWorktreeChanges;
 
+  function isMissingExplicitPath(p) {
+    const s = String(p || '').trim();
+    if (!s || (!/[\\/]/.test(s) && !/^[a-zA-Z]:/.test(s))) return false;
+    try { return !fs.existsSync(s); } catch { return true; }
+  }
+
+  function healVersionedWindowsAppsPathSync(stalePath) {
+    if (process.platform !== 'win32' || !isWindowsAppsPath(stalePath)) return '';
+    const m = /^([a-zA-Z]:[\\/].*?[\\/]WindowsApps)[\\/]([^\\/]+?)(?:_\d+(?:\.\d+)+_[^\\/]+)[\\/](.+)$/i.exec(String(stalePath || '').trim());
+    if (!m) return '';
+    const [, rootDir, pkgPrefix, subPath] = m;
+    try {
+      if (!fs.existsSync(rootDir)) return '';
+      const dirs = fs.readdirSync(rootDir)
+        .filter((d) => d.toLowerCase().startsWith((pkgPrefix + '_').toLowerCase()))
+        .sort()
+        .reverse();
+      for (const d of dirs) {
+        const cand = path.join(rootDir, d, subPath);
+        if (fs.existsSync(cand)) return cand;
+      }
+    } catch { /* WindowsApps directory listing may require Appx fallback */ }
+    return '';
+  }
+
   function resolveRuntimeMember(member) {
     if (!member || !member.kind || member.kind === 'custom-cli' || member.kind === 'apibot' || member.kind === 'http-openai') {
       return member;
     }
     const cliInfo = (lastDiscovered?.clis || []).find((c) => c.id === member.kind);
+    let savedCmd = String(member.command || '').trim();
+    if (savedCmd && isMissingExplicitPath(savedCmd)) {
+      const healedWinApp = healVersionedWindowsAppsPathSync(savedCmd);
+      if (healedWinApp) savedCmd = healedWinApp;
+      else if (cliInfo?.available && cliInfo.command && !isMissingExplicitPath(cliInfo.command)) savedCmd = cliInfo.command;
+    }
     if (cliInfo && cliInfo.available && cliInfo.command) {
       return {
         ...member,
-        // 保留用户自定义的 command / argsTemplate / promptMode / extraArgs / env，仅在留空时补全默认探测值
-        command: String(member.command || '').trim() || cliInfo.command,
+        // 保留用户自定义的 command / argsTemplate / promptMode / extraArgs / env；若原路径因软件升级失效则自动切回最新探测路径
+        command: savedCmd || cliInfo.command,
         argsTemplate: String(member.argsTemplate || '').trim() || cliInfo.argsTemplate,
         promptMode: String(member.promptMode || '').trim() || cliInfo.promptMode,
       };
     }
-    return member;
+    return savedCmd && savedCmd !== member.command ? { ...member, command: savedCmd } : member;
   }
 
   async function runCliProcess(rawMember, promptText, { cwd, signal, onChunk, onTestEvent, onModelFallback = null, onHeartbeat = null, configuredModelOverride = '', heartbeatIntervalMs = cliHeartbeatIntervalMs, waitingOutputThresholdMs = cliWaitingOutputThresholdMs, exitPipeGraceMs = cliExitPipeGraceMs, imagePaths = [], permissionMode = 'workspace', strictSandbox = false, ownerApprovedAgy = false, skipModelAlias = false, skipClaudeStreamJson = false, cliStreamMode = '', skipWorkbuddyPermFlags = false, priorStreamUsage = null, resumeSessionId = '', dshPreTotals: priorDshPreTotals = null, priorFailedCalls = 0, creativeRoomId = '', creativeWorkspaceDir = '' }, skipEffort = false, skipDshSandbox = false) {
@@ -8745,7 +8786,28 @@ export function createCollabRoutes({
     if (strictSandbox && isAgyCliMember(member) && !ownerApprovedAgy) {
       throw Object.assign(new Error(AGY_CO_COMMANDER_BLOCK_MSG), { collabNoSideEffects: true, collabPreDispatchValidation: true, collabCliFailedCalls: priorFailedCalls });
     }
-    const cmd = String(member.command || '').trim();
+    let cmd = String(member.command || '').trim();
+    if (cmd && isMissingExplicitPath(cmd)) {
+      let healed = healVersionedWindowsAppsPathSync(cmd);
+      if (!healed && member.kind === 'codex-cli' && isWindowsAppsPath(cmd)) {
+        healed = await findWindowsAppCodex().catch(() => '');
+      }
+      if (!healed && member.kind && member.kind !== 'custom-cli') {
+        try {
+          const fresh = await discoverLocalHarnesses({ force: true });
+          const hit = (fresh?.clis || []).find((c) => c.id === member.kind && c.available && c.command && !isMissingExplicitPath(c.command));
+          if (hit?.command) healed = hit.command;
+        } catch { /* ignore */ }
+      }
+      if (healed) {
+        console.warn(`[collab] CLI path auto-healed (${member.kind}): ${cmd} -> ${healed}`);
+        cmd = healed;
+        member.command = healed;
+        if (rawMember && typeof rawMember === 'object' && rawMember.command && isMissingExplicitPath(rawMember.command)) {
+          rawMember.command = healed;
+        }
+      }
+    }
     if (!cmd) throw Object.assign(new Error(`「${member.name}」所选工具尚未在本机安装或可用，请先在左侧点击「↻ 扫描」或改选其他已就绪成员`), { collabNoSideEffects: true, collabPreDispatchValidation: true, collabCliFailedCalls: priorFailedCalls });
 
     let tempZcodeConfigFile = '';
@@ -10220,7 +10282,10 @@ export function createCollabRoutes({
             fileReadsOnly,
             isolatedFilesOnly,
             scratchWriteOnly,
-            extraTools: comfyExtraTools || privateExtensions({
+            extraTools: comfyExtraTools || memberExtensions({
+              resolveFile: file=>resolveInsideWorkspace(cwd,file,{strictSandbox:true}),
+              approve: info=>requestRoomApproval(room,info),
+              getKnowledge: ()=>comfyStudio.getRoomKnowledge?.(),
               room, member, apiBots, signal, local: isLocalExec && run?.localExecution === true, permissionMode,
               restricted: strictSandbox || permPolicy.strictSandbox || fileReadsOnly || isolatedFilesOnly ||
                 scratchWriteOnly || isAssistantTurn || Boolean(planScopeGuard || blockedWritePaths?.length),
@@ -10234,7 +10299,7 @@ export function createCollabRoutes({
               if (isCollabTestCommand(event.command)) onTestEvent(event);
               else if (!isGuaranteedReadOnlyCommand(event.command) && !isScratchOnlyCleanupCommand(event.command)) onTestEvent({ workspaceMayHaveChanged: true });
             }),
-            systemPrompt: loopSystemPrompt,
+            systemPrompt: loopSystemPrompt + (run?.resumeFrom && !fileReadsOnly && !isolatedFilesOnly ? resumeNote(run.resumeFrom) : ''),
             userPrompt: promptBody,
             workspaceDir: cwd,
             contextWindow: loopContextWindow,
@@ -12722,7 +12787,7 @@ export function createCollabRoutes({
             sameMember: false,
           })}`
           : '';
-        const bkSystemPrompt = `${systemPrompt}\n\n【${bkTag}说明】原负责成员「${member.name}」因故异常中止（${String(err.message || '').slice(0, 180)}）。现在由你作为「${bk.name}」全面接管并独立完成该环节全部要求，确保团队产出完整不受影响。${bkRecoveryNote}`;
+        const bkSystemPrompt = `${systemPrompt}\n\n【${bkTag}说明】原负责成员「${member.name}」因故异常中止（${String(err.message || '').slice(0, 180)}）。现在由你作为「${bk.name}」全面接管并独立完成该环节全部要求，确保团队产出完整不受影响。${bkRecoveryNote}${handoffEvidence(task)}`;
         try {
           const bkRes = await runSingleMemberAttempt({
             room,
@@ -12971,6 +13036,11 @@ export function createCollabRoutes({
       .then(async (runUsage) => {
         if (controller.signal.aborted) return;
         const ok = !runInfo.failed;
+        if (room.deliverable && runInfo.reviewPassed === true && !room.groupId && !room.collaborators?.length &&
+            runInfo.localExecution === true && !room.deliverable.pendingDecision) {
+          const draft = lessonDraft(runInfo, room.tasks);
+          if (draft) room.deliverable.lessonDraft = draft;
+        }
         await finishRecovery(!ok && runInfo.transportInterrupted);
         emitEvent(room.id, 'run-end', {
           ok,
@@ -15078,6 +15148,10 @@ export function createCollabRoutes({
           coalesceSameCliWrites: true,
         });
         if (directLead) plannedTasks = pinLeadTasks(plannedTasks, lead, leadExecMode.leadCanExecute);
+        if (!directLead && !diffClassify.coupled && !isStrictPlanMode && !planSharedContract) {
+          plannedTasks = balanceIndependent(plannedTasks, allDoers, m=>memberCanUseLocalTools(m, room,
+            m.kind==='apibot' ? lastDiscovered?.apiBots?.find(b=>b.id===m.botId) : null), sharesQuotaPool);
+        }
         const isLeadFastDelegated = !directLead && parsedPlan.fastDelegate === true
           && !isStrictPlanMode
           && plannedTasks.length === 1
@@ -16014,6 +16088,8 @@ export function createCollabRoutes({
         return rankFeedbackRework(rows.filter(r => eligible.includes(r.original) && !r.task.replayUnsafe),
           Math.max(2,Math.ceil(rows.length / Math.max(1,room.maxReviewReworkRounds ?? 2))));
       }
+      const scoped = specificRework(txt, eligible);
+      if (scoped) return scoped;
       const mentioned = eligible.filter((r) => {
         const name = String(r.member.name || '').trim();
         if (!name) return false;
@@ -21202,6 +21278,7 @@ export function createCollabRoutes({
     room.pausedRun = {
       toolsCompleted: room.runRecovery?.toolsCompleted || 0,
       recentFiles: [...(room.runRecovery?.recentFiles || [])],
+      lastTest: room.runRecovery?.lastTest,
       recoveryPending: Boolean(room.runRecovery?.pending?.length),
       triggeredBy: running.triggeredBy, localExecution: running.localExecution,
       originalRunId: running.runId || '',
@@ -24825,7 +24902,7 @@ export function createCollabRoutes({
       }
       const kind = String(rec.kind || 'command');
       const isPlanGate = kind.startsWith('plan-');
-      const decision = isPlanGate && (rawDecision === 'approve-all' || rawDecision === 'approve-same')
+      const decision = (isPlanGate || kind === 'web-once') && (rawDecision === 'approve-all' || rawDecision === 'approve-same')
         ? 'approve'
         : rawDecision;
       if (!isPlanGate && (decision === 'approve-all' || decision === 'approve-same')) {
@@ -24836,7 +24913,7 @@ export function createCollabRoutes({
           else run.approvalGrant.reasons.add(rec.reason);
         }
         const batch = [...pendingApprovals.values()].filter((p) => p.roomId === room.id
-          && !String(p.kind || 'command').startsWith('plan-')
+          && p.kind !== 'web-once' && !String(p.kind || 'command').startsWith('plan-')
           && (decision === 'approve-all' || p.reason === rec.reason));
         for (const p of batch) {
           p.resolve({ decision: 'approve', feedback: '' });
@@ -25373,6 +25450,9 @@ export function createCollabRoutes({
         enableTools: raw.enableTools !== false,
         toolProtocol: protocolOf(raw.toolProtocol),
         allowLocalMcp: raw.allowLocalMcp === true,
+        allowBrowser: raw.allowBrowser === true,
+        allowKnowledge: raw.allowKnowledge === true,
+        allowResearch: raw.allowResearch === true,
         ...(raw.env ? { env: normalizeMemberEnv(raw.env) } : {}),
       };
       if (kind === 'apibot' && !cand.botId) return null;
