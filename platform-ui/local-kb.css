@@ -353,10 +353,16 @@ html[data-theme=light] #ac-characters{background:#fff;color:#242936}
  #workspace-apibots .workspace-head:has([data-open-characters]){flex-wrap:wrap;height:auto;gap:6px}
  #workspace-apibots .workspace-head [data-open-characters]{padding-inline:7px;white-space:nowrap}
  #workspace-memory .mh-actions .mh-btn{padding:0 6px;flex:1 0 29%;justify-content:center}
- #ac-characters{padding:12px}
+ #ac-characters{padding:10px}
  #ac-characters.has-bot .ac-card-body{grid-template-columns:minmax(0,1fr)}
  #ac-characters.has-bot .ac-card-drop{min-height:58px}
  #ac-characters .ac-card-library{gap:6px}
+ #ac-characters [data-role]{max-width:96%;padding:8px 10px}
+ #ac-characters .ac-status-block{padding:6px 8px;margin:6px 0 2px}
+ #ac-characters .ac-status-block > pre{font-size:11.5px;line-height:1.5;overflow-x:auto}
+ #ac-characters .ac-msg-actions{gap:5px;margin-top:6px;padding-top:5px}
+ #ac-characters .ac-act-btn{padding:3px 7px;font-size:11.5px}
+ #ac-characters output{font-size:11.5px;line-height:1.35;margin-top:2px;opacity:.82}
 }
 
 .lkb-root .lkb-card-head > *,.lkb-root .lkb-source-item > *{min-width:0;max-width:100%;overflow-wrap:anywhere}

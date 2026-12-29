@@ -156,7 +156,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=hc83d0136';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h7bd578ad';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -489,8 +489,28 @@
           const st=current.dialog.querySelector('output');
           if(st)st.textContent=result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成');
         }
-      }).catch(err=>{
+      }).catch(async err=>{
         inFlightChats.delete(targetBotId);
+        // 手机切后台/锁屏或短断连时，电脑端可能其实已经生成并保存了回复：先静默拉一次最新记录确认
+        if(!err?.status||err.status>=500){
+          try{
+            const fresh=await request('detail',{id:targetBotId,view:'chat'});
+            const freshMsgs=Array.isArray(fresh?.bot?.messages)?fresh.bot.messages:null;
+            if(freshMsgs&&(freshMsgs.length>baseMessages.length||freshMsgs.at(-1)?.content!==baseMessages.at(-1)?.content)){
+              const contact=rows.find(b=>b.id===targetBotId);
+              if(contact){contact.updatedAt=Date.now();contact.preview=freshMsgs.at(-1)?.content.slice(0,70);redraw();}
+              rememberChat({...targetBot,messages:freshMsgs});
+              if(isViewing()){
+                const activeBot=current.getBot();
+                if(activeBot)activeBot.messages=freshMsgs;
+                current.renderHistory(freshMsgs);
+                const st=current.dialog.querySelector('output');
+                if(st)st.textContent='已自动同步最新回复';
+              }
+              return;
+            }
+          }catch{}
+        }
         rememberChat({...targetBot,messages:baseMessages});
         if(isViewing()){
           const activeBot=current.getBot();
@@ -1382,9 +1402,43 @@
         show({...cached.data});
       }
     }else dialog.showModal();
+    let syncingBg=false;
+    async function silentSync(){
+      if(syncingBg||!alive()||!bot||busy||document.hidden||inFlightChats.has(bot.id))return;
+      syncingBg=true;
+      const targetId=bot.id;
+      try{
+        const res=await request('detail',{id:targetId,view:'chat'});
+        if(!alive()||!bot||bot.id!==targetId||inFlightChats.has(targetId))return;
+        const nextMsgs=Array.isArray(res?.bot?.messages)?res.bot.messages:null;
+        if(!nextMsgs)return;
+        const prevMsgs=Array.isArray(bot.messages)?bot.messages:[];
+        const changed=nextMsgs.length!==prevMsgs.length
+          || (nextMsgs.at(-1)?.content!==prevMsgs.at(-1)?.content)
+          || (nextMsgs.at(-1)?.role!==prevMsgs.at(-1)?.role);
+        if(!changed)return;
+        const log=q('[data-messages]');
+        const wasReading=log&&(log.scrollHeight-log.scrollTop-log.clientHeight>64);
+        const oldTop=log?log.scrollTop:0;
+        bot.messages=nextMsgs;
+        if(res.bot.more!=null)bot.more=res.bot.more;
+        q('[data-earlier]').hidden=!bot.more;
+        const contact=rows.find(b=>b.id===targetId);
+        if(contact){contact.updatedAt=Date.now();contact.preview=nextMsgs.at(-1)?.content.slice(0,70)||'';redraw();}
+        rememberChat({...bot,messages:nextMsgs});
+        history(nextMsgs);
+        if(wasReading&&log)log.scrollTop=oldTop;
+      }catch{}finally{syncingBg=false;}
+    }
+    const onResumeSync=()=>{if(!document.hidden)void silentSync();};
+    document.addEventListener('visibilitychange',onResumeSync);
+    window.addEventListener('focus',onResumeSync);
+    const syncTimer=setInterval(()=>{void silentSync();},6000);
     const watchdog=setInterval(()=>{if(!alive())close();},500);
     function close(){
-      lazy.disconnect();clearInterval(watchdog);
+      lazy.disconnect();clearInterval(watchdog);clearInterval(syncTimer);
+      document.removeEventListener('visibilitychange',onResumeSync);
+      window.removeEventListener('focus',onResumeSync);
       if(friend&&current?.dialog===dialog&&innerWidth<760)document.body.classList.remove('chat-open');
       if(current?.dialog===dialog)current=null;
       if(dialog.open)dialog.close();
