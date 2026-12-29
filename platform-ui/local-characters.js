@@ -156,7 +156,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h179be6f4';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h9bc637bf';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -374,6 +374,67 @@
       const fallback=await translateGoogleDirect(cleaned);
       return {text:fallback,engine:'google'};
     }
+    const STAT_LABELS={
+      character:'角色',name:'角色',time:'时间',location:'地点',mood:'情绪',emotion:'情绪',
+      stats:'数值',affection:'好感度',affection_to_user:'好感度',corruption:'堕落值',corruption_of_user:'堕落值',
+      sanity:'理智值',libido:'性欲值',lust:'欲望值',arousal:'兴奋度',trust:'信任度',
+      physical_state:'身体状态',clothing:'服装',outfit:'服装',appearance:'外貌',
+      thoughts:'内心想法',thought:'内心想法',relationship:'关系',stage:'阶段',status:'状态',
+    };
+    function prettyStatKey(k){
+      const raw=String(k||'').trim();
+      const hit=STAT_LABELS[raw.toLowerCase()];
+      return hit||raw.replace(/_/g,' ');
+    }
+    function renderStatusContent(box,inner){
+      let parsed=null;
+      if(inner.startsWith('{')&&inner.endsWith('}')){
+        try{parsed=JSON.parse(inner);}catch{}
+      }
+      if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)){
+        const pre=document.createElement('pre');
+        pre.textContent=inner;
+        box.append(pre);
+        return;
+      }
+      const keys=Object.keys(parsed);
+      const root=(keys.length===1&&parsed[keys[0]]&&typeof parsed[keys[0]]==='object'&&!Array.isArray(parsed[keys[0]]))
+        ? parsed[keys[0]] : parsed;
+      const wrap=document.createElement('div');
+      wrap.className='ac-stat-kv';
+      const appendEntries=(obj,container)=>{
+        for(const [k,v] of Object.entries(obj||{})){
+          if(v==null||v==='')continue;
+          if(typeof v==='object'&&!Array.isArray(v)){
+            const grp=document.createElement('div');
+            grp.className='ac-stat-group';
+            const hd=document.createElement('div');
+            hd.className='ac-stat-group-hd';
+            hd.textContent=prettyStatKey(k);
+            grp.append(hd);
+            appendEntries(v,grp);
+            container.append(grp);
+            continue;
+          }
+          const row=document.createElement('div');
+          row.className='ac-stat-row';
+          const lbl=document.createElement('span');
+          lbl.className='ac-stat-k';
+          lbl.textContent=prettyStatKey(k);
+          const val=document.createElement('span');
+          val.className='ac-stat-v';
+          if(typeof v==='number'&&v>=0&&v<=100){
+            val.innerHTML=`<span class="ac-stat-bar"><i style="width:${Math.round(v)}%"></i></span><b>${v}</b>`;
+          }else{
+            val.textContent=Array.isArray(v)?v.join('、'):String(v);
+          }
+          row.append(lbl,val);
+          container.append(row);
+        }
+      };
+      appendEntries(root,wrap);
+      box.append(wrap);
+    }
     function renderMessageBody(el,s){
       const userLabel=String(bot?.userName||'').trim()||'你';
       const text=String(s||'')
@@ -390,12 +451,11 @@
         const inner=String(m[2]||'').replace(/^\s*```[a-z0-9_-]*\s*\r?\n?/i,'').replace(/\r?\n?\s*```\s*$/,'').trim();
         const box=document.createElement('details');
         box.className='ac-status-block';
-        box.open=true;
+        box.open=innerWidth>=720;
         const sum=document.createElement('summary');
         sum.textContent=/mind|hypno|control/i.test(tag)?'🌀 特殊状态栏':'📊 角色状态栏';
-        const pre=document.createElement('pre');
-        pre.textContent=inner;
-        box.append(sum,pre);
+        box.append(sum);
+        renderStatusContent(box,inner);
         el.append(box);
         last=m.index+m[0].length;
       }
