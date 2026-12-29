@@ -577,27 +577,40 @@
           if(st)st.textContent=result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成');
         }
       }).catch(async err=>{
-        inFlightChats.delete(targetBotId);
-        // 手机切后台/锁屏或短断连时，电脑端可能其实已经生成并保存了回复：先静默拉一次最新记录确认
-        if(!err?.status||err.status>=500){
-          try{
-            const fresh=await request('detail',{id:targetBotId,view:'chat'});
-            const freshMsgs=Array.isArray(fresh?.bot?.messages)?fresh.bot.messages:null;
-            if(freshMsgs&&(freshMsgs.length>baseMessages.length||freshMsgs.at(-1)?.content!==baseMessages.at(-1)?.content)){
-              const contact=rows.find(b=>b.id===targetBotId);
-              if(contact){contact.updatedAt=Date.now();contact.preview=freshMsgs.at(-1)?.content.slice(0,70);redraw();}
-              rememberChat({...targetBot,messages:freshMsgs});
-              if(isViewing()){
-                const activeBot=current.getBot();
-                if(activeBot)activeBot.messages=freshMsgs;
-                current.renderHistory(freshMsgs);
-                const st=current.dialog.querySelector('output');
-                if(st)st.textContent='已自动同步最新回复';
+        // 手机切后台/锁屏/网关超时（30-60s）时，电脑端通常仍在后台继续推理并保存：
+        // 不要立刻回滚“吞掉”用户消息，而是保留气泡并每 3 秒静默轮询最多 90 秒，拿到回复立刻上屏！
+        const isTransient=!err?.status||err.status>=500||err.status===408;
+        if(isTransient){
+          if(isViewing()){
+            const st=current.dialog.querySelector('output');
+            if(st)st.textContent='连接中断，电脑仍在后台生成中，正在自动同步回复…';
+            const pendingBubble=current.dialog.querySelector('[data-pending="true"] .ac-msg-body');
+            if(pendingBubble&&!entry.partial)pendingBubble.textContent='电脑仍在生成回复，正在自动同步…';
+          }
+          const deadline=Date.now()+90000;
+          while(Date.now()<deadline){
+            try{
+              const fresh=await request('detail',{id:targetBotId,view:'chat'});
+              const freshMsgs=Array.isArray(fresh?.bot?.messages)?fresh.bot.messages:null;
+              if(freshMsgs&&(freshMsgs.length>baseMessages.length||freshMsgs.at(-1)?.content!==baseMessages.at(-1)?.content)){
+                inFlightChats.delete(targetBotId);
+                const contact=rows.find(b=>b.id===targetBotId);
+                if(contact){contact.updatedAt=Date.now();contact.preview=freshMsgs.at(-1)?.content.slice(0,70);redraw();}
+                rememberChat({...targetBot,messages:freshMsgs});
+                if(isViewing()){
+                  const activeBot=current.getBot();
+                  if(activeBot)activeBot.messages=freshMsgs;
+                  current.renderHistory(freshMsgs);
+                  const st=current.dialog.querySelector('output');
+                  if(st)st.textContent='已自动同步最新回复';
+                }
+                return;
               }
-              return;
-            }
-          }catch{}
+            }catch{}
+            await new Promise(ok=>setTimeout(ok,3000));
+          }
         }
+        inFlightChats.delete(targetBotId);
         rememberChat({...targetBot,messages:baseMessages});
         if(isViewing()){
           const activeBot=current.getBot();
