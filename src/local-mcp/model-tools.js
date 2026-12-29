@@ -122,7 +122,8 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
     // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；优先尝试关闭思考并开启 KV Prompt 缓存，
     // 若后端不识别扩展字段（HTTP 400/422），自动去掉扩展字段重试一次；
     // 若触发 exceed_context_size_error（上下文超限），自动裁剪最早的历史轮次无缝重试（最多 3 次）。
-    let resp = await sendCompletion({ ...basePayload, reasoning_effort:'none', cache_prompt:true });
+    const fastExt = { reasoning_effort:'none', chat_template_kwargs:{ enable_thinking:false }, cache_prompt:true };
+    let resp = await sendCompletion({ ...basePayload, ...fastExt });
     if (resp.status === 400 || resp.status === 422) {
       const errTxt = await resp.text().catch(() => '');
       if (/exceed_context_size_error|exceeds the available context size|context length/i.test(errTxt)) {
@@ -134,7 +135,7 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
           const trimmedHistory = normalizeStrictAlternatingMessages(history);
           history.splice(0, history.length, ...trimmedHistory);
           basePayload.messages = history;
-          resp = await sendCompletion({ ...basePayload, reasoning_effort:'none', cache_prompt:true });
+          resp = await sendCompletion({ ...basePayload, ...fastExt });
           if (resp.ok) break;
           const nextErr = await resp.text().catch(() => '');
           if (!/exceed_context_size_error|exceeds the available context size|context length/i.test(nextErr)) {

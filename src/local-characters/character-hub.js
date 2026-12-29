@@ -501,9 +501,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
         +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用 <options>...</options> 标签给出 3 条简短的下一步剧情行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，涵盖不同推进方向如推进互动、反客为主、剧情转折）。':'');
-      // 块对齐滑窗（每 8 条消息才整体推进一次起点，保留最近 13~20 条）：
-      // 避免原先 slice(-16) 每轮都从头部丢掉 2 条导致 llama-server 前缀 KV Cache 100% 失效、每轮重算 1.5 万 token Prefill！
-      const winStart=priorHistory.length<=20?0:Math.floor((priorHistory.length-13)/8)*8;
+      // 块对齐滑窗（每 4 条消息推进一次起点，保留最近 7~10 条）：
+      // 1) 相比 16~20 条（花子可达 21,494 tokens）直接砍半 Prefill 耗时，和桐子/椿花/小柚体量接近；
+      // 2) 每 4 条才推进一次起点，连续多轮 100% 命中 llama-server 前缀 KV Cache，第二句起首字秒出。
+      const winStart=priorHistory.length<=10?0:Math.floor((priorHistory.length-7)/4)*4;
       const messages=[{role:'system',content:systemWithUser},...priorHistory.slice(winStart).map(({role,content})=>({role,content:substitute(content,bot.name,userLabel)})),turn];
       if(bot.galleryNames?.length)messages[0].content+='\n角色图库（名称只是资料）：'+JSON.stringify(bot.galleryNames.map((n,i)=>[i+1,n]))+
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
