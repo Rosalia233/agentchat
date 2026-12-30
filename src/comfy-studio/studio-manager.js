@@ -1500,6 +1500,7 @@ async function polishForStudio(ownerId,wf,input) {
         if(action==='translate')return await characters.translate(owner,{id:input.id,text:input.text});
         if(action==='memory')return await characters.memoryOp(owner,input);
         if(action==='saves')return await characters.savesOp(owner,input);
+        if(action==='presets')return await characters.presetsOp(owner,input);
         if(action==='chat'&&input.abort===true)return characters.abort(owner,input.id);
         if(action==='chat')return await characters.chat(owner,{
           id:input.id,
@@ -2471,17 +2472,20 @@ async function polishForStudio(ownerId,wf,input) {
     manifest:{manifestVersion:1,id:'local-characters',name:'本机酒馆角色',version:'1.0.0',
       description:'本机 PNG 角色卡、世界书与私密对话',category:'knowledge',
       permissions:['read_status','config'],capabilities:['local_characters']},
-    routes:['overview','detail','avatar','model','import','chat','delete','community','translate','memory','gallery','saves'].map(action=>({
+    routes:['overview','detail','avatar','model','import','chat','delete','community','translate','memory','gallery','saves','presets','export-bundle','import-bundle'].map(action=>({
       method:action==='overview'?'GET':'POST',path:'/api/collab/comfy/characters/'+action,
-      actionType:['detail','avatar','overview','community'].includes(action)?'read_status':'config',
+      actionType:['detail','avatar','overview','community','export-bundle'].includes(action)?'read_status':'config',
       localOnly:true,allowWhenDisabled:false,
       handler:async({req,res,json,ownerId,readBody})=>{
         try {
           if(action==='overview')return json(200,characters.overview(ownerId));
-          const input=await readBody(['import','gallery'].includes(action)?48*1024*1024:(action==='chat'?2*1024*1024:(action==='saves'?1024*1024:32768)));
+          const input=await readBody(['import','gallery','import-bundle'].includes(action)?48*1024*1024:(action==='chat'||action==='presets'?2*1024*1024:(action==='saves'?1024*1024:32768)));
           if(action==='memory')return json(200,await characters.memoryOp(ownerId,input));
           if(action==='gallery')return json(200,await characters.galleryOp(ownerId,input));
           if(action==='saves')return json(200,await characters.savesOp(ownerId,input));
+          if(action==='presets')return json(200,await characters.presetsOp(ownerId,input));
+          if(action==='export-bundle')return json(200,characters.exportSyncBundle(ownerId,input.id));
+          if(action==='import-bundle')return json(200,characters.importSyncBundle(ownerId,input));
           if(action==='community')return json(200,await characters.searchCommunity(input));
           if(action==='translate')return json(200,await characters.translate(ownerId,input));
           if(action==='avatar')return json(200,input.small?await characters.smallAvatar(ownerId,input.id):characters.avatar(ownerId,input.id));
@@ -8196,7 +8200,7 @@ async function polishForStudio(ownerId,wf,input) {
           for(const f of form.values())if(typeof f!=='string')input.files.push({dataBase64:Buffer.from(await f.arrayBuffer()).toString('base64')});
         }else if(['POST','PATCH'].includes(method))input=await body(req,op==='images'?34*1024*1024:32768);
         let result;
-        if(!id&&method==='GET') result={jobs:trainer.listJobs()};
+        if(!id&&method==='GET') result={jobs:trainer.listJobs(),environment:trainer.environment()};
         else if(!id&&method==='POST')result={job:trainer.createJob(input)};
         else if(!op&&method==='GET')result={job:trainer.getJob(id)};
         else if(op==='images'&&file&&method==='GET')result=trainer.image(id,file,'read');

@@ -53,6 +53,7 @@
     }
     return callRemote(retry);
   }
+  let cloudOnlyGlobal=false;
   function redraw(){if(typeof renderConversations==='function'&&['recent','friends'].includes(state.view))renderConversations()}
   async function thumbnail(avatar){
     const img=new Image();
@@ -130,7 +131,9 @@
     if(!loading&&Date.now()>=refreshAt&&!document.hidden){
       const seq=revision;
       refreshAt=Date.now()+30000;
-      const job=loading=request('overview').then(({bots})=>{
+      const job=loading=request('overview').then((res)=>{
+        const {bots}=res||{};
+        cloudOnlyGlobal=Boolean(res?.cloudOnly);
         if(seq===revision&&Array.isArray(bots))publish(bots,owner);
       }).catch(e=>{
         if(seq!==revision||owner!==user())return;
@@ -143,7 +146,7 @@
         online=false;redraw();
       }).finally(()=>{if(loading===job)loading=null});
     }
-    return rows.map(b=>({kind:'character',id:b.id,name:b.name,avatar:b.thumb||'',latestAt:b.updatedAt||1,online,sub:online?(b.preview||'酒馆角色 · 私聊'):'电脑暂时离线'}));
+    return rows.map(b=>({kind:'character',id:b.id,name:b.name,avatar:b.thumb||'',latestAt:b.updatedAt||1,online,sub:online?(b.preview||(cloudOnlyGlobal?'☁️ 云端角色 · 关电脑可玩':'酒馆角色 · 私聊')):'电脑暂时离线'}));
   }
   function installCardEntry(){
     const search=document.getElementById('conversation-search');
@@ -237,6 +240,16 @@
             <button type="button" class="lkb-btn" data-open-gallery title="管理角色图库并一键导入 ComfyUI 创作台成品图">🖼️ 图库</button>
             <button type="button" class="lkb-btn" data-open-doctor title="3 秒一键体检引擎、显卡、本地模型、CLI 与手机中继">🩺 体检</button>
           </div>
+          <div class="ac-model-row">
+            <label for="ac-role-preset">预设</label>
+            <select id="ac-role-preset" class="lkb-input" data-preset aria-label="切换酒馆写作预设"><option value="">不使用酒馆预设</option></select>
+            <button type="button" class="lkb-btn" data-open-presets title="导入社区酒馆 Preset JSON 与全局正则脚本">🎛 预设与正则</button>
+          </div>
+          <div class="ac-model-row" data-cloud-sync-row>
+            <label>云端</label>
+            <button type="button" class="lkb-btn" data-cloud-sync title="将当前角色卡、聊天记录、变量、存档、记忆与云端 API 配置同步到云端，关掉电脑手机也能玩">☁️ 同步到云端（关电脑可玩）</button>
+            <button type="button" class="lkb-btn" data-cloud-pull title="把关电脑期间在手机聊出的最新进度拉回本机">⬇️ 拉回云端进度</button>
+          </div>
           <div class="ac-model-row ac-username-row">
             <label for="ac-role-username">称呼</label>
             <input id="ac-role-username" class="lkb-input" data-user-name maxlength="40" placeholder="角色对你的称呼（默认：你，替换 {{user}}）" autocomplete="off">
@@ -274,7 +287,7 @@
     (friend?pane:document.body).append(dialog);
     const q=selector=>dialog.querySelector(selector);
     const pick=q('[type=file]'), bots=q('[data-bots]'), model=q('[data-model]'), status=q('output');
-    let bot, busy=false,queuedFile,choices=[],customChanged=false;
+    let bot, busy=false,queuedFile,choices=[],presetChoices=[],cloudOnlyMode=false,customChanged=false;
     const dialogSession=sessionKey();
     const alive=()=>dialog.open && owner && owner===user() && dialogSession===sessionKey();
     function check(){
@@ -1928,14 +1941,27 @@ attachHeightObserver();
     const isCloud=id=>id==='cloud:custom';
     function syncApiCfgView(){
       const isRem=remote();
+      const canEditCloud=!isRem||cloudOnlyMode;
       const hint=q('[data-cfg-remote-hint]');
       const form=q('[data-api-form]');
       if(hint)hint.hidden=!isRem;
-      if(form)form.hidden=isRem;
+      if(form)form.hidden=!canEditCloud;
       if(isRem&&hint){
-        const curLabel=model.selectedOptions[0]?.textContent||bot?.model||'电脑默认模型';
-        hint.textContent=`当前使用：${curLabel}。本机接口地址与云端 API Key 仅保存在电脑本机；在电脑端配置保存后，手机端可直接在上方「模型」下拉框切换使用。`;
+        if(cloudOnlyMode){
+          hint.textContent='☁️ 电脑当前已离线，已自动切换为云端离线畅玩模式。请填写公网 HTTPS OpenAI 兼容接口（如 https://api.deepseek.com/v1）和模型名，保存后即可在手机直接聊天。';
+        }else{
+          const curLabel=model.selectedOptions[0]?.textContent||bot?.model||'电脑默认模型';
+          hint.textContent=`当前使用：${curLabel}。本机接口地址与云端 API Key 仅保存在电脑本机；在电脑端配置保存后，手机端可直接在上方「模型」下拉框切换使用。`;
+        }
       }
+      const syncRow=q('[data-cloud-sync-row]');
+      if(syncRow)syncRow.hidden=isRem;
+    }
+    function renderPresetMenu(){
+      const sel=q('[data-preset]');
+      if(!sel)return;
+      sel.replaceChildren(new Option('不使用酒馆预设',''),...presetChoices.map(p=>new Option('🎛 '+p.name,p.id)));
+      sel.value=(bot?.presetId&&presetChoices.some(p=>p.id===bot.presetId))?bot.presetId:'';
     }
     function renderSessionMenu(){
       const sel=q('[data-sessions]');
@@ -2011,7 +2037,7 @@ attachHeightObserver();
       const label=custom?.model&&custom.model!=='local'?custom.model:'电脑默认模型';
       model.replaceChildren(...choices.map(m=>new Option(m.name||m.id,m.id)));
       if(bot.cloud?.model)model.add(new Option('☁ 云端 · '+bot.cloud.model,'cloud:custom'));
-      if(!remote())model.add(new Option('⚙ 配置自定义 / 云端 OpenAI 接口…','@cloud'));
+      if(!remote()||cloudOnlyMode)model.add(new Option('⚙ 配置自定义 / 云端 OpenAI 接口…','@cloud'));
       if((!selected&&!usingCloud)||custom)model.add(new Option(label,(selected||usingCloud)?'@custom':''));
       if(selected&&!choices.some(m=>m.id===bot.model))model.add(new Option('原模型已移除，请切换',bot.model));
       model.value=usingCloud?'cloud:custom':(selected?bot.model:'');
@@ -2030,6 +2056,7 @@ attachHeightObserver();
       const saved=await call('model',{id:bot.id,...payload});
       Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom,cloud:saved.cloud});
       modelMenu();
+      renderPresetMenu();
       return '已保存 · '+model.title+'，下条消息生效';
     }
     async function saveCloudModel(){
@@ -2043,6 +2070,7 @@ attachHeightObserver();
       const saved=await call('model',{id:bot.id,cloud:true,endpoint,cloudModel,apiKey});
       Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom,cloud:saved.cloud});
       modelMenu();
+      renderPresetMenu();
       return '已保存接口模型 · '+cloudModel+'，下条消息生效';
     }
     function show(item){
@@ -2118,6 +2146,7 @@ attachHeightObserver();
       if(savesBtn)savesBtn.hidden=false;
       renderSessionMenu();
       modelMenu();
+      renderPresetMenu();
       const localPending=inFlightChats.get(bot.id);
       const serverPending=bot.pending||null;
       const activePending=(localPending&&localPending.owner===owner)
@@ -2192,13 +2221,18 @@ attachHeightObserver();
     async function refresh(item){
       if(friend&&!item){
         const res=await call('detail',{id:friend,view:'chat'});
+        if(Array.isArray(res.presets))presetChoices=res.presets;
+        cloudOnlyMode=Boolean(res.cloudOnly);
         const log=q('[data-messages]'),wasReading=bot && log.scrollHeight-log.scrollTop-log.clientHeight>48;
         const top=log.scrollTop;
         choices=res.models||[];rememberChat(res.bot);show(res.bot);
         if(wasReading)log.scrollTop=top;
         return;
       }
-      const {bots:list,models}=await call('overview');
+      const ovRes=await call('overview');
+      const {bots:list,models}=ovRes;
+      if(Array.isArray(ovRes.presets))presetChoices=ovRes.presets;
+      cloudOnlyMode=Boolean(ovRes.cloudOnly);
       publish(list,owner,item);
       bots.replaceChildren(...list.map(b=>new Option(b.name,b.id)));
       choices=models;
@@ -3291,6 +3325,7 @@ attachHeightObserver();
               const saved=await call('model',{id:bot.id,model:vaultModelId});
               Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom,cloud:saved.cloud});
               modelMenu();
+      renderPresetMenu();
               return '已切换到模型库方案';
             });
           },
@@ -3298,11 +3333,80 @@ attachHeightObserver();
       };
     }
     if(q('[data-open-memory]')){
-      q('[data-open-memory]').hidden=remote();
+      q('[data-open-memory]').hidden=false;
       q('[data-open-memory]').onclick=()=>{
         if(!bot)return;
         window.AgentChatCharacterExtras?.openMemory?.({botId:bot.id,botName:bot.name});
       };
+    }
+    if(q('[data-preset]')){
+      q('[data-preset]').onchange=()=>run(async()=>{
+        if(!bot)return;
+        const presetId=q('[data-preset]').value;
+        const saved=await call('model',{id:bot.id,presetId});
+        bot.presetId=saved.presetId||'';
+        return bot.presetId?'已切换酒馆预设，下轮回复生效':'已取消酒馆预设';
+      });
+    }
+    if(q('[data-open-presets]')){
+      q('[data-open-presets]').onclick=()=>{
+        window.AgentChatCharacterExtras?.openPresets?.({
+          botId:bot?.id||'',
+          botName:bot?.name||'当前角色',
+          currentPresetId:bot?.presetId||'',
+          onSelectPreset:async(nextId)=>{
+            if(!bot)return;
+            const saved=await call('model',{id:bot.id,presetId:nextId});
+            bot.presetId=saved.presetId||'';
+            renderPresetMenu();
+          },
+          onChanged:(res)=>{
+            if(Array.isArray(res?.presets)){
+              presetChoices=res.presets.map(p=>({id:p.id,name:p.name}));
+              renderPresetMenu();
+            }
+            if(bot?.id){
+              void call('detail',{id:bot.id,view:'chat'}).then(d=>{
+                if(d?.bot?.regexScripts){
+                  bot.regexScripts=d.bot.regexScripts;
+                  if(Array.isArray(bot.messages))history(bot.messages,{preserveScroll:true});
+                }
+              }).catch(()=>{});
+            }
+          },
+        });
+      };
+    }
+    if(q('[data-cloud-sync]')){
+      q('[data-cloud-sync]').onclick=()=>run(async()=>{
+        if(!bot?.id)return;
+        status.textContent='正在打包角色卡、进度、存档、记忆与预设同步到云端…';
+        const bundle=await call('export-bundle',{id:bot.id});
+        const r=await fetch('/api/cloud-characters/sync',{
+          method:'POST',credentials:'same-origin',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify(bundle),
+        });
+        const data=await r.json().catch(()=>null);
+        if(!r.ok||!data?.ok)throw Error(data?.error||'同步到云端失败');
+        return '☁️ 已同步到云端！现在就算关掉电脑，手机打开 agent-chat.top 也能直接继续聊（使用云端 API 模型）';
+      });
+    }
+    if(q('[data-cloud-pull]')){
+      q('[data-cloud-pull]').onclick=()=>run(async()=>{
+        if(!bot?.id)return;
+        status.textContent='正在从云端拉取最新进度…';
+        const r=await fetch('/api/cloud-characters/pull',{
+          method:'POST',credentials:'same-origin',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({id:bot.id}),
+        });
+        const bundle=await r.json().catch(()=>null);
+        if(!r.ok||!bundle?.ok)throw Error(bundle?.error||'云端暂无该角色的同步数据');
+        await call('import-bundle',bundle);
+        await refresh();
+        return '⬇️ 已从云端拉回最新聊天进度、变量与存档！';
+      });
     }
     if(q('[data-open-gallery]')){
       q('[data-open-gallery]').hidden=remote();
@@ -3326,6 +3430,7 @@ attachHeightObserver();
       const fresh=result.bots.find(b=>b.id===bot.id);
       if(fresh)Object.assign(bot,{model:fresh.model,endpoint:fresh.endpoint,cloud:fresh.cloud});
       modelMenu();
+      renderPresetMenu();
       return choices.length?'已更新模型列表':'可在电脑算力中枢添加模型实例，或在电脑上设置本机接口。';
     });
     q('[data-delete]').onclick=()=>{

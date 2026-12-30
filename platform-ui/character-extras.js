@@ -85,13 +85,23 @@
 
   async function callCharApi(action, body) {
     const bridge = window.AgentChatCollabBridge?.privateLocalApi;
-    if (!bridge) throw new Error('此功能需要在桌面端（本机引擎在线）使用');
-    const res = await bridge('/api/collab/comfy/characters/' + action, {
+    if (bridge) {
+      const res = await bridge('/api/collab/comfy/characters/' + action, {
+        method: 'POST',
+        body: JSON.stringify(body || {}),
+      });
+      if (!res?.ok) throw new Error(res?.error || '操作失败');
+      return res;
+    }
+    const r = await fetch('/studio/characters/' + action, {
       method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body || {}),
     });
-    if (!res?.ok) throw new Error(res?.error || '操作失败');
-    return res;
+    const data = await r.json().catch(() => null);
+    if (!r.ok || !data?.ok) throw new Error(data?.error || '操作失败');
+    return data;
   }
 
   const KIND_LABEL = { event: '剧情', relation: '关系', preference: '喜好', fact: '约定' };
@@ -421,5 +431,181 @@
       .catch((e) => setStatus(e.message, 'err'));
   }
 
-  window.AgentChatCharacterExtras = { openMemory, openGallery };
+  function openPresets({ botId = '', botName = '角色', currentPresetId = '', onSelectPreset = null, onChanged = null } = {}) {
+    ensureStyles();
+    document.getElementById('ac-char-presets-dlg')?.remove();
+    const dlg = document.createElement('dialog');
+    dlg.id = 'ac-char-presets-dlg';
+    dlg.className = 'ce-dlg';
+    dlg.innerHTML = `
+      <div class="ce-shell">
+        <header class="ce-hd">
+          <div>
+            <h3>🎛 酒馆预设与全局正则（SillyTavern 兼容）</h3>
+            <small>支持直接导入社区的酒馆对话预设（Preset JSON）和正则美化脚本（Regex JSON），可按角色切换预设、全局开关正则</small>
+          </div>
+          <button type="button" class="ce-btn" data-ce-close>关闭</button>
+        </header>
+        <div class="ce-body">
+          <div class="ce-bar">
+            <label class="ce-btn primary" style="display:inline-flex;align-items:center;gap:6px;">
+              📂 导入酒馆 Preset / 正则 JSON
+              <input type="file" accept=".json,application/json" data-pre-upload hidden>
+            </label>
+            <div class="ce-status" data-ce-status>正在读取预设与全局正则…</div>
+          </div>
+          <div class="ce-sec-hd">1. 已导入写作预设（<span data-pre-count>0</span>）</div>
+          <div class="ce-mem-list" data-pre-list></div>
+          <div class="ce-sec-hd">2. 全局正则脚本（<span data-rx-count>0</span>，对所有角色卡生效）</div>
+          <div class="ce-mem-list" data-rx-list></div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(dlg);
+
+    const q = (s) => dlg.querySelector(s);
+    let activePresetId = String(currentPresetId || '');
+    const setStatus = (msg, kind = '') => {
+      const el = q('[data-ce-status]');
+      el.textContent = msg;
+      el.className = 'ce-status' + (kind ? ' is-' + kind : '');
+    };
+
+    function render(data) {
+      const presets = Array.isArray(data?.presets) ? data.presets : [];
+      const regexes = Array.isArray(data?.globalRegex) ? data.globalRegex : [];
+      q('[data-pre-count]').textContent = String(presets.length);
+      q('[data-rx-count]').textContent = String(regexes.length);
+
+      const preList = q('[data-pre-list]');
+      preList.replaceChildren();
+      if (!presets.length) {
+        preList.innerHTML = '<div class="ce-mem-card"><small style="color:#94a3b8;">暂无导入的酒馆预设。点上方「📂 导入酒馆 Preset / 正则 JSON」导入社区导出的 .json 文件即可。</small></div>';
+      } else {
+        presets.forEach((p) => {
+          const isCur = Boolean(botId && activePresetId && activePresetId === p.id);
+          const meta = [
+            p.promptCount ? `${p.promptCount} 段提示词` : '',
+            p.temperature != null ? `T=${p.temperature}` : '',
+            p.topP != null ? `topP=${p.topP}` : '',
+            p.minP != null ? `minP=${p.minP}` : '',
+          ].filter(Boolean).join(' · ') || '自定义预设';
+          const card = document.createElement('div');
+          card.className = 'ce-mem-card' + (isCur ? ' is-pinned' : '');
+          card.innerHTML = `
+            <div style="flex:1;min-width:220px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                <strong style="font-size:13.5px;">${esc(p.name)}</strong>
+                ${isCur ? '<span class="ce-tag pin">✓ 当前角色使用中</span>' : ''}
+                <span class="ce-tag">${esc(meta)}</span>
+              </div>
+              <div style="font-size:12px;color:#94a3b8;line-height:1.45;">${esc((p.systemPrompt || p.postHistoryPrompt || '（仅包含采样参数或内嵌正则）').slice(0, 120))}</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              ${botId ? `<button type="button" class="ce-btn ${isCur ? '' : 'primary'}" data-use>${isCur ? '取消套用' : '套用到 ' + esc(botName)}</button>` : ''}
+              <button type="button" class="ce-btn danger" data-del>删除</button>
+            </div>
+          `;
+          const useBtn = card.querySelector('[data-use]');
+          if (useBtn) {
+            useBtn.onclick = async () => {
+              const nextId = isCur ? '' : p.id;
+              try {
+                await onSelectPreset?.(nextId);
+                activePresetId = nextId;
+                render(data);
+                setStatus(nextId ? `✅ 已为「${botName}」套用预设「${p.name}」` : `已取消「${botName}」的写作预设`, 'ok');
+              } catch (e) { setStatus(e.message, 'err'); }
+            };
+          }
+          card.querySelector('[data-del]').onclick = async () => {
+            if (!confirm(`确定删除预设「${p.name}」？`)) return;
+            try {
+              const res = await callCharApi('presets', { op: 'deletePreset', presetId: p.id });
+              if (activePresetId === p.id) {
+                activePresetId = '';
+                await onSelectPreset?.('').catch(() => {});
+              }
+              render(res);
+              onChanged?.(res);
+              setStatus(`已删除预设「${p.name}」`, 'ok');
+            } catch (e) { setStatus(e.message, 'err'); }
+          };
+          preList.appendChild(card);
+        });
+      }
+
+      const rxList = q('[data-rx-list]');
+      rxList.replaceChildren();
+      if (!regexes.length) {
+        rxList.innerHTML = '<div class="ce-mem-card"><small style="color:#94a3b8;">暂无全局正则。导入酒馆正则 JSON 或含内嵌正则的预设后会自动出现在这里。</small></div>';
+      } else {
+        regexes.forEach((r) => {
+          const card = document.createElement('div');
+          card.className = 'ce-mem-card';
+          card.innerHTML = `
+            <div style="flex:1;min-width:220px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
+                <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:13px;font-weight:600;">
+                  <input type="checkbox" data-rx-on ${r.disabled ? '' : 'checked'}>
+                  <span>${esc(r.scriptName || '未命名正则')}</span>
+                </label>
+                ${r.promptOnly ? '<span class="ce-tag">仅提示词</span>' : '<span class="ce-tag">界面美化</span>'}
+              </div>
+              <div style="font-size:11.5px;color:#94a3b8;font-family:ui-monospace,Consolas,monospace;word-break:break-all;">${esc(String(r.findRegex || '').slice(0, 120))}</div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="ce-btn danger" data-rx-del>删除</button>
+            </div>
+          `;
+          card.querySelector('[data-rx-on]').onchange = async (ev) => {
+            try {
+              const res = await callCharApi('presets', { op: 'toggleRegex', regexId: r.id, disabled: !ev.target.checked });
+              render(res);
+              onChanged?.(res);
+              setStatus(ev.target.checked ? `已启用全局正则「${r.scriptName}」` : `已停用全局正则「${r.scriptName}」`, 'ok');
+            } catch (e) { setStatus(e.message, 'err'); }
+          };
+          card.querySelector('[data-rx-del]').onclick = async () => {
+            try {
+              const res = await callCharApi('presets', { op: 'deleteRegex', regexId: r.id });
+              render(res);
+              onChanged?.(res);
+              setStatus(`已删除全局正则「${r.scriptName}」`, 'ok');
+            } catch (e) { setStatus(e.message, 'err'); }
+          };
+          rxList.appendChild(card);
+        });
+      }
+    }
+
+    q('[data-ce-close]').onclick = () => dlg.close();
+    q('[data-pre-upload]').onchange = async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      if (!f) return;
+      if (f.size > 2 * 1024 * 1024) { setStatus('JSON 文件不能超过 2 MB', 'err'); return; }
+      try {
+        const jsonText = await f.text();
+        setStatus('正在解析并导入…');
+        const res = await callCharApi('presets', { op: 'import', filename: f.name, jsonText });
+        render(res);
+        onChanged?.(res);
+        const msg = res.preset
+          ? `✅ 已导入预设「${res.preset.name}」${res.totalRegexImported ? `（附带 ${res.totalRegexImported} 条正则）` : ''}`
+          : `✅ 已导入 ${res.totalRegexImported} 条全局正则脚本`;
+        setStatus(msg, 'ok');
+      } catch (err) {
+        setStatus(`导入失败：${err.message}`, 'err');
+      }
+    };
+
+    dlg.onclose = () => dlg.remove();
+    dlg.showModal();
+    callCharApi('presets', { op: 'list' })
+      .then((res) => { render(res); setStatus(`已加载 ${res.presets?.length || 0} 套预设、${res.globalRegex?.length || 0} 条全局正则。`); })
+      .catch((e) => setStatus(e.message, 'err'));
+  }
+
+  window.AgentChatCharacterExtras = { openMemory, openGallery, openPresets };
 })();

@@ -3415,6 +3415,52 @@
       };
     });
   }
+  async function prepareTrainingImage(file,canvasImport){
+    const maxBytes=24*1024*1024;
+    if(!file.size)throw Error('文件为空，请重新选择');
+    if(file.size>maxBytes)throw Error('图片超过 24 MB，请缩小后再导入');
+    const base64=blob=>new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result.split(',')[1]);
+      reader.onerror=()=>reject(Error('读取失败，请检查文件权限'));
+      reader.readAsDataURL(blob);
+    });
+    if(!canvasImport)return {dataBase64:await base64(file)};
+    const head=new Uint8Array(await file.slice(0,12).arrayBuffer());
+    const magic=String.fromCharCode(...head);
+    if(!(magic.startsWith('\u0089PNG')||magic.startsWith('\u00ff\u00d8\u00ff')||
+      (magic.startsWith('RIFF')&&magic.slice(8)==='WEBP')))throw Error('内容不是 PNG、JPEG 或 WebP，请重新导出');
+    // Reject oversized PNG headers before allocating a decoded bitmap.
+    if(head[0]===137&&file.size>=24){
+      const dims=new DataView(await file.slice(16,24).arrayBuffer());
+      if(dims.getUint32(0)*dims.getUint32(4)>36000000)throw Error('图片超过 3600 万像素，请缩小后再导入');
+    }
+    let bitmap;
+    try{bitmap=await createImageBitmap(file,{imageOrientation:'from-image'})}
+    catch{throw Error('图片解码失败，请用看图软件打开后重新导出 PNG 或 JPEG')}
+    const canvas=document.createElement('canvas');
+    const encode=type=>new Promise((resolve,reject)=>canvas.toBlob(
+      blob=>blob&&blob.type===type?resolve(blob):reject(Error('图片转换失败，请缩小尺寸后再试')),type,.8));
+    try{
+      const {width:w,height:h}=bitmap;
+      if(Math.max(w,h)<768)throw Error('图片长边不足 768 像素，请选用更大的原图');
+      if(w*h>36000000)throw Error('图片超过 3600 万像素，请缩小后再导入');
+      const draw=(width,height)=>{
+        canvas.width=width;canvas.height=height;
+        const ctx=canvas.getContext('2d',{alpha:false});
+        if(!ctx)throw Error('无法创建画布，请缩小尺寸后重试');
+        ctx.fillStyle='#fff';ctx.fillRect(0,0,width,height);
+        ctx.imageSmoothingQuality='high';
+        ctx.drawImage(bitmap,0,0,width,height);
+      };
+      draw(w,h);
+      const png=await encode('image/png');
+      if(png.size>maxBytes)throw Error('转换为训练 PNG 后超过 24 MB，请缩小分辨率后再导入');
+      const ratio=200/Math.max(w,h);
+      draw(Math.max(1,Math.round(w*ratio)),Math.max(1,Math.round(h*ratio)));
+      return {canvasPng:true,dataBase64:await base64(png),thumb:await base64(await encode('image/jpeg'))};
+    }finally{bitmap.close();canvas.width=canvas.height=0;}
+  }
   async function renderTrainView(body){
     stopTrainingPoll();
     const root=document.createElement('div');root.className='cs-train-layout';body.replaceChildren(root);
@@ -3425,7 +3471,7 @@
     const kind=j=>j.kind==='style'?'画风':'角色';
     const status=j=>trainStages[j.stage]+(j.stage==='training'?' '+j.train.step+'/'+j.train.totalSteps:j.stage==='captioning'?' '+j.caption.done+'/'+j.images.length:'');
     try{
-      const {jobs}=await comfyApi(trainBase);if(!live())return;
+      const {jobs,environment}=await comfyApi(trainBase);if(!live())return;
       const j=jobs.find(x=>x.id===trainUi.id)||jobs[0];trainUi.id=j?.id||'';
       root.innerHTML=`<aside><button class="cs-btn primary" data-new>＋ 新建训练</button>
         ${jobs.map(x=>`<button class="cs-train-item" data-id="${x.id}" aria-pressed="${x===j}"><b>${esc(x.name)}</b><small>${kind(x)} · ${status(x)}</small></button>`).join('')}</aside>
@@ -3445,7 +3491,8 @@
         <section><h3>选图 · 已选 ${n} 张</h3>
         <div data-drop class="cs-train-drop" ${locked?'hidden':''}>拖入图片，或 <button class="cs-btn" data-files>选择图片</button> <button class="cs-btn" data-folder>选择文件夹</button>
         <input type="file" multiple accept="image/jpeg,image/png,image/webp" hidden><input type="file" webkitdirectory multiple hidden>
-        <small>PNG、JPEG、WebP · 长边至少 768 像素 · 每张最多 24 MB</small></div>
+        <small>PNG、JPEG、WebP · 长边至少 768 像素 · 最多 3600 万像素 · 每张最多 24 MB</small></div>
+        ${environment&&(!environment.caption||!environment.train)?'<details><summary>可导入图片，'+(!environment.python?'训练环境未配置':!environment.caption&&!environment.train?'缺少打标和训练脚本':!environment.caption?'缺少自动打标脚本':'缺少训练脚本')+'</summary>可先整理图片、手动标注。请安装训练组件，或将 AGENTCHAT_PYTHON 指向训练环境的 Python，AGENTCHAT_TRAIN_DIR 指向包含 caption-studio.py 和 train-studio.py 的目录，然后重启客户端。</details>':''}
         <p data-upload>${n<10?'少于 10 张，建议补充不同场景的图片。':n>60?'建议挑最有代表性的 30～50 张。':''}</p>
         <div class="cs-train-grid">${j.images.map(i=>`<div><button data-img="${i.file}" title="查看或编辑标注"><img alt="${i.file}" loading="lazy"><small>${i.captioned?'✓ ':''}${i.w} × ${i.h}</small></button>${locked?'':`<button data-del="${i.file}" aria-label="删除 ${i.file}">×</button>`}</div>`).join('')}</div></section>
         <section><h3>自动打标 · ${kind(j)}</h3><label>触发词 <input data-trigger maxlength="60" value="${esc(j.trigger)}" ${disabled}></label>
@@ -3507,16 +3554,15 @@
           for(const [index,f] of list.entries()){
             $('[data-upload]',main).textContent='正在导入 '+(index+1)+' / '+list.length;
             try{
-              if(f.size>24*1024*1024)throw Error('超过 24 MB');
-              const dataBase64=await new Promise((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(r.result.split(',')[1]);r.onerror=()=>reject(Error('读取失败'));r.readAsDataURL(f)});
-              await trainRequest(path+'/images',{files:[{dataBase64}]});
+              const image=await prepareTrainingImage(f,environment?.canvasImport);
+              await trainRequest(path+'/images',{files:[image]});
             }catch(e){rejected.push(f.name+' · '+e.message)}
           }
         }finally{trainUi.busy=false;redraw()}
         if(rejected.length)showModal('有 '+rejected.length+' 张图片未导入','<p>'+rejected.map(esc).join('<br>')+'</p>',()=>{});
       });
       const drop=$('[data-drop]',main),inputs=drop.querySelectorAll('input');
-      ['files','folder'].forEach((key,i)=>{$('[data-'+key+']',main).onclick=()=>inputs[i].click();inputs[i].onchange=()=>upload(inputs[i].files)});
+      ['files','folder'].forEach((key,i)=>{$('[data-'+key+']',main).onclick=()=>inputs[i].click();inputs[i].onchange=()=>{const files=[...inputs[i].files];inputs[i].value='';return upload(files)}});
       drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
       drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');upload(e.dataTransfer.files)};
       for(const [key,action] of [['caption','caption'],['start','train'],['cancel','cancel']]){

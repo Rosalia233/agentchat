@@ -8,7 +8,54 @@ const responseCache=new BoundedRamCache();
 
 import { createLocalWebBridge } from './platform-local-web.js';
 import {testRelay} from './comfy-studio/studio-test-relay.js';
+import { createCharacterHub, CharacterError } from './local-characters/character-hub.js';
 let testPcRelay;
+let cloudCharacterHub = null;
+function getCloudCharacterHub() {
+  if (!cloudCharacterHub) {
+    cloudCharacterHub = createCharacterHub({
+      dataDir: path.join(DATA_DIR, 'cloud-characters'),
+      getKb: () => null,
+      getMcp: () => null,
+      getCompute: () => null,
+      cloudOnly: true,
+    });
+  }
+  return cloudCharacterHub;
+}
+async function handleCloudCharacterFallback(req, res, ownerId, rawBody) {
+  const action = String(req.url || '').replace(/^\/studio\/characters\//, '').split('?')[0];
+  const hub = getCloudCharacterHub();
+  let input = {};
+  if (req.method === 'POST' && rawBody) {
+    try { input = JSON.parse(rawBody); } catch {
+      return json(res, 400, { ok: false, error: '请求体 JSON 格式无效' });
+    }
+  }
+  try {
+    let result;
+    if (action === 'overview') result = hub.overview(ownerId);
+    else if (action === 'avatar') result = await (input.small ? hub.smallAvatar(ownerId, input.id) : hub.avatar(ownerId, input.id));
+    else if (action === 'detail') result = await hub.detail(ownerId, input.id, input);
+    else if (action === 'model') result = hub.setModel(ownerId, input, { remote: true });
+    else if (action === 'community') result = await hub.searchCommunity(input);
+    else if (action === 'import' && input.attach === true) result = await hub.attach(ownerId, input, () => true);
+    else if (action === 'import' && (input.chubPath || input.communityUrl || input.ctPath)) result = await hub.importFromChub(ownerId, input, () => true);
+    else if (action === 'import') result = await hub.importPng(ownerId, { png: input.png, importLore: false, view: input.view }, () => true);
+    else if (action === 'translate') result = await hub.translate(ownerId, { id: input.id, text: input.text });
+    else if (action === 'memory') result = await hub.memoryOp(ownerId, input);
+    else if (action === 'saves') result = await hub.savesOp(ownerId, input);
+    else if (action === 'presets') result = await hub.presetsOp(ownerId, input);
+    else if (action === 'chat' && input.abort === true) result = hub.abort(ownerId, input.id);
+    else if (action === 'chat') result = await hub.chat(ownerId, input, () => true);
+    else return json(res, 404, { ok: false, error: '未知云端角色操作' });
+    res.setHeader('X-AC-Char-Source', 'cloud');
+    return json(res, 200, result);
+  } catch (err) {
+    const status = (err instanceof CharacterError && [400, 401, 403, 404, 409, 502, 503, 504].includes(err.status)) ? err.status : 500;
+    return json(res, status, { ok: false, error: err?.message || '云端角色服务暂时不可用' });
+  }
+}
 // One live collaboration engine owns the room store, streams and Comfy jobs.
 function relayEngine(req,res,signed){
  const headers={};
@@ -3051,7 +3098,7 @@ async function handle(req, res) {
       if(!pc && !auth.current())return json(res,401,{ok:false,error:'请先登录 AC'});
       if(!signedStudioHandler) signedStudioHandler=pc
         ? testRelay({origin,secret,botKey,handle:collabRoutes.handleStudioDevice})
-        : testRelay({accounts,origin,secret,pc:'https://bot.agent-chat.top'});
+        : testRelay({accounts,origin,secret,pc:'https://bot.agent-chat.top',onOfflineCharacter:handleCloudCharacterFallback});
       return signedStudioHandler(req,res,auth);
     }
     const test=String(process.env.AC_STUDIO_TEST_ORIGIN||'');
@@ -3063,9 +3110,35 @@ async function handle(req, res) {
         if(!testPcRelay)testPcRelay=testRelay({origin,secret:process.env.AC_STUDIO_TEST_KEY,botKey:fs.readFileSync(path.join(DATA_DIR,'.web-bot-token'),'utf8').trim(),handle:collabRoutes.handleStudioDevice});
         return testPcRelay(req,res,auth);
       }
-      if(process.env.AC_STUDIO_TEST_GATEWAY)return testRelay({accounts,origin,pc:process.env.AC_STUDIO_TEST_GATEWAY,secret:process.env.AC_STUDIO_TEST_KEY})(req,res,auth);
+      if(process.env.AC_STUDIO_TEST_GATEWAY)return testRelay({accounts,origin,pc:process.env.AC_STUDIO_TEST_GATEWAY,secret:process.env.AC_STUDIO_TEST_KEY,onOfflineCharacter:handleCloudCharacterFallback})(req,res,auth);
     }
     return collabRoutes.handleStudioDevice(req,res,auth);
+  }
+  if (route === '/api/cloud-characters/sync' || route === '/api/cloud-characters/pull') {
+    if (req.method !== 'POST') return json(res, 405, { ok: false, error: '仅支持 POST' });
+    const addr = String(req.headers.host || '');
+    const reqOrigin = studioLink?.origin || ('https://' + addr);
+    const auth = studioAccount(req, accounts, reqOrigin);
+    const ownerId = auth.current();
+    if (!ownerId) return json(res, 401, { ok: false, error: '请先登录 AC 账号' });
+    try {
+      const limit = route.endsWith('/sync') ? 32 * 1024 * 1024 : 16384;
+      let raw = '';
+      req.setEncoding('utf8');
+      for await (const chunk of req) {
+        raw += chunk;
+        if (raw.length > limit) return json(res, 413, { ok: false, error: '角色同步包过大（上限 32 MB）' });
+      }
+      const body = raw ? JSON.parse(raw) : {};
+      const hub = getCloudCharacterHub();
+      if (route.endsWith('/sync')) {
+        return json(res, 200, hub.importSyncBundle(ownerId, body));
+      }
+      return json(res, 200, hub.exportSyncBundle(ownerId, body.id));
+    } catch (err) {
+      const status = (err instanceof CharacterError && [400, 401, 403, 404, 409].includes(err.status)) ? err.status : 400;
+      return json(res, status, { ok: false, error: err?.message || '云端同步失败' });
+    }
   }
   const localWeb = localWebBridge(req,res,route);
 

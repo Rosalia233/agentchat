@@ -1,3 +1,4 @@
+import zlib from 'node:zlib';
 import { localPaths } from '../platform-local-paths.js';
 import {validateSafetensorsFile} from './lora-manager.js';
 import {resolvePrimaryModelsRoot} from './comfy-client.js';
@@ -25,10 +26,56 @@ export function progress(line,train){
   train.epoch=Math.ceil(train.step*train.totalEpochs/train.totalSteps);
   return true;
 }
+// The renderer exports an opaque canvas PNG. Verify pixels independently,
+// keeping only image chunks and inflating in bounded blocks off the main thread.
+export async function validateTrainingPng(bytes){
+  const invalid='图片数据不完整，请重新导出图片后再试';
+  requireOk(bytes.length>=57&&bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),invalid);
+  const w=bytes.readUInt32BE(16),h=bytes.readUInt32BE(20);
+  requireOk(w&&h&&w*h<=36000000,'图片尺寸无效或超过 3600 万像素');
+  requireOk(Math.max(w,h)>=768,'长边不足 768 像素');
+  const channels=bytes[25]===2?3:bytes[25]===6?4:0;
+  requireOk(bytes[24]===8&&channels&&bytes[26]===0&&bytes[27]===0&&bytes[28]===0,invalid);
+  const chunks=[bytes.subarray(0,8)],encoded=[];
+  let ended=false;
+  for(let offset=8;offset<bytes.length;){
+    requireOk(offset+12<=bytes.length,invalid);
+    const size=bytes.readUInt32BE(offset),end=offset+12+size;
+    requireOk(end<=bytes.length&&chunks.length<8192,invalid);
+    const type=bytes.toString('latin1',offset+4,offset+8);
+    if(offset===8)requireOk(type==='IHDR'&&size===13,invalid);
+    else if(type==='IDAT')encoded.push(bytes.subarray(offset+8,end-4));
+    else if(type==='IEND'){requireOk(!size&&end===bytes.length,invalid);ended=true;}
+    else {requireOk(['sRGB','gAMA','pHYs','cHRM','iCCP'].includes(type),invalid);offset=end;continue;}
+    if(zlib.crc32)requireOk(zlib.crc32(bytes.subarray(offset+4,end-4))===bytes.readUInt32BE(end-4),invalid);
+    chunks.push(bytes.subarray(offset,end));
+    offset=end;
+  }
+  requireOk(ended&&encoded.length,invalid);
+  const stride=w*channels+1;
+  let count=0;
+  const stream=zlib.createInflate({chunkSize:65536});
+  try{
+    stream.end(Buffer.concat(encoded));
+    for await(const block of stream){
+      requireOk(count+block.length<=stride*h,invalid);
+      for(let i=(stride-count%stride)%stride;i<block.length;i+=stride)requireOk(block[i]<=4,invalid);
+      count+=block.length;
+    }
+    requireOk(count===stride*h,invalid);
+  }catch{throw Error(invalid)}finally{stream.destroy()}
+  return {w,h,png:Buffer.concat(chunks)};
+}
+
 export class LoraTrainer {
   constructor({rootDir=path.join(scripts,'studio'),onEvent=()=>{},busy=()=>false,preview,install,comfyDir,comfyModelsDir}={}){
     Object.assign(this,{rootDir,onEvent,busy,previewFn:preview,installFn:install,comfyDir,comfyModelsDir});
     this.edits=new Set();
+  }
+  environment(){
+    const python=Boolean(py&&fs.existsSync(py));
+    return {canvasImport:true,python,caption:python&&fs.existsSync(path.join(scripts,'caption-studio.py')),
+      train:python&&fs.existsSync(path.join(scripts,'train-studio.py'))};
   }
   getLorasDir(){
     const r=resolvePrimaryModelsRoot({comfyDir:this.comfyDir?.()||'',comfyModelsDir:this.comfyModelsDir?.()||''});
@@ -76,19 +123,44 @@ export class LoraTrainer {
     this.edits.add(id);
     try{
       for(const f of files){
-        const bytes=Buffer.from(f.dataBase64||'','base64');
+        requireOk(typeof f?.dataBase64==='string'&&f.dataBase64.length<=32*1024*1024,'图片数据无效或超过 24 MB');
+        const bytes=Buffer.from(f.dataBase64,'base64');
         requireOk(bytes.length&&bytes.length<=24*1024*1024,'图片不能为空或超过 24 MB');
         const file=String(1+Math.max(0,...j.images.map(i=>parseInt(i.file)))).padStart(3,'0')+'.png';
         const tmp=this.dir(id,randomUUID()+'.upload'),out=this.dir(id,'img',file);
-        fs.writeFileSync(tmp,bytes);
+        const preview=this.dir(id,'thumb',file+'.jpg');
         try{
-          requireOk(py && fs.existsSync(py) && fs.existsSync(path.join(scripts,'studio-image.py')), '请先配置训练 Python 与预处理脚本');
-          const {stdout}=await exec(py,[path.join(scripts,'studio-image.py'),tmp,out],{windowsHide:true,timeout:45000,env:{...process.env,PYTHONUTF8:'1'}});
-          const {w,h,thumb}=JSON.parse(stdout);
-          fs.writeFileSync(this.dir(id,'thumb',file+'.jpg'),Buffer.from(thumb,'base64'));
+          let w,h,thumb;
+          if(f.canvasPng===true){
+            const decoded=await validateTrainingPng(bytes);
+            ({w,h}=decoded);
+            thumb=f.thumb;
+            await fs.promises.writeFile(out,decoded.png);
+          }else{
+            requireOk(py&&fs.existsSync(py)&&fs.existsSync(path.join(scripts,'studio-image.py')),
+              '缺少图片预处理环境，请更新并重启桌面端，再从训练页选择图片');
+            await fs.promises.writeFile(tmp,bytes);
+            try{
+              const {stdout}=await exec(py,[path.join(scripts,'studio-image.py'),tmp,out],{windowsHide:true,timeout:45000,env:{...process.env,PYTHONUTF8:'1'}});
+              ({w,h,thumb}=JSON.parse(stdout));
+            }catch(e){
+              if(e.killed)throw Error('处理图片超时，请缩小图片后重试');
+              if(e.stderr?.includes('768'))throw Error('长边不足 768 像素');
+              if(e.stderr?.includes('PIL')&&e.stderr.includes('ModuleNotFoundError'))throw Error('训练 Python 缺少 Pillow，请安装 Pillow 后再试');
+              if(e.stderr?.includes('3600'))throw Error('图片超过 3600 万像素');
+              throw Error('图片处理失败，请检查图片是否损坏及训练 Python 环境');
+            }
+          }
+          requireOk(typeof thumb==='string'&&thumb.length<=350000,'缩略图数据异常，请重新选择图片');
+          const jpeg=Buffer.from(thumb,'base64');
+          requireOk(jpeg.length>=12&&jpeg.length<=256*1024&&jpeg.readUInt16BE(0)===0xffd8&&jpeg.readUInt16BE(jpeg.length-2)===0xffd9,'缩略图生成失败，请重新选择图片');
+          await fs.promises.writeFile(preview,jpeg);
           j.images.push({file,w,h,captioned:false});this.recount(j);
-        }catch(e){fs.rmSync(out,{force:true});throw Error(e.stderr?.includes('768')?'长边不足 768 像素':'无法读取图片，请用 PNG、JPEG、WebP，最多 3600 万像素')}
-        finally{fs.rmSync(tmp,{force:true})}
+        }catch(e){
+          await Promise.all([out,preview].map(p=>fs.promises.rm(p,{force:true})));
+          if(['ENOSPC','EACCES','EPERM'].includes(e.code))throw Error('无法保存训练图片，请检查磁盘空间和目录写入权限');
+          throw e;
+        }finally{if(!f.canvasPng)await fs.promises.rm(tmp,{force:true})}
       }
       return j;
     }finally{this.edits.delete(id)}

@@ -16,10 +16,21 @@ import {
   markCharacterMemoryExtracted,
   parseExtractedMemories,
   recallCharacterMemories,
+  saveCharacterMemories,
   setCharacterMemoryAutoExtract,
   setCharacterMemoryEnabled,
   updateCharacterMemory,
 } from './character-memory.js';
+import {
+  deleteOwnerGlobalRegex,
+  deleteOwnerPreset,
+  getEffectivePreset,
+  getEnabledGlobalRegexScripts,
+  importOwnerPresetJson,
+  loadOwnerPresets,
+  saveOwnerPresets,
+  toggleOwnerGlobalRegex,
+} from './character-presets.js';
 
 function fail(message,status=400) {throw Object.assign(new CharacterError(message),{status});}
 function persist(file,value) {
@@ -313,7 +324,7 @@ function extractConstantLoreRules(entries){
   }
   return chunks.join('\n\n');
 }
-const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,userName:bot.userName||'',forceZh:bot.forceZh===true,storyGuide:bot.storyGuide!==false,frontendUi:bot.frontendUi!==false,regexCount:displayRegexScripts(bot).length,cloud:publicCloud(bot)});
+const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,userName:bot.userName||'',presetId:bot.presetId||'',forceZh:bot.forceZh===true,storyGuide:bot.storyGuide!==false,frontendUi:bot.frontendUi!==false,regexCount:displayRegexScripts(bot).length,cloud:publicCloud(bot)});
 const substitute=(s,name,userName='你')=>String(s||'')
   .replace(/\{\{char\}\}/gi,()=>name)
   .replace(/\{\{user\}\}/gi,()=>String(userName||'').trim()||'你');
@@ -492,7 +503,22 @@ export function characterHistoryStart(history) {
   return start;
 }
 
-export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,modelVault=null,comfyOutputs=null,fetchImpl=globalThis.fetch}) {
+function assertSafeCloudEndpoint(endpoint){
+  let u;
+  try{u=new URL(endpoint);}catch{fail('云端 API 地址格式不正确');}
+  if(u.protocol!=='https:')fail('云端模式下 API 地址必须使用 https:// 公网地址');
+  const h=u.hostname.toLowerCase().replace(/^\[|\]$/g,'');
+  if(
+    !h || h==='localhost' || h==='0.0.0.0' || h==='::1' || h.endsWith('.local') || h.endsWith('.internal')
+    || /^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)
+    || /^172\.(?:1[6-9]|2\d|3[01])\./.test(h) || /^(?:fc|fd|fe80)/i.test(h)
+  ){
+    fail('云端模式下不支持填写本机或内网 API 地址，请使用公网 HTTPS API（如 https://api.deepseek.com/v1）',400);
+  }
+  return u.href;
+}
+
+export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,modelVault=null,comfyOutputs=null,fetchImpl=globalThis.fetch,cloudOnly=false}) {
   const active=new Map();
   const pendingTurns=new Map();
   const autoExtractInFlight=new Set();
@@ -585,8 +611,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   function setModel(owner,input,{remote=false}={}){
     const bot=load(owner,input.id);
     if(active.has(location(owner,input.id)))fail('请等当前回复结束再修改设置',409);
-    // 单独修改角色对用户的称呼（替换 {{user}}）、强制中文回复、剧情引导或前端卡美化开关
-    if((input.userName!==undefined || input.forceZh!==undefined || input.storyGuide!==undefined || input.frontendUi!==undefined) && input.model===undefined && input.cloud!==true){
+    // 单独修改角色对用户的称呼（替换 {{user}}）、预设、强制中文回复、剧情引导或前端卡美化开关
+    if((input.userName!==undefined || input.presetId!==undefined || input.forceZh!==undefined || input.storyGuide!==undefined || input.frontendUi!==undefined) && input.model===undefined && input.cloud!==true){
       if(input.userName!==undefined){
         const nextName=String(input.userName||'').replace(/[\r\n]/g,'').trim().slice(0,40);
         const prevOpenings=openings(bot);
@@ -597,17 +623,19 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if(nextOpenings[curOpenIdx])bot.messages[0].content=nextOpenings[curOpenIdx];
         }
       }
+      if(input.presetId!==undefined)bot.presetId=String(input.presetId||'').trim().slice(0,64);
       if(input.forceZh!==undefined)bot.forceZh=Boolean(input.forceZh);
       if(input.storyGuide!==undefined)bot.storyGuide=Boolean(input.storyGuide);
       if(input.frontendUi!==undefined)bot.frontendUi=Boolean(input.frontendUi);
       bot.updatedAt=Date.now();
       save(owner,bot);
-      return {ok:true,userName:bot.userName||'',forceZh:bot.forceZh===true,storyGuide:bot.storyGuide!==false,frontendUi:bot.frontendUi!==false,messages:bot.messages.slice(-16),model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
+      return {ok:true,userName:bot.userName||'',presetId:bot.presetId||'',forceZh:bot.forceZh===true,storyGuide:bot.storyGuide!==false,frontendUi:bot.frontendUi!==false,messages:bot.messages.slice(-16),model:bot.model,endpoint:bot.endpoint,custom:bot.custom,cloud:publicCloud(bot)};
     }
     const key=String(input.model||'').trim();
     if(input.cloud===true){
-      if(remote)fail('请在电脑上配置云端模型和密钥',403);
+      if(remote&&!cloudOnly)fail('请在电脑上配置云端模型和密钥',403);
       const endpoint=sanitizeCloudEndpoint(input.endpoint);
+      if(cloudOnly)assertSafeCloudEndpoint(endpoint);
       const cloudModel=String(input.cloudModel||key||'').trim().slice(0,160);
       if(!cloudModel||cloudModel==='cloud:custom')fail('请填写云端模型名（如 deepseek-chat）');
       const rawKey=typeof input.apiKey==='string'?input.apiKey.trim().slice(0,400):'';
@@ -648,7 +676,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       if (!/^card_[a-f0-9]{32}\.json$/.test(f))continue;
       try { bots.push(summary(load(owner,f.slice(0,-5)))); } catch {}
     }
-    return {ok:true,bots,models:models()};
+    const presetStore=loadOwnerPresets(dir);
+    return {ok:true,bots,models:models(),presets:presetStore.presets.map(p=>({id:p.id,name:p.name})),cloudOnly:Boolean(cloudOnly)};
   }
   function avatar(owner,id){
     const dir=location(owner,id);
@@ -699,10 +728,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     const greetingIndex=b.messages.length===1&&b.messages[0]?.role==='assistant'?Math.max(0,greetList.indexOf(b.messages[0].content)):0;
     const activeSessionId=b.activeSessionId||'s_main';
     const sessions=sessionSummaries(b);
-    const regexScripts=displayRegexScripts(b);
+    const globalDisplayRegex=getEnabledGlobalRegexScripts(folder(owner)).filter(s=>!s.promptOnly);
+    const regexScripts=[...displayRegexScripts(b),...globalDisplayRegex];
+    const presetList=loadOwnerPresets(folder(owner)).presets.map(p=>({id:p.id,name:p.name}));
     if(opts.view==='chat'){
       const p=pendingTurns.get(location(owner,id));
-      return {ok:true,models:models(),bot:{...summary(b),custom:b.custom,regexScripts,
+      return {ok:true,models:models(),presets:presetList,cloudOnly:Boolean(cloudOnly),bot:{...summary(b),custom:b.custom,regexScripts,
         variables:b.variables&&typeof b.variables==='object'?b.variables:{},
         greetings:regexScripts.length?greetList:undefined,
         greetingsCount:greetList.length,greetingIndex,activeSessionId,sessions,
@@ -711,7 +742,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     }
     const compact=opts.view==='settings';
 
-    return {ok:true,bot:{...summary(b),custom:b.custom,regexScripts,
+    return {ok:true,presets:presetList,cloudOnly:Boolean(cloudOnly),bot:{...summary(b),custom:b.custom,regexScripts,
       variables:b.variables&&typeof b.variables==='object'?b.variables:{},
       messages:b.messages,description:b.description,personality:b.personality,
       scenario:b.scenario,example:b.mes_example,greetings:greetList,greetingsCount:greetList.length,greetingIndex,activeSessionId,sessions,
@@ -1005,9 +1036,17 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const constantLoreBlock=bot.constantRules?`\n【世界书常驻规则】\n${evalEjs(bot.constantRules)}`:'';
       const recalledMemories=isRawGenerate?[]:recallCharacterMemories(fileKey,`${text}\n${priorHistory.slice(-4).map(m=>m?.content||'').join('\n')}`);
       const memoryBlock=formatCharacterMemoryBlock(recalledMemories);
+      const activePreset=bot.presetId?getEffectivePreset(folder(owner),bot.presetId):null;
+      const presetSysBlock=activePreset?.systemPrompt?`\n【酒馆写作预设：${activePreset.name}】\n${evalEjs(activePreset.systemPrompt)}`:'';
+      const presetPostBlock=activePreset?.postHistoryPrompt?`\n【预设补充指令】\n${evalEjs(activePreset.postHistoryPrompt)}`:'';
+      const effTemp=activePreset?.temperature!=null?activePreset.temperature:0.72;
+      const effTopP=activePreset?.topP!=null?activePreset.topP:0.9;
+      const effMinP=activePreset?.minP!=null?activePreset.minP:0.05;
+      const effRepeatPenalty=activePreset?.repeatPenalty!=null?activePreset.repeatPenalty:1.08;
       const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${evalEjs(bot.system_prompt)}`:'';
       const cardPhiPrompt=bot.post_history_instructions?`\n【角色卡输出格式要求】\n${evalEjs(bot.post_history_instructions)}`:'';
       const systemWithUser=substitute(system,bot.name,userLabel)
+        +presetSysBlock
         +cardSystemPrompt
         +constantLoreBlock
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
@@ -1016,11 +1055,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         +feFormatBlock
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
         +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用完整闭合的 <options>...</options> 标签给出 3 条简短的下一步行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，不要在句尾附带“（推进互动）”等括号分类标签）。':'')
-        +cardPhiPrompt;
+        +cardPhiPrompt
+        +presetPostBlock;
       // Keep the old 7–10 message minimum for long cards. Short turns can share
       // a longer prefix; trim only whole blocks and never persist retrieved text.
       const winStart=isRawGenerate?priorHistory.length:characterHistoryStart(priorHistory);
-      const cardRegexes=Array.isArray(bot.regex_scripts)?bot.regex_scripts:[];
+      const cardRegexes=[...(Array.isArray(bot.regex_scripts)?bot.regex_scripts:[]),...getEnabledGlobalRegexScripts(folder(owner))];
       const historySlice=priorHistory.slice(winStart);
       let formattedHistory=historySlice.map(({role,content},idx)=>{
         const base=substitute(role==='user'?stripLegacyDirectives(content):content,bot.name,userLabel);
@@ -1088,9 +1128,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         }
         await injectRagAndMemory();
         if (cfg.isLocal) {
+          if (cloudOnly) fail('电脑当前已关机/离线，请在「角色设置」中配置公网云端 API（如 DeepSeek / OpenRouter）即可继续聊天', 400);
           const result = await runLocalToolChat({
             endpoint: cfg.endpoint, model: cfg.model, apiKey: cfg.apiKey || '', messages, fetchImpl, hub: null, privateData: true,
-            maxTokens: 1600, temperature: 0.72, topP: 0.9, minP: 0.05, repeatPenalty: 1.08, signal, onDelta: trackDelta,
+            maxTokens: activePreset?.maxTokens || 1600, temperature: effTemp, topP: effTopP, minP: effMinP, repeatPenalty: effRepeatPenalty, signal, onDelta: trackDelta,
           }).catch((err) => {
             if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型响应超时（超过 120 秒），请重试', 504);
             if (err?.httpStatus) fail(`本机模型返回错误（HTTP ${err.httpStatus}），请检查模型库配置`, 502);
@@ -1098,6 +1139,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           });
           reply = result.reply;
         } else {
+          if (cloudOnly) assertSafeCloudEndpoint(cfg.endpoint);
           const chatUrl = resolveCloudChatUrl(cfg.endpoint);
           const cloudMessages = normalizeStrictAlternatingMessages(messages);
           const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' };
@@ -1107,7 +1149,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             headers,
             redirect: 'error',
             signal: AbortSignal.any([signal, AbortSignal.timeout(isRawGenerate ? 290000 : 120000)]),
-            body: JSON.stringify({ model: cfg.model, messages: cloudMessages, max_tokens: isRawGenerate ? 16384 : 4096, temperature: 0.72, top_p: 0.9, stream: wantStream }),
+            body: JSON.stringify({ model: cfg.model, messages: cloudMessages, max_tokens: isRawGenerate ? 16384 : (activePreset?.maxTokens || 4096), temperature: effTemp, top_p: effTopP, stream: wantStream }),
           });
           let resp;
           try {
@@ -1167,6 +1209,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           }
         }
       } else if (model.startsWith('cli:')) {
+        if (cloudOnly) fail('电脑当前已关机/离线，订阅 CLI 需要电脑开机；请在「角色设置」改用云端 API（如 DeepSeek / OpenRouter）即可直接聊天', 400);
         if (!cliBridge?.chat) fail('当前运行环境暂不支持订阅 CLI 模型，请更新桌面客户端', 503);
         await injectRagAndMemory();
         try {
@@ -1177,6 +1220,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         }
         bot.endpoint = '';
       } else if (/^(group|pipe):/.test(model)) {
+        if (cloudOnly) fail('电脑当前已关机/离线，本机模型组需要电脑开机；请在「角色设置」配置云端 API 即可继续聊天', 400);
         await injectRagAndMemory();
         if(!compute?.listFleetGatewayModels().some(m=>m.id===model))fail('请重新选择本机模型组');
         const result=await compute.executeFleetGroupChat({model,messages},{botId:bot.id,ownerId:owner,privateData:true,signal});
@@ -1185,6 +1229,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         hitCount=result.x_kb_sources?.length||hitCount;
         bot.endpoint='';
       } else {
+        if (cloudOnly) fail('电脑当前已关机/离线，已进入云端离线畅玩模式；请点顶部「角色设置」填写云端 API 地址和模型（如 DeepSeek / OpenRouter）即可直接聊天', 400);
         const managed=/^(slot|engine):/.test(model);
         const slot=managed?compute?.characterSlots?.().find(s=>s.id===model):null;
         if(managed&&!slot)fail('当前模型已移除，点顶部模型菜单重新选择');
@@ -1223,7 +1268,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         // 同时将采样参数锁定在稳重生动的 RP 区间（避免 llama-server 默认 temperature=1.0 导致幻觉/串戏）
         const result=await runLocalToolChat({
           endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,
-          maxTokens:isRawGenerate?12288:2048,temperature:0.72,topP:0.9,minP:0.05,repeatPenalty:1.08,signal,onDelta:trackDelta
+          maxTokens:isRawGenerate?12288:(activePreset?.maxTokens||2048),temperature:effTemp,topP:effTopP,minP:effMinP,repeatPenalty:effRepeatPenalty,signal,onDelta:trackDelta
         })
           .catch((err)=>{
             if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
@@ -2045,5 +2090,102 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     return { ok: true, models: list, count: list.length, url: modelsUrl };
   }
 
-  return {overview,detail,avatar,smallAvatar,attach,setModel,probeModels,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,abort,remove,dispose(){for(const c of active.values())c.abort();}};
+  async function presetsOp(owner, input = {}) {
+    const dir = folder(owner);
+    const op = String(input.op || 'list').trim();
+    if (op === 'list') {
+      const store = loadOwnerPresets(dir);
+      return { ok: true, presets: store.presets, globalRegex: store.globalRegex };
+    }
+    if (op === 'import') {
+      const res = importOwnerPresetJson(dir, { jsonText: input.jsonText, filename: input.filename });
+      return { ok: true, kind: res.kind, preset: res.preset, addedRegexCount: res.addedRegexCount, totalRegexImported: res.totalRegexImported, presets: res.store.presets, globalRegex: res.store.globalRegex };
+    }
+    if (op === 'deletePreset') {
+      const store = deleteOwnerPreset(dir, String(input.presetId || '').trim());
+      return { ok: true, presets: store.presets, globalRegex: store.globalRegex };
+    }
+    if (op === 'toggleRegex') {
+      const store = toggleOwnerGlobalRegex(dir, String(input.regexId || '').trim(), input.disabled === true);
+      return { ok: true, presets: store.presets, globalRegex: store.globalRegex };
+    }
+    if (op === 'deleteRegex') {
+      const store = deleteOwnerGlobalRegex(dir, String(input.regexId || '').trim());
+      return { ok: true, presets: store.presets, globalRegex: store.globalRegex };
+    }
+    fail('未知预设操作');
+  }
+
+  function exportSyncBundle(owner, id) {
+    const bot = load(owner, id);
+    const base = location(owner, bot.id);
+    const avatarBase64 = fs.existsSync(base + '.png') ? fs.readFileSync(base + '.png').toString('base64') : '';
+    const memories = loadCharacterMemories(base);
+    let saves = null;
+    try { saves = JSON.parse(fs.readFileSync(base + '.saves.json', 'utf8')); } catch {}
+    const presets = loadOwnerPresets(folder(owner));
+    return { ok: true, version: 1, exportedAt: Date.now(), bot, avatarBase64, memories, saves, presets };
+  }
+
+  function importSyncBundle(owner, bundle = {}) {
+    if (!bundle || typeof bundle !== 'object' || !bundle.bot || typeof bundle.bot !== 'object') {
+      fail('无效的角色同步包', 400);
+    }
+    const id = String(bundle.bot.id || '').trim();
+    if (!/^card_[a-f0-9]{32}$/.test(id)) fail('同步包中的角色 ID 无效', 400);
+    const dir = folder(owner);
+    // 云端配额保护：每账号最多 24 张同步角色卡
+    if (cloudOnly && fs.existsSync(dir)) {
+      const existing = fs.readdirSync(dir).filter((f) => /^card_[a-f0-9]{32}\.json$/.test(f));
+      if (existing.length >= 24 && !existing.includes(id + '.json')) {
+        fail('云端同步角色卡已达上限（24 张），请先删除不常用的云端角色', 400);
+      }
+    }
+    const base = location(owner, id);
+    const nextBot = { ...bundle.bot, id, updatedAt: Number(bundle.bot.updatedAt || Date.now()) };
+    if (cloudOnly) {
+      // 若同步上来的角色在电脑上配了公网云端 API，自动默认切到 cloud:custom 方便关电脑直接聊
+      if (nextBot.cloud?.endpoint && nextBot.cloud?.model) {
+        try {
+          assertSafeCloudEndpoint(nextBot.cloud.endpoint);
+          nextBot.model = 'cloud:custom';
+        } catch {
+          nextBot.cloud = null;
+        }
+      }
+      nextBot.kbId = '';
+    }
+    save(owner, nextBot);
+    if (typeof bundle.avatarBase64 === 'string' && bundle.avatarBase64.length > 32 && bundle.avatarBase64.length <= 24 * 1024 * 1024) {
+      persist(base + '.png', Buffer.from(bundle.avatarBase64, 'base64'));
+      try { fs.unlinkSync(base + '.thumb'); } catch {}
+    }
+    if (bundle.memories && typeof bundle.memories === 'object') {
+      saveCharacterMemories(base, bundle.memories);
+    }
+    if (bundle.saves && typeof bundle.saves === 'object' && Array.isArray(bundle.saves.slots)) {
+      persist(base + '.saves.json', JSON.stringify(bundle.saves, null, 2));
+    }
+    if (bundle.presets && typeof bundle.presets === 'object') {
+      const curPresets = loadOwnerPresets(dir);
+      const mergedPresets = [...curPresets.presets];
+      for (const p of (Array.isArray(bundle.presets.presets) ? bundle.presets.presets : [])) {
+        if (!p?.id || !p?.name) continue;
+        const idx = mergedPresets.findIndex((x) => x.id === p.id || x.name === p.name);
+        if (idx >= 0) mergedPresets[idx] = p;
+        else mergedPresets.unshift(p);
+      }
+      const mergedRegex = [...curPresets.globalRegex];
+      for (const r of (Array.isArray(bundle.presets.globalRegex) ? bundle.presets.globalRegex : [])) {
+        if (!r?.findRegex) continue;
+        const idx = mergedRegex.findIndex((x) => x.id === r.id || (x.scriptName === r.scriptName && x.findRegex === r.findRegex));
+        if (idx >= 0) mergedRegex[idx] = r;
+        else mergedRegex.unshift(r);
+      }
+      saveOwnerPresets(dir, { version: 1, presets: mergedPresets, globalRegex: mergedRegex });
+    }
+    return { ok: true, id, bot: summary(nextBot), cloudOnly: Boolean(cloudOnly) };
+  }
+
+  return {overview,detail,avatar,smallAvatar,attach,setModel,probeModels,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,presetsOp,exportSyncBundle,importSyncBundle,abort,remove,cloudOnly:Boolean(cloudOnly),dispose(){for(const c of active.values())c.abort();}};
 }
