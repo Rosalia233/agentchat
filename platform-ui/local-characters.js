@@ -185,7 +185,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h39e796ef';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=hf5453bb5';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const dialog=document.createElement('dialog');
@@ -725,7 +725,9 @@
     // Some Tavern pages explicitly read parent.Mvu or parent.document for
     // input. Only map these adapter lookups to the opaque frame's own APIs.
     function bindCardAdapters(html){
-      return html.replace(/\bconst\s+win\s*=\s*window\.parent\s*\|\|\s*window\s*;(?=\s*(?:if\s*\(\s*typeof\s+win\.Mvu\b|const\s+targetDocument\s*=\s*\(win\s*&&\s*win\.document\)))/g,'const win = window;');
+      return html
+        .replace(/\bconst\s+win\s*=\s*window\.parent\s*\|\|\s*window\s*;(?=\s*(?:if\s*\(\s*typeof\s+win\.Mvu\b|const\s+targetDocument\s*=\s*\(win\s*&&\s*win\.document\)))/g,'const win = window;')
+        .replace(/\bwindow\.parent\.(SillyTavern|TavernHelper|Mvu|toastr)\b/g,'window.$1');
     }
     function buildSandboxSrcdoc(htmlFragment,token,ctx){
       htmlFragment=bindCardAdapters(htmlFragment);
@@ -950,8 +952,18 @@ window.toastr={
   error:(s)=>post('echo',{text:String(s||'')}),
 };
 if(typeof window._==='undefined'){
-  window._={get:getPath,set:setPath,cloneDeep:clone,merge:deepMerge};
+  window._={
+    get:getPath,set:setPath,cloneDeep:clone,merge:deepMerge,
+    has:(o,p)=>getPath(o,p)!==undefined,
+    isEmpty:(v)=>v==null||(Array.isArray(v)||typeof v==='string'?v.length===0:(typeof v==='object'?Object.keys(v).length===0:false)),
+    isObject:(v)=>v!=null&&typeof v==='object',
+    isArray:Array.isArray,
+    clamp:(n,lo,hi)=>Math.min(hi,Math.max(lo,Number(n)||0)),
+  };
 }
+window.substituteParams=window.substitudeMacros;
+window.getvar=(p,d)=>getPath(statData,String(p||'').replace(/^stat_data\./,''),d);
+window.setvar=(p,v)=>{setPath(statData,String(p||'').replace(/^stat_data\./,''),v);post('setVars',{data:statData});};
 window.TavernHelper={
   triggerSlash:window.triggerSlash,
   generateRaw:window.generateRaw,
@@ -962,6 +974,7 @@ window.TavernHelper={
   setChatMessage:window.setChatMessage,
   setChatMessages:window.setChatMessages,
   substitudeMacros:window.substitudeMacros,
+  substituteParams:window.substitudeMacros,
   getVariables:window.getVariables,
   replaceVariables:window.replaceVariables,
   insertOrAssignVariables:window.insertOrAssignVariables,
@@ -970,13 +983,24 @@ window.TavernHelper={
   eventEmit:window.eventEmit,
   eventRemoveListener:window.eventRemoveListener,
 };
+const stEventSource={on:window.eventOn,once:window.eventOnce,off:window.eventRemoveListener,removeListener:window.eventRemoveListener,emit:window.eventEmit};
 window.ST=window.SillyTavern={
   triggerSlash:window.triggerSlash,
   getContext:()=>({
     name1:C.userName,
     name2:C.charName,
+    characterId:0,
+    characters:[{name:C.charName}],
     chat:[{mes:C.messageText,swipes:C.swipes.slice(),swipe_id:C.swipeId,variables:[{stat_data:clone(statData)}]}],
-    extensionSettings:{EjsTemplate:{enabled:true}},
+    chatMetadata:{variables:clone(statData)},
+    eventSource:stEventSource,
+    event_types:{MESSAGE_RECEIVED:'message_received',MESSAGE_SENT:'message_sent',CHAT_CHANGED:'chat_changed',GENERATION_ENDED:'generation_ended'},
+    substituteParams:window.substitudeMacros,
+    extensionSettings:{
+      EjsTemplate:{enabled:true},
+      'st-chatu8':{enabled:true,startTag:'image###',endTag:'###'},
+      variables:{global:clone(statData)},
+    },
   }),
 };
 function attachHeightObserver(){
@@ -1088,6 +1112,13 @@ attachHeightObserver();
       const wrap=document.createElement('div');
       wrap.className=isFs?'ac-card-sandbox-wrap is-fullscreen':'ac-card-sandbox-wrap';
       wrap.dataset.sandboxKind=isAuxPanel?'aux':'stage';
+      wrap.dataset.sandboxLabel=isAuxPanel
+        ? '系统更新'
+        : (/readingContent|reading-content|正文美化/i.test(htmlFragment)
+          ? '正文界面'
+          : (/HIT POINTS|状态栏|status-panel|statusBar|属性|技能/i.test(htmlFragment)
+            ? '状态面板'
+            : (/选择你的角色|build\.html|创世回廊/i.test(htmlFragment)?'开局向导':'交互画面')));
       const token='acsb_'+(++sandboxSeq)+'_'+Math.random().toString(36).slice(2,10);
       const iframe=document.createElement('iframe');
       iframe.className='ac-card-sandbox';
@@ -1109,6 +1140,37 @@ attachHeightObserver();
       wrap.append(iframe);
       wrap.dataset.sandboxToken=token;
       return wrap;
+    }
+    function listFullscreenStages(){
+      const log=q('[data-messages]');
+      if(!log)return [];
+      return Array.from(log.querySelectorAll('.ac-card-sandbox-wrap[data-sandbox-kind="stage"]')).filter(w=>w.isConnected);
+    }
+    function labelFullscreenStage(wrap,idx,total){
+      const title=(wrap?.dataset?.sandboxLabel||'').trim();
+      if(title)return `${idx+1}/${total} · ${title}`;
+      return `画面 ${idx+1}/${total}`;
+    }
+    function syncGameFullscreenPager(){
+      if(!gameFs?.hudPager)return;
+      const stages=listFullscreenStages();
+      const total=stages.length;
+      if(total<=1){gameFs.hudPager.hidden=true;return;}
+      gameFs.hudPager.hidden=false;
+      let curIdx=stages.indexOf(gameFs.wrap);
+      if(curIdx<0)curIdx=total-1;
+      gameFs.hudPrev.disabled=curIdx<=0;
+      gameFs.hudNext.disabled=curIdx>=total-1;
+      gameFs.hudSelect.replaceChildren(...stages.map((w,i)=>new Option(labelFullscreenStage(w,i,total),String(i))));
+      gameFs.hudSelect.value=String(curIdx);
+    }
+    function stepGameFullscreen(delta){
+      if(!gameFs)return;
+      const stages=listFullscreenStages();
+      if(stages.length<=1)return;
+      const curIdx=Math.max(0,stages.indexOf(gameFs.wrap));
+      const nextIdx=Math.max(0,Math.min(stages.length-1,curIdx+delta));
+      if(stages[nextIdx]){bindFullscreenWrap(stages[nextIdx]);syncGameFullscreenPager();}
     }
     function pickFullscreenWrap({latestOnly=false}={}){
       const log=q('[data-messages]');
@@ -1142,6 +1204,7 @@ attachHeightObserver();
       targetWrap.classList.toggle('no-bottom-dock',Boolean(gameFs.hudForm?.hidden));
       const nextEntry=sandboxFrames.get(gameFs.activeToken);
       if(nextEntry)nextEntry.fullscreen=true;
+      syncGameFullscreenPager();
     }
     function syncGameFullscreen(){
       if(!gameFs?.hudTop?.isConnected)return;
@@ -1184,6 +1247,11 @@ attachHeightObserver();
       hudTop.innerHTML=`
         <span class="ac-game-title"></span>
         <span class="ac-game-status" data-fs-status hidden>✨ 剧情演算中…</span>
+        <div class="ac-game-pager" data-fs-pager hidden>
+          <button type="button" class="ac-game-pager-btn" data-fs-prev title="上一页画面 (Alt+←)">‹</button>
+          <select class="ac-game-pager-sel" data-fs-select aria-label="切换全屏画面"></select>
+          <button type="button" class="ac-game-pager-btn" data-fs-next title="下一页画面 (Alt+→)">›</button>
+        </div>
         <div class="ac-game-hud-acts">
           <button type="button" class="ac-game-btn danger" data-fs-stop hidden>⏹ 停止</button>
           <button type="button" class="ac-game-btn" data-fs-saves title="手动存档或读取历史存档">💾 存档</button>
@@ -1200,6 +1268,10 @@ attachHeightObserver();
       `;
       const hudTitle=hudTop.querySelector('.ac-game-title');
       const hudStatus=hudTop.querySelector('[data-fs-status]');
+      const hudPager=hudTop.querySelector('[data-fs-pager]');
+      const hudPrev=hudTop.querySelector('[data-fs-prev]');
+      const hudNext=hudTop.querySelector('[data-fs-next]');
+      const hudSelect=hudTop.querySelector('[data-fs-select]');
       const hudStop=hudTop.querySelector('[data-fs-stop]');
       const hudDockToggle=hudTop.querySelector('[data-fs-dock-toggle]');
       const hudExit=hudTop.querySelector('[data-fs-exit]');
@@ -1207,8 +1279,17 @@ attachHeightObserver();
       const hudSend=hudForm.querySelector('[data-fs-send]');
       const onKey=(e)=>{
         if(e.key==='Escape'){e.preventDefault();e.stopPropagation();exitGameFullscreen();}
+        else if(e.altKey&&e.key==='ArrowLeft'){e.preventDefault();stepGameFullscreen(-1);}
+        else if(e.altKey&&e.key==='ArrowRight'){e.preventDefault();stepGameFullscreen(1);}
       };
       window.addEventListener('keydown',onKey,true);
+      hudPrev.onclick=()=>stepGameFullscreen(-1);
+      hudNext.onclick=()=>stepGameFullscreen(1);
+      hudSelect.onchange=()=>{
+        const stages=listFullscreenStages();
+        const idx=Number(hudSelect.value);
+        if(stages[idx]){bindFullscreenWrap(stages[idx]);syncGameFullscreenPager();}
+      };
       hudExit.onclick=()=>exitGameFullscreen();
       hudTop.querySelector('[data-fs-saves]').onclick=()=>openSavesModal();
       hudDockToggle.onclick=()=>{
@@ -1227,9 +1308,10 @@ attachHeightObserver();
       };
       document.body.classList.add('ac-game-fs-active');
       mountHost.append(hudTop,hudForm);
-      gameFs={wrap:null,activeToken:'',hudTop,hudTitle,hudStatus,hudStop,hudForm,hudInput,hudSend,activeBotId:bot.id,onKey,needsHistoryRefresh:false};
+      gameFs={wrap:null,activeToken:'',hudTop,hudTitle,hudStatus,hudPager,hudPrev,hudNext,hudSelect,hudStop,hudForm,hudInput,hudSend,activeBotId:bot.id,onKey,needsHistoryRefresh:false};
       bindFullscreenWrap(chosen);
       syncGameFullscreenHud();
+      syncGameFullscreenPager();
     }
     function renderNativeMessageBody(el,text,ctx){
       const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;

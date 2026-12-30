@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 export { CharacterError } from './character-card.js';
 import { parseCharacterPng, loreText, CharacterError, singleIllustration, applyRegexScripts } from './character-card.js';
+import { renderCardEjs } from './ejs-sandbox.js';
 import { localEndpoint } from '../local-knowledge/local-vectors.js';
 import { runLocalToolChat, normalizeStrictAlternatingMessages, readOpenAISseStream } from '../local-mcp/model-tools.js';
 import { LOCAL_MODEL_URL, wakeLocalModel, isLocalModelUp } from '../local-model-wake.js';
@@ -165,13 +166,10 @@ function extractConstantLoreRules(entries){
   let total=0;
   for(const e of entries){
     if(!e||e.constant!==true)continue;
-    const cleaned=String(e.content||'')
-      .replace(/<%[\s\S]*?%>/g,'')
-      .replace(/\n{3,}/g,'\n\n')
-      .trim();
-    if(cleaned.length<12)continue;
-    const piece=(e.name?`[${e.name}]\n`:'')+cleaned.slice(0,1200);
-    if(total+piece.length>4500)break;
+    const raw=String(e.content||'').replace(/\n{3,}/g,'\n\n').trim();
+    if(raw.length<12)continue;
+    const piece=(e.name?`[${e.name}]\n`:'')+raw.slice(0,1800);
+    if(total+piece.length>6000)break;
     chunks.push(piece);
     total+=piece.length+2;
   }
@@ -856,11 +854,20 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       if(feTags.placeholders.length)feParts.push(`在正文结束后独立输出 ${feTags.placeholders.map(t=>`<${t}/>`).join('、')} 以渲染状态面板`);
       if(feTags.hasUpdateVar)feParts.push('如有属性/物品/状态变动，在末尾附带完整闭合的 <UpdateVariable>...</UpdateVariable>');
       const feFormatBlock=feParts.length?`\n【前端卡渲染格式】本角色卡启用了前端美化面板，每次正式回复请严格遵循以下标签结构：${feParts.join('；')}。`:'';
-      const constantLoreBlock=bot.constantRules?`\n【世界书常驻规则】\n${substitute(bot.constantRules,bot.name,userLabel)}`:'';
+      const ejsCtx={
+        variables:bot.variables||{},
+        userName:userLabel,
+        charName:bot.name,
+        lastUserMessage:text,
+        lastCharMessage:[...priorHistory].reverse().find(m=>m?.role==='assistant')?.content||'',
+        messageCount:priorHistory.length,
+      };
+      const evalEjs=(s)=>s?renderCardEjs(substitute(s,bot.name,userLabel),ejsCtx):'';
+      const constantLoreBlock=bot.constantRules?`\n【世界书常驻规则】\n${evalEjs(bot.constantRules)}`:'';
       const recalledMemories=isRawGenerate?[]:recallCharacterMemories(fileKey,`${text}\n${priorHistory.slice(-4).map(m=>m?.content||'').join('\n')}`);
       const memoryBlock=formatCharacterMemoryBlock(recalledMemories);
-      const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${substitute(bot.system_prompt,bot.name,userLabel)}`:'';
-      const cardPhiPrompt=bot.post_history_instructions?`\n【角色卡输出格式要求】\n${substitute(bot.post_history_instructions,bot.name,userLabel)}`:'';
+      const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${evalEjs(bot.system_prompt)}`:'';
+      const cardPhiPrompt=bot.post_history_instructions?`\n【角色卡输出格式要求】\n${evalEjs(bot.post_history_instructions)}`:'';
       const systemWithUser=substitute(system,bot.name,userLabel)
         +cardSystemPrompt
         +constantLoreBlock
@@ -911,7 +918,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         if(bot.kbId && kb) {
           const matches=await kb.searchHybrid({targetType:'bot',targetId:bot.id,ownerId:owner,query:text,topK:5,minScore:0.01},signal);
           hitCount=matches.hits.length;
-          if(hitCount)ragBlock='\n'+kb.formatRagInjectionBlock(matches.hits);
+          if(hitCount){
+            const rawRag=kb.formatRagInjectionBlock(matches.hits);
+            ragBlock='\n'+renderCardEjs(substitute(rawRag,bot.name,userLabel),ejsCtx);
+          }
         }
         const varsBlock=(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length)
           ? `\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(bot.variables).slice(0,6000)}`
