@@ -1221,7 +1221,8 @@ attachHeightObserver();
     function pickFullscreenWrap({latestOnly=false}={}){
       const log=q('[data-messages]');
       if(!log)return null;
-      const lastMsg=log.querySelector('[data-role="assistant"]:last-of-type');
+      const assistants=log.querySelectorAll('[data-role="assistant"]');
+      const lastMsg=assistants.length?assistants[assistants.length-1]:null;
       const lastStages=lastMsg?Array.from(lastMsg.querySelectorAll('.ac-card-sandbox-wrap[data-sandbox-kind="stage"]')):[];
       // 同一轮有「正文界面 + 状态面板」多个画面时，优先停在第一张（正文界面），读完点顶部 › 切状态面板
       if(lastStages.length)return lastStages[0];
@@ -1229,6 +1230,7 @@ attachHeightObserver();
       const allStages=Array.from(log.querySelectorAll('.ac-card-sandbox-wrap[data-sandbox-kind="stage"]'));
       return allStages.length?allStages[allStages.length-1]:null;
     }
+    let cancelReplyTopPin=null;
     function scrollToLatestReplyTop(){
       if(!bot?.scrollReplyTop)return;
       if(gameFs){
@@ -1236,15 +1238,39 @@ attachHeightObserver();
         if(firstStage){bindFullscreenWrap(firstStage);syncGameFullscreenPager();}
         return;
       }
-      const align=()=>{
-        const log=q('[data-messages]');
-        const lastEl=log?.querySelector('[data-role="assistant"]:last-of-type');
-        if(log&&lastEl){
-          log.scrollTo({top:Math.max(0,lastEl.offsetTop-log.offsetTop-8),behavior:'smooth'});
-        }
+      if(cancelReplyTopPin){cancelReplyTopPin();cancelReplyTopPin=null;}
+      const log=q('[data-messages]');
+      if(!log)return;
+      let stopped=false;
+      const timers=[];
+      const stop=()=>{
+        if(stopped)return;
+        stopped=true;
+        timers.forEach(t=>clearTimeout(t));
+        log.removeEventListener('wheel',stop);
+        log.removeEventListener('touchstart',stop);
+        log.removeEventListener('pointerdown',stop);
+        if(cancelReplyTopPin===stop)cancelReplyTopPin=null;
       };
-      requestAnimationFrame(align);
-      setTimeout(align,360);
+      cancelReplyTopPin=stop;
+      log.addEventListener('wheel',stop,{passive:true,once:true});
+      log.addEventListener('touchstart',stop,{passive:true,once:true});
+      log.addEventListener('pointerdown',stop,{passive:true,once:true});
+      const align=(smooth)=>{
+        if(stopped||!log.isConnected)return;
+        const assistants=log.querySelectorAll('[data-role="assistant"]');
+        const lastEl=assistants.length?assistants[assistants.length-1]:null;
+        if(!lastEl)return;
+        const delta=lastEl.getBoundingClientRect().top-log.getBoundingClientRect().top;
+        const target=Math.max(0,log.scrollTop+delta-8);
+        if(Math.abs(target-log.scrollTop)<2)return;
+        log.scrollTo({top:target,behavior:smooth?'smooth':'auto'});
+      };
+      requestAnimationFrame(()=>align(false));
+      timers.push(setTimeout(()=>align(true),120));
+      timers.push(setTimeout(()=>align(false),500));
+      timers.push(setTimeout(()=>align(false),1200));
+      timers.push(setTimeout(stop,1800));
     }
     function syncGameFullscreenHud(){
       if(!gameFs?.hudTop?.isConnected)return;
