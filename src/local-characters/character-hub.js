@@ -95,17 +95,121 @@ function parseMvuValue(raw){
   if(/^-?\d+(?:\.\d+)?$/.test(s))return Number(s);
   return s;
 }
-function applyMvuVariableUpdates(baseVars,replyText){
+function decodeJsonPointer(rawPath){
+  const s=String(rawPath||'').trim();
+  if(!s)return [];
+  const stripped=s.startsWith('/')?s.slice(1):s;
+  if(!stripped)return [];
+  return stripped.split('/').map(p=>p.replace(/~1/g,'/').replace(/~0/g,'~').trim()).filter(Boolean);
+}
+function applyJsonPatchOp(root,item){
+  if(!item||typeof item!=='object')return false;
+  const op=String(item.op||'').toLowerCase().trim();
+  const parts=decodeJsonPointer(item.path);
+  if(!parts.length||parts.length>12||parts.some(p=>UNSAFE_VAR_KEYS.has(p)))return false;
+  const last=parts[parts.length-1];
+  let cur=root;
+  for(let i=0;i<parts.length-1;i++){
+    const k=parts[i];
+    if(Array.isArray(cur)){
+      const idx=Number(k);
+      if(!Number.isInteger(idx)||idx<0||idx>=cur.length)return false;
+      cur=cur[idx];
+    }else{
+      if(!cur[k]||typeof cur[k]!=='object')cur[k]={};
+      cur=cur[k];
+    }
+    if(cur==null||typeof cur!=='object')return false;
+  }
+  if(op==='replace'||op==='add'||op==='set'){
+    const val=sanitizeVarObject(item.value);
+    if(Array.isArray(cur)){
+      if(last==='-'){
+        if(cur.length<256)cur.push(val);
+        return true;
+      }
+      const idx=Number(last);
+      if(!Number.isInteger(idx)||idx<0||idx>cur.length||idx>=256)return false;
+      if(op==='add'&&idx<cur.length)cur.splice(idx,0,val);
+      else cur[idx]=val;
+      return true;
+    }
+    cur[last]=val;
+    return true;
+  }
+  if(op==='delta'||op==='increment'){
+    const delta=Number(item.value);
+    if(!Number.isFinite(delta))return false;
+    if(Array.isArray(cur)){
+      const idx=Number(last);
+      if(!Number.isInteger(idx)||idx<0||idx>=cur.length)return false;
+      cur[idx]=(Number(cur[idx])||0)+delta;
+      return true;
+    }
+    cur[last]=(Number(cur[last])||0)+delta;
+    return true;
+  }
+  if(op==='remove'||op==='delete'){
+    if(Array.isArray(cur)){
+      const idx=Number(last);
+      if(!Number.isInteger(idx)||idx<0||idx>=cur.length)return false;
+      cur.splice(idx,1);
+      return true;
+    }
+    if(Object.prototype.hasOwnProperty.call(cur,last)){
+      delete cur[last];
+      return true;
+    }
+    return false;
+  }
+  return false;
+}
+function tryApplyJsonPatchArray(root,rawJson){
+  const text=String(rawJson||'').trim();
+  if(!text)return false;
+  const start=text.indexOf('[');
+  const end=text.lastIndexOf(']');
+  if(start<0||end<=start)return false;
+  let arr;
+  try{arr=JSON.parse(text.slice(start,end+1));}catch{return false;}
+  if(!Array.isArray(arr)||!arr.length)return false;
+  let changed=false;
+  for(const item of arr){
+    if(applyJsonPatchOp(root,item))changed=true;
+  }
+  return changed;
+}
+export function applyMvuVariableUpdates(baseVars,replyText){
   const text=String(replyText||'');
-  const blocks=[...text.matchAll(/<(?:UpdateVariable(?:variable)?|update)>([\s\S]*?)<\/(?:UpdateVariable(?:variable)?|update)>/gi)];
+  const blocks=[...text.matchAll(/<(?:UpdateVariable(?:variable)?|update)[^>]*>([\s\S]*?)<\/(?:UpdateVariable(?:variable)?|update)>/gi)];
   if(!blocks.length)return null;
   const next=sanitizeVarObject(baseVars&&typeof baseVars==='object'&&!Array.isArray(baseVars)?baseVars:{})||{};
   let changed=false;
   for(const m of blocks){
-    const body=String(m[1]||'');
-    for(const line of body.split(/\r?\n/)){
+    const rawBody=String(m[1]||'');
+    // 1) MVU v2 标准：<JSONPatch>[ ... ]</JSONPatch>（RFC 6902）
+    const patchBlocks=[...rawBody.matchAll(/<JSONPatch[^>]*>([\s\S]*?)<\/JSONPatch>/gi)];
+    if(patchBlocks.length){
+      for(const pb of patchBlocks){
+        if(tryApplyJsonPatchArray(next,pb[1]))changed=true;
+      }
+      continue;
+    }
+    // 去掉 <Analysis>...</Analysis> / <think>...</think> 思考段，避免误解析分析文字
+    const cleanedBody=rawBody
+      .replace(/<(?:Analysis|think|reason)[^>]*>[\s\S]*?<\/(?:Analysis|think|reason)>/gi,'')
+      .replace(/```(?:json|js|javascript)?\s*\r?\n?([\s\S]*?)```/gi,'$1')
+      .trim();
+    if(!cleanedBody)continue;
+    // 2) 直接输出 JSON Patch 数组（无 <JSONPatch> 包裹）
+    if(cleanedBody.startsWith('[')&&tryApplyJsonPatchArray(next,cleanedBody)){
+      changed=true;
+      continue;
+    }
+    // 3) 逐行解析 MVU v1 (_.set / _.add / _.unset / _.assign / _.insert / _.remove) 及赋值/冒号格式
+    for(const line of cleanedBody.split(/\r?\n/)){
       const s=line.trim();
-      if(!s||s.startsWith('//'))continue;
+      if(!s||s.startsWith('//')||s.startsWith('#')||s.startsWith('<'))continue;
       let op;
       if((op=/^_\.set\(\s*['"]([^'"]+)['"]\s*,\s*([\s\S]+?)\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
         setVarByPath(next,op[1],parseMvuValue(op[2]));
@@ -116,6 +220,38 @@ function applyMvuVariableUpdates(baseVars,replyText){
         changed=true;
       }else if((op=/^_\.unset\(\s*['"]([^'"]+)['"]\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
         unsetVarByPath(next,op[1]);
+        changed=true;
+      }else if((op=/^_\.assign\(\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]+)['"]\s*,\s*([\s\S]+?)\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
+        setVarByPath(next,`${op[1]}.${op[2]}`,parseMvuValue(op[3]));
+        changed=true;
+      }else if((op=/^_\.insert\(\s*['"]([^'"]+)['"]\s*,\s*([\s\S]+?)\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
+        const cur=getVarByPath(next,op[1]);
+        const arr=Array.isArray(cur)?cur.slice():[];
+        if(arr.length<256)arr.push(sanitizeVarObject(parseMvuValue(op[2])));
+        setVarByPath(next,op[1],arr);
+        changed=true;
+      }else if((op=/^_\.remove\(\s*['"]([^'"]+)['"]\s*,\s*([\s\S]+?)\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
+        const cur=getVarByPath(next,op[1]);
+        if(Array.isArray(cur)){
+          const target=parseMvuValue(op[2]);
+          setVarByPath(next,op[1],cur.filter(x=>JSON.stringify(x)!==JSON.stringify(target)));
+          changed=true;
+        }
+      }else if((op=/^([\p{L}\p{N}_$]+(?:\.[\p{L}\p{N}_$\-\s]+)+)\s*(\+=|-=|=)\s*([\s\S]+?)\s*;?(?:\s*\/\/.*)?$/u.exec(s))){
+        const keyPath=op[1].trim(),assignOp=op[2],rawVal=op[3].trim();
+        if(assignOp==='+='||assignOp==='-='){
+          const num=Number(rawVal);
+          if(Number.isFinite(num)){
+            const cur=Number(getVarByPath(next,keyPath))||0;
+            setVarByPath(next,keyPath,assignOp==='+='?cur+num:cur-num);
+            changed=true;
+          }
+        }else{
+          setVarByPath(next,keyPath,parseMvuValue(rawVal));
+          changed=true;
+        }
+      }else if((op=/^([\p{L}\p{N}_$]+(?:\.[\p{L}\p{N}_$\-\s]+)+)\s*[:：]\s*([\s\S]+?)\s*$/u.exec(s))){
+        setVarByPath(next,op[1].trim(),parseMvuValue(op[2]));
         changed=true;
       }
     }
@@ -926,9 +1062,17 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             ragBlock='\n'+renderCardEjs(substitute(rawRag,bot.name,userLabel),ejsCtx);
           }
         }
-        const varsBlock=(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length)
-          ? `\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(bot.variables).slice(0,6000)}`
-          : '';
+        let varsBlock='';
+        if(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length){
+          const promptVars={};
+          for(const [vk,vv] of Object.entries(bot.variables)){
+            if(vk==='start_presets'||(vv&&typeof vv==='object'&&vv.__type==='encoded_preset_storage'))continue;
+            promptVars[vk]=vv;
+          }
+          if(Object.keys(promptVars).length){
+            varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(promptVars).slice(0,12000)}`;
+          }
+        }
         if(ragBlock||memoryBlock||varsBlock){
           promptTurnMsg.content=promptTurnText+varsBlock+memoryBlock+ragBlock+statusReminder;
         }
