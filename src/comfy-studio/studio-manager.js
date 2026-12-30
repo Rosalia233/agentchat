@@ -5968,7 +5968,7 @@ async function polishForStudio(ownerId,wf,input) {
         const cards = kept.filter(l => (l.category || metadata[l.name]?.category) === 'character')
           .map(l => metadata[l.name]).filter(Boolean);
         working.params.positive = applyFixedCharacterPrompts(working.params.positive, cards);
-        working.params.negative = applyFixedCharacterNegative(working.params.negative, cards);
+        working.params.negative = applyFixedCharacterNegative(working.params.negative, cards, working.params.positive);
       }
       return {
         workingWf: working,
@@ -6001,7 +6001,7 @@ async function polishForStudio(ownerId,wf,input) {
         missingAppearance: sel.missingCharacterAppearance || [],
         matchedCharacters: sel.matchedCharacters || [],
       });
-      working.params.negative = applyFixedCharacterNegative(working.params.negative, sel.matchedCharacters || []);
+      working.params.negative = applyFixedCharacterNegative(working.params.negative, sel.matchedCharacters || [], working.params.positive);
     }
     if (working.params && working.mode === 'preset') {
       // 有丝袜时把脚留在丝袜里（默认提示词的 detailed toes 会把脚趾往裸露推）
@@ -8922,7 +8922,7 @@ async function polishForStudio(ownerId,wf,input) {
             missingAppearance: loraSel.missingCharacterAppearance || [],
             matchedCharacters: loraSel.matchedCharacters || [],
           });
-          workingWf.params.negative = applyFixedCharacterNegative(workingWf.params.negative, loraSel.matchedCharacters || []);
+          workingWf.params.negative = applyFixedCharacterNegative(workingWf.params.negative, loraSel.matchedCharacters || [], workingWf.params.positive);
         }
         {
           const guard = stockingsGuardNegative(workingWf.params.positive);

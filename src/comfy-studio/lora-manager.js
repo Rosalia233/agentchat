@@ -1263,15 +1263,44 @@ function buildTriggerKeySet(matchedCharacters = []) {
   return set;
 }
 
+// 意图优先冲突消解（2026-12-30 治本）：
+// 当本轮正向提示词明确表达「解衣/敞领/露胸/裸露」或「换装」意图时，
+// 角色卡的固定词(fixedPrompt)、固定负向(fixedNegative)与原皮服装(appearance)中与本次意图冲突的服装/遮挡项自动让路，
+// 仅保留体貌特征（发色/瞳色/兽耳/身材比例），日常画原皮时则照常完整注入。
+const REVEAL_INTENT_RE = /\b(unbuttoned|open\s+shirt|open\s+collar|open\s+clothes|open\s+jacket|open\s+coat|open\s+front|cleavage|exposed\s+chest|exposed\s+breasts|breasts\s+out|clothes\s+pull|shirt\s+pull|pulling\s+down|undressing|topless|nude|naked|nipples?|areolae?|see-through|sheer|translucent|lingerie|underwear|bra|panties|bikini|swimsuit|micro\s+bikini|bath\s+towel|towel|bare\s+shoulders|off-shoulder|sideboob|underboob|boob\s+window|chest\s+cutout|cleavage\s+cutout|sweaty\s+chest|no\s+bra|no\s+panties)\b/i;
+const OUTFIT_CHANGE_RE = /\b(bikini|swimsuit|one-piece\s+swimsuit|school\s+swimsuit|maid|kimono|yukata|school\s+uniform|sailor\s+uniform|serafuku|pajamas|nightgown|hoodie|sweater|t-shirt|sundress|evening\s+dress|wedding\s+dress|bunny\s+girl|playboy\s+bunny|cheongsam|china\s+dress|qipao|lingerie|gym\s+uniform|tracksuit|sportswear|apron|naked|nude|bath\s+towel|towel|casual\s+clothes|streetwear|cosplay|santa\s+costume|nurse|office\s+lady|suit)\b/i;
+const CLOTHING_OR_COVER_TAG_RE = /\b(leotard|bodysuit|fully\s+covered|covered\s+chest|opaque|necktie|tie|bowtie|collar|waist\s+cape|cape|cloak|jacket|coat|shirt|blouse|dress|skirt|uniform|apron|armor|armored|gauntlets|epaulettes|gloves|thighhighs|stockings|pantyhose|tights|socks|shoes|boots|heels|panties|bra|swimsuit|bikini|fabric|clothes|outfit|vest|hoodie|sweater|shorts|pants|trousers|hat|tiara|ribbon|bow|choker)\b/i;
+const ANTI_REVEAL_NEG_RE = /\b(exposed\s+chest|exposed\s+breasts|cleavage|nipples?|areolae?|see-through|sheer|translucent|nude|naked|topless|nsfw|underwear|lingerie|bra|panties|underboob|sideboob|bare\s+chest|open\s+collar|unbuttoned)\b/i;
+
+function detectPromptOutfitIntent(positive = '') {
+  const pos = String(positive || '');
+  return {
+    wantsReveal: REVEAL_INTENT_RE.test(pos),
+    wantsOutfitChange: OUTFIT_CHANGE_RE.test(pos),
+  };
+}
+
+function shouldSkipTagForIntent(tag, intent, positiveKeys) {
+  const k = normalizeTagKey(tag);
+  if (!k) return true;
+  if (positiveKeys?.has(k)) return true;
+  if ((intent.wantsReveal || intent.wantsOutfitChange) && CLOTHING_OR_COVER_TAG_RE.test(tag)) {
+    return true;
+  }
+  return false;
+}
+
 export function applyFixedCharacterPrompts(positive, matchedCharacters = []) {
   if (!matchedCharacters.some((card) => card.fixedPrompt)) return positive;
   const parts = promptParts(positive);
   const seen = new Set(parts.map(normalizeTagKey));
+  const intent = detectPromptOutfitIntent(positive);
   const additions = [];
   for (const card of matchedCharacters) {
     for (const tag of promptParts(card.fixedPrompt)) {
       const key = normalizeTagKey(tag);
       if (!key || seen.has(key)) continue;
+      if (shouldSkipTagForIntent(tag, intent, seen)) continue;
       additions.push(tag);
       seen.add(key);
     }
@@ -1288,15 +1317,20 @@ export function applyFixedCharacterPrompts(positive, matchedCharacters = []) {
   return [...additions, positive].filter(Boolean).join(', ');
 }
 
-export function applyFixedCharacterNegative(negative, matchedCharacters = []) {
+export function applyFixedCharacterNegative(negative, matchedCharacters = [], positive = '') {
   if (!matchedCharacters.some((card) => card.fixedNegative)) return negative;
   const base = String(negative || '').trim();
   const seen = new Set(promptParts(base).map(normalizeTagKey));
+  const posKeys = new Set(promptParts(positive).map(normalizeTagKey));
+  const intent = detectPromptOutfitIntent(positive);
   const additions = [];
   for (const card of matchedCharacters) {
     for (const tag of promptParts(card.fixedNegative)) {
       const key = normalizeTagKey(tag);
       if (!key || seen.has(key)) continue;
+      // 正向词已经明确要的标签，绝不能被固定负向词反手压掉
+      if (posKeys.has(key)) continue;
+      if (intent.wantsReveal && ANTI_REVEAL_NEG_RE.test(tag)) continue;
       additions.push(tag);
       seen.add(key);
     }
@@ -1309,6 +1343,7 @@ export function applyFixedCharacterNegative(negative, matchedCharacters = []) {
  * 黄金顺序注入角色触发词、用户微调固定词与缺失外观词：
  *   [前排景别/构图词] → [角色触发词(已有+补齐)] → [用户微调固定词 fixedPrompt] → [缺失外观词 appearance] → [正文]
  * 避免 `blue necktie, white waist cape` 被顶到 `full body` / 触发词前面抢占构图权重。
+ * 若本轮正向提示词明确要求解衣/敞领/换装，则自动跳过冲突的服装/遮挡类固定词与原皮服装词，只保留体貌特征。
  */
 export function composeCharacterPromptInjection(positive = '', {
   missingTriggers = [],
@@ -1316,6 +1351,7 @@ export function composeCharacterPromptInjection(positive = '', {
   matchedCharacters = [],
 } = {}) {
   const parts = promptParts(positive);
+  const intent = detectPromptOutfitIntent(positive);
   const triggerSet = buildTriggerKeySet(matchedCharacters);
   for (const t of Array.isArray(missingTriggers) ? missingTriggers : []) {
     const k = normalizeTagKey(t);
@@ -1346,6 +1382,7 @@ export function composeCharacterPromptInjection(positive = '', {
     for (const tag of promptParts(card?.fixedPrompt || '')) {
       const k = normalizeTagKey(tag);
       if (!k || seen.has(k)) continue;
+      if (shouldSkipTagForIntent(tag, intent, seen)) continue;
       addFixed.push(tag);
       seen.add(k);
     }
@@ -1355,6 +1392,7 @@ export function composeCharacterPromptInjection(positive = '', {
     const clean = String(a || '').trim();
     const k = normalizeTagKey(clean);
     if (!k || seen.has(k)) continue;
+    if (shouldSkipTagForIntent(clean, intent, seen)) continue;
     addAppearance.push(clean);
     seen.add(k);
   }
