@@ -184,15 +184,22 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
     assert.equal(fallback.hasRawTag, true, 'plain text fallback must display raw content');
     assert.equal(fallback.modelCalls.at(-1)?.body?.frontendUi, false, 'model endpoint should persist frontendUi: false');
 
-    // 4. Toggle frontendUi back on -> iframe restored
+    // 4. Toggle frontendUi back on -> iframe restored + hover preview popover check
     const restored = await js(`
       const cb = document.querySelector('#ac-characters [data-frontend-ui]');
       cb.checked = true;
       cb.dispatchEvent(new Event('change', { bubbles: true }));
+      const row = document.querySelector('#ac-characters [data-toggle-preview="frontendUi"]');
+      row?.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      const pop = document.querySelector('#ac-characters .ac-toggle-preview-pop');
+      const popVisible = Boolean(pop && !pop.hidden && pop.textContent.includes('关闭效果') && pop.textContent.includes('开启效果'));
+      row?.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
       await nap(200);
-      return document.querySelectorAll('#ac-characters iframe.ac-card-sandbox').length;
+      return { count: document.querySelectorAll('#ac-characters iframe.ac-card-sandbox').length, popVisible, popClosed: Boolean(pop?.hidden) };
     `);
-    assert.ok(restored >= 2, `re-enabling frontendUi must restore sandbox iframes for assistant messages, got ${restored}`);
+    assert.ok(restored.count >= 2, `re-enabling frontendUi must restore sandbox iframes for assistant messages, got ${restored.count}`);
+    assert.equal(restored.popVisible, true, 'hovering toggle row should show before/after comparison preview popover');
+    assert.equal(restored.popClosed, true, 'leaving toggle row should hide comparison preview popover');
 
     // 5. Fullscreen Game Mode (zero-reload in-place!), cardStorage persistence, generateRaw bridge & seamless hot-swap
     const fsResult = await js(`

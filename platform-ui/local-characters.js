@@ -185,7 +185,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=hd6901564';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h0add9d94';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const dialog=document.createElement('dialog');
@@ -238,9 +238,9 @@
             <input id="ac-role-username" class="lkb-input" data-user-name maxlength="40" placeholder="角色对你的称呼（默认：你，替换 {{user}}）" autocomplete="off">
             <button type="button" class="lkb-btn" data-save-username>保存称呼</button>
           </div>
-          <label class="ac-zh-toggle"><input type="checkbox" data-force-zh> 强制角色用简体中文回复（英文卡也能直接中文聊）</label>
-          <label class="ac-zh-toggle"><input type="checkbox" data-story-guide checked> 开启剧情引导（状态栏下方提示 3 个下一步剧情方向）</label>
-          <label class="ac-zh-toggle"><input type="checkbox" data-frontend-ui checked> 启用前端卡美化 / 交互面板（关闭后按纯文本显示）</label>
+          <label class="ac-zh-toggle" data-toggle-preview="forceZh"><input type="checkbox" data-force-zh> <span>强制角色用简体中文回复（英文卡也能直接中文聊）</span><span class="ac-preview-pill" data-preview-trigger="forceZh">效果对比</span></label>
+          <label class="ac-zh-toggle" data-toggle-preview="storyGuide"><input type="checkbox" data-story-guide checked> <span>开启剧情引导（状态栏下方提示 3 个下一步剧情方向）</span><span class="ac-preview-pill" data-preview-trigger="storyGuide">效果对比</span></label>
+          <label class="ac-zh-toggle" data-toggle-preview="frontendUi"><input type="checkbox" data-frontend-ui checked> <span>启用前端卡美化 / 交互面板（关闭后按纯文本显示）</span><span class="ac-preview-pill" data-preview-trigger="frontendUi">效果对比</span></label>
           <details data-config><summary>模型接口设置（OpenAI 兼容 / 本机 / 云端 API）</summary>
             <div class="ac-cfg-body">
               <p class="ac-cfg-remote-hint" data-cfg-remote-hint hidden></p>
@@ -2078,6 +2078,92 @@ attachHeightObserver();
       status.textContent=checked?'已启用前端卡美化 / 交互面板':'已切换为纯文本模式（关闭前端卡美化）';
     };
 
+    // 三个角色开关的悬停 / 点击对比图预览浮层（纯矢量 DOM 模拟真实效果，暗/浅主题自适应）
+    const TOGGLE_PREVIEWS={
+      forceZh:{
+        title:'强制角色用简体中文回复 · 效果对比',
+        off:`<div class="ac-pv-bubble"><div class="ac-pv-role">Alice（英文原卡）</div><div class="ac-pv-txt"><em>*She tilts her head softly.*</em><br>"Welcome back, traveler. Did you bring the starlight crystal?"</div></div>`,
+        on:`<div class="ac-pv-bubble is-on"><div class="ac-pv-role">Alice（强制简中）</div><div class="ac-pv-txt"><em>*她微微歪头，眼底泛起柔和笑意。*</em><br>「欢迎回来，旅人。星辉水晶带来了吗？」</div></div>`,
+        note:'适合导入英文原卡但想全程中文对话的场景；中文原卡无需开启。',
+      },
+      storyGuide:{
+        title:'开启剧情引导 · 效果对比',
+        off:`<div class="ac-pv-bubble"><div class="ac-pv-txt">她轻轻合上手中的古书，望向窗外渐暗的天色。</div><div class="ac-pv-stat">📊 状态栏 · 好感 62 · 地点：星象塔</div><div class="ac-pv-empty">（回复到此结束，需自行构思下一句）</div></div>`,
+        on:`<div class="ac-pv-bubble is-on"><div class="ac-pv-txt">她轻轻合上手中的古书，望向窗外渐暗的天色。</div><div class="ac-pv-stat">📊 状态栏 · 好感 62 · 地点：星象塔</div><div class="ac-pv-guide"><div class="ac-pv-guide-hd">🧭 下一步剧情方向</div><div class="ac-pv-opt">1. 顺着她的目光询问天色异象</div><div class="ac-pv-opt">2. 借机翻看桌上的星象手记</div><div class="ac-pv-opt">3. 泡一壶热茶缓和沉默的气氛</div></div></div>`,
+        note:'会在状态栏下方生成 3 个可点击的剧情方向，卡文时一点即可推进。',
+      },
+      frontendUi:{
+        title:'前端卡美化 / 交互面板 · 效果对比',
+        off:`<div class="ac-pv-bubble"><div class="ac-pv-code">&lt;status&gt;<br>HP: 100/100 | MP: 80/100<br>好感度: ★★★☆☆ (68)<br>[探索星图] [赠送礼物]<br>&lt;/status&gt;</div></div>`,
+        on:`<div class="ac-pv-panel"><div class="ac-pv-panel-hd"><span>✦ 星界状态面板</span><span class="ac-pv-badge">好感 68</span></div><div class="ac-pv-bar-row"><span>HP</span><div class="ac-pv-bar"><i style="width:100%"></i></div><b>100</b></div><div class="ac-pv-bar-row"><span>MP</span><div class="ac-pv-bar is-mp"><i style="width:80%"></i></div><b>80</b></div><div class="ac-pv-btns"><span>⚔️ 探索星图</span><span>🎁 赠送礼物</span></div></div>`,
+        note:'开启后在安全沙箱内渲染卡片自带的 HTML/Vue 游戏界面与状态栏；关闭则回退纯文本。',
+      },
+    };
+    const previewPop=document.createElement('div');
+    previewPop.className='ac-toggle-preview-pop';
+    previewPop.hidden=true;
+    previewPop.setAttribute('role','tooltip');
+    dialog.append(previewPop);
+    let previewKey='',previewPinned=false,previewHideTimer=null;
+    const hideTogglePreview=()=>{
+      clearTimeout(previewHideTimer);
+      previewKey='';previewPinned=false;
+      previewPop.hidden=true;
+    };
+    const showTogglePreview=(key,anchorEl,pin=false)=>{
+      const cfg=TOGGLE_PREVIEWS[key];
+      if(!cfg||!anchorEl?.isConnected)return;
+      clearTimeout(previewHideTimer);
+      previewKey=key;
+      if(pin)previewPinned=true;
+      previewPop.innerHTML=`
+        <div class="ac-pv-title">${cfg.title}</div>
+        <div class="ac-pv-grid">
+          <div class="ac-pv-col"><div class="ac-pv-tag is-off">关闭效果</div>${cfg.off}</div>
+          <div class="ac-pv-col"><div class="ac-pv-tag is-on">开启效果</div>${cfg.on}</div>
+        </div>
+        <div class="ac-pv-note">${cfg.note}</div>`;
+      previewPop.hidden=false;
+      const r=anchorEl.getBoundingClientRect();
+      const vw=window.innerWidth||1024,vh=window.innerHeight||768;
+      const pw=Math.min(480,Math.max(280,vw-24));
+      previewPop.style.width=pw+'px';
+      const ph=previewPop.offsetHeight||210;
+      let left=r.right+12;
+      let top=r.top-12;
+      if(left+pw>vw-12){
+        left=Math.max(12,Math.min(vw-pw-12,r.left));
+        top=r.bottom+8;
+        if(top+ph>vh-12)top=Math.max(12,r.top-ph-8);
+      }else{
+        top=Math.max(12,Math.min(vh-ph-12,top));
+      }
+      previewPop.style.left=Math.round(left)+'px';
+      previewPop.style.top=Math.round(top)+'px';
+    };
+    dialog.querySelectorAll('[data-toggle-preview]').forEach(row=>{
+      const key=row.dataset.togglePreview;
+      row.addEventListener('mouseenter',()=>{if(!previewPinned)showTogglePreview(key,row,false);});
+      row.addEventListener('mouseleave',()=>{
+        if(previewPinned)return;
+        previewHideTimer=setTimeout(hideTogglePreview,90);
+      });
+      row.addEventListener('focusin',()=>{if(!previewPinned)showTogglePreview(key,row,false);});
+      row.addEventListener('focusout',()=>{if(!previewPinned)hideTogglePreview();});
+      const pill=row.querySelector('[data-preview-trigger]');
+      if(pill){
+        pill.addEventListener('click',e=>{
+          e.preventDefault();e.stopPropagation();
+          if(previewPinned&&previewKey===key){hideTogglePreview();return;}
+          showTogglePreview(key,row,true);
+        });
+      }
+    });
+    q('#ac-role-controls')?.addEventListener('scroll',hideTogglePreview,{passive:true});
+    dialog.addEventListener('pointerdown',e=>{
+      if(!previewPop.hidden&&!e.target.closest('[data-preview-trigger],.ac-toggle-preview-pop'))hideTogglePreview();
+    });
+
     const HAS_CJK=/[\u4e00-\u9fff]/;
     const isCjkCard=(item)=>HAS_CJK.test(String(item?.name||''))||HAS_CJK.test(String(item?.tagline||''));
     function normalizeTwoSeg(raw,allowPct=false){
@@ -2854,6 +2940,7 @@ attachHeightObserver();
       if(!alive())destroy();
     },500);
     function destroy(){
+      hideTogglePreview();
       isStashed=false;
       if(friend&&stashedDialogs.get(friend)?.dialog===dialog)stashedDialogs.delete(friend);
       exitGameFullscreen();
@@ -2884,6 +2971,7 @@ attachHeightObserver();
       status.textContent='已恢复上次游戏进度';
     }
     function close(){
+      hideTogglePreview();
       // 私聊模式含前端卡 iframe 时，返回主界面保活隐藏（不销毁 iframe，最多缓存 2 张卡），再次点进来 0ms 续玩不丢进度！
       const canStash=Boolean(friend&&owner&&owner===user()&&dialogSession===sessionKey()&&dialog.isConnected&&dialog.querySelector('.ac-card-sandbox-wrap'));
       if(canStash){
