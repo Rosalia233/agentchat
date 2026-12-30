@@ -1511,6 +1511,8 @@ async function polishForStudio(ownerId,wf,input) {
           forceZh:input.forceZh===true,
           ...(input.storyGuide!==undefined?{storyGuide:Boolean(input.storyGuide)}:{}),
           ...(input.sessionAction?{sessionAction:input.sessionAction,sessionId:input.sessionId,title:input.title}:{}),
+          ...(input.setVariables&&typeof input.setVariables==='object'&&!Array.isArray(input.setVariables)?{setVariables:input.setVariables}:{}),
+          ...(input.rawGenerate===true?{rawGenerate:true,messages:input.messages,prompt:input.prompt}:{}),
         },allowed);
       }catch(e){
         if(e instanceof CharacterError&&[400,403,404,409,502,503,504].includes(e.status))throw Object.assign(e,{public:true});
