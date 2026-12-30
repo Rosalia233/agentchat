@@ -180,7 +180,7 @@
       <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
       <div class="ac-card-body">
         <section class="ac-card-library">
-          <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 8 MB</small>
+          <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 32 MB</small>
             <input aria-label="选择角色卡" type="file" accept="image/png,.png"></label>
           <div class="ac-chub-entry" data-chub-entry>
             <button type="button" class="lkb-btn primary" data-open-chub style="width:100%">🌐 社区搜卡（中文原卡 / 二次元）</button>
@@ -1468,7 +1468,7 @@ setTimeout(reportHeight,60);
       return out;
     }
     const load=f=>busy?(queuedFile=f):run(async()=>{
-      if(!f || (!/\.png$/i.test(f.name)&&f.type!=='image/png') || f.size>8*1024*1024)throw new Error('请选择 8 MB 内的 PNG 角色卡');
+      if(!f || (!/\.png$/i.test(f.name)&&f.type!=='image/png') || f.size>32*1024*1024)throw new Error('请选择 32 MB 内的 PNG 角色卡');
       const buf=await f.arrayBuffer();
       const png=bytesToBase64(dedupePngCardChunks(new Uint8Array(buf)));
       const data=await call('import',{png,view:'settings',importLore:q('[data-lore]').checked});
@@ -1687,7 +1687,7 @@ setTimeout(reportHeight,60);
       const r=await fetch(directPng);
       if(!r.ok)throw new Error(`无法下载 ${siteLabel} 角色卡（HTTP ${r.status}），可点原站手动下载 PNG`);
       const buf=await r.arrayBuffer();
-      if(buf.byteLength<64||buf.byteLength>8*1024*1024)throw new Error('角色卡文件超过 8 MB 或大小异常，请从原站手动下载 PNG');
+      if(buf.byteLength<64||buf.byteLength>32*1024*1024)throw new Error('角色卡文件超过 32 MB 或大小异常，请从原站手动下载 PNG');
       const bytes=new Uint8Array(buf);
       if(bytes[0]!==0x89||bytes[1]!==0x50||bytes[2]!==0x4e||bytes[3]!==0x47)throw new Error('下载到的不是 PNG 角色卡，请从原站手动下载 V2 PNG');
       const png=bytesToBase64(dedupePngCardChunks(bytes));

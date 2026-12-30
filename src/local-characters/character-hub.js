@@ -992,7 +992,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       }
       if(!resp.ok)fail(`Character Tavern 返回 HTTP ${resp.status}`,502);
       const buf=Buffer.from(await resp.arrayBuffer());
-      if(buf.length<64||buf.length>12*1024*1024)fail('角色卡文件大小异常',400);
+      if(buf.length<64||buf.length>32*1024*1024)fail('角色卡文件大小异常',400);
       const {card}=parseCharacterPng(buf);
       return{
         ok:true,
@@ -1086,7 +1086,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     }
     if(!resp.ok)fail(`该角色卡暂不支持直接下载（HTTP ${resp.status}），可点原站链接手动下载 PNG 后拖入`,502);
     const buf=Buffer.from(await resp.arrayBuffer());
-    if(buf.length<64||buf.length>12*1024*1024)fail('下载到的角色卡文件大小异常（需在 12 MB 内）',400);
+    if(buf.length<64||buf.length>32*1024*1024)fail('下载到的角色卡文件大小异常（需在 32 MB 内）',400);
     return importPng(owner,{png:buf.toString('base64'),importLore,view},allowed);
   }
 

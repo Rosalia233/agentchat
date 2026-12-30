@@ -2,8 +2,8 @@
 // execute extensions, load external assets or copy the metadata into avatars.
 import { inflateSync } from 'node:zlib';
 const signature=Buffer.from([137,80,78,71,13,10,26,10]);
-const MAX_PNG=8*1024*1024;
-const MAX_JSON=2*1024*1024;
+const MAX_PNG=32*1024*1024;
+const MAX_JSON=8*1024*1024;
 const table=Array.from({length:256},(_,i)=>{
   for(let j=0;j<8;j++) i=i&1 ? (i>>>1)^0xedb88320 : i>>>1;
   return i>>>0;
@@ -199,14 +199,15 @@ function normalize(json) {
   }
   const greetings=Array.isArray(data.alternate_greetings)?data.alternate_greetings:[];
   if(greetings.length>256)invalid('备用开场白超过 256 条，请精简后重试');
-  const alternate_greetings=[...new Set(greetings.map(v=>field(v)).filter(Boolean))];
+  const alternate_greetings=[...new Set(greetings.map(v=>field(v,128000)).filter(Boolean))];
   const tags=Array.isArray(data.tags)?data.tags.slice(0,32).map(t=>field(typeof t==='string'?t:'',48)).filter(Boolean):[];
-  return {alternate_greetings,spec:json.spec,name:field(data.name,96),description:field(data.description),personality:field(data.personality),
-    scenario:field(data.scenario),first_mes:field(data.first_mes),mes_example:field(data.mes_example,65000),
-    system_prompt:field(data.system_prompt,16000),post_history_instructions:field(data.post_history_instructions,16000),
+  const rawNotes=typeof data.creator_notes==='string'?data.creator_notes.replace(/\0/g,'').trim().slice(0,12000):'';
+  return {alternate_greetings,spec:json.spec,name:field(data.name,96),description:field(data.description,128000),personality:field(data.personality,64000),
+    scenario:field(data.scenario,64000),first_mes:field(data.first_mes,128000),mes_example:field(data.mes_example,128000),
+    system_prompt:field(data.system_prompt,64000),post_history_instructions:field(data.post_history_instructions,64000),
     depth_prompt:normalizeDepthPrompt(data.extensions?.depth_prompt),
     regex_scripts:normalizeRegexScripts(data.extensions?.regex_scripts),
-    tags,creator:field(data.creator,96),creator_notes:field(data.creator_notes,2000),
+    tags,creator:field(data.creator,96),creator_notes:rawNotes,
     character_book:{name:field(data.character_book?.name,180),entries}};
 }
 
@@ -260,7 +261,7 @@ function decodePngTextChunk(type,payload){
 
 export function parseCharacterPng(input) {
   const png=Buffer.isBuffer(input)?input:base64(input,MAX_PNG);
-  if(png.length>MAX_PNG||!png.subarray(0,8).equals(signature))invalid('请选择 8 MB 内的 PNG 角色卡');
+  if(png.length>MAX_PNG||!png.subarray(0,8).equals(signature))invalid('请选择 32 MB 内的 PNG 角色卡');
   const avatar=[signature], records=new Map();
   let pos=8, count=0, ended=false, image=false;
   while(pos+12<=png.length && ++count<=4096) {

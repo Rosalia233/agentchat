@@ -22,7 +22,7 @@ test('PNG V2 and V3 normalize role fields and strip metadata from avatar',()=>{
 });
 test('PNG rejects malformed CRC, base64, oversize, unknown formats and ambiguous metadata',()=>{
   const bad=cardPng();bad[18]^=1;
-  for(const input of [bad,cardPng().subarray(0,-1),'invalid...',Buffer.alloc(8388609),
+  for(const input of [bad,cardPng().subarray(0,-1),'invalid...',Buffer.alloc(32*1024*1024+1),
     cardPng({version:1}),cardPng({key:'comment'}),cardPng({extra:[['chara','{}']]}),
     cardPng({raw:'invalid'}),cardPng({data:{name:''}}),cardPng({data:{character_book:{entries:{}}}})]){
     assert.throws(()=>parseCharacterPng(input),CharacterError);
