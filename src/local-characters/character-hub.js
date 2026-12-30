@@ -515,12 +515,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       gallery:compact?names.map(name=>({name})):b.galleryNames?.length?JSON.parse(fs.readFileSync(location(owner,id)+'.gallery','utf8')):[],
       avatar:compact?undefined:avatar(owner,id).avatar}};
   }
-  async function exclusive(owner,id,fn) {
+  async function exclusive(owner,id,fn,timeoutMs=130000) {
     const key=location(owner,id);
     if(active.has(key))fail('请等当前角色操作完成',409);
     const ctrl=new AbortController();
     active.set(key,ctrl);
-    try { return await fn(AbortSignal.any([ctrl.signal,AbortSignal.timeout(130000)])); }
+    try { return await fn(AbortSignal.any([ctrl.signal,AbortSignal.timeout(timeoutMs)])); }
     finally {active.delete(key);}
   }
 
@@ -604,6 +604,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
 
   async function chat(owner,input,allowed=()=>true,opts={}) {
     const onDelta=typeof opts?.onDelta==='function'?opts.onDelta:null;
+    const chatTimeoutMs=input?.rawGenerate===true?300000:130000;
     return exclusive(owner,input.id,async signal=>{
       const bot=load(owner,input.id);
       // 0) 多会话管理（开新会话 / 切换老会话 / 删除会话）
@@ -870,8 +871,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             method: 'POST',
             headers,
             redirect: 'error',
-            signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
-            body: JSON.stringify({ model: cfg.model, messages: cloudMessages, max_tokens: 2048, temperature: 0.72, top_p: 0.9, stream: wantStream }),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(isRawGenerate ? 290000 : 120000)]),
+            body: JSON.stringify({ model: cfg.model, messages: cloudMessages, max_tokens: isRawGenerate ? 12000 : 2048, temperature: 0.72, top_p: 0.9, stream: wantStream }),
           });
           let resp;
           try {
@@ -987,7 +988,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         // 同时将采样参数锁定在稳重生动的 RP 区间（避免 llama-server 默认 temperature=1.0 导致幻觉/串戏）
         const result=await runLocalToolChat({
           endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,
-          maxTokens:1600,temperature:0.72,topP:0.9,minP:0.05,repeatPenalty:1.08,signal,onDelta:trackDelta
+          maxTokens:isRawGenerate?8192:1600,temperature:0.72,topP:0.9,minP:0.05,repeatPenalty:1.08,signal,onDelta:trackDelta
         })
           .catch((err)=>{
             if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
@@ -1030,7 +1031,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       } finally {
         pendingTurns.delete(fileKey);
       }
-    });
+    },chatTimeoutMs);
   }
 
   const isChineseCommunityCard=(item)=>HAS_CJK_RE.test(String(item?.name||''))||HAS_CJK_RE.test(String(item?.tagline||''));

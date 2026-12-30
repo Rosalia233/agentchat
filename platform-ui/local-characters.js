@@ -15,7 +15,8 @@
     const callRemote = async (canRetry) => {
       const token=state.token;
       if(!token)throw Error('请先登录 AC');
-      const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),action==='chat'?135000:action==='import'?90000:20000);
+      const timeoutMs=(action==='chat'&&body?.rawGenerate===true)?320000:(action==='chat'?135000:action==='import'?90000:20000);
+      const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),timeoutMs);
       const onExtAbort=()=>ctrl.abort();
       if(extSignal){if(extSignal.aborted)ctrl.abort();else extSignal.addEventListener('abort',onExtAbort,{once:true});}
       try{
@@ -788,7 +789,7 @@ window.generateRaw=function(opts){
     post('generateRaw',{reqId,messages});
     setTimeout(()=>{
       if(pendingRaw.has(reqId)){pendingRaw.delete(reqId);reject(new Error('generateRaw 响应超时'));}
-    },180000);
+    },320000);
   });
 };
 window.generate=window.generateRaw;
