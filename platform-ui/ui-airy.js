@@ -2268,10 +2268,16 @@
     const syncFab = () => {
       const studio = window.AgentChatComfyStudio;
       const isMobile = window.innerWidth < 768;
-      const canShow = isMobile && Boolean(studio && typeof studio.quickDrawFromChat === 'function') && !studio.isOpen?.();
+      const inChat = document.body.classList.contains('chat-open') || Boolean(document.querySelector('#ac-characters[open]'));
+      const activeTag = document.activeElement?.tagName;
+      const typing = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable;
+      const canShow = isMobile && !inChat && !typing && Boolean(studio && typeof studio.quickDrawFromChat === 'function') && !studio.isOpen?.();
       fab.style.display = canShow ? 'flex' : 'none';
     };
     watchStudioIndicator(fab, syncFab, 2500, true);
+    document.addEventListener('focusin', syncFab, true);
+    document.addEventListener('focusout', () => setTimeout(syncFab, 80), true);
+    if (typeof MutationObserver === 'function') { new MutationObserver(syncFab).observe(document.body, { attributes: true, attributeFilter: ['class'] }); }
 
     let activeSheet = null;
     fab.onclick = () => {

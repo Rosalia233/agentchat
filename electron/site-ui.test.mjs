@@ -342,8 +342,12 @@ async function exercise(theme) {
     const greeting=q('#ac-characters [data-greeting]');
     greeting.selectedIndex=1;greeting.dispatchEvent(new Event('change'));
     const preview=q('#ac-characters [data-preview]').textContent;
+    const opening=q('#ac-characters [data-messages]').cloneNode(true);
+    const openingArrows=opening.querySelectorAll('.ac-msg-actions button');
+    const openingPosition=opening.querySelector('.ac-act-count')?.textContent;
+    opening.querySelectorAll('.ac-msg-actions').forEach(n=>n.remove());
     report.checks.cardPreview=preview.includes('星图')&&preview.includes('sapphire')&&!preview.includes('discarded')
-      && q('#ac-characters [data-messages]').textContent==='星河的另一个开场';
+      && opening.textContent==='星河的另一个开场' && openingArrows.length>=2 && openingPosition==='2 / 2';
     if(mobile){
       report.checks.mobileCardImport=window.fixtureRequests['/studio/characters/import']===1&&window.fixtureRequests['/studio/characters/overview']>=2;
       delete window.AgentChatBridge;
@@ -356,7 +360,9 @@ async function exercise(theme) {
     change('#ac-characters [data-endpoint]',location.origin+'/v1');
     change('#ac-characters [data-text]','lighthouse signal');
     q('#ac-characters [type=submit]').click();
-    await until('reply',()=>q('#ac-characters [data-messages]')?.children.length===3);
+    await until('reply',()=>q('#ac-characters [data-messages]')?.children.length===3
+      && !q('#ac-characters [data-messages] [data-pending="true"]')
+      && q('#ac-characters [data-messages]').lastElementChild.textContent.includes('mock'));
     report.checks.worldbook=q('#ac-characters output').textContent.includes('已引用') && q('#ac-characters img').naturalWidth===96;
     q('#ac-characters [data-close]').click();
     await until('close',()=>!q('#ac-characters'));
@@ -365,7 +371,7 @@ async function exercise(theme) {
     report.checks.aiEntry=visible(aiCard);
     aiCard.click();
     await until('history',()=>q('#ac-characters [data-messages]')?.children.length===3);
-    report.checks.greetingRetained=q('#ac-characters [data-opening]').hidden&&q('#ac-characters [data-messages]').firstChild.textContent==='星河的另一个开场';
+    report.checks.greetingRetained=q('#ac-characters [data-opening]').hidden&&q('#ac-characters [data-messages] > :first-child .ac-msg-body')?.textContent==='星河的另一个开场';
     const drop=new DataTransfer();drop.items.add(png);
     report.checks.dropHandled=!q('#ac-characters').dispatchEvent(new DragEvent('drop',{dataTransfer:drop,bubbles:true,cancelable:true}));
     await until('drop',()=>q('#ac-characters output')?.textContent.includes('已有角色'));

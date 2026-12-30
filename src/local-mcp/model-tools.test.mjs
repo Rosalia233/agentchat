@@ -203,3 +203,49 @@ test('ApiBotStore private foreground calls a permitted stdio tool, follows up an
   assert.equal(calls.length,2);
   assert.equal(f.remoteCalls(),0);
 });
+
+test('collab real loopback Bot and stdio round trip, revocation before next call',async t=>{
+  const f=await setup(t);
+  const prev=process.env.QQA_PLATFORM_HOST;
+  process.env.QQA_PLATFORM_HOST='127.0.0.1';
+  t.after(()=>{if(prev===undefined)delete process.env.QQA_PLATFORM_HOST;else process.env.QQA_PLATFORM_HOST=prev;});
+  const {ApiBotStore}=await import('../platform-apibot.js');
+  const app=new ApiBotStore(f.dataDir);
+  app.setLocalMcpProvider(()=>f.mcp);
+  const calls=[];
+  let permitted=false,received=false;
+  const mock=http.createServer(async(req,res)=>{
+    res.setHeader('Content-Type','application/json');
+    if(!req.url.endsWith('/chat/completions'))return res.end('{}');
+    let raw='';for await(const b of req)raw+=b;
+    const body=JSON.parse(raw);
+    const names=(body.tools||[]).map(x=>x.function.name);
+    calls.push(names.length);
+    if(calls.length===1) {
+      permitted=names.includes(f.names.calc) && !names.includes(f.names.upload) && !names.includes(f.names.restricted);
+      return res.end(JSON.stringify(completion({content:null,tool_calls:[tool(f.names.calc)]})));
+    }
+    received ||= body.messages.some(m=>m.role==='tool' && m.tool_call_id==='one' && m.content.includes('count=3'));
+
+    res.end(JSON.stringify(completion({content:'工具计算结果是三。'})));
+  });
+  await new Promise(r=>mock.listen(0,'127.0.0.1',r));
+  t.after(()=>{mock.closeAllConnections();mock.close();});
+  const bot=app.create('one',{name:'fixture',model:'demo',apiType:'openai',baseUrl:'http://127.0.0.1:'+mock.address().port+'/v1',
+    localProfile:f.dataDir,localNative:true,webSearch:false,innerVoiceEnabled:false});
+  app.update('one',bot.id,{commandMode:true});
+
+  const {memberExtensions}=await import('../collab/member-extensions.js');
+  const {runOpenAiToolLoop}=await import('../platform-collab-tools.js');
+  const member={id:'m',name:'test',kind:'apibot',botId:bot.id,allowLocalMcp:true};
+  const room={members:[member],permissionMode:'full',ownerId:'one'};
+  const extraTools=memberExtensions({member,room,apiBots:app,local:true,permissionMode:'full'});
+  assert.ok(extraTools.names.has(f.names.calc));
+  await runOpenAiToolLoop({workspaceDir:f.dataDir,systemPrompt:'test',userPrompt:'test',permissionMode:'full',
+    extraTools,invokeModel:(messages,opts)=>app.callRaw('one',bot.id,messages,opts)});
+  assert.ok(permitted && received);
+  assert.equal(calls.length,2);
+  app.update('one',bot.id,{commandMode:false});
+  assert.match(await extraTools.execute(f.names.calc,{limit:4}),/授权已失效/);
+  assert.equal(f.remoteCalls(),0);
+});

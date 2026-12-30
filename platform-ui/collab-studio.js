@@ -12829,6 +12829,35 @@
           const filtered = (studio.sandboxFilter === 'all'
             ? events
             : events.filter((e) => e?.actorName === studio.sandboxFilter)).slice().reverse();
+          const stats = $('#cs-sb-stats',wrapRoot);
+          if(stats){
+            const groups=new Map();
+            let ok=0, failed=0, running=0;
+            for(const e of filtered){
+              const name=e.tool||'工具';
+              const g=groups.get(name)||{count:0,failed:0,ms:0,n:0};
+              groups.set(name,g);
+              g.count++;
+              if(e.status==='running') running++;
+              else {
+                if(e.status==='done' && !e.exitCode) ok++;
+                else {failed++; g.failed++;}
+                if(Number.isFinite(e.durationMs)){g.ms+=e.durationMs;g.n++;}
+              }
+            }
+            stats.hidden=!filtered.length;
+            stats.querySelector('summary').textContent='最近 '+filtered.length+' 条 · 成功 '+ok+' · 失败 '+failed+' · 进行中 '+running;
+            const rows=stats.querySelector('div');
+            const draw=()=>{
+              if(!stats.open)return;
+              rows.innerHTML=[...groups].sort((a,b)=>b[1].count-a[1].count).map(([name,g])=>
+                '<div style="overflow-wrap:anywhere">'+esc(name)+' · '+g.count+' 条 · 失败 '+g.failed+
+                (g.n?' · 平均 '+Math.round(g.ms/g.n)+' ms':'')+
+                '<progress aria-label="记录占比" style="display:block;width:100%;height:6px" max="'+filtered.length+'" value="'+g.count+'"></progress></div>').join('');
+            };
+            stats.ontoggle=draw;
+            draw();
+          }
           termEl.innerHTML = filtered.length
             ? filtered.map((ev) => {
                 const tStr = ev.ts ? new Date(ev.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
@@ -12889,6 +12918,7 @@
             <b>📟 实时静默终端流</b>
           </div>
           <div class="cs-sandbox-filters" id="cs-sb-filters"></div>
+          <details id="cs-sb-stats" style="font-size:12px;max-height:160px;overflow:auto"><summary style="cursor:pointer">工具统计</summary><div></div></details>
           <div class="cs-sandbox-term" id="cs-sb-term"></div>
         </div>
       `;

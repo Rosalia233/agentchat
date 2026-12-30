@@ -28,7 +28,7 @@ if (extended) tests.push('electron/mobile-studio-entry.test.mjs','src/desktop-co
   'src/comfy-studio/fleet-console.test.mjs','src/platform-async-io.test.mjs',
   'src/collab/personal-assistant.test.mjs','src/collab/member-sessions.test.mjs','src/platform-image.test.mjs','src/platform-file-extract.test.mjs','src/comfy-studio/lifecycle-downloader.test.mjs',
   'src/comfy-studio/lora-trainer.test.mjs',
-  'electron/workspace-scroll.test.mjs','electron/ui-throughput.test.mjs','src/platform-collab-tools.test.mjs', 'src/collab/long-run.test.mjs', 'src/collab/api-capabilities.test.mjs', 'electron/collab-tools-ui.test.mjs', 'electron/site-ui.test.mjs',
+  'electron/workspace-scroll.test.mjs','electron/ui-throughput.test.mjs','src/platform-collab-tools.test.mjs', 'src/collab/long-run.test.mjs', 'src/collab/api-capabilities.test.mjs', 'src/collab/member-probe.test.mjs', 'src/collab/agent-upgrade.test.mjs', 'electron/collab-tools-ui.test.mjs', 'electron/site-ui.test.mjs',
   'src/local-knowledge/knowledge-hub.test.mjs','src/local-knowledge/knowledge-v2.test.mjs',
   'src/local-mcp/model-tools.test.mjs','src/local-automation/mcp-automation.test.mjs',
   'src/local-automation/automation-v2.test.mjs','src/local-characters/character-card.test.mjs');

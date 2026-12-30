@@ -3632,9 +3632,17 @@
     updateHeaderPills();
     const bodyEl = $('#cs-body');
     if (!bodyEl || !state.bootstrap) return;
+    const cfgForOnboard = state.bootstrap.config || {};
+    const alreadyConfigured = Boolean(
+      cfgForOnboard.workspaceConfirmed
+      || String(cfgForOnboard.workspaceDir || '').trim()
+      || String(cfgForOnboard.comfyDir || '').trim()
+      || state.bootstrap.health?.online
+      || (Array.isArray(state.bootstrap.workflows) && state.bootstrap.workflows.length > 0),
+    );
     const needOnboarding = Boolean(
       state.bootstrap.localExecution
-      && !state.bootstrap.config?.workspaceConfirmed
+      && !alreadyConfigured
       && !state.dismissedOnboarding,
     );
     if (needOnboarding) {

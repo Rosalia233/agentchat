@@ -67,7 +67,7 @@ import {
   runOpenAiToolLoop,
   splitShellCommandSegments,
 } from './platform-collab-tools.js';
-import { specificRework, balanceIndependent, handoffEvidence, lessonDraft } from './collab/agent-coordination.js';
+import { specificRework, balanceIndependent, handoffEvidence, lessonDraft, preferIdle } from './collab/agent-coordination.js';
 import { memberExtensions } from './collab/member-extensions.js';
 import { resolveInsideWorkspace } from './platform-collab-tools.js';
 import { probeMemberTools, protocolOf } from './collab/api-capabilities.js';
@@ -11220,7 +11220,7 @@ export function createCollabRoutes({
           const map = sharedCache?.mapP ? await sharedCache.mapP : await buildCodebaseMap(room.workspaceDir);
           if (map) optional.push({ title: '【仓库符号地图（按目录）】', text: map });
         }
-        const sk = sharedCache?.sk ?? skillRegistry.buildSkillIndexBlock(room.workspaceDir);
+        const sk = sharedCache?.sk ?? skillRegistry.buildSkillIndexBlock(room.workspaceDir,pinnedGoal);
         if (sharedCache) sharedCache.sk = sk;
         if (sk) optional.push(sk);
       }
@@ -12850,8 +12850,11 @@ export function createCollabRoutes({
           ? `⚠️ 原成员「${member.name}」连续 ${attemptsUsed} 次执行失败：${err.message}\n\n🔄 已触发备用环节，正在自动切换备用成员接力完成…`
           : `⚠️ 原成员「${member.name}」执行失败：${err.message}\n\n🔄 已触发备用环节，正在自动切换备用成员接力完成…`);
       delta.finish(failoverHeadline, 'error');
-      for (const bk of (feedbackHandoff ? candidates.slice(0,1) : candidates)) {
+      const relayOrder = feedbackHandoff ? candidates.slice(0,1) : preferIdle(candidates,liveTaskMonitors,monitor,getMemberQuotaPoolKey);
+      for (const bk of relayOrder) {
         if (signal?.aborted) break;
+        if (activeRunRef?.exhaustedPools?.has(getMemberQuotaPoolKey(bk))) continue;
+        monitor.relayMember = bk;
         const bkTag = bk.role === 'worker-strong' ? '强执行接力' : '备用接力';
         emitEvent(room.id, 'phase', { phase: 'failover', label: `「${member.name}」异常，${bkTag}「${bk.name}」正在自动接力…` });
         if (task) {

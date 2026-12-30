@@ -907,9 +907,13 @@ export function createSkillRegistry(collabDir) {
       for (const ent of dirs) {
         if (!ent.isDirectory()) continue;
         const skillFile = path.join(root, ent.name, 'SKILL.md');
-        if (!fs.existsSync(skillFile) || !fs.statSync(skillFile).isFile()) continue;
         try {
-          const raw = fs.readFileSync(skillFile, 'utf8');
+          if (!fs.lstatSync(skillFile).isFile()) continue;
+          const fd=fs.openSync(skillFile,'r');
+          const header=Buffer.alloc(8192);
+          let raw;
+          try { raw=header.toString('utf8',0,fs.readSync(fd,header,0,header.length,0)); }
+          finally { fs.closeSync(fd); }
           const meta = parseSkillMeta(raw, ent.name);
           found.set(meta.name.toLowerCase(), {
             name: meta.name,
@@ -923,8 +927,24 @@ export function createSkillRegistry(collabDir) {
     return [...found.values()];
   }
 
-  function buildSkillIndexBlock(workspaceDir = '') {
+  function buildSkillIndexBlock(workspaceDir = '', goal = '') {
     const items = listSkills(workspaceDir);
+    // Match only saved metadata. Do not insert skill bodies into the task automatically.
+    const tokens=new Set(String(goal||'').toLowerCase().slice(0,2000).match(/[a-z][a-z0-9_.-]{2,60}|[\u4e00-\u9fff]{2,}/g)||[]);
+    if(tokens.size && items.length>1){
+      const terms=new Set();
+      for(const word of tokens){
+        if(/^[a-z]/.test(word))terms.add(word);
+        else for(let i=1;i<word.length;i++)terms.add(word.slice(i-1,i+1));
+      }
+      const scores=new Map(items.map(item=>{
+        const name=item.name.toLowerCase(),desc=String(item.description||'').toLowerCase();
+        let score=0;
+        for(const term of terms)score+=name.includes(term)?3:desc.includes(term)?1:0;
+        return [item,score];
+      }));
+      items.sort((a,b)=>scores.get(b)-scores.get(a));
+    }
     if (!items.length) return null;
     const lines = items.slice(0, 20).map((s) => `- \`${s.name}\`: ${s.description || '无描述'}`);
     return {

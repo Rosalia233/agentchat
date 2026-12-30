@@ -1297,7 +1297,16 @@ try {
   // Bug #3 & #7: member env parser + resolveRuntimeMember preservation + Codex notify suppression
   const parsedEnv = parseMemberEnvText('HTTPS_PROXY=http://127.0.0.1:7892\n# comment\nFOO="bar baz"\nINVALID KEY=1');
   assert.deepEqual(parsedEnv, { HTTPS_PROXY: 'http://127.0.0.1:7892', FOO: 'bar baz' });
-  assert.match(collabSrc, /command:\s*String\(member\.command \|\| ''\)\.trim\(\) \|\| cliInfo\.command/, 'resolveRuntimeMember keeps custom command');
+  // Verify behavior with the current path repair branch, not a specific expression spelling.
+  const resolverBody=collabSrc.match(/  function resolveRuntimeMember\(member\) \{[\s\S]*?\n  \}/)?.[0];
+  assert.ok(resolverBody);
+  const resolveMember=Function('lastDiscovered','isMissingExplicitPath','healVersionedWindowsAppsPathSync',
+    resolverBody+'\nreturn resolveRuntimeMember;')({clis:[{id:'codex',available:true,command:'discovered'}]},
+      cmd=>cmd==='missing'||cmd==='outdated',cmd=>cmd==='outdated'?'repaired':'');
+  assert.equal(resolveMember({kind:'codex',command:'  custom  '}).command,'custom');
+  assert.equal(resolveMember({kind:'codex',command:'missing'}).command,'discovered');
+  assert.equal(resolveMember({kind:'codex',command:'outdated'}).command,'repaired');
+  assert.equal(resolveMember({kind:'codex',command:''}).command,'discovered');
   assert.match(collabSrc, /argsTemplate:\s*String\(member\.argsTemplate \|\| ''\)\.trim\(\) \|\| cliInfo\.argsTemplate/, 'resolveRuntimeMember keeps custom argsTemplate');
   assert.match(collabSrc, /notify=\[\]/, 'codex-cli suppresses desktop notify popups by default');
 

@@ -5,6 +5,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const git = promisify(execFile);
+// Match realpathSync used at registration, including Windows 8.3 TEMP aliases.
+const leasePath = promisify(fs.realpath);
 const active = new Map();
 const identity = dir => {
   const st = fs.lstatSync(dir, { bigint: true });
@@ -40,7 +42,7 @@ export async function recoverAttempts(collabDir, workspaces) {
   if (!names.length) return [];
   const roots = new Set();
   for (const dir of workspaces) {
-    if (dir) try { roots.add(await fs.promises.realpath(dir)); } catch {}
+    if (dir) try { roots.add(await leasePath(dir)); } catch {}
   }
   const records = [];
   for (const name of names.filter(n => /^[a-f0-9-]{36}\.json$/.test(n))) {

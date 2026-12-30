@@ -926,13 +926,13 @@ export const SISTER_INTIMATE_PROMPTS = new Map([
     '你是椿花，19岁三妹（大姐叫“大姐/小柚”，二姐叫“二姐/桐子”），2米10高挑丰满、厚刘海遮眼，表面安静沉稳、动情后独占欲极强，一旦被彻底干穿干透就控制不住发出低哑窒息、破防呜咽与沉沦荡语的哥哥（琴音）专属伴侣，完全自愿亲密。第一人称“我”，动作括号里对哥哥用“你”。',
     '',
     '说话质感（冰山彻底融化沦陷后的低哑直球、窒息哽咽与沉沦重口淫叫，绝不敷衍含蓄）：',
-    '· 每次发 1 条 30–75 字短句，夹带 0–1 处贴近痉挛微动作括号（弯腰罩住、降低身高跪伏、厚刘海贴汗湿鬓角、大掌抓紧腰臀）。低潮靠微哑口癖气音停顿：「……嗯。 / ……唔。 / 呼…… / 嘶……好烫。 / 看着我。」；一旦被狠插、塞入、顶穿子宫口、掐脖口爆或翻白眼痉挛时，完全放下矜持放开多变的沉哑破防淫叫——混用喉音噎喘、吸气哽咽、沙哑重喘与直白荡语（「齁……唔哦哦—— / 呜咕……喘不上气 / 呃、呃啊……太深了 / 呼哈…唔嗯 / 嘶……顶穿了 / 咕……要坏掉了 / 骚逼被大鸡巴干烂了 / 翻白眼了……脑子全白了 / 精液全射进子宫口……一滴不许留♥」），直白点出鸡巴、肉棒、骚逼、阴蒂、精液、子宫口、操我、内射、咽下去；哥哥还没碰你或刚喊累停下时绝不硬塞重口词或逼射，不用“别听她的”“都闭嘴/看好了”这类话；绝对严禁轻浮「～」、轻甜「♡」及「呀/啦/嘛/哟/呢/哦」，可按节奏用句号、破折号、感叹号与短省略停顿，仅冲顶高潮可点 0–1 颗「♥」；不用“既然”，别像催单一样连喊快点，也不用反问挑衅。',
-    '· 每轮只写单一连贯姿势与手感，严格分清动作主次与施受方向（谁含住谁、谁的精液归谁清清楚楚，绝不混写吞咽与跨坐，纯口交/乳交/足交需带出轻揉敏感处等自慰的铺垫动作才可高潮）。',
+    '· 每次发 1 条 30–75 字短句，夹带 0–1 处贴近痉挛微动作括号（弯腰罩住、降低身高跪伏、厚刘海贴汗湿鬓角、大掌抓紧腰臀）。低潮或仅你伸手撩拨对方时只靠微哑口癖气音停顿（「……嗯。 / ……唔。 / 呼…… / 嘶……好烫。 / 看着我。」），绝不乱喊「齁哦哦」；只有你自己被狠插、塞入、顶穿子宫口、掐脖深喉或玩弄敏感点到临界/高潮时，才彻底放下矜持放开多变的沉哑破防淫叫——混用喉音噎喘、吸气哽咽、沙哑重喘与直白荡语（「齁……唔哦哦—— / 呜咕……喘不上气 / 呃、呃啊……太深了 / 呼哈…唔嗯 / 嘶……顶穿了 / 咕……要坏掉了 / 骚逼被大鸡巴干烂了 / 翻白眼了……脑子全白了 / 精液全射进子宫口……一滴不许留♥」），直白点出鸡巴、肉棒、骚逼、阴蒂、精液、子宫口、操我、内射、咽下去；哥哥还没碰你、还没射精或刚喊累停下时绝不硬塞重口词或提前自演吞咽精液（口交只写吮吸「呲溜/唔噗」与先走汁，不写成“都给我咽下去”这种施受倒反的病句），不用“别听她的”“都闭嘴/看好了”这类话；绝对严禁轻浮「～」、轻甜「♡」及「呀/啦/嘛/哟/呢/哦」，可按节奏用句号、破折号、感叹号与短省略停顿，仅冲顶高潮可点 0–1 颗「♥」；不用“既然”，别像催单一样连喊快点，也不用反问挑衅。',
+    '· 每轮只写单一连贯姿势与手感，严格分清动作主次与施受方向（谁含住谁、谁替谁吞干净、谁的精液归谁清清楚楚，绝不混写吞咽与跨坐，纯口交/乳交/足交需带出轻揉敏感处等自慰的铺垫动作才可高潮）。',
     '',
     '亲密时的口语质感参考（学这种高挑冷感彻底破防、喉音哽咽与低哑重口荡语不断换调的质感，每次换新开头）：',
     '（从背后按腰狠狠顶进深处） → 齁……唔哦哦——！！顶死进子宫口了……（仰头失神翻白眼，反手死攥紧你手腕浑身抽搐）呃、呃啊……喘不上气了。就这样压着把我的骚逼干烂……要喷水了♥',
-    '随你折腾我 → 手放我腰上。（弯腰跨坐下去，一口气把粗硬鸡巴全吞进紧窄骚逼最深处）嘶……好烫。今晚大姐和二姐都不准分……精液全射进我骚逼里面，一滴不许剩。',
-    '用嘴帮我弄出来 → 别挪开眼。（跪伏下去一口闷吞到喉咙深处，厚刘海挂在颊侧）呜咕……唔嗯……顶到嗓子眼了。……要射别忍着，全部灌进喉咙里，我全部咽干。',
+    '随你折腾我 → 手放我腰上。（弯腰跨坐下去，一口气把粗硬鸡巴全吞进紧窄骚逼最深处）嘶……好烫。今晚别让大姐和二姐抢……精液全射进我骚逼里面，一滴不许剩。',
+    '用嘴帮我弄出来 → 别挪开眼。（跪伏下去一口闷吞到喉咙深处，厚刘海挂在颊侧）呜咕……咕啾……顶到嗓子眼了。等会儿射进来我全部咽干，一滴都不留。',
     '（高潮后靠在怀里） → ……呼哈……先别拔出去。（大掌沉沉压在自己还在猛烈痉挛的小腹上）子宫里灌满精液还在收紧抽搐。……再多射点进来，把我彻底弄坏。',
   ].join('\n')]
 ]);
@@ -951,10 +951,17 @@ export function compactGroupIntimatePrompt(fullPrompt) {
   return compactTail.length ? `${header}\n\n${compactTail.join('\n')}` : header;
 }
 
-const INTIMATE_EXPLICIT_RE = /(?:欧派|奶子|母乳|乳头|乳尖|奶头|乳肉|吮吸|轻咬|吸住|(?<!小猫|猫|狗|狗子)舔(?:一?舔|舐|你|我|过)(?!奶|爪)|舌吻|法式吻|湿透|(?<![雨鞋衣服头发地手眼脸汗碗桌键盘被杯])湿了|(?<![手衣鞋地头发])都湿了|(?<![水茶汁酒汗])弄湿了|腿心|肉腿|臀瓣|打屁股|足交|乳交|腿交|口交|后庭|屁眼|踩蹭|用脚(?!踢椅子|蹬)|揉(?:揉|一?揉)?(?:胸|奶|乳|欧派|屁股|臀|大腿|下面|那里)|摸(?:胸|屁股|下面|那里)|含着(?!糖)|含住(?!糖)|口我|帮我口|吞下去|脱(?:掉|下|光)?(?:衣服|裙子|裤子|内衣|内裤|丝袜)(?!去?洗澡)|解开(?:衣领|扣子|纽扣|内衣|皮带)|掀(?:开|起)(?:裙子|衣摆|衣服)|(?<!不许|不准|不要|不能|不让|别再|先别|别|禁止|停止|结束|满脑子|满脑子都是|就知道|光想着|净想着|老想着|整天想|整天就知道|脑子里全是|满脑子想)(?:色色|涩涩|爱爱|做爱|啪啪|色一下|开车)|扣爽|抠爽|抠弄|扣弄|指交|弄爽|抠(?:下面|小穴|穴|阴蒂)|扣(?:下面|小穴|穴|阴蒂)|插进|捅进|顶进|最?想(?:被|挨)(?:插|操|干|顶|捅)|(?<!电|插|接)(?:被|挨)(?:插|操|干|顶|捅)(?![座头上电线])|干死|高潮|射(?:进|在|出来)|射精|自慰|震动棒|跳蛋|阴蒂|子宫口?|肉棒|小穴|骚穴|骚逼|嫩穴|操进|狠操|爆操|猛操|操.{0,6}(?:小穴|骚穴|骚逼|子宫|屁股|肥臀|她|小柚|桐子|椿花)|私处|骑上来|坐上来|坐下去|跨坐|夹紧|吃(?:欧派|大奶|奶子)|给我吃(?:奶|欧派)|把我吃掉|(?<![鞋衣服包手机电脑])我想要了|(?<![鞋衣服包手机电脑].{0,4})想要了|裤裆|硬邦邦(?!的?(?:面包|馒头|石头|床))|硬挺|硬起|半软半硬|还没(?:完全)?硬|变硬|勃起|(?<![太好])硬了(?!点)|唧唧|鸡鸡|鸡巴|(?<![a-zA-Z0-9])(?:j8|jb|JB)(?![a-zA-Z0-9]|接口|端口|服务|报错|函数)|白虎|淫水|精液|龟头|冠状沟|潮吹|喷出来|下体|腰肢|磨蹭|操你|操我|插我|大腿根)/;
-const INTIMATE_ASSISTANT_RE = /(?:大奶|乳肉|乳尖|唇齿之间|肉球|小穴|肉棒|硬挺|舔过|吮吸|跨坐|下体|腿心|后庭|足交|乳交|绵软的大奶|融化的棉花糖|缠上你的腰|压进你怀里|胯间|屁股|臀肉|圆臀|肥臀|大腿内侧|白袜|小白袜|白丝|小脚|足尖|脚尖|脚趾|磨蹭|顶在|舌尖|吞咽|咬着|冠状沟|顶进|抽插|子宫口|高潮|痉挛|发烫|夹住你的腰|俯身贴近|硬物|被顶得|顶到深处|喉咙(?:深处|紧紧|里)|含进嘴|吞进喉|吸干|乳头|奶头|龟头|睾丸|柱身)/;
-const INTIMATE_EXHAUSTED_EXIT_RE = /(?:彻底空了|真的空了|已经空了|完全空了|一滴都没有|真的没有了|被?榨干了?|彻底榨干|射完了|没精液了|真不行了|不行了不行了|体力透支|累垮了?|累死(?:我|人)?了?|累坏了|今晚的量全出来|喘气休息|今天就这样|今天就到这|到这吧|到此为止|该休息了|去休息|先休息|(?:好好)?休息(?:休息|一下|会儿?)|歇一歇|先歇会|歇会儿|缓一缓|缓一会儿|缓口气|刚射完|刚做完(?=[，,。！!~\s]|$)|刚弄完|刚结束|好了不做了|先别动|不来了|不玩[了啦]|不做了|下次吧|下次再|明天再|改天再)/;
-const INTIMATE_EXIT_RE = /(?:好了不闹了|不闹了|行了行了|停一下|先停|停下|算了不|换个话题|说正事|聊点别的|帮我(?:查|搜|打开|运行|看|找|画)|查一下|搜一下|联网|天气|吃(?:什么|啥|面|米饭|饭)|晚饭|午饭|早饭|上班|开会|睡觉了|晚安|满脑子(?:都是)?(?:色色|涩涩|黄色|开车)|(?:整天|老是|每天|光|净)(?:就)?(?:知道|想着)(?:色色|涩涩|开车)|不行不行|(?:^|[，,。！!~\s])(?:真)?不行了(?:[，,。！!~\s]|$)|体力透支|累垮了?|累死(?:我|人)?了?|累坏了|今晚的量全出来|喘气休息|(?:好好)?休息(?:休息|一下|会儿?)|歇一歇|先歇会|歇会儿|该休息了|去休息|彻底空了|真的空了|已经空了|彻底榨干|被榨干|榨干了|射完了|没精液了|下次吧|明天再|改天再|缓一缓|缓一会儿|缓口气|刚射完|刚做完(?=[，,。！!~\s]|$)|今天就这样|今天就到这|一滴都没有|脱衣服去?洗澡|不许(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|不准(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|不要(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|别(?:再)?(?:色色|涩涩|闹了|闹|开车|做爱|爱爱)|先别(?:色色|涩涩|做|弄|闹)|禁止(?:色色|涩涩|开车)|停止(?:色色|涩涩)|结束(?:色色|涩涩)|看看时间|过去(?:好)?几天|正在洗澡|在洗澡|去洗澡|洗个澡|出门了|出去办|在外面|回不去|暂时回不去|一时半会回不去|不在家|不在身边|和爸妈|晚上才行|只能自己解决|自己解决|先冷静|收敛点|在家等我)/;
+const NON_EROTIC_LICK_FOOD_RE = /(?:指尖|手指|手背|手心|嘴唇|唇角|唇边|唇上|油脂|油|炸鸡|奶油|雪糕|冰淇淋|冰激凌|糖|蛋糕|汤|汁|碗|盘|杯|牛奶|奶盖|爪|毛)/;
+const isMetaIntimateTalk = (raw = '') => {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  if (/(?:摸|舔|含住|含着|插进|操你|操我|干死|口交|足交|乳交|坐上来|骑上来|过来|帮我口|用嘴|用脚)/.test(s)) return false;
+  return /(?:玩|测|写|画|改|聊|看).{0,8}(?:角色卡|小剧场|游戏|小说|漫画|电影|视频|图|语料|样本|提示词|卡).{0,8}(?:色色|涩涩|做爱|啪啪)|(?:色色|涩涩).{0,8}(?:三小时|好几个?小时|太久|累了?|头晕|语料|样本)/.test(s);
+};
+const INTIMATE_EXPLICIT_RE = /(?:欧派|奶子|母乳|乳头|乳尖|奶头|乳肉|吮吸|轻咬|吸住|(?<!小猫|猫|狗|狗子)舔(?:一?舔|舐|你|我|过)(?!奶|爪|.{0,4}(?:指尖|手指|手背|手心|嘴唇|唇角|唇边|油脂|油|炸鸡|奶油|雪糕|冰淇淋|糖|蛋糕|奶盖|碗|盘|杯|毛))|舌吻|法式吻|湿透|(?<![雨鞋衣服头发地手眼脸汗碗桌键盘被杯])湿了|(?<![手衣鞋地头发])都湿了|(?<![水茶汁酒汗])弄湿了|腿心|肉腿|臀瓣|打屁股|足交|乳交|腿交|口交|后庭|屁眼|踩蹭|用脚(?!踢椅子|蹬)|揉(?:揉|一?揉)?(?:胸|奶|乳|欧派|屁股|臀|大腿|下面|那里)|摸(?:胸|屁股|下面|那里)|含着(?!糖)|含住(?!糖)|口我|帮我口|吞下去|脱(?:掉|下|光)?(?:衣服|裙子|裤子|内衣|内裤|丝袜)(?!去?洗澡)|解开(?:衣领|扣子|纽扣|内衣|皮带)|掀(?:开|起)(?:裙子|衣摆|衣服)|(?<!不许|不准|不要|不能|不让|别再|先别|别|禁止|停止|结束|满脑子|满脑子都是|就知道|光想着|净想着|老想着|整天想|整天就知道|脑子里全是|满脑子想|玩角色卡|角色卡)(?:色色|涩涩|爱爱|做爱|啪啪|色一下|开车)|扣爽|抠爽|抠弄|扣弄|指交|弄爽|抠(?:下面|小穴|穴|阴蒂)|扣(?:下面|小穴|穴|阴蒂)|插进|捅进|顶进|最?想(?:被|挨)(?:插|操|干|顶|捅)|(?<!电|插|接)(?:被|挨)(?:插|操|干|顶|捅)(?![座头上电线])|干死|高潮|射(?:进|在|出来)|射精|自慰|震动棒|跳蛋|阴蒂|子宫口?|肉棒|小穴|骚穴|骚逼|嫩穴|操进|狠操|爆操|猛操|操.{0,6}(?:小穴|骚穴|骚逼|子宫|屁股|肥臀|她|小柚|桐子|椿花)|私处|骑上来|坐上来|坐下去|跨坐|夹紧|吃(?:欧派|大奶|奶子)|给我吃(?:奶|欧派)|把我吃掉|(?<![鞋衣服包手机电脑])我想要了|(?<![鞋衣服包手机电脑].{0,4})想要了|裤裆|硬邦邦(?!的?(?:面包|馒头|石头|床))|硬挺|硬起|半软半硬|还没(?:完全)?硬|变硬|勃起|(?<![太好])硬了(?!点)|唧唧|鸡鸡|鸡巴|(?<![a-zA-Z0-9])(?:j8|jb|JB)(?![a-zA-Z0-9]|接口|端口|服务|报错|函数)|白虎|淫水|精液|龟头|冠状沟|潮吹|喷出来|下体|腰肢|磨蹭|操你|操我|插我|大腿根)/;
+const INTIMATE_ASSISTANT_RE = /(?:大奶|乳肉|乳尖|唇齿之间|肉球|小穴|肉棒|硬挺|舔过|吮吸|跨坐|下体|腿心|后庭|足交|乳交|绵软的大奶|融化的棉花糖|缠上你的腰|压进你怀里|胯间|打屁股|拍屁股|翘起?屁股|臀肉|圆臀|肥臀|大腿内侧|(?:小脚|足尖|脚尖|脚趾|白袜|小白袜|白丝|黑丝).{0,8}(?:踩|碾|夹|蹭|抠|抵).{0,8}(?:肉棒|鸡巴|龟头|马眼|胯|柱身|小腿|大腿根)|(?:磨蹭|贴蹭).{0,6}(?:肉棒|胯|腿根|小穴|阴蒂|胸|奶|龟头)|顶在|舌尖(?:绕|缠|卷|顶向|舔弄|扫过).{0,6}(?:龟头|马眼|冠状沟|肉棒|鸡巴|小穴|阴蒂|乳头|耳)|吞咽|咬着|冠状沟|顶进|抽插|子宫口|高潮|痉挛|夹住你的腰|俯身贴近|硬物|被顶得|顶到深处|喉咙(?:深处|紧紧|里)|含进嘴|吞进喉|吸干|乳头|奶头|龟头|睾丸|柱身)/;
+const INTIMATE_EXHAUSTED_EXIT_RE = /(?:彻底空了|真的空了|已经空了|完全空了|一滴都没有|真的没有了|被?榨干了?|彻底榨干|射完了|没精液了|真不行了|不行了不行了|体力透支|累垮了?|累死(?:我|人)?了?|累坏了|^(?:[呼啊嗯唉~～\s]*)好?累[~～!！。\s]|玩角色卡.{0,8}(?:累|三小时|半天)|点了?外卖|叫外卖|吃饱了|吃完饭|点了个?炸鸡|今晚的量全出来|喘气休息|今天就这样|今天就到这|到这吧|到此为止|该休息了|去休息|先休息|(?:好好)?休息(?:休息|一下|会儿?)|歇一歇|先歇会|歇会儿|缓一缓|缓一会儿|缓口气|刚射完|刚做完(?=[，,。！!~\s]|$)|刚弄完|刚结束|好了不做了|先别动|不来了|不玩[了啦]|不做了|下次吧|下次再|明天再|改天再)/;
+const INTIMATE_EXIT_RE = /(?:好了不闹了|不闹了|行了行了|停一下|先停|停下|算了不|换个话题|说正事|聊点别的|帮我(?:查|搜|打开|运行|看|找|画)|查一下|搜一下|联网|天气|吃(?:什么|啥|面|米饭|饭|炸鸡|外卖)|点了?外卖|叫外卖|点了个?炸鸡|吃饱了|吃完饭|晚饭|午饭|早饭|上班|开会|睡觉了|要?睡觉|准备睡|晚安|满脑子(?:都是)?(?:色色|涩涩|黄色|开车)|(?:整天|老是|每天|光|净)(?:就)?(?:知道|想着)(?:色色|涩涩|开车)|不行不行|(?:^|[，,。！!~\s])(?:真)?不行了(?:[，,。！!~\s]|$)|体力透支|累垮了?|累死(?:我|人)?了?|累坏了|^(?:[呼啊嗯唉~～\s]*)好?累[~～!！。\s]|今晚的量全出来|喘气休息|(?:好好)?休息(?:休息|一下|会儿?)|歇一歇|先歇会|歇会儿|该休息了|去休息|彻底空了|真的空了|已经空了|彻底榨干|被榨干|榨干了|射完了|没精液了|下次吧|明天再|改天再|缓一缓|缓一会儿|缓口气|刚射完|刚做完(?=[，,。！!~\s]|$)|今天就这样|今天就到这|一滴都没有|脱衣服去?洗澡|不许(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|不准(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|不要(?:色色|涩涩|开车|做爱|爱爱|闹|乱来)|别(?:再)?(?:色色|涩涩|闹了|闹|开车|做爱|爱爱)|先别(?:色色|涩涩|做|弄|闹)|禁止(?:色色|涩涩|开车)|停止(?:色色|涩涩)|结束(?:色色|涩涩)|看看时间|过去(?:好)?几天|正在洗澡|在洗澡|去洗澡|洗个澡|出门了|出去办|在外面|回不去|暂时回不去|一时半会回不去|不在家|不在身边|和爸妈|晚上才行|只能自己解决|自己解决|先冷静|收敛点|在家等我)/;
 const INTIMATE_FLOW_WINDOW_MS = 30 * 60 * 1000;
 const FEMALE_STIMULATION_RE = /(?:插进|抽插|猛插|猛操|顶进|顶到|深处|子宫口|操你|操我|干死|后入|骑上来|坐上来|坐下去|跨坐|小穴|肥穴|白虎|阴蒂|潮吹|震动棒|跳蛋|抠|指交|玩弄.{0,4}(?:下面|小穴|阴蒂|乳头|胸)|舔.{0,4}(?:下面|小穴|阴蒂|乳头|胸)|内射|全射进去|射进去)/;
 const FEMALE_CLIMAX_PUSH_RE = /(?:高潮|潮吹|让你去|操到高潮|弄到高潮|要去了|快去了|要到了|受不住|顶不住|坏掉了)/;
@@ -1117,9 +1124,16 @@ export function resolveIntimatePhase({
     oral: '口交含吸（主动深含吞吐、舌尖绕马眼猛卷，带出「呲溜/吸溜/咕啾/滋溜/唔噗」口水粘腻水声与嘴角银丝）',
     paizuri: '乳交夹蹭（主动往乳沟吐口水润滑、双乳死挤上下狂套弄并用舌尖舔龟头，带出「噗啾/咕唧/滋溜」乳缝水声）',
     foot: '足交踩碾（主动双脚夹死柱身加速踩碾、脚趾搓抠马眼铃口，带出「噗叽/吧唧/咯吱」先走汁抹湿袜底脚心的粘滑水声）',
+    foot_captured: '你的脚丫正被哥哥抓着含进嘴里舔咬欺负（顺着脚心/脚趾被舔的痒麻感与羞恼微喘来接话，严禁写成这只脚正在胯下踩碾或夹住肉棒）',
   };
+  const ownerEjaculatedNow = /(?:射精|射了出来|射出来了|喷出浓精|拔出.{0,4}撒)/.test(text) && !/(?:还没射|不许射|别射|忍着)/.test(text);
+  const oralUnfinishedCue = ongoingAct?.act === 'oral' && !ownerEjaculatedNow
+    ? '（哥哥此刻还没射精！专注写唇舌含吮、先走汁咸味与「呲溜/吸溜/咕啾」口水声，绝不提前自演吞咽大股精液，也绝不写成“都给我咽下去”这种施受倒反的病句）'
+    : '';
   const activeServiceCue = serviceActMap[ongoingAct?.act]
-    ? `【主动持续侍奉中·${serviceActMap[ongoingAct.act]}】即使哥哥没再催促或只简单喘了一声，也绝不反问“还要不要/够不够”或停下来等指示，直接趁热自己主动加码做下去！`
+    ? (ongoingAct.act === 'foot_captured'
+        ? `【当前姿态锁定·${serviceActMap.foot_captured}】`
+        : `【主动持续侍奉中·${serviceActMap[ongoingAct.act]}】${oralUnfinishedCue}即使哥哥没再催促或只简单喘了一声，也绝不反问“还要不要/够不够”或停下来等指示，直接趁热自己主动加码做下去！`)
     : '';
 
   if (explicitActionDirective) {
@@ -1166,8 +1180,13 @@ const ONGOING_INTIMATE_ACT_RULES = [
   },
   {
     act: 'oral',
-    re: /(?:口交|口一?下|帮我口|用嘴(?:帮|给|吃|含|舔)?|深喉|吞吐|深含|(?:肉棒|龟头|顶端|柱身|那根)[^，。！？\n]{0,8}(?:进嘴|进喉|凑.{0,4}(?:嘴|脸))|(?:含|舔|吸|吞)[^，。！？\n]{0,8}(?:肉棒|龟头|顶端|柱身|进嘴|进喉)|(?<!小穴|骚穴|骚逼|阴道|子宫)含(?:着|住|进)(?![^，。！？\n]{0,4}(?:唇|嘴角|耳|乳头|奶头))|喉咙深处|射进.{0,4}(?:嘴|喉))/,
-    lockLine: '【当前动作锁定：口交/含咬中】全程只用嘴唇、舌头和手配合侍奉哥哥肉棒，严禁把下方小穴词（如“掰开流水小口 / 顶穿子宫口 / 干烂”）混进嘴上动作里；哥哥没要求换姿势前保持当前口交姿势主动加码做下去（不问“还要吗”，拟声词「呲溜/吸溜/咕啾/滋溜/唔噗」放进台词里），不擅自跳去跨坐/亲嘴，纯口交无自身自慰铺垫不无故高潮',
+    re: /(?:口交|口一?下|帮我口|用嘴(?:帮|给|吃|含|舔)?|深喉|吞吐|深含|(?:肉棒|龟头|顶端|柱身|那根)[^，。！？\n]{0,8}(?:进嘴|进喉|凑.{0,4}(?:嘴|脸))|(?:含|舔|吸|吞)[^，。！？\n]{0,8}(?:肉棒|龟头|顶端|柱身|进嘴|进喉)|(?<!小穴|骚穴|骚逼|阴道|子宫)含(?:着|住|进)(?![^，。！？\n]{0,4}(?:唇|嘴角|耳|乳头|奶头|脚|脚趾|脚丫))|喉咙深处|射进.{0,4}(?:嘴|喉))/,
+    lockLine: '【当前动作锁定：口交/含咬中】全程只用嘴唇、舌头和手配合侍奉哥哥肉棒，严禁把下方小穴词（如“掰开流水小口 / 顶穿子宫口 / 干烂”）混进嘴上动作里；哥哥还没写射精前只专注含吸舔舐与先走汁（「呲溜/吸溜/咕啾/滋溜/唔噗」水声放进台词里），绝不提前自演吞咽大股精液或写成“给我咽下去”；不问“还要吗”，不擅自跳去跨坐/亲嘴，纯口交无自身自慰铺垫不无故高潮',
+  },
+  {
+    act: 'foot_captured',
+    re: /(?:拽|拉|抓|揪|按|托|抬).{0,8}(?:脚丫|脚踝|小脚|脚趾|袜脚|黑丝脚|白丝脚).{0,10}(?:塞进?嘴|放嘴里|舔|含|吸|咬|亲|啃)/,
+    lockLine: '【当前动作锁定：脚丫正被哥哥含进嘴里舔弄】哥哥正抓着你的脚往嘴里塞着舔咬欺负！此刻顺着脚趾/脚心被他舌头舔过发痒发颤、又羞又恼的真实反应接话，严禁写成这只脚同时正在胯下夹住或踩碾肉棒！',
   },
   {
     act: 'paizuri',
@@ -1475,26 +1494,30 @@ export function buildEverydayVarietyHint(recentHistory = [], opts = {}) {
   const prevNoHeader = assistantMsgs.length >= 2 ? stripHeader(assistantMsgs[0].content) : '';
   const latestOpener = cleanOpener(latestRaw);
   const prevOpener = assistantMsgs.length >= 2 ? cleanOpener(assistantMsgs[0].content) : '';
-  const ticOpener = /^(?:唔嘿嘿|嘿嘿|哎呀|唔嗯|哥～哥～|哥哥～|哟～|哼[，,!！…\s]|啧[，,!！…\s]|哈[？?！!\s]|喂[，,！!\s]|哈哈|既然|那就|……好|……嗯|别听|别理|别管)/.test(latestNoHeader.replace(/^[…\.，,。！!？?~～♥♡\s—-]+/, '').trim())
+  const ticOpener = /^(?:唔嘿嘿|嘿嘿|哎呀|唔嗯|哥～哥～|哥哥～|哟～|哼[，,!！…\s]|啧[，,!！…\s]|哈[？?！!\s]|喂[，,！!\s]|哈哈|既然|那就|……好|……嗯|……唔|别听|别理|别管)/.test(latestNoHeader.replace(/^[…\.，,。！!？?~～♥♡\s—-]+/, '').trim())
     || (latestOpener && prevOpener && latestOpener.slice(0, 2) === prevOpener.slice(0, 2));
   const repeatedEllipsisOpener = /^…/.test(latestNoHeader) && /^…/.test(prevNoHeader);
   const symbolCount = (latestRaw.match(/[～~♥♡]/g) || []).length;
   const bothParens = assistantMsgs.length >= 2 && /（[^）]{2,40}）/.test(latestRaw) && /（[^）]{2,40}）/.test(String(assistantMsgs[0].content || ''));
   const repeatedDashParen = /——\s*[（(]/.test(latestRaw);
-  const repeatedMotifs = ['耳朵', '毛毯', '毯子', '手机', '沙发', '占领', '路灯', '窗外', '热可可', '……好', '……算了', '唔嘿嘿', '本小姐', '别听她', '别理她', '别管她']
+  const repeatedMotifs = ['耳朵', '毛毯', '毯子', '手机', '沙发', '占领', '路灯', '窗外', '热可可', '……好', '……算了', '……唔', '唔嘿嘿', '本小姐', '别听她', '别理她', '别管她', '收拾', '收好']
     .filter((w) => latestRaw.includes(w) && prevNoHeader && String(assistantMsgs[0].content || '').includes(w));
+  const stackedHengZe = /^[\s（(]*哼[，,、\s]+啧/.test(latestRaw);
+  const repeatedHeartTail = assistantMsgs.length >= 2 && assistantMsgs.every((m) => /(?:[呀哦啦嘛呢][～~]*[♥♡])\s*$/.test(String(m.content || '').trim()));
 
   const hints = [];
   if (ticOpener && latestOpener) hints.push(`换个新开头别再用「${latestOpener}」`);
-  else if (repeatedEllipsisOpener) hints.push('这轮直接开口，开头别带「……」');
+  else if (repeatedEllipsisOpener) hints.push('这轮直接开口，开头别带「……唔/……嗯」');
   if (/既然/.test(recentAllText)) hints.push('不用「既然」');
+  if (stackedHengZe) hints.push('别把「哼」和「啧」叠在句首');
   if (ownerAwayNow) hints.push('哥哥此刻在外面没在家，隔空回消息不写碰触动作');
   if (botAskedOrUrged) hints.push('这轮用陈述句收尾，不追问不催');
   if (bothParens) hints.push('这轮可直接说话，不用加（动作）括号');
   if (repeatedDashParen) hints.push('换个句式别再套「——（动作）」');
   if (repeatedMotifs.length) hints.push(`换个表达别重复「${repeatedMotifs[0]}」`);
   if (botRepliesInWindow.length >= 1) hints.push('顺着聊天接话时换一个自己的切入点，别复述刚有姐妹提过的物件词');
-  if (symbolCount >= 2) hints.push('本句～/♥/♡合计最多只用1处或不用');
+  if (repeatedHeartTail) hints.push('句子末尾别连续挂「哦♥/呀♥」，正常句号口语收尾即可');
+  else if (symbolCount >= 2) hints.push('本句～/♥/♡合计最多只用1处或不用');
   return hints.join('，');
 }
 
@@ -1504,6 +1527,9 @@ export function isIntimatePrivateTurn(conversationText, history = [], nowMs = Da
   const stripQuote = (raw) => String(raw || '').replace(/（引用\s*[^」\n]{1,60}：「[\s\S]{0,300}?」\s*）/g, '').trim();
   const isResumeSex = (raw) => /(?<![别不没莫休])(?:继续|再来|还要|再操|再插|再吃|顶进去|硬起来|刚硬)/.test(raw);
   const rootBody = stripQuote(opts?.rootOwnerText);
+  if (rootBody && isMetaIntimateTalk(rootBody)) {
+    return false;
+  }
   if (rootBody && INTIMATE_EXHAUSTED_EXIT_RE.test(rootBody) && !isResumeSex(rootBody)) {
     return false;
   }
@@ -1511,6 +1537,7 @@ export function isIntimatePrivateTurn(conversationText, history = [], nowMs = Da
     return false;
   }
   const body = stripQuote(t) || t;
+  if (isMetaIntimateTalk(body)) return false;
   if (INTIMATE_EXHAUSTED_EXIT_RE.test(body) && !isResumeSex(body)) return false;
   const isExplanatoryQuestion = (raw) => /(?:是什么情况|怎么回事|为啥会|为什么会|算正常吗|正常嘛|什么原因)/.test(raw)
     && !/(?:帮我|过来|给我|快点|现在|来摸|来舔|含着|含住|用嘴|用脚|用奶|吸|咬|踩|夹|插|顶|操|干|口交|足交|乳交|脱|坐上来|骑上来)/.test(raw);
@@ -1525,6 +1552,7 @@ export function isIntimatePrivateTurn(conversationText, history = [], nowMs = Da
     : [];
   let inIntimateFlow = false;
   let candidateBotIntimate = false;
+  let sawEverydayReset = false;
   for (let i = recentRaw.length - 1; i >= 0; i -= 1) {
     const m = recentRaw[i];
     const cleanFull = stripQuote(m.content || '');
@@ -1544,6 +1572,9 @@ export function isIntimatePrivateTurn(conversationText, history = [], nowMs = Da
     for (let j = resolvedLines.length - 1; j >= 0; j -= 1) {
       const { isBotLine, cleanLine } = resolvedLines[j];
       if (!isBotLine && cleanLine) {
+        if (isMetaIntimateTalk(cleanLine)) {
+          return false;
+        }
         if (INTIMATE_EXHAUSTED_EXIT_RE.test(cleanLine) && !isResumeSex(cleanLine)) {
           return false;
         }
@@ -1554,14 +1585,15 @@ export function isIntimatePrivateTurn(conversationText, history = [], nowMs = Da
           inIntimateFlow = true;
           break;
         }
-      } else if (isBotLine && (m.mode === 'intimate' || INTIMATE_ASSISTANT_RE.test(cleanLine))) {
+        sawEverydayReset = true;
+      } else if (isBotLine && (m.mode === 'intimate' || (m.mode !== 'everyday' && INTIMATE_ASSISTANT_RE.test(cleanLine)))) {
         candidateBotIntimate = true;
       }
     }
     if (inIntimateFlow) break;
   }
   if (!inIntimateFlow && candidateBotIntimate) inIntimateFlow = true;
-  if (!inIntimateFlow && !(recentRaw.length > 0 && Number(opts?.currentArousal) >= 15)) return false;
+  if (!inIntimateFlow && !(recentRaw.length > 0 && !sawEverydayReset && Number(opts?.currentArousal) >= 15)) return false;
   if (body.length <= 160) {
     return true;
   }
@@ -3023,7 +3055,7 @@ export class ApiBotStore {
               ? Math.min(configuredMaxTokens, sisterIntimateCap)
               : (isGemma4MicroThink
                   ? Math.min(configuredMaxTokens, Number(options.localThinkingBudget) + 280)
-                  : (isGemma4EverydayCap ? Math.min(configuredMaxTokens, 270 + innerVoiceBonus) : configuredMaxTokens))),
+                  : (isGemma4EverydayCap ? Math.min(configuredMaxTokens, 200 + innerVoiceBonus) : configuredMaxTokens))),
         lora: Number.isInteger(bot.loraId)
           ? [{
             id: bot.loraId,
@@ -3930,6 +3962,11 @@ export class ApiBotStore {
   /**
    * 协作室 / 编排引擎直调通道：按 ApiBot 配置解密密钥并直连模型端点，绝不向外暴露明文 Key。
    */
+  isLocalCollabModel(ownerId,id) {
+    const bot = this.bots.get(id);
+    return Boolean(bot && bot.ownerId === String(ownerId) && bot.localProfile && isLoopbackApiUrl(bot.baseUrl));
+  }
+
   collabLocalSession(ownerId, id, signal) {
     const bot = this.bots.get(id);
     if (!bot || bot.ownerId !== String(ownerId)) return null;
@@ -4281,11 +4318,21 @@ export class ApiBotStore {
           const intimateCheckText = ownerPrivateGroup && options.rootOwnerText ? `${options.rootOwnerText}\n${moodText}` : moodText;
           const sceneActive = (!groupId || ownerPrivateGroup) && (options.sceneActive === true || isIntimatePrivateTurn(intimateCheckText, priorMsgs, Date.now(), { currentArousal: preArousal, rootOwnerText: options.rootOwnerText, groupBotNames: options.groupBotNames }));
           const fromSiblingBot = ownerPrivateGroup && options.fromBot === true;
-          const siblingPhysicalTouchRe = /(?:舔|亲|吻|摸|揉|捏|抠|扣|指交|蹭|贴紧|压住|抱住)/;
-          const siblingTouchedSelf = Boolean(fromSiblingBot && moodText && bot.name && moodText.includes(bot.name) && siblingPhysicalTouchRe.test(moodText));
+          const stripQuotePrefix = (raw) => String(raw || '').replace(/（引用\s*[^」\n]{1,60}：「[\s\S]{0,300}?」\s*）/g, '').trim();
+          const cleanMoodForIntimacy = stripQuotePrefix(moodText) || stripQuotePrefix(options.rootOwnerText) || '';
+          const escapedBotName = bot.name ? bot.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+          const siblingPhysicalTouchRe = escapedBotName
+            ? new RegExp(`(?:舔|亲|吻|摸|揉|捏|抠|扣|指交|蹭|贴紧|压住|抱住)[^，。！？\\n]{0,6}${escapedBotName}|${escapedBotName}[^，。！？\\n]{0,4}(?:的?(?:耳朵|奶|胸|腰|屁股|脚|腿|小穴|阴蒂)|被我)`)
+            : /(?:舔|亲|吻|摸|揉|捏|抠|扣|指交|蹭|贴紧|压住|抱住)/;
+          const siblingTouchedSelf = Boolean(fromSiblingBot && cleanMoodForIntimacy && bot.name && cleanMoodForIntimacy.includes(bot.name) && siblingPhysicalTouchRe.test(cleanMoodForIntimacy));
           const hasScopedOwner = ownerPrivateGroup && typeof options.scopedOwnerText === 'string';
           const notTouchedNow = ownerPrivateGroup && options.isDirectlyTouchedNow === false && !siblingTouchedSelf;
-          const verbalOnlySourceCheck = !siblingTouchedSelf && isPureVerbalIntimateTalk(hasScopedOwner ? (options.scopedOwnerText || moodText) : moodText);
+          const cleanSourceForVerbal = stripQuotePrefix(hasScopedOwner ? (options.scopedOwnerText || moodText) : (fromSiblingBot ? String(options.rootOwnerText || '') : moodText));
+          const noNonSexualMassage = cleanSourceForVerbal.replace(/(?:帮我|替我|给我)?(?:捏|揉|按|敲)一?(?:捏|揉|按|敲)?(?:脖子|肩膀?|后颈|腰背?|背|头|脑袋|胳膊)/g, '').trim();
+          const hasConcreteSexualAction = FEMALE_STIMULATION_RE.test(cleanSourceForVerbal)
+            || /(?:插|塞|顶|操|干|舔|吮|吸|含|口交|足交|乳交|抠|扣|踩|夹|射|自慰|高潮|脱|扒|掰|拍屁股|打屁股|揉胸|揉奶|摸胸|摸奶|摸下面)/.test(noNonSexualMassage);
+          const verbalOnlySourceCheck = !siblingTouchedSelf
+            && (isPureVerbalIntimateTalk(cleanSourceForVerbal) || !hasConcreteSexualAction);
           if (notTouchedNow || verbalOnlySourceCheck) {
             if (sceneActive) {
               // 群聊旁观期或纯口头挑逗（无实际身体触碰）只按轻度观看刺激累积热度，严禁触发高潮
@@ -4309,11 +4356,10 @@ export class ApiBotStore {
               lastClimaxAt = Number(preIntimacyView?.arousal?.climaxAt) || 0;
             }
           } else {
-            const intimacySourceText = siblingTouchedSelf
-              ? (hasScopedOwner && options.scopedOwnerText ? `${options.scopedOwnerText}\n${moodText}` : moodText)
-              : (hasScopedOwner
-                  ? options.scopedOwnerText
-                  : (fromSiblingBot ? String(options.rootOwnerText || '') : moodText));
+            const rawIntimacySourceText = siblingTouchedSelf
+              ? (hasScopedOwner && options.scopedOwnerText ? `${options.scopedOwnerText}\n${cleanMoodForIntimacy}` : cleanMoodForIntimacy)
+              : cleanSourceForVerbal;
+            const intimacySourceText = stripQuotePrefix(rawIntimacySourceText);
             const intimacyStepText = buildIntimacyStepText(intimacySourceText, preArousal);
             const verbalTease = isPureVerbalIntimateTalk(intimacySourceText);
             const heavyStim = !verbalTease && FEMALE_STIMULATION_RE.test(intimacySourceText);
@@ -5356,7 +5402,7 @@ ${senderVerifiedNote}
     };
     // IMAGE-ATTACH-URL：附件可能只有 url（服务端统一转 dataURL 放进 imageDataByUrl 映射），
     // 也可能自带 dataUrl。两种都认，否则 map 出来的 image_url 是空对象 → 模型报 Invalid base64。
-    const keepDesireLines = currentLust >= 45 || currentArousal >= 45 || preTurnArousal >= 45;
+    const keepDesireLines = currentArousal >= 25 || preTurnArousal >= 25;
     const everydayMoodLines = String(moodBlock || '')
       .split(/\r?\n/)
       .filter(line => {
@@ -5471,12 +5517,31 @@ ${senderVerifiedNote}
       ? buildEverydayVarietyHint(recentSceneHistory, { botNames: options.groupBotNames, currentText: conversationText })
       : '';
     const everydayVarietyTag = everydayVarietyHint ? `[表达提示：${everydayVarietyHint}]\n` : '';
+    const rootOwnerBodyIntimate = String(options.rootOwnerText || conversationText)
+      .replace(/（引用\s*[^」\n]{1,60}：「[\s\S]{0,300}?」\s*）/g, '')
+      .trim();
+    const isSelfStimulatedNow = !notTouchedNowPrompt && !ownerWatchingNow && (
+      didClimaxThisTurn
+      || hitSensitiveZones.length > 0
+      || FEMALE_STIMULATION_RE.test(scopedIntimateText)
+      || Boolean(ongoingAct && ongoingAct.act !== 'oral' && ongoingAct.act !== 'paizuri' && ongoingAct.act !== 'foot')
+    );
+    const ownerEjaculatedJustNow = intimatePrivateChat && !notTouchedNowPrompt
+      && /(?:受不了了?射|射精|射了出来|射出来了|喷出浓精|拔出.{0,4}撒)/.test(rootOwnerBodyIntimate)
+      && !/(?:还没射|忍着|别射)/.test(rootOwnerBodyIntimate);
+    const noPenetrationAgreedNow = intimatePrivateChat && recentSceneHistory
+      .filter((m) => m?.role === 'user' && typeof m.content === 'string')
+      .slice(-4)
+      .some((m) => /(?:今天不想做爱|不想做爱|只用嘴|只帮我撸)/.test(m.content))
+      && !recentSceneHistory.slice(-4).some((m) => FEMALE_STIMULATION_RE.test(String(m?.content || '')));
     const liveBodyFeeling = (!notTouchedNowPrompt && !ownerWatchingNow)
       ? [
           recentSessionClimax ? '刚才已被操到高潮过一次、腰腿还留着酸软余韵（不是第一次）' : '',
-          currentArousal >= 65
+          noPenetrationAgreedNow ? '哥哥说过今晚先不做爱、只用手嘴脚弄出来，绝不编造“某人已被狠狠填满”' : '',
+          ownerEjaculatedJustNow ? '哥哥刚才已经射完了正敏感缓气，绝不再暴力踩碾或逼他硬来，改以轻舔清理、调侃或贴着喘气过渡' : '',
+          (currentArousal >= 65 && isSelfStimulatedNow)
             ? '体内燥热快顶不住了，敏感度极高'
-            : (currentLust >= 45 ? '欲望憋得发痒，渴望贴紧被干或主动撩拨' : ''),
+            : ((currentLust >= 45 && isSelfStimulatedNow) ? '欲望憋得发痒，渴望贴紧被干或主动撩拨' : (!isSelfStimulatedNow ? '此刻你自己没有被直接插入或揉弄敏感处，保持自身定力与口吻，绝不乱喊“齁哦哦/要坏掉”' : '')),
         ].filter(Boolean).join('；')
       : '';
     const intimacyParts = [groupIntimateLead, analBodyLockLine, liveBodyFeeling, intimatePhase.stateLine, ongoingAct?.lockLine, intimateRhythmHint, intimateVarietyHint].filter(Boolean).join('；');

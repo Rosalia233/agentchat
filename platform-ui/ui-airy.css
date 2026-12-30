@@ -3567,6 +3567,12 @@ html.airy-v6-on .v3-xws {
 }
 #ac-studio-host iframe { width: 100%; height: 100%; border: none; }
 #ac-studio-host [hidden], #ac-mobile-studio[hidden] { display: none !important; }
+body.chat-open #airy-pocket-fab,
+body.chat-open #ac-mobile-studio,
+body:has(#ac-characters[open]) #airy-pocket-fab,
+body:has(#ac-characters[open]) #ac-mobile-studio {
+  display: none !important;
+}
 .ac-studio-connect { margin: 22vh auto 0; padding: 20px; max-width: 28rem; line-height: 1.6; }
 .ac-studio-connect h2 { font-size: 20px; margin: 0; }
 .ac-studio-connect p { margin: 10px 0 20px; }
