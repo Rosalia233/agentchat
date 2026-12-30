@@ -3,7 +3,7 @@
 import { inflateSync } from 'node:zlib';
 const signature=Buffer.from([137,80,78,71,13,10,26,10]);
 const MAX_PNG=32*1024*1024;
-const MAX_JSON=8*1024*1024;
+const MAX_JSON=24*1024*1024;
 const table=Array.from({length:256},(_,i)=>{
   for(let j=0;j<8;j++) i=i&1 ? (i>>>1)^0xedb88320 : i>>>1;
   return i>>>0;
@@ -85,7 +85,7 @@ function normalizeRegexScripts(raw) {
     if (!item || typeof item !== 'object') continue;
     const findRegex = typeof item.findRegex === 'string' ? item.findRegex.replace(/\0/g, '').trim() : '';
     if (!findRegex || findRegex.length > 4000) continue;
-    const replaceString = typeof item.replaceString === 'string' ? item.replaceString.replace(/\0/g, '').slice(0, 65000) : '';
+    const replaceString = typeof item.replaceString === 'string' ? item.replaceString.replace(/\0/g, '').slice(0, 512000) : '';
     const trimStrings = Array.isArray(item.trimStrings)
       ? item.trimStrings.slice(0, 32).map(s => (typeof s === 'string' ? s.replace(/\0/g, '').slice(0, 200) : '')).filter(Boolean)
       : [];
@@ -193,18 +193,18 @@ function normalize(json) {
   if(raw!=null && (!Array.isArray(raw)||raw.length>3000))invalid('世界书条目格式或数量无效');
   const entries=[];
   for(const e of raw||[]) {
-    if(!e || e.enabled===false || !field(e.content,120000))continue;
+    if(!e || e.enabled===false || !field(e.content,512000))continue;
     const keys=['keys','secondary_keys'].flatMap(k=>Array.isArray(e[k])?e[k]:[]).map(k=>field(k,180)).filter(Boolean);
-    entries.push({name:field(e.name || e.comment,300),keys,content:field(e.content,120000),constant:e.constant===true});
+    entries.push({name:field(e.name || e.comment,300),keys,content:field(e.content,512000),constant:e.constant===true});
   }
   const greetings=Array.isArray(data.alternate_greetings)?data.alternate_greetings:[];
   if(greetings.length>256)invalid('备用开场白超过 256 条，请精简后重试');
-  const alternate_greetings=[...new Set(greetings.map(v=>field(v,128000)).filter(Boolean))];
+  const alternate_greetings=[...new Set(greetings.map(v=>field(v,512000)).filter(Boolean))];
   const tags=Array.isArray(data.tags)?data.tags.slice(0,32).map(t=>field(typeof t==='string'?t:'',48)).filter(Boolean):[];
   const rawNotes=typeof data.creator_notes==='string'?data.creator_notes.replace(/\0/g,'').trim().slice(0,12000):'';
-  return {alternate_greetings,spec:json.spec,name:field(data.name,96),description:field(data.description,128000),personality:field(data.personality,64000),
-    scenario:field(data.scenario,64000),first_mes:field(data.first_mes,128000),mes_example:field(data.mes_example,128000),
-    system_prompt:field(data.system_prompt,64000),post_history_instructions:field(data.post_history_instructions,64000),
+  return {alternate_greetings,spec:json.spec,name:field(data.name,96),description:field(data.description,512000),personality:field(data.personality,128000),
+    scenario:field(data.scenario,128000),first_mes:field(data.first_mes,512000),mes_example:field(data.mes_example,256000),
+    system_prompt:field(data.system_prompt,128000),post_history_instructions:field(data.post_history_instructions,128000),
     depth_prompt:normalizeDepthPrompt(data.extensions?.depth_prompt),
     regex_scripts:normalizeRegexScripts(data.extensions?.regex_scripts),
     tags,creator:field(data.creator,96),creator_notes:rawNotes,
@@ -259,6 +259,25 @@ function decodePngTextChunk(type,payload){
   return null;
 }
 
+function decodeCardMetadata(raw){
+  if(typeof raw!=='string')return null;
+  const trimmed=raw.replace(/\0/g,'').trim();
+  if(!trimmed)return null;
+  // 1) Raw JSON (some editors store plain JSON directly in tEXt/iTXt)
+  if(trimmed.startsWith('{')&&trimmed.length<=MAX_JSON){
+    try{return JSON.parse(trimmed.replace(/^\uFEFF/,''));}catch{}
+  }
+  // 2) Standard or URL-safe Base64 (tolerate missing trailing '=' padding & whitespace)
+  const b=trimmed.replace(/\s+/g,'').replace(/-/g,'+').replace(/_/g,'/');
+  if(!b||b.length>Math.ceil(MAX_JSON/3)*4+4096||!/^[A-Za-z0-9+/]+=*$/.test(b)||b.length%4===1)return null;
+  const padded=b.length%4?b+'='.repeat(4-(b.length%4)):b;
+  const buf=Buffer.from(padded,'base64');
+  if(!buf.length||buf.length>MAX_JSON)return null;
+  let text='';
+  try{text=new TextDecoder('utf8',{fatal:true}).decode(buf);}
+  catch{text=new TextDecoder('utf8',{fatal:false}).decode(buf);}
+  try{return JSON.parse(text.replace(/^\uFEFF/,''));}catch{return null;}
+}
 export function parseCharacterPng(input) {
   const png=Buffer.isBuffer(input)?input:base64(input,MAX_PNG);
   if(png.length>MAX_PNG||!png.subarray(0,8).equals(signature))invalid('请选择 32 MB 内的 PNG 角色卡');
@@ -292,9 +311,13 @@ export function parseCharacterPng(input) {
   }
   if(!ended || !image || pos!==png.length)invalid();
   if(!records.has("chara")&&!records.has("ccv3"))invalid('这张 PNG 不含酒馆角色卡');
-  let json;
-  try { json=JSON.parse(new TextDecoder('utf8',{fatal:true}).decode(base64(records.get('ccv3') || records.get('chara'),MAX_JSON))); }
-  catch {invalid('角色卡元数据无法解析');}
+  const candidates=[records.get('ccv3'),records.get('chara')].filter(Boolean);
+  let json=null;
+  for(const cand of candidates){
+    const parsed=decodeCardMetadata(cand);
+    if(parsed&&typeof parsed==='object'){json=parsed;break;}
+  }
+  if(!json)invalid('角色卡元数据无法解析（可能是非标准编码、损坏或元数据超过 24 MB）');
   return {card:normalize(json),gallery:cardGallery(json.data,records),avatar:Buffer.concat(avatar)};
 }
 
