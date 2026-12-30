@@ -1083,8 +1083,10 @@ attachHeightObserver();
     }
     function createFrontendSandbox(htmlFragment,ctx,opts={}){
       const isFs=Boolean(opts.fullscreen);
+      const isAuxPanel=htmlFragment.length<3000 && /(?:System\s*Update|UpdateVariable|<details\b[^>]*>[\s\S]{0,160}Update)/i.test(htmlFragment);
       const wrap=document.createElement('div');
       wrap.className=isFs?'ac-card-sandbox-wrap is-fullscreen':'ac-card-sandbox-wrap';
+      wrap.dataset.sandboxKind=isAuxPanel?'aux':'stage';
       const token='acsb_'+(++sandboxSeq)+'_'+Math.random().toString(36).slice(2,10);
       const iframe=document.createElement('iframe');
       iframe.className='ac-card-sandbox';
@@ -1094,7 +1096,7 @@ attachHeightObserver();
       iframe.setAttribute('title',isFs?'角色卡全屏游戏画面':'角色卡交互面板');
       iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,{...ctx,cardStorage:readCardStorage(bot?.id)});
       sandboxFrames.set(token,{iframe,fullscreen:isFs,botId:bot?.id});
-      if(!isFs){
+      if(!isFs && !isAuxPanel){
         const fsBtn=document.createElement('button');
         fsBtn.type='button';
         fsBtn.className='ac-sandbox-fs-btn';
@@ -1106,6 +1108,16 @@ attachHeightObserver();
       wrap.append(iframe);
       wrap.dataset.sandboxToken=token;
       return wrap;
+    }
+    function pickFullscreenWrap({latestOnly=false}={}){
+      const log=q('[data-messages]');
+      if(!log)return null;
+      const lastMsg=log.querySelector('[data-role="assistant"]:last-of-type');
+      const lastStages=lastMsg?Array.from(lastMsg.querySelectorAll('.ac-card-sandbox-wrap[data-sandbox-kind="stage"]')):[];
+      if(lastStages.length)return lastStages[lastStages.length-1];
+      if(latestOnly)return null;
+      const allStages=Array.from(log.querySelectorAll('.ac-card-sandbox-wrap[data-sandbox-kind="stage"]'));
+      return allStages.length?allStages[allStages.length-1]:null;
     }
     function syncGameFullscreenHud(){
       if(!gameFs?.hudTop?.isConnected)return;
@@ -1134,10 +1146,16 @@ attachHeightObserver();
       if(!gameFs?.hudTop?.isConnected)return;
       if(!bot||bot.id!==gameFs.activeBotId){exitGameFullscreen();return;}
       syncGameFullscreenHud();
-      const wraps=q('[data-messages]')?.querySelectorAll('.ac-card-sandbox-wrap');
-      const latestWrap=wraps?.length?wraps[wraps.length-1]:null;
-      if(latestWrap&&latestWrap!==gameFs.wrap){
-        bindFullscreenWrap(latestWrap);
+      // 若最新一条助手消息是纯正文剧情（没有主交互面板，仅有折叠的 System Update），自动退出全屏让用户直接读正文
+      const lastMsg=q('[data-messages]')?.querySelector('[data-role="assistant"]:last-of-type');
+      const latestStage=pickFullscreenWrap({latestOnly:true});
+      if(latestStage){
+        if(latestStage!==gameFs.wrap)bindFullscreenWrap(latestStage);
+        return;
+      }
+      if(lastMsg&&!lastMsg.contains(gameFs.wrap)){
+        exitGameFullscreen();
+        status.textContent='已收到正文剧情回复，已自动退出全屏以便阅读';
       }
     }
     function exitGameFullscreen(){
@@ -1155,9 +1173,8 @@ attachHeightObserver();
     }
     function enterGameFullscreen(targetWrap){
       if(!bot)return;
-      const wraps=q('[data-messages]')?.querySelectorAll('.ac-card-sandbox-wrap');
-      const chosen=(targetWrap&&targetWrap.isConnected)?targetWrap:(wraps?.length?wraps[wraps.length-1]:null);
-      if(!chosen){status.textContent='当前消息没有可全屏的前端面板';return;}
+      const chosen=(targetWrap&&targetWrap.isConnected&&targetWrap.dataset.sandboxKind!=='aux')?targetWrap:pickFullscreenWrap();
+      if(!chosen){status.textContent='当前消息没有可全屏的主交互面板';return;}
       exitGameFullscreen();
       const mountHost=dialog.classList.contains('card-private')?document.body:dialog;
       const hudTop=document.createElement('div');
