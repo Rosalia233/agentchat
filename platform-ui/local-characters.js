@@ -514,7 +514,10 @@
         if(entry.fullscreen)return;
         const h=Number(data.height);
         if(Number.isFinite(h)&&h>0){
-          entry.iframe.style.height=Math.max(44,Math.min(1600,Math.ceil(h)))+'px';
+          // 非全屏模式下让卡片完整展开到真实高度（最高 18000px），彻底消除手机端 iframe 嵌套滚动抢手势的问题
+          const nextH=Math.max(44,Math.min(18000,Math.ceil(h)))+'px';
+          entry.lastInlineHeight=nextH;
+          entry.iframe.style.height=nextH;
         }
         return;
       }
@@ -1130,6 +1133,7 @@ attachHeightObserver();
       // 严禁添加 allow-same-origin：确保卡片脚本运行在独立 opaque origin，无法触碰宿主 Cookie/Token/localStorage/DOM
       iframe.setAttribute('sandbox','allow-scripts');
       iframe.setAttribute('referrerpolicy','no-referrer');
+      if(!isFs)iframe.setAttribute('scrolling','no');
       iframe.setAttribute('title',isFs?'角色卡全屏游戏画面':'角色卡交互面板');
       iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,{...ctx,cardStorage:readCardStorage(bot?.id)});
       sandboxFrames.set(token,{iframe,fullscreen:isFs,botId:bot?.id});
@@ -1226,7 +1230,10 @@ attachHeightObserver();
       targetWrap.classList.add('is-fullscreen-inplace');
       targetWrap.classList.toggle('no-bottom-dock',Boolean(gameFs.hudForm?.hidden));
       const nextEntry=sandboxFrames.get(gameFs.activeToken);
-      if(nextEntry)nextEntry.fullscreen=true;
+      if(nextEntry){
+        nextEntry.fullscreen=true;
+        nextEntry.iframe?.removeAttribute('scrolling');
+      }
       syncGameFullscreenPager();
     }
     function syncGameFullscreen(){
@@ -1253,7 +1260,11 @@ attachHeightObserver();
       if(onKey)window.removeEventListener('keydown',onKey,true);
       if(wrap?.isConnected)wrap.classList.remove('is-fullscreen-inplace','no-bottom-dock');
       const entry=sandboxFrames.get(activeToken);
-      if(entry)entry.fullscreen=false;
+      if(entry){
+        entry.fullscreen=false;
+        entry.iframe?.setAttribute('scrolling','no');
+        if(entry.lastInlineHeight&&entry.iframe)entry.iframe.style.height=entry.lastInlineHeight;
+      }
       if(hudTop?.isConnected)hudTop.remove();
       if(hudForm?.isConnected)hudForm.remove();
       if(needsHistoryRefresh&&Array.isArray(bot?.messages))history(bot.messages,{preserveScroll:true});
