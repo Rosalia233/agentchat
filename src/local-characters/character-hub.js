@@ -1999,6 +1999,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         if (!slot) fail('找不到指定的存档槽位', 404);
         bot.messages = Array.isArray(slot.messages) ? cloneSafe(slot.messages, []) : [];
         bot.variables = slot.variables && typeof slot.variables === 'object' ? cloneSafe(slot.variables, {}) : {};
+        if (slot.activeSessionId && Array.isArray(bot.sessions) && bot.sessions.some((s) => s && s.id === slot.activeSessionId)) {
+          bot.activeSessionId = slot.activeSessionId;
+        }
         if (Array.isArray(bot.sessions)) {
           const activeSid = bot.activeSessionId || 's_main';
           const sess = bot.sessions.find((s) => s && s.id === activeSid);
@@ -2008,6 +2011,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             sess.updatedAt = Date.now();
           }
         }
+        // 清理残留的未完成生成状态，确保读档后时间线绝对干净
+        pendingTurns.delete(fileKey);
         bot.updatedAt = Date.now();
         save(owner, bot);
         return {
@@ -2163,8 +2168,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     if (bundle.memories && typeof bundle.memories === 'object') {
       saveCharacterMemories(base, bundle.memories);
     }
-    if (bundle.saves && typeof bundle.saves === 'object' && Array.isArray(bundle.saves.slots)) {
-      persist(base + '.saves.json', JSON.stringify(bundle.saves, null, 2));
+    if (Array.isArray(bundle.saves)) {
+      persist(base + '.saves.json', JSON.stringify(bundle.saves));
     }
     if (bundle.presets && typeof bundle.presets === 'object') {
       const curPresets = loadOwnerPresets(dir);

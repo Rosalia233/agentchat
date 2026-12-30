@@ -2518,6 +2518,11 @@ attachHeightObserver();
             loadBtn.disabled=true;loadBtn.textContent='读取中…';
             mq('[data-saves-status]').textContent='正在恢复存档…';
             try{
+              // 若正在生成回复，先中止旧生成，防止旧回复晚到污染读档后的时间线
+              if(inFlightChats.has(targetId)){
+                try{await call('chat',{id:targetId,abort:true});}catch{}
+              }
+              const wasFs=Boolean(gameFs);
               const res=await call('saves',{id:targetId,op:'load',slotId:s.id});
               if(res.cardStorage&&typeof res.cardStorage==='object'){
                 try{
@@ -2526,17 +2531,27 @@ attachHeightObserver();
                 }catch{}
               }
               if(res.bot&&bot?.id===targetId){
+                if(wasFs)exitGameFullscreen();
                 bot.messages=Array.isArray(res.bot.messages)?res.bot.messages:[];
                 bot.variables=res.bot.variables&&typeof res.bot.variables==='object'?res.bot.variables:{};
                 bot.more=Boolean(res.bot.more);
+                if(Array.isArray(res.bot.sessions))bot.sessions=res.bot.sessions;
+                if(res.bot.activeSessionId)bot.activeSessionId=res.bot.activeSessionId;
+                bot.greetingsCount=res.bot.greetingsCount;
+                bot.greetingIndex=res.bot.greetingIndex;
                 bot._syncSig='';
+                q('[data-earlier]').hidden=!bot.more;
+                renderSessionMenu();
                 rememberChat({...bot,messages:bot.messages});
                 history(bot.messages);
-                if(gameFs)syncGameFullscreen();
+                if(wasFs){
+                  const restoredStage=pickFullscreenWrap();
+                  if(restoredStage)enterGameFullscreen(restoredStage);
+                }
               }
               lastAutoSaveSig=buildSaveSig();
               closeM();
-              status.textContent=`✅ 已读取存档「${s.name}」`;
+              status.textContent=`✅ 已读档回到「${s.name}」（共 ${bot?.messages?.length||0} 条，后续分支已彻底清空）`;
             }catch(err){
               loadBtn.disabled=false;loadBtn.textContent='读取';
               mq('[data-saves-status]').textContent=err?.message||'读取存档失败';
