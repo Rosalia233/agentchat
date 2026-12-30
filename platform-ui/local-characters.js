@@ -1123,7 +1123,17 @@ function attachCardBridge(){
     document.body.append(dock);
   }
 }
-window.__acAttachHeightObserver=()=>{attachCardBridge();attachHeightObserver();};
+window.__acAttachHeightObserver=()=>{attachCardBridge();window.addEventListener('error',(e)=>{
+  const t=e?.target;
+  if(t&&t.tagName==='IMG'){
+    const src=String(t.getAttribute('src')||'').trim();
+    if(!src||!/^(?:https?:|data:|blob:)/i.test(src)){
+      t.style.display='none';
+      t.alt='';
+    }
+  }
+},true);
+attachHeightObserver();};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',attachCardBridge,{once:true});
 else attachCardBridge();
 const origOpen=document.open.bind(document);
@@ -1144,6 +1154,16 @@ document.write=function(...args){
   }
   return origWrite(joined);
 };
+window.addEventListener('error',(e)=>{
+  const t=e?.target;
+  if(t&&t.tagName==='IMG'){
+    const src=String(t.getAttribute('src')||'').trim();
+    if(!src||!/^(?:https?:|data:|blob:)/i.test(src)){
+      t.style.display='none';
+      t.alt='';
+    }
+  }
+},true);
 attachHeightObserver();
 })();</script>`;
       // Recognize only a literal jQuery body loader, inside the existing sandbox.
