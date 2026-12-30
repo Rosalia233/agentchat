@@ -36,7 +36,7 @@ async function mountFrontendCard(t, width, theme) {
       '  localStorage.setItem("wizard_step", "3");',
       '  window.TavernHelper.generateRaw({ ordered_prompts: [{ role: "user", content: "生成防反剑士技能树" }] }).then(r => { window.__rawGenOut = r; }).catch(() => {});',
       '  window.triggerSlash("/setinput " + msg + ":" + TavernHelper.getCurrentMessageId() + ":递给她一杯热茶");',
-      '  setTimeout(() => { if (!window.__sentOnce) { window.__sentOnce = 1; window.TavernHelper.triggerSlash("/send 继续探索星图"); } }, 220);',
+      '  setTimeout(() => { if (!window.__sentOnce && document.getElementById("sec-probe")) { window.__sentOnce = 1; window.TavernHelper.triggerSlash("/send 继续探索星图"); } }, 220);',
       '})();',
       '<\\/script>'
     ].join('');
@@ -258,5 +258,39 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
     assert.equal(fsResult.cardStoreSaved, true, 'in-sandbox localStorage must persist per-card across reloads');
     assert.equal(fsResult.fsOverflow, 0, 'fullscreen game mode must have zero horizontal overflow');
     assert.equal(fsResult.closedAfterExit, true, 'exit button must cleanly close fullscreen overlay');
+
+    // 6. Private-chat keep-alive: returning to main list & reopening frontend card must preserve exact same iframe (zero reload)
+    const keepAlive = await js(`
+      document.querySelector('#ac-characters [data-close]')?.click();
+      await nap(120);
+      // Disable auto-send for keep-alive check so iframe stays on its current frame
+      const origChatFetch = window.fetch;
+      window.ACCharacterFriends.open(${JSON.stringify(BOT_ID)});
+      const dl1 = Date.now() + 2500;
+      while (Date.now() < dl1) {
+        if (document.querySelector('#ac-characters.card-private iframe.ac-card-sandbox')) break;
+        await nap(60);
+      }
+      await nap(450);
+      const firstIframe = document.querySelector('#ac-characters.card-private iframe.ac-card-sandbox');
+      const firstToken = document.querySelector('#ac-characters.card-private .ac-card-sandbox-wrap')?.dataset?.sandboxToken || '';
+      window.ACCharacterFriends.close();
+      await nap(120);
+      const hiddenWhileStashed = !document.querySelector('#ac-characters.card-private[open]');
+      window.ACCharacterFriends.open(${JSON.stringify(BOT_ID)});
+      await nap(120);
+      const secondIframe = document.querySelector('#ac-characters.card-private iframe.ac-card-sandbox');
+      const secondToken = document.querySelector('#ac-characters.card-private .ac-card-sandbox-wrap')?.dataset?.sandboxToken || '';
+      return {
+        hasFirst: Boolean(firstIframe),
+        hiddenWhileStashed,
+        sameIframe: Boolean(firstIframe && secondIframe && firstIframe === secondIframe),
+        sameToken: Boolean(firstToken && firstToken === secondToken),
+      };
+    `);
+    assert.equal(keepAlive.hasFirst, true, 'private frontend card should render iframe');
+    assert.equal(keepAlive.hiddenWhileStashed, true, 'stashed dialog should not be open while on main list');
+    assert.equal(keepAlive.sameIframe, true, 'reopening private frontend card must keep exact same iframe without reloading');
+    assert.equal(keepAlive.sameToken, true, 'reopening private frontend card must keep exact same sandbox token');
   });
 }

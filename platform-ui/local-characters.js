@@ -2721,6 +2721,7 @@ attachHeightObserver();
       }
       if(!dialog.open)dialog.show();
       syncStopButton();
+      status.textContent='已恢复上次游戏进度';
     }
     function close(){
       // 私聊模式含前端卡 iframe 时，返回主界面保活隐藏（不销毁 iframe，最多缓存 2 张卡），再次点进来 0ms 续玩不丢进度！

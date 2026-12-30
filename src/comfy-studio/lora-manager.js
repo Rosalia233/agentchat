@@ -350,6 +350,31 @@ function extractTriggersFromHeaderObject(parsed) {
       if (uniqueTags.length > 0 && uniqueTags.length <= 5) {
         return uniqueTags.slice(0, 2).map((t) => t.tag).join(', ');
       }
+      if (uniqueTags.length > 5) {
+        const maxCnt = uniqueTags[0].count || 0;
+        const weakGeneric = new Set([
+          'white background', 'simple background', 'transparent background', 'grey background', 'black background',
+          'standing', 'sitting', 'lying', 'walking', 'running', 'looking at viewer', 'looking away',
+          'smile', 'smiling', 'open mouth', 'closed mouth', 'closed eyes', 'blush', 'portrait',
+          'upper body', 'lower body', 'full body', 'cowboy shot', 'close-up', 'from side', 'from behind',
+          'outdoors', 'indoors', 'day', 'night', 'sky', 'cloud', 'clouds', 'holding', 'hands',
+        ]);
+        const outBase = String(meta.ss_output_name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+        const core = uniqueTags.filter((t) => {
+          const low = t.tag.toLowerCase();
+          if (weakGeneric.has(low)) return false;
+          return maxCnt > 0 && t.count >= Math.max(2, Math.ceil(maxCnt * 0.82));
+        });
+        if (core.length) {
+          core.sort((a, b) => {
+            const aHit = outBase && outBase.includes(a.tag.toLowerCase().replace(/[^a-z0-9]+/g, '')) ? 1 : 0;
+            const bHit = outBase && outBase.includes(b.tag.toLowerCase().replace(/[^a-z0-9]+/g, '')) ? 1 : 0;
+            if (aHit !== bHit) return bHit - aHit;
+            return b.count - a.count;
+          });
+          return core.slice(0, 4).map((t) => t.tag).join(', ');
+        }
+      }
     }
 
     const datasetDirs = parseMetaJsonField(meta.ss_dataset_dirs);
