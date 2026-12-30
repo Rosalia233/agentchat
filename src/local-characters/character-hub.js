@@ -118,12 +118,65 @@ function applyMvuVariableUpdates(baseVars,replyText){
     }
   }
   if(!changed)return null;
-  if(JSON.stringify(next).length>256*1024)return null;
+  if(JSON.stringify(next).length>1024*1024)return null;
   return next;
 }
 const displayRegexScripts=bot=>Array.isArray(bot?.regex_scripts)
   ? bot.regex_scripts.filter(s=>s&&!s.disabled&&!s.promptOnly)
   : [];
+const HTML_INTRINSIC_TAGS=new Set(['div','span','p','a','b','i','u','s','em','strong','br','hr','img','pre','code','details','summary','script','style','html','head','body','table','tr','td','th','ul','ol','li','section','article','header','footer','nav','main','button','input','select','option','textarea','form','label','iframe','svg','canvas','video','audio']);
+const AUX_CARD_TAGS=new Set(['updatevariable','updatevariablevariable','update','loot','options','choices','reply_options','actions','think']);
+function discoverFrontendCardTags(bot){
+  if(!bot||bot.frontendUi===false)return {wrappers:[],placeholders:[],hasUpdateVar:false};
+  const scripts=displayRegexScripts(bot);
+  const wrappers=[],placeholders=[];
+  const seenW=new Set(),seenP=new Set();
+  let hasUpdateVar=false;
+  for(const s of scripts){
+    const rawFind=String(s.findRegex||'');
+    const rawRep=String(s.replaceString||'');
+    if(!rawFind)continue;
+    if(/UpdateVariable/i.test(rawFind))hasUpdateVar=true;
+    // 只从真正输出 HTML/前端面板的正则里提取渲染标签
+    const rendersHtml=/<(?:div|style|script|section|details|iframe|table|svg|html|!doctype)\b/i.test(rawRep);
+    if(!rendersHtml)continue;
+    // 1. 自闭合占位标签（如 <StatusPlaceHolderImpl/>）
+    for(const m of rawFind.matchAll(/<([A-Z][A-Za-z0-9_-]{2,40})\s*\\?\/?>/g)){
+      const tag=m[1];
+      if(!tag||HTML_INTRINSIC_TAGS.has(tag.toLowerCase())||AUX_CARD_TAGS.has(tag.toLowerCase()))continue;
+      if(rawFind.includes(`/${tag}>`)||rawFind.includes(`\\/${tag}>`))continue;
+      if(!seenP.has(tag)){seenP.add(tag);placeholders.push(tag);}
+    }
+    // 2. 成对包裹标签（如 <now_plot>...</now_plot>、<status_panel>...</status_panel>）
+    for(const m of rawFind.matchAll(/<([a-zA-Z][a-zA-Z0-9_-]{1,32})>/g)){
+      const tag=m[1];
+      const low=tag.toLowerCase();
+      if(!tag||HTML_INTRINSIC_TAGS.has(low)||AUX_CARD_TAGS.has(low))continue;
+      if(rawFind.includes(`</${tag}>`)||rawFind.includes(`<\\/${tag}>`)){
+        if(!seenW.has(tag)){seenW.add(tag);wrappers.push(tag);}
+      }
+    }
+  }
+  return {wrappers:wrappers.slice(0,4),placeholders:placeholders.slice(0,4),hasUpdateVar};
+}
+function extractConstantLoreRules(entries){
+  if(!Array.isArray(entries)||!entries.length)return '';
+  const chunks=[];
+  let total=0;
+  for(const e of entries){
+    if(!e||e.constant!==true)continue;
+    const cleaned=String(e.content||'')
+      .replace(/<%[\s\S]*?%>/g,'')
+      .replace(/\n{3,}/g,'\n\n')
+      .trim();
+    if(cleaned.length<12)continue;
+    const piece=(e.name?`[${e.name}]\n`:'')+cleaned.slice(0,1200);
+    if(total+piece.length>4500)break;
+    chunks.push(piece);
+    total+=piece.length+2;
+  }
+  return chunks.join('\n\n');
+}
 const summary=bot=>({id:bot.id,updatedAt:bot.updatedAt,name:bot.name,spec:bot.spec,bookSize:bot.bookSize,kbId:bot.kbId,model:bot.model,endpoint:bot.endpoint,userName:bot.userName||'',forceZh:bot.forceZh===true,storyGuide:bot.storyGuide!==false,frontendUi:bot.frontendUi!==false,regexCount:displayRegexScripts(bot).length,cloud:publicCloud(bot)});
 const substitute=(s,name,userName='你')=>String(s||'')
   .replace(/\{\{char\}\}/gi,()=>name)
@@ -597,6 +650,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           bot.bookPreview=book.entries.slice(0,20).map(e=>({
             title:(e.name||e.keys.slice(0,3).join('、')).slice(0,120),text:e.content.slice(0,240)
           }));
+          const constRules=extractConstantLoreRules(book.entries);
+          if(constRules)bot.constantRules=constRules;
         }
         if(!allowed())fail('授权已失效',403);
         if (!exists)persist(dir+'.png',avatar);
@@ -795,15 +850,24 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const uniqueStatusTags=[...new Set(statusTagMatches.map(t=>t.trim()).filter(Boolean))].slice(0,4);
       const cardRequiresStatus=uniqueStatusTags.length>0||/StatusBlock|状态栏/i.test(cardPromptsText);
       const statusTagHint=uniqueStatusTags.length?uniqueStatusTags.map(t=>`<${t}>...</${t}>`).join('、'):'<StatusBlock>...</StatusBlock>';
+      const feTags=discoverFrontendCardTags(bot);
+      const feParts=[];
+      if(feTags.wrappers.length)feParts.push(`用 ${feTags.wrappers.map(t=>`<${t}>...</${t}>`).join('、')} 完整包裹正文内容`);
+      if(feTags.placeholders.length)feParts.push(`在正文结束后独立输出 ${feTags.placeholders.map(t=>`<${t}/>`).join('、')} 以渲染状态面板`);
+      if(feTags.hasUpdateVar)feParts.push('如有属性/物品/状态变动，在末尾附带完整闭合的 <UpdateVariable>...</UpdateVariable>');
+      const feFormatBlock=feParts.length?`\n【前端卡渲染格式】本角色卡启用了前端美化面板，每次正式回复请严格遵循以下标签结构：${feParts.join('；')}。`:'';
+      const constantLoreBlock=bot.constantRules?`\n【世界书常驻规则】\n${substitute(bot.constantRules,bot.name,userLabel)}`:'';
       const recalledMemories=isRawGenerate?[]:recallCharacterMemories(fileKey,`${text}\n${priorHistory.slice(-4).map(m=>m?.content||'').join('\n')}`);
       const memoryBlock=formatCharacterMemoryBlock(recalledMemories);
       const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${substitute(bot.system_prompt,bot.name,userLabel)}`:'';
       const cardPhiPrompt=bot.post_history_instructions?`\n【角色卡输出格式要求】\n${substitute(bot.post_history_instructions,bot.name,userLabel)}`:'';
       const systemWithUser=substitute(system,bot.name,userLabel)
         +cardSystemPrompt
+        +constantLoreBlock
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
         +'\n【剧情一致性】严格贴合角色卡既有世界观、人物设定与当前场景自然推进，严禁无故编造超自然、修仙、玄幻、突发灾难或无关第三方闯入等突兀事件。'
         +(cardRequiresStatus?`\n【状态栏保持】角色卡设定包含状态栏格式要求，请在每次回复正文结束后完整输出闭合的状态栏标签（${statusTagHint}），不要遗漏。`:'')
+        +feFormatBlock
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
         +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用完整闭合的 <options>...</options> 标签给出 3 条简短的下一步行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，不要在句尾附带“（推进互动）”等括号分类标签）。':'')
         +cardPhiPrompt;
@@ -827,7 +891,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         : text;
       const statusReminder=cardRequiresStatus
         ? `\n【输出格式提醒】回复正文结束后，务必完整输出闭合的状态栏标签（${statusTagHint}）${wantGuide?'，然后再输出 <options> 剧情引导':''}。`
-        : '';
+        : (feParts.length?`\n【前端卡格式提醒】本轮回复务必${feParts.join('，')}。`:'');
       const promptTurnMsg={role:'user',content:promptTurnText+statusReminder};
       const messages=isRawGenerate?rawGenMessages:[{role:'system',content:systemWithUser},...formattedHistory,promptTurnMsg];
       if(!isRawGenerate&&bot.depth_prompt?.prompt){
