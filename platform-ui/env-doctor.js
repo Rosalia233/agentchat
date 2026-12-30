@@ -80,10 +80,12 @@
   }
 
   async function api(action, body) {
-    const bridge = window.AgentChatCollabStudio?.privateLocalApi;
+    const bridge = window.AgentChatCollabBridge?.privateLocalApi;
     if (!bridge) throw new Error('环境体检需要在桌面端（本机引擎在线）运行');
-    const method = action === 'check' ? 'GET' : 'POST';
-    const res = await bridge('/api/collab/comfy/env-doctor/' + action, method, body);
+    const opts = action === 'check'
+      ? { method: 'GET' }
+      : { method: 'POST', body: JSON.stringify(body || {}) };
+    const res = await bridge('/api/collab/comfy/env-doctor/' + action, opts);
     if (!res?.ok) throw new Error(res?.error || '环境体检请求失败');
     return res;
   }

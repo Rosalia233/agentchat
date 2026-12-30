@@ -101,13 +101,27 @@ export async function browserCheck(file, scratch, {width,actions}, parent) {
     await send('Target.setAutoAttach',{autoAttach:true,waitForDebuggerOnStart:true,flatten:true});
     const markup=host.replace('<iframe ', '<iframe srcdoc="'+html.replaceAll('&','&amp;').replaceAll('"','&quot;')+'" ');
     await send('Page.navigate',{url:'data:text/html;charset=utf-8;base64,'+Buffer.from(markup).toString('base64')});
-    await delay(300,null,{signal});
-    const tree=(await send('Page.getFrameTree')).frameTree;
-    const frame=iframeSession?(await send('Page.getFrameTree',{},iframeSession)).frameTree.frame:tree.childFrames?.[0]?.frame;
-    if(frame?.url!=='about:srcdoc')throw Error('测试页面未加载，已停止检查。');
-    const {executionContextId:contextId}=await send('Page.createIsolatedWorld',{frameId:frame.id,worldName:'ac-test'},iframeSession);
+    // A sandboxed frame can switch to its own CDP session after navigation.
+    // Wait for the final document, never retry a user action on a different page.
+    let contextId, frameSession;
+    const readyUntil=performance.now()+8000;
+    while(performance.now()<readyUntil){
+      signal.throwIfAborted();
+      frameSession=iframeSession;
+      try{
+        const {frameTree}=await send('Page.getFrameTree',{},frameSession);
+        const frame=frameSession?frameTree.frame:frameTree.childFrames?.[0]?.frame;
+        if(frame?.url==='about:srcdoc'){
+          const ctx=await send('Page.createIsolatedWorld',{frameId:frame.id,worldName:'ac-test'},frameSession);
+          const state=await send('Runtime.evaluate',{expression:"location.href==='about:srcdoc' && document.readyState==='complete'",contextId:ctx.executionContextId,returnByValue:true},frameSession);
+          if(state.result?.value===true && frameSession===iframeSession){contextId=ctx.executionContextId;break;}
+        }
+      }catch(e){if(signal.aborted||ws.readyState!==1)throw e;}
+      await delay(80,null,{signal});
+    }
+    if(!contextId)throw Error('测试页在 8 秒内未就绪，请检查页面脚本或稍后重试。');
     const evaluate=async expression=>{
-      const res=await send('Runtime.evaluate',{expression,contextId,returnByValue:true},iframeSession);
+      const res=await send('Runtime.evaluate',{expression,contextId,returnByValue:true},frameSession);
       if(res.exceptionDetails)throw Error('选择器错误或页面已离开。');
       return res.result.value;
     };

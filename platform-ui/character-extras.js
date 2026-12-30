@@ -84,9 +84,12 @@
   }
 
   async function callCharApi(action, body) {
-    const bridge = window.AgentChatCollabStudio?.privateLocalApi;
+    const bridge = window.AgentChatCollabBridge?.privateLocalApi;
     if (!bridge) throw new Error('此功能需要在桌面端（本机引擎在线）使用');
-    const res = await bridge('/api/collab/comfy/characters/' + action, 'POST', body);
+    const res = await bridge('/api/collab/comfy/characters/' + action, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    });
     if (!res?.ok) throw new Error(res?.error || '操作失败');
     return res;
   }

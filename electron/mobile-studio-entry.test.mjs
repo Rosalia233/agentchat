@@ -238,3 +238,111 @@ test('temporary gateway denial reconnects without repeating any task',async t=>{
  `);
  assert.deepEqual(res,[true,true,true,true,2,0]);
 });
+
+test('mobile room handover aborts a hung read and ignores a late reply without losing drafts',async t=>{
+ const {js}=await phone(t);
+ const result=await js(`
+  await AgentChatComfyStudio.open();await waitForStudio(loaded);
+  const w=getFrame().contentWindow,doc=mobileDoc(),orig=w.fetch.bind(w);
+  let late,aborted=false,thread=0,writes=0;
+  w.fetch=async(u,o)=>{
+    if(u.pathname!=='/studio/polish')return orig(u,o);
+    const body=JSON.parse(o.body);
+    if(body.action==='rooms')return Response.json({rooms:[{id:'one',name:'测试'}]});
+    if(body.action!=='thread'){writes++;return Response.json({})}
+    thread++;
+    if(thread===1)return new Promise(resolve=>{late=resolve;o.signal?.addEventListener('abort',()=>aborted=true)});
+    return Response.json({messages:[{id:'m',type:'user',text:'最新结果'}],rev:'v2'});
+  };
+  w.switchTab('rooms');await waitForStudio(()=>late);
+  const draft=doc.querySelector('#roomText'),timeline=doc.querySelector('#timeline');
+  draft.value='还没有发出去';
+  w.dispatchEvent(new w.Event('online'));
+  const current=await waitForStudio(()=>timeline.textContent.includes('最新结果'));
+  late(Response.json({messages:[{id:'old',text:'旧结果'}]}));
+  await new Promise(r=>setTimeout(r,120));
+  return [current,aborted,thread,writes,draft.value,!timeline.textContent.includes('旧结果')];
+ `);
+ assert.deepEqual(result,[true,true,2,0,'还没有发出去',true]);
+});
+test('mobile gallery keeps decoded cards on pagination, identical task refresh keeps controls',async t=>{
+ const {js}=await phone(t);
+ const result=await js(`
+  await AgentChatComfyStudio.open();await waitForStudio(loaded);
+  const w=getFrame().contentWindow,doc=mobileDoc(),orig=w.fetch.bind(w);
+  const png=await new Promise(resolve=>doc.createElement('canvas').toBlob(resolve));
+  let n=13,calls=0;
+  w.fetch=async(u,o)=>{
+    if(u.pathname.includes('/thumb/')){calls++;return new Response(png)}
+    const response=await orig(u,o);
+    if(u.pathname!=='/studio/state')return response;
+    const model=await response.json();
+    model.outputs=Array.from({length:n},(_,i)=>({file:'photo'+i+'.png',kind:'image',size:600,time:1000}));
+    model.tasks=[{id:'task',status:'running',percent:50,name:'任务',own:true,time:1000}];
+    return Response.json(model);
+  };
+  await w.refresh();w.switchTab('gallery');
+  const first=doc.querySelector('#files figure'),img=first.querySelector('img');
+  await waitForStudio(()=>img.naturalWidth>0);
+  const src=img.src;
+  doc.querySelector('#more').click();
+  const retained=first.isConnected && img.src===src && img.naturalWidth>0 && doc.querySelectorAll('#files figure').length===13;
+  n=25;await w.refresh();
+  const hasMore=!doc.querySelector('#more').hidden;
+  w.switchTab('queue');const btn=doc.querySelector('#tasks button');await w.refresh();
+  return [retained,hasMore,btn===doc.querySelector('#tasks button'),calls>0,doc.documentElement.scrollWidth<=w.innerWidth];
+ `);
+ assert.deepEqual(result,[true,true,true,true,true]);
+});
+
+test('mobile long thread keeps old rows, scroll offset and latest streamed text',async t=>{
+ const {js}=await phone(t);
+ const result=await js(`
+  await AgentChatComfyStudio.open();await waitForStudio(loaded);
+  const w=getFrame().contentWindow,doc=mobileDoc(),timeline=doc.querySelector('#timeline');
+  doc.querySelector('#rooms').hidden=false;
+  const msgs=Array.from({length:90},(_,i)=>({id:'m'+i,text:'历史消息'+i}));
+  w.paintRoom(msgs,false);
+  timeline.scrollTop=120;
+  const head=timeline.firstElementChild,top=timeline.scrollTop;
+  const changes=[];
+  const obs=new MutationObserver(rows=>changes.push(...rows));
+  obs.observe(timeline,{childList:true,subtree:true});
+  for(let i=0;i<10;i++)w.paintRoom([...msgs,{id:'last',text:'片段'+i}],false);
+  await Promise.resolve();obs.disconnect();
+  const pinned=head===timeline.firstElementChild&&top>0&&timeline.scrollTop===top;
+  const old=head.getBoundingClientRect().top;
+  w.paintRoom([{id:'before',text:'更早的消息'},msgs[0]],true);
+  return [pinned,changes.length<=11,timeline.childElementCount,timeline.lastElementChild.textContent.includes('片段9'),Math.abs(head.getBoundingClientRect().top-old)<2];
+ `);
+ assert.deepEqual(result,[true,true,92,true,true]);
+});
+
+test('phone home always shows both launchers and permits real taps before host discovery',async t=>{
+ const {js,send}=await openWorkspace(t,360,'dark',780,{phoneUA:'Android Mobile'});
+ await js(`
+   document.body.classList.remove('chat-open');
+   state.token=crypto.randomUUID();state.myId='one';localStorage.setItem('agent-chat-token',state.token);
+   const prior=window.fetch;
+   window.fetch=async(u,o)=>new URL(u.url||u,location.href).pathname==='/studio/available'
+    ?Response.json({ok:false},{status:503}):prior(u,o);
+   window.dispatchEvent(new Event('agent-chat-login'));
+   window.until=async fn=>{for(let i=0;i<100;i++){if(fn())return true;await new Promise(r=>setTimeout(r,40))}return false};
+   await new Promise(r=>setTimeout(r,150));
+ `);
+ const tap=async id=>{
+  const [x,y,hit]=await js(`const b=document.getElementById('`+id+`'),r=b.getBoundingClientRect();
+    const x=r.x+r.width/2,y=r.y+r.height/2;
+    return [x,y,r.width>70&&r.height>=36&&r.left>=0&&r.right<=innerWidth&&b.contains(document.elementFromPoint(x,y))]`);
+  assert.ok(hit,id);
+  for(const type of ['mousePressed','mouseReleased'])await send('Input.dispatchMouseEvent',{type,x,y,button:'left',clickCount:1});
+ };
+ assert.equal(await js("return !!AgentChatCollab.lazy && !!AgentChatComfyStudio.lazy"),true);
+ await tap('ac-mobile-studio');
+ assert.ok(await js("return until(()=>document.querySelector('#ac-studio-host')?.innerText.includes('电脑暂时没有响应'))"));
+ await js("document.querySelector('[data-studio-close]').click(); await until(()=>!document.querySelector('#ac-studio-host')&&!history.state?.studioOpen)");
+ await tap('ac-mobile-collab');
+ assert.ok(await js("return until(()=>AgentChatCollab.isOpen()&&document.querySelector('#workspace-collab')?.getBoundingClientRect().width>100)"));
+ await js("AgentChatCollab.close({immediate:true});");
+ assert.ok(await js("return until(()=>document.querySelectorAll('#ac-mobile-workspaces button').length===2&&document.getElementById('ac-mobile-studio').getBoundingClientRect().width>70)"));
+});

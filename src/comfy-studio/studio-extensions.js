@@ -323,6 +323,8 @@ export function createStudioExtensionHost({
 
       try {
         await r.handler({
+          req,
+          res,
           params,
           url,
           ownerId,
@@ -337,7 +339,8 @@ export function createStudioExtensionHost({
         }
         const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 600 ? err.status : 500;
         const msg = redactError(err?.message || '扩展处理失败', isLocal);
-        json(res, status, { ok: false, error: msg });
+        if (!res.headersSent) json(res, status, { ok: false, error: msg });
+        else if (!res.writableEnded) res.end();
       }
       return true;
     }

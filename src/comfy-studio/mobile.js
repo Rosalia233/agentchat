@@ -6,8 +6,9 @@ const initial=session(),urls=new Set();
 let ended=false,accessVersion=0;
 function finish(reason){
  if(ended)return;
- ended=true;loading?.abort();mediaCache.clear();clearTimeout(timer);clearInterval(watch);
+ ended=true;loading?.abort();stopReads();clearInterval(chatTimer);lazy.disconnect();queue.clear();mediaCache.clear();clearTimeout(timer);clearInterval(watch);
  for(const u of urls)URL.revokeObjectURL(u);
+ if(reason==='expired')document.documentElement.dataset.acStudioExpired='1';
  if(parent!==window)parent.postMessage(reason==='expired'?'ac-studio-expired':'ac-studio-close',location.origin);
  document.body.replaceChildren(el('p','请在 AC 中登录机主账号，再打开创作台。'));
 }
@@ -36,7 +37,9 @@ function remember(key,b){
  return b;
 }
 function shared(key,load){
- if(mediaCache.has(key))return Promise.resolve(mediaCache.get(key));
+ if(mediaCache.has(key)){
+  const value=mediaCache.get(key);mediaCache.delete(key);mediaCache.set(key,value);return Promise.resolve(value)
+ }
  if(!requests.has(key)){
   const version=accessVersion;
   const job=load().then(b=>{
@@ -47,9 +50,17 @@ function shared(key,load){
  }
  return requests.get(key);
 }
+async function previewBlob(url,priority){
+ const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),15000);
+ try{
+  const response=await acFetch(url,{priority,signal:ctrl.signal});
+  if(!response.ok)throw Error();
+  return await response.blob();
+ }finally{clearTimeout(timeout)}
+}
 async function displayMedia(m,url){
  try{
- const blob=await shared(url,async()=>{const r=await acFetch(url,{priority:'low'});if(!r.ok)throw Error();return r.blob()});
+ const blob=await shared(url,()=>url.startsWith('./thumb/')?previewBlob(url,'low'):acFetch(url,{priority:'high'}).then(r=>{if(!r.ok)throw Error();return r.blob()}));
  if(ended||!m.isConnected)return;
  const u=URL.createObjectURL(blob);urls.add(u);m.src=u;
  }catch{m.onerror?.()}
@@ -208,7 +219,7 @@ function openMedia(o,img,dl){
  };
  if(mediaCache.has(url)){q.disabled=true;show(mediaCache.get(url),'原图');return}
  const key='./thumb/..hd..'+encodeURIComponent(o.file);
- shared(key,async()=>{const r=await acFetch(key,{priority:'high'});if(!r.ok)throw Error();return r.blob()})
+ shared(key,()=>previewBlob(key,'high'))
   .then(b=>{if(!full)show(b,'查看原图')}).catch(()=>{if(!full&&m.isConnected)q.textContent='查看原图'});
 }
 
@@ -216,7 +227,7 @@ function release(root){for(const m of root.querySelectorAll('img,video'))if(urls
 const queue=new Set();
 let loadingImages=0;
 function loadVisible(){
- if(ended||tab!=='gallery'||$('viewer').open)return;
+ if(ended||document.hidden||tab!=='gallery'||$('viewer').open)return;
  for(const img of queue){
   if(loadingImages>=3)break;
   queue.delete(img);if(!img.isConnected)continue;
@@ -229,17 +240,23 @@ const lazy=new IntersectionObserver(es=>{for(const e of es)e.isIntersecting?queu
 function tell(s){$('message').textContent=s;$('message').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('message').hidden=true,4500)}
 function el(tag,label,cls){const e=document.createElement(tag);if(label!=null)e.textContent=label;if(cls)e.className=cls;return e}
 async function api(route,input,controller=new AbortController()){
- const t=setTimeout(()=>controller.abort(),input?60000:route==='state'?12000:25000);
+ const readOnly=route==='state'||(route==='polish'&&['thread','rooms','history'].includes(input?.action));
+ const t=setTimeout(()=>controller.abort(),readOnly?12000:input?60000:25000);
  try{
   const r=await acFetch('./'+route,{signal:controller.signal,cache:'no-store',redirect:'error',...(input?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(input)}:{})});
   const j=await r.json().catch(()=>null);
   if(!r.ok||!j)throw Object.assign(Error(j?.error||'暂时连不上电脑，请检查电脑网络和 AC 服务'),{status:r.status});return j;
  }finally{clearTimeout(t)}
 }
+function stopReads(){
+ roomSeq++;clearTimeout(roomTimer);roomController?.abort();roomController=null;roomLoading=false;
+ roomQueued=null;reading?.abort();reading=null;readAgain=false;
+}
 function switchTab(next){
+ if(next!==tab)stopReads();
  tab=next;for(const b of document.querySelectorAll('[data-tab]')){b.classList.toggle('on',b.dataset.tab===tab);$(b.dataset.tab).hidden=b.dataset.tab!==tab}
  if(tab==="rooms")syncRoom({list:true});else clearTimeout(roomTimer);
- if(tab==='compose'&&chatBox.open)readRoom();if(data&&tab==='gallery'){gallery();loadVisible()}window.scrollTo(0,0);
+ if(tab==='compose'&&chatBox.open)readRoom();if(data&&tab==='queue')renderQueue();if(data&&tab==='gallery'){gallery();loadVisible()}window.scrollTo(0,0);
 }
 let pending=false,previous=null,liveWf='';
 const drafts=new Map();
@@ -292,18 +309,18 @@ function tools(w,reset=false){
 }
 function updateCount(){$('loraTitle').textContent='LoRA · '+$('adapters').querySelectorAll(':checked').length+' / '+$('adapters').children.length}
 $('searchLora').oninput=()=>{for(const r of $('adapters').children)r.hidden=!r.l.name.toLowerCase().includes($('searchLora').value.toLowerCase())};
-let cloud=false,reading=false,readAgain=false,lastThread='';
+let cloud=false,reading=null,readAgain=false,lastThread='';
 const chatBox=el('details'),chatTitle=el('summary','创作室对话'),log=el('div'),input=el('textarea'),sendMsg=el('button','发送'),reload=el('button','同步');
 chatBox.id='studioChat';input.placeholder='接着电脑上的对话聊…';input.rows=2;input.maxLength=4000;
 sendMsg.type=reload.type='button';sendMsg.className='primary';chatBox.append(chatTitle,log,input,reload,sendMsg);$('models').before(chatBox);
 async function readRoom(){
  const wid=liveWf;
- if(tab!=="compose"||!connected||!cloud||!chatBox.open||!wid||ended)return;
+ if(document.hidden||tab!=="compose"||!connected||!cloud||!chatBox.open||!wid||ended)return;
  if(reading){readAgain=true;return}
- reading=true;
+ const current=reading=new AbortController();
  try{
-  const {messages}=await api('polish',{action:'history',workflow:wid});
-  if(wid!==liveWf||!cloud||ended)return;
+  const {messages}=await api('polish',{action:'history',workflow:wid},current);
+  if(reading!==current||wid!==liveWf||!cloud||ended||!chatBox.open)return;
   chatTitle.textContent='创作室对话';const key=JSON.stringify(messages);if(key===lastThread)return;
   const pinned=!lastThread||log.scrollHeight-log.scrollTop-log.clientHeight<48,top=log.scrollTop;
   lastThread=key;log.replaceChildren();
@@ -318,12 +335,12 @@ async function readRoom(){
    selectRoom(r.id);switchTab('rooms')
   }catch{tell('连接失败，请稍后重试')}};log.prepend(more)}
   log.scrollTop=pinned?log.scrollHeight:top;
- }catch{if(!ended)chatTitle.textContent='创作室对话 · 同步失败，点同步重试'}
- finally{reading=false;if(readAgain){readAgain=false;readRoom()}}
+ }catch{if(!ended&&current===reading)chatTitle.textContent='创作室对话 · 同步失败，点同步重试'}
+ finally{if(current===reading){reading=null;if(readAgain){readAgain=false;readRoom()}}}
 }
-chatBox.ontoggle=readRoom;reload.onclick=()=>{chatTitle.textContent='创作室对话';readRoom()};
+chatBox.ontoggle=()=>{if(chatBox.open)readRoom();else{reading?.abort();reading=null;readAgain=false}};reload.onclick=()=>{chatTitle.textContent='创作室对话';readRoom()};
 sendMsg.onclick=()=>{if(input.value.trim())polish(false,null,true)};
-setInterval(()=>{if(!document.hidden&&chatBox.open&&cloud&&!pending)readRoom()},8000);
+const chatTimer=setInterval(()=>{if(!document.hidden&&chatBox.open&&cloud&&!pending)readRoom()},8000);
 
 $('cloud').onclick=()=>{if(!pending){cloud=true;modelOptions();if(chatBox.open)readRoom()}};
 $('local').onclick=()=>{if(!pending){cloud=false;modelOptions()}};
@@ -336,7 +353,7 @@ function modelOptions(){
  sendMsg.disabled=!connected||pending||!!data.polishing||!!data.training;
  reload.disabled=!connected;
  if(!connected)$('run').disabled=true;
- if(chatBox.dataset.wid!==liveWf){lastThread='';chatBox.dataset.wid=liveWf;log.replaceChildren();if(chatBox.open)readRoom()}
+ if(chatBox.dataset.wid!==liveWf){reading?.abort();reading=null;readAgain=false;lastThread='';chatBox.dataset.wid=liveWf;log.replaceChildren();if(chatBox.open)readRoom()}
  $('model').parentElement.hidden=cloud;
  $('cloud').textContent=room?'协作室 · '+room.model:'未绑定协作室';
  $('positive').placeholder=cloud?'描述你想要的画面，交给协作室润色…':'写下画面、光线和风格…';
@@ -489,6 +506,15 @@ function render(){
  const jobs=data.tasks.filter(j=>['running','queued','starting','pending'].includes(j.status));
  $('status').textContent='电脑在线 · '+(data.training?'正在训练或打标':data.online?'就绪':'提交时启动生成服务')+(jobs.length?' · '+jobs.length+' 项处理中':'');
  $('device').textContent='已连接同账号电脑';
+ if(tab==='queue')renderQueue();
+ if(tab==='gallery')gallery();
+}
+let queueKey='';
+function renderQueue(){
+ const key=JSON.stringify([data.training,data.tasks]);
+ if(key===queueKey)return;
+ queueKey=key;
+ const jobs=data.tasks.filter(j=>['running','queued','starting','pending'].includes(j.status));
  $('train').replaceChildren();if(data.training)$('train').append(el('article',data.training));
  $('tasks').replaceChildren();
  if(!data.tasks.length)$('tasks').append(el('p','还没有任务。'));
@@ -500,17 +526,39 @@ function render(){
   }
   a.append(el('time',(j.own?'本设备 · ':'')+stamp(j.time)+(jobs.includes(j)?' · '+Math.round(j.percent)+'%':'')));$('tasks').append(a);
  }
- if(tab==='gallery')gallery();
 }
 function gallery(){
- const list=data.outputs.slice(0,limit),sig=JSON.stringify(list.map(o=>o.file));
- if(signature===sig)return;signature=sig;
- queue.clear();lazy.disconnect();release($('files'));$('files').replaceChildren();$('more').hidden=limit>=data.outputs.length;
- if(!list.length)$('files').append(el('p','还没有成品。'));
- for(const o of list){
+ const list=data.outputs.slice(0,limit),workflows=new Set(data.workflows.map(w=>w.id));
+ const keys=list.map(o=>JSON.stringify([o.file,o.time,o.size,o.kind,o.seed,o.workflow,workflows.has(o.workflow)]));
+ const sig=JSON.stringify(keys),root=$('files');
+ $('more').hidden=limit>=data.outputs.length;
+ if(signature===sig)return;
+ signature=sig;
+ const existing=new Map([...root.children].map(n=>[n._mediaKey,n]));
+ const retained=new Set(keys);
+ for(const node of root.querySelectorAll(':scope > *')){
+  if(retained.has(node._mediaKey))continue;
+  const img=node.querySelector('img');
+  if(img){lazy.unobserve(img);queue.delete(img)}
+  release(node);node.remove()
+ }
+ if(!list.length)root.append(el('p','还没有成品。'));
+ for(const [index,o] of list.entries()){
+  const key=keys[index],old=existing.get(key);
+  if(old){
+   if(root.children[index]!==old)root.insertBefore(old,root.children[index]||null);
+   continue
+  }
   const card=el('figure'),btn=el('button'),url='./file/'+encodeURIComponent(o.file),dl=el('a','下载 · '+(o.size?(o.size/1048576).toFixed(1)+' MB':'原件'));
   dl.href='./save/'+encodeURIComponent(o.file);dl.download=o.file;dl.onclick=e=>download(e,o,dl);
-  const img=el('img');img.alt=o.kind==='video'?'播放视频':'查看成品';img.loading='lazy';img.decoding='async';img.onerror=()=>{img.onerror=null;btn.textContent=o.kind==='video'?'▶ 播放视频':'查看原图'};img.dataset.src='./thumb/'+encodeURIComponent(o.file);lazy.observe(img);btn.append(img);if(o.kind==='video')dl.textContent='视频 · '+dl.textContent;
+  const img=el('img');img.alt=o.kind==='video'?'播放视频':'查看成品';img.loading='lazy';img.decoding='async';img.onerror=()=>{
+   img.onerror=null;
+   if(urls.delete(img.src))URL.revokeObjectURL(img.src);
+   const cached=mediaCache.get(img.dataset.src);
+   if(cached){cachedBytes-=cached.size;mediaCache.delete(img.dataset.src)}
+   card._mediaKey=null;signature='';
+   btn.textContent=o.kind==='video'?'▶ 播放视频':'查看原图'
+  };img.dataset.src='./thumb/'+encodeURIComponent(o.file);lazy.observe(img);btn.append(img);if(o.kind==='video')dl.textContent='视频 · '+dl.textContent;
   else if(albumBridge())dl.textContent=dl.textContent.replace('下载','保存到相册');
   btn.onclick=()=>openMedia(o,img,dl);
   card.append(btn,el('time',stamp(o.time)),dl);
@@ -519,7 +567,7 @@ function gallery(){
    reuse.onclick=()=>{if(pending)return tell('请等待润色完成');saveDraft();$('workflow').value=o.workflow;loadPreset();$('seed').value=o.seed;dirty();switchTab('compose');tell('已选原工作流和种子，提示词沿用当前草稿')};
    card.append(reuse);
   }
-$('files').append(card);
+  card._mediaKey=key;root.insertBefore(card,root.children[index]||null);
  }
 }
 async function refresh(){
@@ -532,14 +580,19 @@ async function refresh(){
   const result=await api('state',undefined,current);
   if(ended||current!==loading)return;
   if(![result.workflows,result.outputs,result.tasks].every(Array.isArray))throw Error('创作台数据未就绪');
+  const restored=!connected&&!!data;
   data=result;connected=true;$('app').hidden=false;$('refresh').textContent='刷新';render();failures=0;
+  if(tab==='rooms'&&rid&&!roomController&&(restored||!roomPick.options.length))syncRoom({list:true});
+  if(chatBox.open&&!reading&&(restored||!lastThread))readRoom();
  }catch(e){
   if(ended||current!==loading)return;
   connected=false;$('status').className='';$('run').disabled=true;$('refresh').textContent='重新连接';
   if([401,403].includes(e.status)){
    // Clear private state immediately on denial. Re-check only an unchanged login's state.
    retry=e.status===403 && session()===initial && failures<10;
-   failures++;accessVersion++;requests.clear();
+   failures++;accessVersion++;stopReads();requests.clear();queue.clear();lazy.disconnect();queueKey='';$('tasks').replaceChildren();
+   revision='';roomItems=[];timeline.replaceChildren();roomPick.replaceChildren();roomPick._listKey='';
+   log.replaceChildren();lastThread='';
    $('status').textContent='请确认手机和电脑登录同一账号，且电脑已开启同账号访问。';
    if(retry)$('status').textContent+=' 正在重新检查连接…';
    release($('files'));mediaCache.clear();cachedBytes=0;$('app').hidden=true;$('viewer').close();
@@ -560,8 +613,15 @@ async function refresh(){
 }
 // Supersede a stalled read after a network change. Never replay a submission.
 function reconnect(){
+ if(ended)return;
+ stopReads();
  loading?.abort();loading=null;refreshPending=false;clearTimeout(timer);
- if(!document.hidden)refresh();
+ if(!document.hidden){
+  refresh();
+  if(tab==='rooms'&&connected)syncRoom({list:true});
+  else if(tab==='compose'&&chatBox.open)readRoom();
+  loadVisible();
+ }
 }
 $('editor').oninput=e=>{
  if(!e.target.closest('#studioChat,#result,#models')&&e.target.id!=='searchLora')requestId='';
@@ -588,10 +648,12 @@ window.addEventListener('online',reconnect);
 
 const roomPick=$('roomPick'),timeline=$('timeline'),roomText=$('roomText'),roomDrafts=new Map();
 let rid='',flow=false,revision='',roomSeq=0,roomTimer=0,roomLoading=false,roomSent=false,roomItems=[],roomCount=0;
-const syncApi=(action,params={})=>api('polish',{action,...params});
+let roomController=null,roomQueued=null;
+const syncApi=(action,params={},controller)=>api('polish',{action,...params},controller);
 function selectRoom(id,workflow=false){
+ stopReads();
  if(rid)roomDrafts.set(rid,roomText.value);
- rid=id;roomPick.value=id;roomText.value=roomDrafts.get(id)||'';flow=workflow;roomSeq++;
+ rid=id;roomPick.value=id;roomText.value=roomDrafts.get(id)||'';flow=workflow;
  revision='';roomItems=[];timeline.replaceChildren();$('older').hidden=true;
  $('roomComposer').hidden=flow;$('talkMode').classList.toggle('selected',!flow);$('flowMode').classList.toggle('selected',flow);
 }
@@ -599,32 +661,45 @@ function paintRoom(messages,older){
  const pinned=timeline.scrollHeight-timeline.scrollTop-timeline.clientHeight<75,oldH=timeline.scrollHeight,oldTop=timeline.scrollTop;
  const entries=older?[...messages,...roomItems]:messages;
  const ids=new Set();
- const fragment=document.createDocumentFragment();
+ const previous=new Map([...timeline.children].map(n=>[n._mid,n]));
  roomItems=entries.filter(m=>{if(!m.id)return true;if(ids.has(m.id))return false;ids.add(m.id);return true});
+ let cursor=timeline.firstElementChild;
  for(const m of roomItems){
-  const entry=el('article',null,m.type==='user'?'mine':'');
-  const meta=el('div',null,'line');meta.append(el('b',m.name||(m.type==='user'?'我':'助手')),el('time',m.at?stamp(m.at):''));
-  entry.append(meta,el('p',m.text||(m.status==='streaming'?'正在回复…':'请在电脑查看附件或操作卡片')));
-  fragment.append(entry);
+  const key=m.id||null;
+  const entry=(key&&previous.get(key))||el('article');
+  const signature=JSON.stringify([m.type,m.name,m.at,m.text,m.status]);
+  if(entry._signature!==signature){
+   entry._mid=key;entry._signature=signature;
+   entry.className=m.type==='user'?'mine':'';
+   const meta=el('div',null,'line');meta.append(el('b',m.name||(m.type==='user'?'我':'助手')),el('time',m.at?stamp(m.at):''));
+   entry.replaceChildren(meta,el('p',m.text||(m.status==='streaming'?'正在回复…':'请在电脑查看附件或操作卡片')));
+  }
+  if(cursor!==entry)timeline.insertBefore(entry,cursor);
+  cursor=entry.nextElementSibling;
  }
- if(!roomItems.length)fragment.append(el('p',flow?'暂无工作流消息':'暂无对话'));
- timeline.replaceChildren(fragment);
+ while(cursor){const next=cursor.nextElementSibling;cursor.remove();cursor=next}
+ if(!roomItems.length)timeline.append(el('p',flow?'暂无工作流消息':'暂无对话'));
  timeline.scrollTop=older?oldTop+timeline.scrollHeight-oldH:pinned?timeline.scrollHeight:oldTop;
 }
 async function syncRoom({list=false,older=false}={}){
  clearTimeout(roomTimer);
  if(ended||tab!=='rooms'||document.hidden)return;
  const seq=roomSeq;
- if(roomLoading===seq){roomTimer=setTimeout(()=>syncRoom({list}),600);return}
+ if(roomLoading===seq){roomQueued={list:list||!!roomQueued?.list,older:older||!!roomQueued?.older};return}
  roomLoading=seq;
+ const ctrl=roomController=new AbortController();
  let quick=false;
  try{
   if(!rid||list||++roomCount>=10){
    roomCount=0;
-   const res=await syncApi('rooms');
+   const res=await syncApi('rooms',{},ctrl);
    if(seq!==roomSeq||ended||tab!=='rooms')return;
    const items=res.rooms||[];
-   roomPick.replaceChildren(...items.map(r=>new Option(r.name,r.id)));
+   const roomKey=JSON.stringify(items.map(r=>[r.id,r.name]));
+   if(roomPick._listKey!==roomKey){
+    roomPick._listKey=roomKey;
+    roomPick.replaceChildren(...items.map(r=>new Option(r.name,r.id)));
+   }
    if(!items.some(r=>r.id===rid)){
     selectRoom(items[0]?.id||'');
     if(!rid){$('roomStatus').textContent='电脑上没有可同步的协作室';return}
@@ -633,7 +708,7 @@ async function syncRoom({list=false,older=false}={}){
    roomPick.value=rid
   }
   const before=older?roomItems[0]?.id:'';
-  const res=await syncApi('thread',{room:rid,flow,before,rev:older?'':revision});
+  const res=await syncApi('thread',{room:rid,flow,before,rev:older?'':revision},ctrl);
   if(seq!==roomSeq||ended||tab!=='rooms')return;
   quick=!!res.running;
   if(res.messages){
@@ -649,8 +724,13 @@ async function syncRoom({list=false,older=false}={}){
   $('roomStatus').textContent=quick?'助手正在回复…':'已同步 · '+new Date().toLocaleTimeString('zh-CN',{hour12:false});
  }catch(e){if(seq===roomSeq&&!ended)$('roomStatus').textContent='暂时无法同步，正在重连'}
  finally{
-  if(roomLoading===seq)roomLoading=false;
-  if(seq===roomSeq&&tab==='rooms'&&!ended){clearTimeout(roomTimer);roomTimer=setTimeout(()=>syncRoom(),quick?1800:5000)}
+  if(roomController===ctrl){
+   roomLoading=false;roomController=null;
+   const queued=roomQueued;roomQueued=null;
+   if(seq===roomSeq&&tab==='rooms'&&!ended&&!document.hidden){
+    clearTimeout(roomTimer);roomTimer=setTimeout(()=>syncRoom(queued||{}),queued?0:quick?1800:5000)
+   }
+  }
  }
 }
 roomPick.onchange=()=>{selectRoom(roomPick.value);syncRoom()};
@@ -669,8 +749,7 @@ $('roomSend').onclick=async()=>{
  }catch(e){tell(e.status?e.message:'发送状态未确认，请同步后查看，避免重复发送')}
  finally{roomSent=false;roomText.disabled=roomPick.disabled=$('roomSend').disabled=false;$('roomSend').textContent='发送'}
 };
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&tab==='rooms')syncRoom({list:true})});
-window.addEventListener('online',()=>{if(tab==='rooms')syncRoom({list:true})});
+
 if(location.hash==='#rooms')switchTab('rooms');
 
 refresh();

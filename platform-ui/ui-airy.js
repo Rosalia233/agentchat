@@ -1663,7 +1663,8 @@
         if (rttEl) rttEl.textContent = '测速中…';
         const t0 = performance.now();
         try {
-          await fetch('/api/health', { method: 'GET', cache: 'no-store', credentials: 'include' });
+          const r = await fetch('/api/health', { method: 'GET', cache: 'no-store', credentials: 'include' });
+          if (!r.ok) throw new Error(String(r.status));
           if (closed) return;
           const ms = Math.max(1, Math.round(performance.now() - t0));
           rttEl.textContent = ms + ' ms';
@@ -1965,8 +1966,10 @@
       qInput.oninput = () => renderList(qInput.value);
 
       try {
+        const token = window.state?.token || localStorage.getItem('agentchat_token') || localStorage.getItem('token') || '';
+        if (!token) { renderList(''); return; }
         const fetchJson = async (url) => {
-          const r = await fetch(url, { credentials: 'include' });
+          const r = await fetch(url, { credentials: 'include', headers: { Authorization: 'Bearer ' + token } });
           if (!r.ok) return null;
           return r.json().catch(() => null);
         };
@@ -2168,10 +2171,12 @@
       if (inFlight || clearCtxBtn.classList.contains('hidden')) return;
       const botName = readCurrentBotName();
       if (!botName) return;
+      const token = window.state?.token || localStorage.getItem('agentchat_token') || localStorage.getItem('token') || '';
+      if (!token) return;
       inFlight = true;
       try {
         const fetchJson = async (url) => {
-          const r = await fetch(url, { credentials: 'include' });
+          const r = await fetch(url, { credentials: 'include', headers: { Authorization: 'Bearer ' + token } });
           return r.ok ? r.json().catch(() => null) : null;
         };
         const [apiBotsRes, memIdx, agentRes] = await Promise.all([
@@ -2268,10 +2273,14 @@
     const syncFab = () => {
       const studio = window.AgentChatComfyStudio;
       const isMobile = window.innerWidth < 768;
-      const inChat = document.body.classList.contains('chat-open') || Boolean(document.querySelector('#ac-characters[open]'));
+      const home = document.getElementById('home');
+      const homeVisible = Boolean(home && !home.classList.contains('hidden'));
+      const hasOpenModal = Boolean(document.querySelector('dialog[open]')) || document.getElementById('app-root')?.classList.contains('airy-xws');
+      const useAccountMobile = Boolean(window.ACStudioAccount?.shouldUse?.());
+      const inChat = document.body.classList.contains('chat-open');
       const activeTag = document.activeElement?.tagName;
       const typing = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || document.activeElement?.isContentEditable;
-      const canShow = isMobile && !inChat && !typing && Boolean(studio && typeof studio.quickDrawFromChat === 'function') && !studio.isOpen?.();
+      const canShow = isMobile && homeVisible && !useAccountMobile && !hasOpenModal && !inChat && !typing && Boolean(studio && typeof studio.quickDrawFromChat === 'function') && !studio.isOpen?.();
       fab.style.display = canShow ? 'flex' : 'none';
     };
     watchStudioIndicator(fab, syncFab, 2500, true);
@@ -3772,6 +3781,7 @@
       if (!s) return;
       document.querySelectorAll('.list-tab[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === s.view));
     }
+    let addedChatOpen = false;
     function open(key, arg) {
       if (key==='compute' && window.AgentChatComputeHub?.lazy) return window.AgentChatComputeHub.open(arg);
       const def = registry.get(key);
@@ -3792,7 +3802,10 @@
       root.classList.add('airy-xws');
       root.dataset.xws = key;
       document.querySelectorAll('.list-tab.active').forEach((b) => b.classList.remove('active'));
-      if (innerWidth < 760) document.body.classList.add('chat-open');
+      if (innerWidth < 760) {
+        addedChatOpen = !document.body.classList.contains('chat-open');
+        document.body.classList.add('chat-open');
+      }
       if (!first) def.show?.(sec, arg);
       sync();
       return true;
@@ -3807,7 +3820,11 @@
       root.classList.remove('airy-xws');
       delete root.dataset.xws;
       try { def?.hide?.(sec); } catch {}
-      if (!silent) restoreTabActive();
+      if (!silent) {
+        if (addedChatOpen && innerWidth < 760) document.body.classList.remove('chat-open');
+        addedChatOpen = false;
+        restoreTabActive();
+      }
       sync();
     }
     // 任何「真正的视图切换」都关掉独立工作区：列表页签、Rail 上不属于当前工作区的按钮、协作室入口。
@@ -4077,6 +4094,40 @@
     const btn = document.querySelector('.v6-rail-btn[data-key="comfy"]');
     if (btn && !local()) btn.hidden = !ready();
     let shortcut = document.getElementById('ac-mobile-studio');
+    const search=document.querySelector('#home .sidebar .search');
+    if(search && (phone() || (!local() && matchMedia('(max-width:760px)').matches))){
+      if(!document.getElementById('ac-mobile-workspaces')){
+        const row=document.createElement('nav');
+        row.id='ac-mobile-workspaces';
+        row.setAttribute('aria-label','工作区');
+        const button=(id,text,icon)=>{
+          const b=document.createElement('button');
+          b.type='button';b.id=id;
+          b.innerHTML=window.AgentChatIcons?.svg?.(icon,{size:17})||'';
+          b.append(document.createTextNode(text));
+          row.append(b);
+          return b;
+        };
+        shortcut?.remove();
+        shortcut=button('ac-mobile-studio','创作台','palette');
+        shortcut.onclick=()=>{
+          if(Number.isFinite(window.acWorkspaceSeq))window.acWorkspaceSeq++;
+          open();
+        };
+        const collab=button('ac-mobile-collab','协作室','workflow');
+        collab.onclick=async()=>{
+          if(collab.disabled)return;
+          collab.disabled=true;collab.setAttribute('aria-busy','true');
+          try{
+            if(!window.AgentChatCollab?.open)throw Error();
+            await window.AgentChatCollab.open();
+          }catch{window.alert('协作室暂时打不开，请检查网络后重试。')}
+          finally{collab.disabled=false;collab.removeAttribute('aria-busy')}
+        };
+        search.after(row);
+      }
+      return;
+    }
     if (!shortcut && ready()) {
       shortcut = document.createElement('button');
       shortcut.id = 'ac-mobile-studio';
@@ -4186,6 +4237,10 @@
     child.onload = () => {
       if (frame !== child) return;
       const doc = child.contentDocument;
+      // A fast 401 can replace the editor before its postMessage is dispatched.
+      if(doc?.documentElement?.dataset.acStudioExpired==='1'){
+        visible=false;next=0;renderEntry();showStatus(401);return;
+      }
       if (!ready() || !doc?.getElementById('refresh')?.onclick) return fail();
       clearTimeout(loadTimer);
       host.querySelector('.ac-studio-connect').hidden = true;
@@ -4235,6 +4290,8 @@
       if (!document.hidden) timer = setTimeout(scheduleCheck,Math.max(5000, Math.min(30000,next-Date.now())));
     });
   }
+  renderEntry();
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',renderEntry,{once:true});
   window.addEventListener('storage', scheduleCheck);
   window.addEventListener('agent-chat-login', () => { next = 0; scheduleCheck(); });
   window.addEventListener('online', () => { next = 0; resumeConnection(); scheduleCheck(); });

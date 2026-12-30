@@ -1063,20 +1063,34 @@ function avatarFailed(url) {
 }
 const waitingAvatars=new Set();
 let avatarRetryTimer;
-function recoverAvatars(){
+function queueAvatarRetry(img){
+  const attempts=Number(img.dataset.avatarAttempts||0);
+  img._retryAt=attempts>=3?Infinity:Date.now()+1400*2**attempts;
+  if(waitingAvatars.size>=120&&!waitingAvatars.has(img))waitingAvatars.delete(waitingAvatars.values().next().value);
+  waitingAvatars.add(img);
+  if(!avatarRetryTimer && attempts<3)avatarRetryTimer=setTimeout(recoverAvatars,1400);
+}
+function recoverAvatars(wake=false){
   clearTimeout(avatarRetryTimer);avatarRetryTimer=null;
   if(document.hidden||navigator.onLine===false)return;
+  let slots=8,next=Infinity;
+  const now=Date.now();
   for(const img of waitingAvatars){
-    waitingAvatars.delete(img);
-    if(!img.isConnected)continue;
     const src=img.dataset.retryAvatar;
-    if(!src || window.MediaCache?.isMissing?.(src))continue;
+    if(!img.isConnected||!src||window.MediaCache?.isMissing?.(src)){waitingAvatars.delete(img);continue;}
+    if(wake){img._retryAt=now;img.dataset.avatarAttempts='0';}
+    if(img._retryAt>now){next=Math.min(next,img._retryAt);continue;}
+    if(!slots){next=Math.min(next,now+180);continue;}
+    waitingAvatars.delete(img);
     failedAvatarUrls.delete(src);
+    slots--;
+    img.dataset.avatarAttempts=String(Number(img.dataset.avatarAttempts||0)+1);
     img.src=src;
   }
+  if(Number.isFinite(next))avatarRetryTimer=setTimeout(recoverAvatars,Math.max(50,next-now));
 }
-window.addEventListener('online',recoverAvatars);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)recoverAvatars()});
+window.addEventListener('online',()=>recoverAvatars(true));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)recoverAvatars(true)});
 window.__acAvatarFail = function(img, toOriginal = false) {
   const cur=img.getAttribute('src')||'';
   if(cur && !cur.startsWith('data:')){
@@ -1090,15 +1104,17 @@ window.__acAvatarFail = function(img, toOriginal = false) {
   const p=img.closest('.avatar');
   if(!p)return;
   const src=orig||cur;
+  if(img.dataset.retryAvatar===src && !window.MediaCache?.isMissing?.(src)){
+    queueAvatarRetry(img);
+    return;
+  }
   if(!img.dataset.retryAvatar && src.startsWith('/media/') && !window.MediaCache?.isMissing?.(src)){
     img.dataset.retryAvatar=src;
     img.hidden=true;
     const fallback=document.createTextNode(img.dataset.name||'?');
     p.append(fallback);
-    img.addEventListener('load',()=>{fallback.remove();img.hidden=false;failedAvatarUrls.delete(src);waitingAvatars.delete(img)},{once:true});
-    if(waitingAvatars.size>=120)waitingAvatars.delete(waitingAvatars.values().next().value);
-    waitingAvatars.add(img);
-    if(!avatarRetryTimer)avatarRetryTimer=setTimeout(recoverAvatars,1400);
+    img.addEventListener('load',()=>{fallback.remove();img.hidden=false;delete img.dataset.retryAvatar;delete img.dataset.avatarAttempts;failedAvatarUrls.delete(src);waitingAvatars.delete(img)},{once:true});
+    queueAvatarRetry(img);
     return;
   }
   img.onerror=null;
@@ -2742,7 +2758,8 @@ function currentName() {
 // 消息本身早就存进服务端了，这里只负责按会话往回翻页；关掉软件再打开也还在。
 const HISTORY_CACHE_KEY = 'agent-chat-hist-cache-v1';
 let historyCacheObj = null;
-const historyCacheTimers = new Map();
+const pendingHistoryCache = new Map();
+let historyFlushTimer;
 function loadHistoryCacheStore() {
   if (historyCacheObj) return historyCacheObj;
   try {
@@ -2789,49 +2806,45 @@ function readCachedHistory(key) {
 function clearCachedHistoryBucket(key) {
   const bucket = historyCacheBucketKey(key);
   if (!bucket) return;
-  clearTimeout(historyCacheTimers.get(bucket));
-  historyCacheTimers.delete(bucket);
+  pendingHistoryCache.delete(bucket);
   const store = loadHistoryCacheStore();
   if (!Object.prototype.hasOwnProperty.call(store, bucket)) return;
   delete store[bucket];
   historyCacheObj = store;
   try { localStorage.setItem(HISTORY_CACHE_KEY, JSON.stringify(historyCacheObj)); } catch { /* 存储配额满时静默忽略 */ }
 }
-function scheduleSaveCachedHistory(key) {
-  const bucket = historyCacheBucketKey(key);
-  if (!bucket) return;
-  clearTimeout(historyCacheTimers.get(bucket));
-  const timer = setTimeout(() => {
-    historyCacheTimers.delete(bucket);
-    if (historyCacheBucketKey(key) !== bucket) return;
-    const list = state.messages.get(key) || [];
-    const store = loadHistoryCacheStore();
-    if (!list.length) {
-      if (Object.prototype.hasOwnProperty.call(store, bucket)) {
-        delete store[bucket];
-        historyCacheObj = store;
-        try { localStorage.setItem(HISTORY_CACHE_KEY, JSON.stringify(historyCacheObj)); } catch { /* 存储配额满时静默忽略 */ }
-      }
-      return;
+// Coalesce a burst of messages across rooms into one synchronous storage write.
+function flushHistoryCache(){
+  clearTimeout(historyFlushTimer);historyFlushTimer=null;
+  if(!pendingHistoryCache.size)return;
+  const store=loadHistoryCacheStore();
+  let changed=false;
+  for(const [bucket,key] of pendingHistoryCache){
+    if(historyCacheBucketKey(key)!==bucket)continue;
+    const list=state.messages.get(key);
+    if(!list?.length){
+      if(Object.prototype.hasOwnProperty.call(store,bucket)){delete store[bucket];changed=true;}
+      continue;
     }
-    store[bucket] = {
-      savedAt: Date.now(),
-      messages: list.slice(-30).map(compactCachedMessage).filter(Boolean),
-    };
-    try {
-      const sorted = Object.entries(store)
-        .sort((a, b) => (Number(b[1]?.savedAt) || 0) - (Number(a[1]?.savedAt) || 0));
-      try {
-        historyCacheObj = Object.fromEntries(sorted.slice(0, 24));
-        localStorage.setItem(HISTORY_CACHE_KEY, JSON.stringify(historyCacheObj));
-      } catch {
-        historyCacheObj = Object.fromEntries(sorted.slice(0, 12));
-        localStorage.setItem(HISTORY_CACHE_KEY, JSON.stringify(historyCacheObj));
-      }
-    } catch { /* 存储配额满时静默忽略 */ }
-  }, 250);
-  historyCacheTimers.set(bucket, timer);
+    store[bucket]={savedAt:Date.now(),messages:list.slice(-30).map(compactCachedMessage).filter(Boolean)};
+    changed=true;
+  }
+  pendingHistoryCache.clear();
+  if(!changed)return;
+  const sorted=Object.entries(store).sort((a,b)=>(Number(b[1]?.savedAt)||0)-(Number(a[1]?.savedAt)||0));
+  for(const cap of [24,12]){
+    historyCacheObj=Object.fromEntries(sorted.slice(0,cap));
+    try{localStorage.setItem(HISTORY_CACHE_KEY,JSON.stringify(historyCacheObj));break;}catch{}
+  }
 }
+function scheduleSaveCachedHistory(key) {
+  const bucket=historyCacheBucketKey(key);
+  if(!bucket)return;
+  pendingHistoryCache.set(bucket,key);
+  if(!historyFlushTimer)historyFlushTimer=setTimeout(flushHistoryCache,250);
+}
+window.addEventListener('pagehide',flushHistoryCache);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)flushHistoryCache();});
 function loadHistory(key, options = {}) {
   if (state.historyTasks.has(key)) return state.historyTasks.get(key);
   const task = fetchHistoryPage(key, options).finally(() => state.historyTasks.delete(key));

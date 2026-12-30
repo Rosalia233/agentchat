@@ -6691,21 +6691,25 @@
             });
             changed = true;
           }
+          let mountedOk = false;
           if (changed) {
             try {
               const mRes = await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(wf.id)}/loras`, {
-                method: 'PUT',
+                method: 'POST',
                 body: JSON.stringify({ loras: nextLoras }),
               });
               if (mRes?.workflow && state.bootstrap) {
                 state.bootstrap.workflows = (state.bootstrap.workflows || []).map((w) => (w.id === mRes.workflow.id ? mRes.workflow : w));
+                mountedOk = true;
+              } else if (mRes?.ok) {
+                mountedOk = true;
               }
             } catch {}
           }
         }
         const firstTrig = installed[0]?.detectedTriggers || installed[0]?.meta?.triggerWords || '';
         const trigHint = firstTrig ? `（已自动提取触发词：${firstTrig.slice(0, 48)}）` : '';
-        showToast(`已成功安装 ${installed.length} 个 LoRA${trigHint}${autoMount ? ' 并自动挂载' : ''}`, 'ok');
+        showToast(`已成功安装 ${installed.length} 个 LoRA${trigHint}${autoMount && mountedOk ? ' 并自动挂载' : ''}`, 'ok');
       }
       if (errors.length) {
         showToast(`部分安装失败：${errors[0]}`, 'error');
@@ -11315,7 +11319,9 @@
           }
         }
       }
-    } catch { /* aborted or ended */ }
+    } catch { /* aborted or ended */ } finally {
+      if (state.jobEventSource === ac) state.jobEventSource = null;
+    }
   }
 
   async function handleFreeVram() {
@@ -13159,7 +13165,8 @@
       applyBtn.onclick = () => {
         if (!parsedMeta?.positive) return;
         close();
-        state.activeTab = 'workbench';
+        state.viewTab = 'workbench';
+        state.rightTab = 'params';
         renderBody();
         setTimeout(() => {
           const posEl = $('#cs-p-pos');
@@ -16882,6 +16889,7 @@
       if (!state.open) await openStudio();
       if (!state.open) return;
       state.viewTab = 'workbench';
+      state.rightTab = 'params';
       renderBody();
       setTimeout(() => {
         const posEl = $('#cs-p-pos');
@@ -16908,20 +16916,25 @@
       if (!state.open) await openStudio();
       if (!state.open) return;
       state.viewTab = 'workbench';
+      state.rightTab = 'params';
       renderBody();
       setTimeout(() => {
         const posEl = $('#cs-p-pos');
+        let updated = false;
         if (posEl) {
           posEl.value = clean;
           posEl.dispatchEvent(new Event('input', { bubbles: true }));
+          updated = true;
         }
         const runBtn = $('#cs-run-btn');
         const online = Boolean(state.bootstrap?.comfyHealth?.online || state.bootstrap?.health?.online);
-        if (autoRun && runBtn && !runBtn.disabled && online) {
+        if (autoRun && updated && runBtn && !runBtn.disabled && online) {
           runBtn.click();
           showToast('已从聊天直连本机 ComfyUI 开抽！', 'ok', 2600);
-        } else {
+        } else if (updated) {
           showToast('已填入画面描述，点「开始生成」即可出图', 'info', 2600);
+        } else {
+          showToast('未能定位提示词输入框，请确认当前工作流已就绪', 'warn', 2600);
         }
       }, 160);
     },
@@ -16969,7 +16982,8 @@
       if (!clean) return;
       if (!state.open) await openStudio();
       if (!state.open) return;
-      state.activeTab = 'workbench';
+      state.viewTab = 'workbench';
+      state.rightTab = 'params';
       renderBody();
       setTimeout(() => {
         const ta = $('#cs-p-pos');

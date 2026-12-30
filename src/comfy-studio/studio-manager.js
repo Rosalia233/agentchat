@@ -1496,6 +1496,7 @@ async function polishForStudio(ownerId,wf,input) {
         if(action==='import')return await characters.importPng(owner,{png:input.png,importLore:input.importLore!==false,view:input.view},allowed);
         // The phone can select an existing fleet model but cannot redirect the PC to another endpoint.
         if(action==='translate')return await characters.translate(owner,{id:input.id,text:input.text});
+        if(action==='memory')return await characters.memoryOp(owner,input);
         if(action==='chat'&&input.abort===true)return characters.abort(owner,input.id);
         if(action==='chat')return await characters.chat(owner,{
           id:input.id,
@@ -1510,7 +1511,7 @@ async function polishForStudio(ownerId,wf,input) {
           ...(input.sessionAction?{sessionAction:input.sessionAction,sessionId:input.sessionId,title:input.title}:{}),
         },allowed);
       }catch(e){
-        if(e instanceof CharacterError&&[400,403,404,409,503,504].includes(e.status))throw Object.assign(e,{public:true});
+        if(e instanceof CharacterError&&[400,403,404,409,502,503,504].includes(e.status))throw Object.assign(e,{public:true});
         throw Object.assign(Error('请确认电脑端模型已启动，或在电脑上配置角色的本机模型'),{public:true,status:502});
       }
     },
@@ -2484,15 +2485,11 @@ async function polishForStudio(ownerId,wf,input) {
           if(action==='import')return json(200,await characters.importPng(ownerId,input));
           if(action==='chat'&&input.abort===true)return json(200,characters.abort(ownerId,input.id));
           if(action==='chat'&&input.stream===true&&res){
-            const corsOrigin=String(req?.headers?.origin||'').trim()||'*';
             res.writeHead(200,{
               'content-type':'text/event-stream; charset=utf-8',
               'cache-control':'no-cache, no-store',
               connection:'keep-alive',
               'x-accel-buffering':'no',
-              'access-control-allow-origin':corsOrigin,
-              'access-control-allow-private-network':'true',
-              vary:'Origin',
             });
             const sendEv=(obj)=>{if(!res.writableEnded)res.write(`data: ${JSON.stringify(obj)}\n\n`);};
             try{

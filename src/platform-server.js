@@ -3043,7 +3043,7 @@ async function handle(req, res) {
     if(!local && studioLink && 'https://'+addr === studioLink.origin) {
       const {pc,origin,secret,botKey}=studioLink;
       const auth=studioAccount(req,accounts,origin);
-      if(['/studio/','/studio/mobile.js','/studio/mobile.css'].includes(req.url)){
+      if(['/studio/','/studio/mobile.js','/studio/mobile.css'].includes(route)){
         if(pc || !['GET','HEAD'].includes(req.method))return json(res,404,{ok:false});
         return collabRoutes.handleStudioDevice(req,res,auth);
       }
@@ -4201,6 +4201,12 @@ async function handle(req, res) {
     } catch { /* 忽略 */ }
 
     return json(res, 200, { ok: true, written, errors });
+
+  }
+
+  if (route === '/api/health' && req.method === 'GET') {
+
+    return json(res, 200, { ok: true, ts: Date.now(), service: 'agentchat' });
 
   }
 
@@ -7833,7 +7839,15 @@ async function handle(req, res) {
 
     });
 
-    fs.createReadStream(file).pipe(res);
+    if (req.method === 'HEAD') { res.end(); return; }
+
+    const s = fs.createReadStream(file);
+
+    s.on('error', () => { if (!res.headersSent) res.statusCode = 500; if (!res.destroyed) res.destroy(); });
+
+    res.once('close', () => s.destroy());
+
+    s.pipe(res);
 
     return;
 
@@ -7962,7 +7976,13 @@ async function handle(req, res) {
 
       if (req.method === 'HEAD') { res.end(); return; }
 
-      fs.createReadStream(target.file).pipe(res);
+      const s = fs.createReadStream(target.file);
+
+      s.on('error', () => { if (!res.headersSent) res.statusCode = 500; if (!res.destroyed) res.destroy(); });
+
+      res.once('close', () => s.destroy());
+
+      s.pipe(res);
 
       return;
 

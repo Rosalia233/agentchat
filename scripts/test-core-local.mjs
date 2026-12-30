@@ -23,7 +23,7 @@ const tests = [
   "electron/compute-ui.test.mjs",
   "electron/platform-desktop-regressions.test.mjs"
 ];
-if (extended) tests.push('electron/mobile-studio-entry.test.mjs','src/desktop-continuity.test.mjs','src/comfy-studio/character-prompt.test.mjs',
+if (extended) tests.push('electron/mobile-start.test.mjs','electron/mobile-studio-entry.test.mjs','src/desktop-continuity.test.mjs','src/comfy-studio/character-prompt.test.mjs',
   'src/comfy-studio/model-recovery.test.mjs','electron/studio-recovery.test.mjs',
   'src/comfy-studio/fleet-console.test.mjs','src/platform-async-io.test.mjs',
   'src/collab/personal-assistant.test.mjs','src/collab/member-sessions.test.mjs','src/platform-image.test.mjs','src/platform-file-extract.test.mjs','src/comfy-studio/lifecycle-downloader.test.mjs',

@@ -12,6 +12,7 @@ import { checkLayout } from './collab/layout-check.js';
 import { engineeringTools, createReceipts, outline, testCommand, referenceQuery } from './collab/engineering-tools.js';
 import { boundToolContext } from './collab/tool-context.js';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { isSensitivePath, isSensitiveReadCommand, redactSecrets } from './platform-collab-security.js';
@@ -1085,13 +1086,76 @@ function countExactOccurrences(haystack, needle) {
   return count;
 }
 
-function runEditFile(workspaceDir, { path: relPath, target, replacement, additional_edits, replace_all = false, replaceAll = false }, { writeGuard = null, actorName = '', onBeforeWrite = null, allowOutside = false, strictSandbox = false } = {}) {
+// Bound expansion before allocating the result, especially for replace_all on generated files.
+const EDIT_LIMIT = 8 * 1024 * 1024;
+function replaceBounded(src,target,replacement,hits) {
+  if(src.length + (replacement.length-target.length)*hits > EDIT_LIMIT)
+    throw Error('替换后将超过 8 MB，请缩小替换范围。');
+  return src.replaceAll(target,()=>replacement);
+}
+
+async function writeSnapshot(full,workspaceDir,allowOutside) {
+  const io=fs.promises;
+  if(!allowOutside){
+    // Existing ancestor may be a junction, even when the final file does not exist.
+    let parent=path.dirname(full);
+    for(;;){
+      try {
+        const rel=path.relative(await io.realpath(workspaceDir),await io.realpath(parent));
+        if(rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel))throw Error('写入目录超出工作区。');
+        break;
+      } catch(e){
+        if(e.code!=='ENOENT'||parent===path.dirname(parent))throw e;
+        parent=path.dirname(parent);
+      }
+    }
+  }
+  const stat=await io.lstat(full,{bigint:true}).catch(e=>{if(e.code!=='ENOENT')throw e;return null;});
+  if(!stat)return null;
+  if(!stat.isFile()||stat.nlink!==1n||!(stat.mode&0o222n))throw Error('请选择可写的普通文件，链接文件请打开原件修改。');
+  if(stat.size>EDIT_LIMIT)throw Error('文件超过 8 MB，无法保存回滚快照，请分拆文件后再编辑。');
+  return stat;
+}
+
+async function commitText(full,text,before,{signal,workspaceDir,allowOutside,onBeforeWrite}){
+  const io=fs.promises;
+  if(Buffer.byteLength(text)>EDIT_LIMIT)throw Error('写入内容超过 8 MB，请分拆文件。');
+  signal?.throwIfAborted();
+  await onBeforeWrite?.(full,path.relative(workspaceDir,full));
+  signal?.throwIfAborted();
+  const check=async()=>{
+    const now=await writeSnapshot(full,workspaceDir,allowOutside);
+    if(['dev','ino','ctimeNs','mtimeNs','size'].some(k=>before?.[k]!==now?.[k]))
+      throw Error('文件已被其他操作修改，请重新读取后再试。');
+    signal?.throwIfAborted();
+  };
+  await check();
+  if(!before){
+    await io.mkdir(path.dirname(full),{recursive:true});
+    await check();
+    await io.writeFile(full,text,{flag:'wx'});
+    return;
+  }
+  const tmp=path.join(path.dirname(full),'.ac-edit-'+randomUUID());
+  const handle=await io.open(tmp,'wx',Number(before.mode&0o777n));
+  try{
+    try{await handle.writeFile(text,{signal});}finally{await handle.close();}
+    await check();
+    await io.rename(tmp,full);
+  }catch(e){
+    await io.unlink(tmp).catch(()=>{});
+    throw e;
+  }
+}
+
+async function runEditFile(workspaceDir, { path: relPath, target, replacement, additional_edits, replace_all = false, replaceAll = false }, { writeGuard = null, actorName = '', signal, onBeforeWrite = null, allowOutside = false, strictSandbox = false } = {}) {
   if (!relPath) return '错误：path 不能为空';
   const full = resolveInsideWorkspace(workspaceDir, relPath, { allowOutside, strictSandbox });
-  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
-    return `错误：文件不存在：${relPath}`;
-  }
-  const src = fs.readFileSync(full, 'utf8');
+  const before = await writeSnapshot(full,workspaceDir,allowOutside);
+  if (!before) return '错误：文件不存在：'+relPath;
+  const bytes = await fs.promises.readFile(full,{signal});
+  const src = bytes.toString('utf8');
+  if (src.includes('\0') || !Buffer.from(src).equals(bytes)) return '错误：只支持编辑 UTF-8 文本文件，请检查编码。';
   const tgt = String(target ?? '');
   if (!tgt) return '错误：target 不能为空';
   const rep = String(replacement ?? '');
@@ -1108,7 +1172,7 @@ function runEditFile(workspaceDir, { path: relPath, target, replacement, additio
       return `错误：${relPath} 中共有 ${hits} 处匹配 target 文本，无法安全定位。请补充更多前后上下文使其唯一，或显式传 replace_all: true 替换全部。`;
     }
     replacedCount = hits;
-    next = hits > 1 ? src.split(tgt).join(rep) : src.replace(tgt, () => rep);
+    next = hits > 1 ? replaceBounded(src,tgt,rep,hits) : src.replace(tgt, () => rep);
   } else if (src.includes('\r\n')) {
     const srcLf = src.replace(/\r\n/g, '\n');
     const tgtLf = tgt.replace(/\r\n/g, '\n');
@@ -1121,7 +1185,7 @@ function runEditFile(workspaceDir, { path: relPath, target, replacement, additio
     }
     replacedCount = hits;
     const repLf = rep.replace(/\r\n/g, '\n');
-    next = (hits > 1 ? srcLf.split(tgtLf).join(repLf) : srcLf.replace(tgtLf, () => repLf)).replace(/\n/g, '\r\n');
+    next = (hits > 1 ? replaceBounded(srcLf,tgtLf,repLf,hits) : srcLf.replace(tgtLf, () => repLf)).replace(/\n/g, '\r\n');
   } else if (tgt.includes('\r\n')) {
     const tgtLf = tgt.replace(/\r\n/g, '\n');
     if (!src.includes(tgtLf)) {
@@ -1133,28 +1197,26 @@ function runEditFile(workspaceDir, { path: relPath, target, replacement, additio
     }
     replacedCount = hits;
     const repLf = rep.replace(/\r\n/g, '\n');
-    next = hits > 1 ? src.split(tgtLf).join(repLf) : src.replace(tgtLf, () => repLf);
+    next = hits > 1 ? replaceBounded(src,tgtLf,repLf,hits) : src.replace(tgtLf, () => repLf);
   } else {
     return `错误：未在 ${relPath} 中找到精确匹配的 target 文本`;
   }
   const conflict = writeGuard?.checkAndClaimWrite(full, actorName, relPath);
   if (conflict?.blocked) return conflict.message;
-  onBeforeWrite?.(full, path.relative(workspaceDir, full));
-  fs.writeFileSync(full, next, 'utf8');
+  await commitText(full,next,before,{signal,workspaceDir,allowOutside,onBeforeWrite});
   return replacedCount > 1
     ? `已更新 ${path.relative(workspaceDir, full) || full}（共替换 ${replacedCount} 处）`
     : `已更新 ${path.relative(workspaceDir, full) || full}`;
 }
 
-function runWriteFile(workspaceDir, { path: relPath, content }, { writeGuard = null, actorName = '', onBeforeWrite = null, allowOutside = false, strictSandbox = false } = {}) {
+async function runWriteFile(workspaceDir, { path: relPath, content }, { writeGuard = null, actorName = '', signal, onBeforeWrite = null, allowOutside = false, strictSandbox = false } = {}) {
   if (!relPath) return '错误：path 不能为空';
   const full = resolveInsideWorkspace(workspaceDir, relPath, { allowOutside, strictSandbox });
+  const before = await writeSnapshot(full,workspaceDir,allowOutside);
   const conflict = writeGuard?.checkAndClaimWrite(full, actorName, relPath);
   if (conflict?.blocked) return conflict.message;
-  onBeforeWrite?.(full, path.relative(workspaceDir, full));
-  fs.mkdirSync(path.dirname(full), { recursive: true });
   const text = String(content ?? '');
-  fs.writeFileSync(full, text, 'utf8');
+  await commitText(full,text,before,{signal,workspaceDir,allowOutside,onBeforeWrite});
   return `已写入 ${path.relative(workspaceDir, full)}（${text.length} 字）`;
 }
 
@@ -1472,7 +1534,7 @@ export async function executeCollabTool(rawName, rawArgs, { workspaceDir, signal
           return finalizeOut('错误：审查阶段工具权限受限，仅允许在 .collab-scratch/ 下写入临时验证脚本，禁止修改工作区源码或配置文件');
         }
         if (!args.path) {
-          return finalizeOut(runner(workspaceDir, args, { onBeforeWrite, allowOutside, strictSandbox: effectiveStrict }));
+          return finalizeOut(await runner(workspaceDir, args, { onBeforeWrite, signal, allowOutside, strictSandbox: effectiveStrict }));
         }
         const abs = resolveInsideWorkspace(workspaceDir, args.path, { allowOutside, strictSandbox: effectiveStrict });
         if (scratchWriteOnly) {
@@ -1528,8 +1590,8 @@ export async function executeCollabTool(rawName, rawArgs, { workspaceDir, signal
           expandedPlan = Boolean(gate.expandedPlan);
         }
         const res = writeGuard
-          ? await writeGuard.withFileLock(abs, () => runner(workspaceDir, args, { writeGuard, actorName, onBeforeWrite, allowOutside, strictSandbox: effectiveStrict }))
-          : runner(workspaceDir, args, { onBeforeWrite, allowOutside, strictSandbox: effectiveStrict });
+          ? await writeGuard.withFileLock(abs, () => runner(workspaceDir, args, { writeGuard, actorName, onBeforeWrite, signal, allowOutside, strictSandbox: effectiveStrict }))
+          : await runner(workspaceDir, args, { onBeforeWrite, signal, allowOutside, strictSandbox: effectiveStrict });
         if (/^已(?:写入|更新)/.test(res) && !isSensitivePath(abs)) receipts?.write(normalizedName, path.relative(workspaceDir, abs), args);
         return finalizeOut(expandedPlan && !String(res).startsWith('错误：') ? `${res}（已获总指挥批准纳入执行计划）` : res);
       }

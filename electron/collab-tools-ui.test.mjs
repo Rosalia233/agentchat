@@ -7,8 +7,8 @@ test('API member tool controls save protocol in Edge',async t=>{
   const view=await js(`
     const base=window.fetch;
     const room={id:'r',name:'研发协作室',workspaceDir:'C:/demo',messages:[],tasks:[],sandboxEvents:[
-      {tool:'read_file',actorName:'模型',status:'done',durationMs:12},
-      {tool:'run_tests',actorName:'审查',status:'timeout',durationMs:80}
+      {id:'read',outputPreview:'test',tool:'read_file',actorName:'模型',status:'done',durationMs:12},
+      {id:'test',tool:'run_tests',actorName:'审查',status:'timeout',durationMs:80}
     ],members:[
       {id:'m',kind:'apibot',name:'模型',botId:'x',enabled:true,role:'worker',apiType:'anthropic',toolProtocol:'inline'}
     ]};
@@ -55,7 +55,25 @@ test('API member tool controls save protocol in Edge',async t=>{
     const totals=stats.textContent.includes('成功 1 · 失败 1')&&stats.textContent.includes('平均 12 ms');
     q('#cs-sb-filters [data-actor="模型"]').click();
     await wait();
-    return {totals,filtered:q('#cs-sb-stats').textContent.includes('最近 1 条 · 成功 1 · 失败 0'),start,saved:window.saved,test:window.didTest,off,permissions:window.permissions,log:!!q('#cs-sb-filters')};
+    const filtered=q('#cs-sb-stats').textContent.includes('最近 1 条 · 成功 1 · 失败 0');
+    const details=q('#cs-sb-term details');
+    details.open=true;
+    const preview=q('#cs-sb-url-input');
+    preview.value='http://127.0.0.1:45000/';
+    const refresh=()=>q('#collab-ins-tabs [data-tab=sandbox]').click();
+    const mutations=[];
+    const obs=new MutationObserver(records=>mutations.push(...records));
+    obs.observe(q('#cs-sb-term'),{subtree:true,childList:true});
+    for(let n=0;n<30;n++)refresh();
+    await wait();
+    obs.disconnect();
+    const stable=mutations.length===0 && details.isConnected && details.open && stats.open &&
+      q('#cs-sb-url-input')===preview && preview.value.endsWith('45000/');
+    q('#cs-sb-filters [data-actor="all"]').click();
+    const retained=details.isConnected && details.open && q('#cs-sb-term').children.length===2;
+    q('#cs-sb-clear').click();
+    const cleared=!q('#cs-sb-term details') && q('#cs-sb-stats').hidden;
+    return {totals,filtered,stable,retained,cleared,start,saved:window.saved,test:window.didTest,off,permissions:window.permissions,log:!!q('#cs-sb-filters')};
   `);
-  assert.deepEqual(view,{totals:true,filtered:true,start:'inline',saved:'native',test:true,off:true,permissions:[true,false,true,false],log:true});
+  assert.deepEqual(view,{totals:true,filtered:true,stable:true,retained:true,cleared:true,start:'inline',saved:'native',test:true,off:true,permissions:[true,false,true,false],log:true});
 });

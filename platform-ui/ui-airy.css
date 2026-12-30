@@ -3328,6 +3328,9 @@ html.airy-v6-on .v3-xws {
     inset: 0;
     z-index: 40;
   }
+  .v3-ws-head {
+    padding-top: calc(10px + var(--safe-top, 0px));
+  }
 }
 /* 工作区通用头部 */
 .v3-ws-head {
@@ -3568,9 +3571,9 @@ html.airy-v6-on .v3-xws {
 #ac-studio-host iframe { width: 100%; height: 100%; border: none; }
 #ac-studio-host [hidden], #ac-mobile-studio[hidden] { display: none !important; }
 body.chat-open #airy-pocket-fab,
-body.chat-open #ac-mobile-studio,
+body.chat-open > #ac-mobile-studio,
 body:has(#ac-characters[open]) #airy-pocket-fab,
-body:has(#ac-characters[open]) #ac-mobile-studio {
+body:has(#ac-characters[open]) > #ac-mobile-studio {
   display: none !important;
 }
 .ac-studio-connect { margin: 22vh auto 0; padding: 20px; max-width: 28rem; line-height: 1.6; }
@@ -3578,3 +3581,21 @@ body:has(#ac-characters[open]) #ac-mobile-studio {
 .ac-studio-connect p { margin: 10px 0 20px; }
 .ac-studio-connect button { min-height: 44px; border-radius: 12px; margin-right: 10px; padding: 0 18px; color: inherit; background: var(--airy-surface-subtle, transparent); border: 1px solid var(--airy-hairline, currentColor); }
 .ac-studio-connect [data-studio-retry] { background: var(--accent, #6354b7); color: var(--airy-bubble-out-ink, white); }
+
+/* Mobile workspace launchers live in the message list, independent of host availability. */
+#ac-mobile-workspaces {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;
+  margin:0 14px 10px;flex:none;
+}
+#ac-mobile-workspaces > button {
+  position:static;display:flex;align-items:center;justify-content:center;gap:7px;
+  min-width:0;min-height:40px;padding:6px 8px;z-index:auto;
+  background:var(--airy-panel,transparent);color:var(--airy-ink,inherit);
+  border:1px solid var(--airy-hairline,rgba(128,128,128,.3));border-radius:12px;
+  font:inherit;font-weight:600;font-size:14px;white-space:nowrap;
+}
+#ac-mobile-workspaces svg {color:var(--accent,currentColor)}
+#ac-mobile-workspaces > button:active { opacity:.7 }
+#ac-mobile-workspaces > button[aria-busy=true] {opacity:.6}
+#ac-mobile-workspaces ~ .list-tabs .list-tabs-more > [data-view="comfy"],
+#ac-mobile-workspaces ~ .list-tabs .list-tabs-more > [data-view="collab"] {display:none!important}

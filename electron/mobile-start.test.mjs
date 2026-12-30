@@ -164,3 +164,29 @@ test('empty collection failure offers immediate retry',async t=>{
  `);
  assert.equal(ok,true);
 });
+
+test('mobile chat coalesces history snapshots and recovers an avatar after two failed attempts',async t=>{
+ const {js}=await openWorkspace(t,360,'light',780,{phoneUA:'Android Mobile'});
+ const result=await js(`
+   let writes=0;
+   const put=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(k,v){if(k==='agent-chat-hist-cache-v1')writes++;return put.call(this,k,v)};
+   const keys=Array.from({length:12},(_,i)=>'dm-'+i);
+   for(const key of keys){state.messages.set(key,[{text:'测试'+key}]);scheduleSaveCachedHistory(key)}
+   await new Promise(r=>setTimeout(r,450));
+   Storage.prototype.setItem=put;
+   const own=keys.every(key=>readCachedHistory(key)[0]?.text==='测试'+key);
+   const node=document.createElement('span');node.className='avatar';
+   const img=document.createElement('img');node.append(img);document.body.append(node);
+   img.src='/media/recover.png';img.dataset.name='测';
+   window.__acAvatarFail(img,false);
+   window.dispatchEvent(new Event('online'));
+   window.__acAvatarFail(img,false);
+   const retained=img.isConnected&&img.hidden;
+   window.dispatchEvent(new Event('online'));
+   img.src=document.createElement('canvas').toDataURL();await img.decode();
+   await new Promise(r=>setTimeout(r,60));
+   return [writes,own,retained,img.isConnected&&!img.hidden];
+ `);
+ assert.deepEqual(result,[1,true,true,true]);
+});

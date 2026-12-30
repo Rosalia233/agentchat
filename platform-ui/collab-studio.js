@@ -1343,6 +1343,17 @@
     return null;
   }
 
+  let sandboxFrame=0;
+  function scheduleSandboxRefresh(){
+    if(sandboxFrame)return;
+    sandboxFrame=requestAnimationFrame(()=>{
+      sandboxFrame=0;
+      if(!studio.open)return;
+      renderSandboxPillBadge();
+      if(studio.activeTab==='sandbox')document.getElementById('cs-sandbox-wrap')?.__renderLogs?.();
+    });
+  }
+
   function renderSandboxPillBadge() {
     const r = studio.currentRoom;
     const events = Array.isArray(r?.sandboxEvents) ? r.sandboxEvents : [];
@@ -1446,6 +1457,7 @@
   });
 
   function closeStudio({ clearWorkspaceFlag = true, immediate = false, fromPopstate = false, preserveWorkspaceSelection = false } = {}) {
+    if(sandboxFrame){cancelAnimationFrame(sandboxFrame);sandboxFrame=0;}
     if (studio.closeAnimTimer) {
       clearTimeout(studio.closeAnimTimer);
       studio.closeAnimTimer = 0;
@@ -2549,10 +2561,7 @@
           if (u) room.sandboxUrls = [u, ...room.sandboxUrls.filter((x) => x !== u)].slice(0, 12);
         }
       }
-      renderSandboxPillBadge();
-      if (studio.activeTab === 'sandbox' && typeof studio.refreshSandboxLive === 'function') {
-        studio.refreshSandboxLive();
-      }
+      scheduleSandboxRefresh();
     } else if (eventName === 'deliverable') {
       room.deliverable = payload;
       studio.selectedVersion = null;
@@ -12794,9 +12803,19 @@
     }
 
     if (studio.activeTab === 'sandbox') {
+      const mounted = $('#cs-sandbox-wrap',body);
+      if (mounted && mounted.__roomKey===r.id && mounted.__renderLogs) {
+        mounted.__renderLogs();
+        return;
+      }
+      const roomKey=r.id;
       const renderSandboxLogsOnly = (wrapRoot) => {
+        const r=studio.currentRoom;
+        if(!r || r.id!==roomKey || !wrapRoot.isConnected)return;
         const events = Array.isArray(r.sandboxEvents) ? r.sandboxEvents : [];
         const urls = Array.isArray(r.sandboxUrls) ? r.sandboxUrls : [];
+        const snapshot=JSON.stringify([studio.sandboxFilter,events,urls]);
+        if(wrapRoot.__lastSnapshot===snapshot)return;
         const runningCnt = events.filter((e) => e && e.status === 'running').length;
         const actors = [...new Set(events.map((e) => e?.actorName).filter(Boolean))];
         if (studio.sandboxFilter !== 'all' && !actors.includes(studio.sandboxFilter)) {
@@ -12858,13 +12877,12 @@
             stats.ontoggle=draw;
             draw();
           }
-          termEl.innerHTML = filtered.length
-            ? filtered.map((ev) => {
+          const renderRow = (ev) => {
                 const tStr = ev.ts ? new Date(ev.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
                 const durStr = Number.isFinite(ev.durationMs) ? `${ev.durationMs}ms` : '';
                 const exitStr = ev.exitCode !== null && ev.exitCode !== undefined ? `exit ${ev.exitCode}` : '';
                 const metaStr = [tStr, durStr, exitStr].filter(Boolean).join(' · ');
-                const dotCls = ev.status === 'running' ? 'running' : (ev.status === 'error' ? 'error' : 'done');
+                const dotCls = ev.status === 'running' ? 'running' : (['error','timeout'].includes(ev.status) ? 'error' : 'done');
                 return `
                   <div class="cs-sandbox-ev">
                     <div class="cs-sandbox-ev-head">
@@ -12879,9 +12897,40 @@
                     ${ev.outputPreview ? `<details><summary>输出详情 (${ev.outputPreview.length} 字)</summary><pre>${esc(ev.outputPreview)}</pre></details>` : ''}
                   </div>
                 `;
-              }).join('')
-            : '<div style="color:#94a3b8;padding:10px 4px;">暂无后台终端活动记录；模型调用命令、读写文件或跑测试后会实时出现在这里。</div>';
+          };
+          if(!filtered.length)termEl.innerHTML = '<div style="color:#94a3b8;padding:10px 4px;">暂无后台终端活动记录；模型调用命令、读写文件或跑测试后会实时出现在这里。</div>';
+          else {
+            const scroll=termEl.scrollTop;
+            const top=termEl.getBoundingClientRect().top;
+            const oldRows=Array.from(termEl.children);
+            const anchor=scroll>1 && oldRows.find(node=>node.getBoundingClientRect().bottom>top);
+            const offset=anchor && anchor.getBoundingClientRect().top;
+            const previous=new Map(oldRows.map(node=>[node.__eventKey,node]));
+            let cursor=termEl.firstElementChild;
+            for(const [i,ev] of filtered.entries()){
+              const key=ev.id?'id:'+ev.id:'row:'+i;
+              const signature=JSON.stringify(ev);
+              let node=previous.get(key);
+              if(!node || node.__signature!==signature){
+                const tpl=document.createElement('template');
+                tpl.innerHTML=renderRow(ev).trim();
+                const next=tpl.content.firstElementChild;
+                next.__eventKey=key;
+                next.__signature=signature;
+                if(node?.querySelector('details[open]'))next.querySelector('details')?.setAttribute('open','');
+                if(node===cursor)cursor=cursor.nextElementSibling;
+                node?.remove();
+                node=next;
+              }
+              if(node!==cursor)termEl.insertBefore(node,cursor);
+              cursor=node.nextElementSibling;
+            }
+            while(cursor){const next=cursor.nextElementSibling;cursor.remove();cursor=next;}
+            if(anchor && anchor.isConnected)termEl.scrollTop+=anchor.getBoundingClientRect().top-offset;
+            else if(scroll<=1)termEl.scrollTop=0;
+          }
         }
+        wrapRoot.__lastSnapshot=snapshot;
       };
 
       const savedUrl = validateSandboxPreviewUrl(studio.sandboxPreviewUrl) || '';
@@ -12961,7 +13010,8 @@
       };
       $('#cs-sb-close-frame', wrapRoot).onclick = () => openPreviewUrl('');
       $('#cs-sb-clear', wrapRoot).onclick = () => {
-        r.sandboxEvents = [];
+        if(studio.currentRoom?.id!==roomKey)return;
+        studio.currentRoom.sandboxEvents = [];
         renderSandboxPillBadge();
         renderSandboxLogsOnly(wrapRoot);
       };
@@ -12978,10 +13028,8 @@
         }
       });
 
-      studio.refreshSandboxLive = () => {
-        const curWrap = document.getElementById('cs-sandbox-wrap');
-        if (curWrap && studio.activeTab === 'sandbox') renderSandboxLogsOnly(curWrap);
-      };
+      wrapRoot.__roomKey=roomKey;
+      wrapRoot.__renderLogs=()=>renderSandboxLogsOnly(wrapRoot);
       renderSandboxLogsOnly(wrapRoot);
       return;
     }
@@ -18658,7 +18706,7 @@
   // Local knowledge, tools and automations may carry private text. Do not
   // retry a failed POST on another engine or follow an HTTP redirect.
   async function privateLocalApi(route, options = {}, retryAuth = true) {
-    if (!/^\/api\/collab\/comfy\/(?:kb|mcp|automation|compute|characters)\/[\w/-]+$/.test(route) || route.includes('..')) throw new Error('本机请求路径无效');
+    if (!/^\/api\/collab\/comfy\/(?:kb|mcp|automation|compute|characters|model-vault|env-doctor)\/[\w/-]+$/.test(route) || route.includes('..')) throw new Error('本机请求路径无效');
     const isReadMethod = !options.method || String(options.method).toUpperCase() === 'GET';
     await ensureDesktopCollabBridge({ force: !retryAuth });
     const isLoopbackBase = (base) => {
@@ -18726,12 +18774,7 @@
       const reader = res.body.getReader();
       const dec = new TextDecoder('utf-8');
       let buf = '', finalResult = null, streamErr = null;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split(/\r?\n/);
-        buf = lines.pop() || '';
+      const processLines = (lines) => {
         for (const line of lines) {
           const trimmed = line.trim();
           if (!trimmed.startsWith('data:')) continue;
@@ -18745,6 +18788,20 @@
             streamErr = Object.assign(new Error(ev.error || '流式生成失败'), { status: ev.status || 400 });
           }
         }
+      };
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split(/\r?\n/);
+          buf = lines.pop() || '';
+          processLines(lines);
+        }
+        buf += dec.decode();
+        if (buf.trim()) processLines(buf.split(/\r?\n/));
+      } finally {
+        reader.cancel().catch(() => {});
       }
       if (streamErr) throw streamErr;
       if (!finalResult || (finalResult.ok === false && !finalResult.run)) throw new Error(finalResult?.error || '本机流式请求未返回结果');

@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 export { CharacterError } from './character-card.js';
 import { parseCharacterPng, loreText, CharacterError, singleIllustration } from './character-card.js';
 import { localEndpoint } from '../local-knowledge/local-vectors.js';
-import { runLocalToolChat } from '../local-mcp/model-tools.js';
+import { runLocalToolChat, normalizeStrictAlternatingMessages, readOpenAISseStream } from '../local-mcp/model-tools.js';
 import { LOCAL_MODEL_URL, wakeLocalModel, isLocalModelUp } from '../local-model-wake.js';
 import {
   addCharacterMemory,
@@ -198,7 +198,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const cloudModel=String(input.cloudModel||key||'').trim().slice(0,160);
       if(!cloudModel||cloudModel==='cloud:custom')fail('请填写云端模型名（如 deepseek-chat）');
       const rawKey=typeof input.apiKey==='string'?input.apiKey.trim().slice(0,400):'';
-      const apiKey=rawKey || (bot.cloud?.apiKey || '');
+      let sameOrigin = false;
+      try { sameOrigin = Boolean(bot.cloud?.endpoint && new URL(endpoint).origin === new URL(bot.cloud.endpoint).origin); } catch {}
+      const apiKey=rawKey || (sameOrigin ? (bot.cloud?.apiKey || '') : '');
       bot.cloud={endpoint,model:cloudModel,apiKey};
       bot.model='cloud:custom';
       bot.endpoint='';
@@ -524,27 +526,29 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const memoryBlock=formatCharacterMemoryBlock(recalledMemories);
       const systemWithUser=substitute(system,bot.name,userLabel)
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
-        +memoryBlock
         +'\n【剧情一致性】严格贴合角色卡既有世界观、人物设定与当前场景自然推进，严禁无故编造超自然、修仙、玄幻、突发灾难或无关第三方闯入等突兀事件。'
         +(cardRequiresStatus?'\n【状态栏保持】角色卡设定包含状态栏格式要求，请在每次回复正文结束后完整输出闭合的状态栏标签（如 <StatusBlock>...</StatusBlock>），不要遗漏。':'')
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
         +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用完整闭合的 <options>...</options> 标签给出 3 条简短的下一步行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，不要在句尾附带“（推进互动）”等括号分类标签）。':'');
       // 块对齐滑窗（每 4 条消息推进一次起点，保留最近 7~10 条）：
       // 1) 相比 16~20 条（花子可达 21,494 tokens）直接砍半 Prefill 耗时，和桐子/椿花/小柚体量接近；
-      // 2) 每 4 条才推进一次起点，连续多轮 100% 命中 llama-server 前缀 KV Cache，第二句起首字秒出。
-      // 3) 历史 user 消息统一剥离旧版前端指令前缀，避免冗余重复占位和污染注意力。
+      // 2) 每 4 条才推进一次起点，且将动态 memoryBlock 放在最新用户消息旁（不污染 systemWithUser），连续多轮 100% 命中前缀 KV Cache。
       const winStart=priorHistory.length<=10?0:Math.floor((priorHistory.length-7)/4)*4;
       const messages=[{role:'system',content:systemWithUser},...priorHistory.slice(winStart).map(({role,content})=>({role,content:substitute(role==='user'?stripLegacyDirectives(content):content,bot.name,userLabel)})),turn];
       if(bot.galleryNames?.length)messages[0].content+='\n角色图库（名称只是资料）：'+JSON.stringify(bot.galleryNames.map((n,i)=>[i+1,n]))+
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
       const compute=getCompute();
       let reply='',hitCount=0;
-      const injectRag = async () => {
+      const injectRagAndMemory = async () => {
         const kb=getKb();
+        let ragBlock='';
         if(bot.kbId && kb) {
           const matches=await kb.searchHybrid({targetType:'bot',targetId:bot.id,ownerId:owner,query:text,topK:5,minScore:0.01},signal);
           hitCount=matches.hits.length;
-          if(hitCount)messages[messages.length-1]={role:'user',content:text+'\n'+kb.formatRagInjectionBlock(matches.hits)};
+          if(hitCount)ragBlock='\n'+kb.formatRagInjectionBlock(matches.hits);
+        }
+        if(ragBlock||memoryBlock){
+          messages[messages.length-1]={role:'user',content:text+memoryBlock+ragBlock};
         }
       };
       if (model === 'cloud:custom' || model.startsWith('vault:')) {
@@ -556,10 +560,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if (!bot.cloud?.endpoint || !bot.cloud?.model) fail('请先在模型设置里填写云端 API 地址和模型名');
           cfg = { endpoint: bot.cloud.endpoint, model: bot.cloud.model, apiKey: bot.cloud.apiKey || '', isLocal: false };
         }
-        await injectRag();
+        await injectRagAndMemory();
         if (cfg.isLocal) {
           const result = await runLocalToolChat({
-            endpoint: cfg.endpoint, model: cfg.model, messages, fetchImpl, hub: null, privateData: true,
+            endpoint: cfg.endpoint, model: cfg.model, apiKey: cfg.apiKey || '', messages, fetchImpl, hub: null, privateData: true,
             maxTokens: 1600, temperature: 0.72, topP: 0.9, minP: 0.05, repeatPenalty: 1.08, signal, onDelta: trackDelta,
           }).catch((err) => {
             if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型响应超时（超过 120 秒），请重试', 504);
@@ -569,17 +573,23 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           reply = result.reply;
         } else {
           const chatUrl = resolveCloudChatUrl(cfg.endpoint);
-          const headers = { 'Content-Type': 'application/json' };
+          const cloudMessages = normalizeStrictAlternatingMessages(messages);
+          const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' };
           if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
-          const timeout = AbortSignal.timeout(120000);
+          const postCloud = (wantStream) => fetchImpl(chatUrl, {
+            method: 'POST',
+            headers,
+            redirect: 'error',
+            signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
+            body: JSON.stringify({ model: cfg.model, messages: cloudMessages, max_tokens: 2048, temperature: 0.72, top_p: 0.9, stream: wantStream }),
+          });
           let resp;
           try {
-            resp = await fetchImpl(chatUrl, {
-              method: 'POST',
-              headers,
-              signal: AbortSignal.any([signal, timeout]),
-              body: JSON.stringify({ model: cfg.model, messages, max_tokens: 2048, temperature: 0.72, top_p: 0.9, stream: false }),
-            });
+            resp = await postCloud(true);
+            if ([400, 422, 501].includes(resp.status) && !signal.aborted) {
+              try { await resp.body?.cancel(); } catch {}
+              resp = await postCloud(false);
+            }
           } catch (err) {
             if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型响应超时，请稍后重试', 504);
             fail('无法连接云端模型接口，请检查 API 地址和网络', 502);
@@ -590,14 +600,49 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             if (resp.status === 429) fail('云端模型请求限流或额度不足（HTTP 429），请稍后再试', 502);
             fail('云端模型返回错误（HTTP ' + resp.status + '）', 502);
           }
-          const data = await resp.json().catch(() => null);
-          const msg = data?.choices?.[0]?.message;
-          if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
-          reply = extractCloudReply(msg);
+          const isSse = String(resp.headers.get('content-type') || '').includes('text/event-stream') && resp.body;
+          if (isSse) {
+            let emittedAny = false;
+            let sseReply = '';
+            let sseFailed = false;
+            try {
+              const sse = await readOpenAISseStream(resp, {
+                onDelta: (d) => {
+                  if (d) { emittedAny = true; trackDelta(d); }
+                },
+              });
+              sseReply = extractCloudReply({ content: sse.rawContent, reasoning_content: sse.rawReasoning });
+            } catch {
+              sseFailed = true;
+            }
+            if ((sseFailed || (!sseReply && !emittedAny)) && !emittedAny && !signal.aborted) {
+              let fallbackResp;
+              try {
+                fallbackResp = await postCloud(false);
+              } catch (err) {
+                if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型响应超时，请稍后重试', 504);
+                fail('无法连接云端模型接口，请检查 API 地址和网络', 502);
+              }
+              if (!fallbackResp.ok) fail('云端模型返回错误（HTTP ' + fallbackResp.status + '）', 502);
+              const data = await fallbackResp.json().catch(() => null);
+              const msg = data?.choices?.[0]?.message;
+              if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
+              reply = extractCloudReply(msg);
+            } else if (sseFailed && !sseReply) {
+              fail('云端流式响应意外中断，请重试', 502);
+            } else {
+              reply = sseReply;
+            }
+          } else {
+            const data = await resp.json().catch(() => null);
+            const msg = data?.choices?.[0]?.message;
+            if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
+            reply = extractCloudReply(msg);
+          }
         }
       } else if (model.startsWith('cli:')) {
         if (!cliBridge?.chat) fail('当前运行环境暂不支持订阅 CLI 模型，请更新桌面客户端', 503);
-        await injectRag();
+        await injectRagAndMemory();
         try {
           reply = await cliBridge.chat({ cliId: model, messages, signal, isTranslate: false });
         } catch (err) {
@@ -606,11 +651,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         }
         bot.endpoint = '';
       } else if (/^(group|pipe):/.test(model)) {
+        await injectRagAndMemory();
         if(!compute?.listFleetGatewayModels().some(m=>m.id===model))fail('请重新选择本机模型组');
         const result=await compute.executeFleetGroupChat({model,messages},{botId:bot.id,ownerId:owner,privateData:true,signal});
         if(result.x_tool_events?.some(e=>e.code==='model_unavailable'))fail('本机模型暂不可用',503);
         reply=result.choices[0].message.content;
-        hitCount=result.x_kb_sources?.length||0;
+        hitCount=result.x_kb_sources?.length||hitCount;
         bot.endpoint='';
       } else {
         const managed=/^(slot|engine):/.test(model);
@@ -646,7 +692,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           const woke=await wakeLocalModel({timeoutMs:150000});
           if(!woke)fail('本机模型启动失败，请在算力中枢检查实例状态',503);
         }
-        await injectRag();
+        await injectRagAndMemory();
         // 角色卡系统提示词明确禁止工具调用，传 hub:null 避免注入冗余 MCP 工具定义拖慢本机推理；
         // 同时将采样参数锁定在稳重生动的 RP 区间（避免 llama-server 默认 temperature=1.0 导致幻觉/串戏）
         const result=await runLocalToolChat({
@@ -685,7 +731,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         return {ok:true,messages:bot.messages.slice(-16),more:bot.messages.length>16,regenerated:true,hitCount};
       }
       bot.messages.push(turn,answer);
-      bot.messages=bot.messages.slice(-60);
+      while(bot.messages.length>64)bot.messages.splice(0,4);
       save(owner,bot);
       return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount};
       } finally {
@@ -789,6 +835,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         resp = await fetchImpl(chatUrl, {
           method: 'POST',
           headers,
+          redirect: 'error',
           signal,
           body: JSON.stringify({ model: cfg.model, messages, max_tokens: 4096, stream: false }),
         });
@@ -905,7 +952,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           const headers = { 'Content-Type': 'application/json' };
           if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
           const resp = await fetchImpl(resolveCloudChatUrl(cfg.endpoint), {
-            method: 'POST', headers, signal,
+            method: 'POST', headers, redirect: 'error', signal,
             body: JSON.stringify({ model: cfg.model, messages: promptMsgs, max_tokens: 512, temperature: 0.2, stream: false }),
           });
           if (!resp.ok) fail(`模型提炼记忆失败（HTTP ${resp.status}）`, 502);
@@ -1013,6 +1060,18 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         const index = Number(input.index);
         if (!Number.isInteger(index) || index < 1 || index > list.length) fail('图片编号无效');
         list.splice(index - 1, 1);
+        const shiftImageRefs = (msgs) => {
+          if (!Array.isArray(msgs)) return;
+          for (const m of msgs) {
+            if (!m || typeof m.image !== 'number') continue;
+            if (m.image === index) delete m.image;
+            else if (m.image > index) m.image -= 1;
+          }
+        };
+        shiftImageRefs(bot.messages);
+        if (Array.isArray(bot.sessions)) {
+          for (const s of bot.sessions) shiftImageRefs(s?.messages);
+        }
         persist(file, JSON.stringify(list));
         bot.galleryNames = list.map((p) => p.name);
         bot.updatedAt = Date.now();

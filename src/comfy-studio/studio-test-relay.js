@@ -4,10 +4,10 @@ import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 const mac=(secret,fields)=>createHmac('sha256',secret).update(JSON.stringify(fields)).digest('hex');
 const equal=(x,y)=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x)&&timingSafeEqual(Buffer.from(x),Buffer.from(y));
-const allowed=/^\/studio\/(?:available|state|polish|run|cancel|characters\/(?:overview|avatar|detail|model|import|chat)|(?:thumb|file|save)\/[\w.-]+)$/;
+const allowed=/^\/studio\/(?:available|state|polish|run|cancel|characters\/(?:overview|avatar|detail|model|import|chat|translate|memory)|(?:thumb|file|save)\/[\w.-]+)$/;
 const reject=(res,status)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:status===401?'请先登录 AC':'当前账号未连接到已授权的电脑'}))};
 async function read(req){
- const limit=req.url==='/studio/characters/import'?12*1024*1024:16384;
+ const limit=req.url==='/studio/characters/import'?12*1024*1024:(req.url==='/studio/characters/translate'?65536:16384);
  let b='';req.setEncoding('utf8');for await(const c of req){b+=c;if(b.length>limit)throw Error('limit')}return b;
 }
 export function testRelay({accounts,origin,pc,secret,botKey,handle,fetchFn=fetch}){
@@ -36,7 +36,9 @@ export function testRelay({accounts,origin,pc,secret,botKey,handle,fetchFn=fetch
    const sid=auth.sessionId,time=String(Date.now()),nonce=randomBytes(16).toString('hex');
    const headers={'x-studio-time':time,'x-studio-request':nonce,'x-studio-owner':id,'x-studio-session':sid,'x-studio-signature':mac(secret,[...fields,time,nonce,id,sid,gw.token]),'content-type':'application/json',origin:pc};
    if(range)headers.range=range;
-   const upstream=await fetchFn(pc+req.url,{method,headers,body:method==='POST'?raw:undefined,redirect:'error',signal:AbortSignal.timeout(120000)});
+   const clientAbort=new AbortController();
+   res.once('close',()=>{if(!res.writableEnded)clientAbort.abort();});
+   const upstream=await fetchFn(pc+req.url,{method,headers,body:method==='POST'?raw:undefined,redirect:'error',signal:AbortSignal.any([clientAbort.signal,AbortSignal.timeout(120000)])});
    if(auth.current()!==id){await upstream.body?.cancel();return reject(res,401)}
    res.setHeader('Cache-Control','private, no-store');
    for(const k of ['content-type','content-disposition','content-range','accept-ranges'])if(upstream.headers.has(k))res.setHeader(k,upstream.headers.get(k));

@@ -115,10 +115,12 @@
   }
 
   async function api(action, body) {
-    const bridge = window.AgentChatCollabStudio?.privateLocalApi;
+    const bridge = window.AgentChatCollabBridge?.privateLocalApi;
     if (!bridge) throw new Error('模型库需要在桌面端（本机引擎在线）打开配置');
-    const method = action === 'list' ? 'GET' : 'POST';
-    const res = await bridge('/api/collab/comfy/model-vault/' + action, method, body);
+    const opts = action === 'list'
+      ? { method: 'GET' }
+      : { method: 'POST', body: JSON.stringify(body || {}) };
+    const res = await bridge('/api/collab/comfy/model-vault/' + action, opts);
     if (!res?.ok) throw new Error(res?.error || '模型库请求失败');
     return res;
   }
@@ -251,6 +253,10 @@
         b.textContent = preset.label;
         b.title = preset.hint || '';
         b.onclick = () => {
+          const curEp = q('[data-mv-endpoint]').value.trim();
+          let originChanged = false;
+          try { originChanged = Boolean(curEp && new URL(curEp).origin !== new URL(preset.endpoint).origin); } catch { originChanged = true; }
+          if (q('[data-mv-id]').value && originChanged) resetForm();
           pWrap.querySelectorAll('.mv-preset-btn').forEach((x) => x.classList.remove('is-active'));
           b.classList.add('is-active');
           q('[data-mv-provider]').value = preset.id;

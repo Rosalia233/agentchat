@@ -260,3 +260,36 @@ test('research consent expires when room drops permission during prompt',async()
  assert.match(await ext.execute('web_search',{query:'demo'}),/未授权/);
  assert.equal(sent,false);
 });
+
+test('single file writes await checkpoint and preserve concurrent edits or cancellations',async t=>{
+ const workspaceDir=await fixture(t),file=path.join(workspaceDir,'demo.txt');
+ await fs.writeFile(file,'before');
+ const edit=extra=>executeCollabTool('edit_file',{path:'demo.txt',target:'before',replacement:'after'},{workspaceDir,...extra});
+ const controller=new AbortController();
+ await edit({signal:controller.signal,onBeforeWrite:async()=>{await new Promise(r=>setImmediate(r));controller.abort();}});
+ assert.equal(await fs.readFile(file,'utf8'),'before');
+ assert.match(await edit({onBeforeWrite:async()=>fs.writeFile(file,'external change')}),/重新读取/);
+ assert.equal(await fs.readFile(file,'utf8'),'external change');
+ await fs.writeFile(file,Buffer.from([255,0,65]));
+ assert.match(await edit(),/UTF-8/);
+ assert.deepEqual(await fs.readFile(file),Buffer.from([255,0,65]));
+ await fs.writeFile(file,'x'.repeat(5000));
+ assert.match(await executeCollabTool('edit_file',{path:'demo.txt',target:'x',replacement:'a'.repeat(2000),replace_all:true},{workspaceDir}),/超过 8 MB/);
+ assert.deepEqual(await fs.readdir(workspaceDir),['demo.txt']);
+});
+test('async checkpoint retains original bytes across repeated edits and deduplicates concurrent backups',async t=>{
+ const {createCheckpointManager}=await import('../platform-collab-hermes.js');
+ const root=await fixture(t),workspaceDir=path.join(root,'项目 space'),room={id:'local',workspaceDir};
+ const cp=createCheckpointManager(path.join(root,'data'));
+ await fs.mkdir(workspaceDir);
+ const file=path.join(workspaceDir,'a.txt');
+ await fs.writeFile(file,'original\r\n');
+ const save=()=>cp.recordBeforeWrite(room,'r',workspaceDir,file);
+ assert.deepEqual(await Promise.all([save(),save()]),[true,true]);
+ assert.equal(room.checkpoints[0].files.length,1);
+ for(const content of ['first','second'])
+   assert.match(await executeCollabTool('write_file',{path:'a.txt',content},{workspaceDir,onBeforeWrite:save}),/已写入/);
+ assert.equal(await fs.readFile(file,'utf8'),'second');
+ assert.equal(cp.rollbackCheckpoint(room,'r').ok,true);
+ assert.equal(await fs.readFile(file,'utf8'),'original\r\n');
+});

@@ -62,7 +62,7 @@ function extractReplyText(msg) {
   return reasoning;
 }
 
-function normalizeStrictAlternatingMessages(messages) {
+export function normalizeStrictAlternatingMessages(messages) {
   const sysParts = [];
   const conv = [];
   for (const m of messages || []) {
@@ -92,11 +92,113 @@ function normalizeStrictAlternatingMessages(messages) {
   return out;
 }
 
+export function createThinkTagFilter(onEmit) {
+  let buf = '';
+  let inThink = false;
+  const emit = (s) => {
+    if (!s || typeof onEmit !== 'function') return;
+    try { onEmit(s); } catch {}
+  };
+  const trailingTagPrefixLen = (str, tag) => {
+    const low = str.toLowerCase();
+    for (let len = Math.min(tag.length - 1, low.length); len >= 1; len--) {
+      if (tag.startsWith(low.slice(low.length - len))) return len;
+    }
+    return 0;
+  };
+  return {
+    push(delta) {
+      if (!delta) return;
+      buf += delta;
+      while (buf) {
+        const low = buf.toLowerCase();
+        if (!inThink) {
+          const idx = low.indexOf('<think>');
+          if (idx >= 0) {
+            emit(buf.slice(0, idx));
+            buf = buf.slice(idx + 7);
+            inThink = true;
+            continue;
+          }
+          const keep = trailingTagPrefixLen(buf, '<think>');
+          emit(buf.slice(0, buf.length - keep));
+          buf = keep ? buf.slice(buf.length - keep) : '';
+          break;
+        }
+        const closeIdx = low.indexOf('</think>');
+        if (closeIdx >= 0) {
+          buf = buf.slice(closeIdx + 8);
+          inThink = false;
+          continue;
+        }
+        const keep = trailingTagPrefixLen(buf, '</think>');
+        buf = keep ? buf.slice(buf.length - keep) : '';
+        break;
+      }
+    },
+    flush() {
+      if (!inThink && buf) emit(buf);
+      buf = '';
+    },
+  };
+}
+
+export async function readOpenAISseStream(resp, { onDelta = null } = {}) {
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder('utf-8');
+  const filter = createThinkTagFilter(onDelta);
+  let buf = '', rawContent = '', rawReasoning = '', tokens = 0;
+  const handleLines = (lines) => {
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const payloadStr = trimmed.slice(5).trim();
+      if (!payloadStr || payloadStr === '[DONE]') continue;
+      let chunk;
+      try { chunk = JSON.parse(payloadStr); } catch { continue; }
+      if (chunk?.error) {
+        throw Object.assign(new Error(chunk.error.message || '上游流式返回错误'), { sseError: true });
+      }
+      if (chunk?.usage?.completion_tokens) tokens = Number(chunk.usage.completion_tokens) || tokens;
+      const delta = chunk?.choices?.[0]?.delta;
+      if (!delta) continue;
+      const rText = typeof delta.reasoning_content === 'string'
+        ? delta.reasoning_content
+        : (typeof delta.reasoning === 'string' ? delta.reasoning : '');
+      if (rText) rawReasoning += rText;
+      let cText = typeof delta.content === 'string' ? delta.content : '';
+      if (!cText && Array.isArray(delta.content)) {
+        cText = delta.content.map((p) => (typeof p === 'string' ? p : (p?.text || ''))).join('');
+      }
+      if (cText) {
+        rawContent += cText;
+        filter.push(cText);
+      }
+    }
+  };
+  try {
+    while (true) {
+      const { done: eof, value } = await reader.read();
+      if (eof) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || '';
+      handleLines(lines);
+    }
+    buf += dec.decode();
+    if (buf.trim()) handleLines(buf.split(/\r?\n/));
+    filter.flush();
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  return { rawContent, rawReasoning, tokens };
+}
+
 // Session-local state is shared by all rounds, including calls in the same response.
 // The model sees only the current authorization snapshot. The hub rechecks on use.
 export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=globalThis.fetch, hub, privateData=false,
-  maxTokens=1024, temperature, topP, minP, repeatPenalty, signal, onDelta=null }) {
-  const base=localEndpoint(endpoint).href.replace(/\/+$/,'').replace(/\/v1$/,'');
+  maxTokens=1024, temperature, topP, minP, repeatPenalty, apiKey='', signal, onDelta=null }) {
+  const base=localEndpoint(endpoint).href.replace(/\/+$/,'').replace(/\/chat\/completions$/i,'').replace(/\/v1$/,'');
   privateData ||= messages.some(hasPrivateMarker);
   const history = normalizeStrictAlternatingMessages(messages);
   const events = [];
@@ -115,8 +217,10 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
       ...(Number.isFinite(topP) ? {top_p:topP} : {}),
       ...(table.size ? {tools:[...table.values()].map(t=>t.definition),tool_choice:'auto'} : {}),
     };
+    const reqHeaders = { 'Content-Type': 'application/json' };
+    if (apiKey) reqHeaders.Authorization = 'Bearer ' + apiKey;
     const sendCompletion = (payload) => fetchImpl(base + '/v1/chat/completions', {
-      method:'POST',headers:{'Content-Type':'application/json'},redirect:'error',
+      method:'POST',headers:reqHeaders,redirect:'error',
       signal:reqSignal,
       body:JSON.stringify(payload),
     });
@@ -159,41 +263,9 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
       throw Object.assign(new Error('本机模型调用失败 HTTP ' + resp.status + (detail ? ' · ' + detail.slice(0, 120) : '')), { httpStatus: resp.status });
     }
     if (wantStream && String(resp.headers.get('content-type') || '').includes('text/event-stream') && resp.body) {
-      const reader = resp.body.getReader();
-      const dec = new TextDecoder('utf-8');
-      let buf = '', rawContent = '', rawReasoning = '', inThink = false;
-      while (true) {
-        const { done: eof, value } = await reader.read();
-        if (eof) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split(/\r?\n/);
-        buf = lines.pop() || '';
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          const payloadStr = trimmed.slice(5).trim();
-          if (!payloadStr || payloadStr === '[DONE]') continue;
-          let chunk;
-          try { chunk = JSON.parse(payloadStr); } catch { continue; }
-          if (chunk?.usage?.completion_tokens) tokens = Number(chunk.usage.completion_tokens) || tokens;
-          const delta = chunk?.choices?.[0]?.delta;
-          if (!delta) continue;
-          if (typeof delta.reasoning_content === 'string') rawReasoning += delta.reasoning_content;
-          if (typeof delta.content === 'string' && delta.content) {
-            rawContent += delta.content;
-            // 流式过滤 <think>...</think> 思考段，仅把正文增量推给前端
-            let visible = delta.content;
-            if (visible.includes('<think>')) { inThink = true; visible = visible.split('<think>')[0]; }
-            if (inThink) {
-              if (visible.includes('</think>')) { inThink = false; visible = visible.split('</think>').slice(1).join(''); }
-              else if (delta.content.includes('</think>')) { inThink = false; visible = delta.content.split('</think>').slice(1).join(''); }
-              else visible = '';
-            }
-            if (visible) { try { onDelta(visible); } catch {} }
-          }
-        }
-      }
-      const finalText = extractReplyText({ content: rawContent, reasoning_content: rawReasoning });
+      const sse = await readOpenAISseStream(resp, { onDelta });
+      if (sse.tokens) tokens = sse.tokens;
+      const finalText = extractReplyText({ content: sse.rawContent, reasoning_content: sse.rawReasoning });
       return done(finalText);
     }
     const data=await resp.json();

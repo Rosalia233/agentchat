@@ -44,7 +44,9 @@ test('4z autofill only fills category=character triggers and never injects style
     { params: { positive: '1girl, blue hair, small horns, twintails, smiling' } },
     { inventory, loraMetaList, userText: '画一张阿比' },
   );
-  assert.match(planCharMissingTrig.patchInput.params.positive, /^abby,/i);
+  assert.match(planCharMissingTrig.runOverrides.positive, /^abby,/i);
+  assert.equal(planCharMissingTrig.patchInput.params,undefined);
+  assert.equal(planCharMissingTrig.hasRun,true);
 });
 
 test('4a multi-character split: does not split char+style, preserves shared traits, and clears empty patchInput.params', () => {
@@ -54,7 +56,9 @@ test('4a multi-character split: does not split char+style, preserves shared trai
     { inventory, loraMetaList, userText: '来张白丝阿比' },
   );
   assert.equal(Boolean(single.runOverrides?.batchItems), false);
-  assert.equal(single.hasMutation, true);
+  assert.equal(single.hasMutation, false);
+  assert.equal(single.runOverrides.positive,'abby, blue hair, @whitetoes, thick white stockings');
+  assert.equal(single.patchInput.params,undefined);
 
   const split = planComfyAction(
     baseWf,
@@ -119,4 +123,27 @@ test('4b batchRun autofills missing character trigger on every item when user na
   assert.equal(res.runOverrides.batchItems.length, 2);
   assert.ok(res.runOverrides.batchItems[0].positive.startsWith('afu, '), 'item 0 should prepend afu');
   assert.ok(res.runOverrides.batchItems[1].positive.startsWith('afu, '), 'item 1 should prepend afu');
+});
+
+test('named draw removes stale weighted or repeated tags even if only the wrong trigger survived',()=>{
+  const metadata=loraMetaList.map(m=>m.name==='abby.safetensors'?{...m,aliases:'阿比'}:m);
+  for(const positive of ['(1uruka:1.1), silver hair, blue eyes, halo, halo, smile','abby, (1uruka:1.1), silver hair, blue eyes, smile']){
+    const input={params:{positive,negative:'blur'},runWorkflow:true};
+    const plan=planComfyAction(baseWf,input,{inventory,loraMetaList:metadata,userText:'画一张阿比'});
+    assert.equal(input.params.positive,positive);
+    assert.equal(plan.hasMutation,false);
+    assert.equal(plan.runOverrides.batchItems,undefined);
+    assert.match(plan.runOverrides.positive,/abby.*blue eyes.*smile/);
+    assert.doesNotMatch(plan.runOverrides.positive,/halo|silver hair|1uruka|:1\.1/);
+    assert.equal(plan.runOverrides.negative,'blur');
+  }
+});
+test('explicit prompt persistence and group draws stay available',()=>{
+  const positive='abby, blue eyes';
+  const plan=planComfyAction(baseWf,{params:{positive},runWorkflow:true},{inventory,loraMetaList,userText:'画 abby 并保存为默认'});
+  assert.equal(plan.patchInput.params.positive,positive);
+  assert.equal(plan.hasMutation,true);
+  const group=planComfyAction(baseWf,{params:{positive:'abby, 1uruka, smile'},runWorkflow:true},{inventory,loraMetaList,userText:'abby 和朋友同框'});
+  assert.equal(group.runOverrides.batchItems,undefined);
+  assert.match(group.runOverrides.positive,/abby, 1uruka/);
 });

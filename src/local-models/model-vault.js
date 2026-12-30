@@ -105,6 +105,15 @@ export function isLoopbackEndpoint(endpoint) {
   }
 }
 
+function isSameEndpointOrigin(a, b) {
+  if (!a || !b) return false;
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 export function resolveChatCompletionsUrl(endpoint) {
   const clean = String(endpoint || '').replace(/\/+$/, '');
   if (/\/chat\/completions$/i.test(clean)) return clean;
@@ -210,7 +219,7 @@ export function createModelVault({ dataDir, getCompute = null, cliBridge = null,
     const fallbackName = `${VAULT_PRESETS.find((p) => p.id === provider)?.label || '自定义方案'} · ${model}`;
     const name = String(input.name || '').trim().slice(0, 80) || fallbackName.slice(0, 80);
 
-    let apiKey = existing?.apiKey || '';
+    let apiKey = existing && isSameEndpointOrigin(endpoint, existing.endpoint) ? (existing.apiKey || '') : '';
     if (input.clearApiKey === true) {
       apiKey = '';
     } else if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
@@ -259,9 +268,10 @@ export function createModelVault({ dataDir, getCompute = null, cliBridge = null,
 
     endpoint = input.endpoint ? sanitizeVaultEndpoint(input.endpoint) : saved?.endpoint;
     model = String(input.model || saved?.model || '').trim().slice(0, 160);
+    const sameOriginSaved = saved && endpoint && isSameEndpointOrigin(endpoint, saved.endpoint);
     apiKey = typeof input.apiKey === 'string' && input.apiKey.trim()
       ? input.apiKey.trim().slice(0, 600)
-      : (saved?.apiKey || '');
+      : (sameOriginSaved ? (saved.apiKey || '') : '');
 
     if (!endpoint) fail('请先填写 API 地址');
     if (!model) fail('请先填写模型名称');
@@ -277,6 +287,7 @@ export function createModelVault({ dataDir, getCompute = null, cliBridge = null,
       resp = await fetchImpl(url, {
         method: 'POST',
         headers,
+        redirect: 'error',
         signal: timeout,
         body: JSON.stringify({
           model,
@@ -330,9 +341,10 @@ export function createModelVault({ dataDir, getCompute = null, cliBridge = null,
     const refId = String(input.id || '').replace(/^vault:/, '').trim();
     const saved = refId ? resolve(refId) : null;
     const endpoint = input.endpoint ? sanitizeVaultEndpoint(input.endpoint) : saved?.endpoint;
+    const sameOriginSaved = saved && endpoint && isSameEndpointOrigin(endpoint, saved.endpoint);
     const apiKey = typeof input.apiKey === 'string' && input.apiKey.trim()
       ? input.apiKey.trim().slice(0, 600)
-      : (saved?.apiKey || '');
+      : (sameOriginSaved ? (saved.apiKey || '') : '');
     if (!endpoint) fail('请先填写 API 地址');
 
     const url = resolveModelsListUrl(endpoint);
@@ -341,7 +353,7 @@ export function createModelVault({ dataDir, getCompute = null, cliBridge = null,
 
     let resp;
     try {
-      resp = await fetchImpl(url, { method: 'GET', headers, signal: AbortSignal.timeout(12000) });
+      resp = await fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(12000) });
     } catch {
       fail('无法拉取模型列表，请检查接口地址与网络状态', 502);
     }

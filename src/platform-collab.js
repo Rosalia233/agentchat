@@ -20197,25 +20197,30 @@ export function createCollabRoutes({
       const fix = review.fix || {};
       const liveWf = comfyStudio.findOwnerWorkflow(uidStr, sourceRecord.workflowId);
       if (liveWf && (fix.positive_add?.length || fix.negative_add?.length || fix.positive_remove?.length)) {
-        let pos = String(liveWf.params?.positive || '');
+        const wasOneShot = Boolean(sourceRecord.runOverrides?.positive && !sourceRecord.hasMutation);
+        const origJob = sourceRecord.jobId ? comfyStudio.findOwnerJob?.(uidStr, sourceRecord.jobId) : null;
+        let pos = String(sourceRecord.runOverrides?.positive || origJob?.recipe?.positive || liveWf.params?.positive || '');
         for (const rm of fix.positive_remove || []) { if (rm) pos = pos.split(rm).join(''); }
         if (fix.positive_add?.length) pos = `${pos.replace(/,\s*$/, '')}, ${fix.positive_add.join(', ')}`;
-        let neg = String(liveWf.params?.negative || '');
+        let neg = String(sourceRecord.runOverrides?.negative || origJob?.recipe?.negative || liveWf.params?.negative || '');
         if (fix.negative_add?.length) neg = `${neg.replace(/,\s*$/, '')}, ${fix.negative_add.join(', ')}`;
         pos = pos.replace(/^(\s*,\s*)+|,\s*,/g, ', ').trim();
         neg = neg.replace(/^(\s*,\s*)+|,\s*,/g, ', ').trim();
         fixRecord = {
           id: uid('ca'), kind: 'forward', workflowId: sourceRecord.workflowId,
           workflowName: String(liveWf.name || sourceRecord.workflowName || ''),
-          status: 'pending', risk: 'low', hasMutation: true, hasRun: false,
+          status: 'pending', risk: 'low', hasMutation: !wasOneShot, hasRun: wasOneShot,
           summary: `看图修正建议：${String(review.summary_zh || '').slice(0, 120)}`,
           ops: [
-            ...(fix.positive_add?.length || fix.positive_remove?.length ? [{ type: 'patch_params', field: 'positive', risk: 'low', text: `正向：${fix.positive_add?.length ? `补充 ${fix.positive_add.join('、')}` : ''}${fix.positive_remove?.length ? ` 移除 ${fix.positive_remove.join('、')}` : ''}` }] : []),
-            ...(fix.negative_add?.length ? [{ type: 'patch_params', field: 'negative', risk: 'low', text: `负向：补充 ${fix.negative_add.join('、')}` }] : []),
+            ...(fix.positive_add?.length || fix.positive_remove?.length ? [{ type: wasOneShot ? 'run_workflow' : 'patch_params', field: 'positive', risk: wasOneShot ? 'high' : 'low', text: `正向：${fix.positive_add?.length ? `补充 ${fix.positive_add.join('、')}` : ''}${fix.positive_remove?.length ? ` 移除 ${fix.positive_remove.join('、')}` : ''}` }] : []),
+            ...(fix.negative_add?.length ? [{ type: wasOneShot ? 'run_workflow' : 'patch_params', field: 'negative', risk: wasOneShot ? 'high' : 'low', text: `负向：补充 ${fix.negative_add.join('、')}` }] : []),
           ],
           ignored: [], conflictDiff: [],
-          patchInput: { params: { positive: pos, negative: neg } },
-          runOverrides: { promptHint: String(sourceRecord.runOverrides?.promptHint || '').slice(0, 2000) },
+          patchInput: wasOneShot ? {} : { params: { positive: pos, negative: neg } },
+          runOverrides: {
+            promptHint: String(sourceRecord.runOverrides?.promptHint || '').slice(0, 2000),
+            ...(wasOneShot ? { positive: pos, negative: neg } : {}),
+          },
           baseHash: computeWorkflowActionHash(liveWf), baseRevision: getWorkflowRevision(liveWf),
           afterHash: '', afterRevision: 0, before: snapshotWorkflowForUndo(liveWf),
           reversible: true, createdAt: Date.now(), appliedAt: 0,

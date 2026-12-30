@@ -213,13 +213,25 @@ export function createCheckpointManager(collabDir) {
     return path.join(cpRoot, String(roomId || 'room'), String(runId || 'run'));
   }
 
-  function recordBeforeWrite(room, runId, workspaceDir, absPath) {
+  const pendingBackups=new Map();
+  async function recordBeforeWrite(room,runId,workspaceDir,absPath) {
+    if(!room || !runId || !workspaceDir || !absPath)return false;
+    const key=JSON.stringify([room.id,runId,path.resolve(absPath)]);
+    if(pendingBackups.has(key))return pendingBackups.get(key);
+    const saving=saveBeforeWrite(room,runId,workspaceDir,absPath);
+    pendingBackups.set(key,saving);
+    try{return await saving;}finally{pendingBackups.delete(key);}
+  }
+
+  async function saveBeforeWrite(room, runId, workspaceDir, absPath) {
     if (!room || !runId || !workspaceDir || !absPath) return false;
     try {
-      if (!fs.existsSync(workspaceDir)) return false;
-      const rootReal = fs.realpathSync(workspaceDir);
+      const io=fs.promises;
+      const rootReal = await io.realpath(workspaceDir);
       const target = path.resolve(String(absPath));
-      const rel = path.relative(rootReal, target);
+      const rel = path.relative(workspaceDir,target);
+      const stat=await io.lstat(target).catch(e=>{if(e.code!=='ENOENT')throw e;return null;});
+      if(stat && (!stat.isFile() || path.relative(path.join(rootReal,rel),await io.realpath(target))))return false;
       if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
         return false;
       }
@@ -234,21 +246,19 @@ export function createCheckpointManager(collabDir) {
         while (room.checkpoints.length > 10) {
           const evicted = room.checkpoints.shift();
           if (evicted?.id) {
-            try { fs.rmSync(roomCpDir(room.id, evicted.id), { recursive: true, force: true }); } catch {}
+            void io.rm(roomCpDir(room.id, evicted.id), { recursive: true, force: true }).catch(()=>{});
           }
         }
       }
       if (cp.files.some((f) => f.relPath === relNorm)) return true;
 
       const dir = roomCpDir(room.id, runId);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      await io.mkdir(dir, { recursive: true, mode: 0o700 });
 
-      const existed = fs.existsSync(target) && fs.statSync(target).isFile();
-      if (existed) {
-        const stat = fs.statSync(target);
+      if (stat) {
         if (stat.size > 8 * 1024 * 1024) return false;
         const backupFile = `${crypto.createHash('sha256').update(relNorm).digest('hex').slice(0, 16)}.bak`;
-        fs.copyFileSync(target, path.join(dir, backupFile));
+        await io.copyFile(target, path.join(dir, backupFile));
         cp.files.push({ relPath: relNorm, existed: true, size: stat.size, backupFile });
       } else {
         cp.files.push({ relPath: relNorm, existed: false, size: 0, backupFile: '' });

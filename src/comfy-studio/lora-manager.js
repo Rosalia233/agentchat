@@ -1238,16 +1238,21 @@ function promptParts(value) {
 // 构图/景别/质量前缀词：始终保留在最前排，不被角色外貌/微调词挤到后面导致切脚或全身变半身。
 const LEADING_FRAMING_TAG_RE = /^(?:masterpiece|best quality|newest|very aesthetic|amazing quality|highres|absurdres|score_\d+(?:_up)?|full body|wide shot|long shot|medium shot|cowboy shot|upper body|lower body|portrait|close-?up|dutch angle|from above|from below|from side|from behind|back view|side view|front view|three-?quarter view|entire body in frame|head to toe|feet visible|solo|1girl|1boy|one girl|one boy)$/i;
 
-function normalizeTagKey(tag) {
-  return String(tag || '').toLowerCase().replace(/\s+/g, ' ').trim();
+function stripTagWeightWrapper(tag) {
+  let s = String(tag || '').trim();
+  while ((s.startsWith('(') && s.endsWith(')')) || (s.startsWith('[') && s.endsWith(']'))) {
+    s = s.slice(1, -1).trim();
+  }
+  s = s.replace(/:\s*[-+]?\d*(?:\.\d+)?\s*$/, '').trim();
+  return s;
 }
 
-function stripTagWeightWrapper(tag) {
-  return String(tag || '').replace(/^[\(\[]+|[\)\]]+(?::[\d.]+)?$/g, '').trim();
+function normalizeTagKey(tag) {
+  return stripTagWeightWrapper(tag).toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function isLeadingAnchorTag(tag, triggerSet) {
-  const bare = normalizeTagKey(stripTagWeightWrapper(tag));
+  const bare = normalizeTagKey(tag);
   if (!bare) return false;
   return LEADING_FRAMING_TAG_RE.test(bare) || triggerSet.has(bare);
 }
@@ -1267,16 +1272,33 @@ function buildTriggerKeySet(matchedCharacters = []) {
 // 当本轮正向提示词明确表达「解衣/敞领/露胸/裸露」或「换装」意图时，
 // 角色卡的固定词(fixedPrompt)、固定负向(fixedNegative)与原皮服装(appearance)中与本次意图冲突的服装/遮挡项自动让路，
 // 仅保留体貌特征（发色/瞳色/兽耳/身材比例），日常画原皮时则照常完整注入。
-const REVEAL_INTENT_RE = /\b(unbuttoned|open\s+shirt|open\s+collar|open\s+clothes|open\s+jacket|open\s+coat|open\s+front|cleavage|exposed\s+chest|exposed\s+breasts|breasts\s+out|clothes\s+pull|shirt\s+pull|pulling\s+down|undressing|topless|nude|naked|nipples?|areolae?|see-through|sheer|translucent|lingerie|underwear|bra|panties|bikini|swimsuit|micro\s+bikini|bath\s+towel|towel|bare\s+shoulders|off-shoulder|sideboob|underboob|boob\s+window|chest\s+cutout|cleavage\s+cutout|sweaty\s+chest|no\s+bra|no\s+panties)\b/i;
-const OUTFIT_CHANGE_RE = /\b(bikini|swimsuit|one-piece\s+swimsuit|school\s+swimsuit|maid|kimono|yukata|school\s+uniform|sailor\s+uniform|serafuku|pajamas|nightgown|hoodie|sweater|t-shirt|sundress|evening\s+dress|wedding\s+dress|bunny\s+girl|playboy\s+bunny|cheongsam|china\s+dress|qipao|lingerie|gym\s+uniform|tracksuit|sportswear|apron|naked|nude|bath\s+towel|towel|casual\s+clothes|streetwear|cosplay|santa\s+costume|nurse|office\s+lady|suit)\b/i;
-const CLOTHING_OR_COVER_TAG_RE = /\b(leotard|bodysuit|fully\s+covered|covered\s+chest|opaque|necktie|tie|bowtie|collar|waist\s+cape|cape|cloak|jacket|coat|shirt|blouse|dress|skirt|uniform|apron|armor|armored|gauntlets|epaulettes|gloves|thighhighs|stockings|pantyhose|tights|socks|shoes|boots|heels|panties|bra|swimsuit|bikini|fabric|clothes|outfit|vest|hoodie|sweater|shorts|pants|trousers|hat|tiara|ribbon|bow|choker)\b/i;
-const ANTI_REVEAL_NEG_RE = /\b(exposed\s+chest|exposed\s+breasts|cleavage|nipples?|areolae?|see-through|sheer|translucent|nude|naked|topless|nsfw|underwear|lingerie|bra|panties|underboob|sideboob|bare\s+chest|open\s+collar|unbuttoned)\b/i;
+const REVEAL_INTENT_RE = /\b(unbuttoned|open\s+(?:shirt|collar|clothes|blouse|dress|robe|jacket|coat|front)|cleavage|exposed\s+(?:chest|breasts?)|breasts?\s+out|shirt\s+lift|skirt\s+lift|clothes\s+pull|shirt\s+pull|pulling\s+down|undressing|topless|nude|nudity|naked|bottomless|nsfw|lewd|nipples?|areolae?|see-through|sheer|translucent|lingerie|underwear|bra|panties|bikini|swimsuit|school\s+swimsuit|micro\s+bikini|bath\s+towel|bare\s+chest|bare\s+back|sideboob|underboob|boob\s+window|chest\s+cutout|cleavage\s+cutout|sweaty\s+chest|no\s+bra|no\s+panties)\b|(?:解衣|解开|敞领|敞开|露胸|乳沟|全裸|半裸|裸体|死库水|泳装|泳衣|比基尼|内衣|浴巾|透视)/i;
+const OUTFIT_CHANGE_TERM_RE = /\b(bikini|swimsuit|one-piece\s+swimsuit|school\s+swimsuit|maid|kimono|yukata|school\s+uniform|sailor\s+uniform|serafuku|pajamas|nightgown|hoodie|sweater|t-shirt|sundress|evening\s+dress|wedding\s+dress|bunny\s+girl|playboy\s+bunny|cheongsam|china\s+dress|qipao|lingerie|gym\s+uniform|tracksuit|sportswear|apron|naked|nude|nudity|bath\s+towel|towel|casual\s+clothes|streetwear|cosplay|santa\s+costume|nurse|office\s+lady|suit)\b|(?:死库水|泳装|泳衣|比基尼|女仆装|和服|旗袍|礼服|睡衣|校服|水手服|内衣|浴巾|换装|兔女郎)/gi;
+const CHEST_COVER_TAG_RE = /\b(fully\s+covered|covered\s+chest|chest\s+fabric|opaque|leotard|bodysuit|necktie|tie|bowtie|collar|shirt|blouse|bra|vest|modest|buttoned)\b/i;
+const FULL_OUTFIT_TAG_RE = /\b(leotard|bodysuit|fully\s+covered|covered\s+chest|chest\s+fabric|opaque|necktie|tie|bowtie|collar|waist\s+cape|cape|cloak|jacket|coat|shirt|blouse|dress|skirt|uniform|apron|armor|armored|gauntlets|epaulettes|gloves|thighhighs|stockings|pantyhose|tights|socks|shoes|boots|heels|panties|bra|swimsuit|bikini|fabric|clothes|outfit|vest|hoodie|sweater|shorts|pants|trousers|hat|tiara|choker)\b/i;
+const HAIR_ACCESSORY_RE = /\bhair\s*(?:ribbon|bow|tie|clip|pin|ornament|band)\b/i;
+const ANTI_REVEAL_NEG_RE = /\b(exposed\s+(?:chest|breasts?)|cleavage(?:\s+cutout)?|chest\s+cutout|boob\s+window|nipples?|areolae?|see-through|sheer|translucent|nude|nudity|naked|topless|nsfw|underwear|lingerie|bra|panties|underboob|sideboob|bare\s+(?:chest|shoulders)|open\s+collar|unbuttoned|swimsuit|bikini|sleeveless)\b/i;
 
-function detectPromptOutfitIntent(positive = '') {
-  const pos = String(positive || '');
+function detectPromptOutfitIntent(positive = '', matchedCharacters = []) {
+  const normPos = String(positive || '').replace(/_/g, ' ');
+  const canonBlob = (Array.isArray(matchedCharacters) ? matchedCharacters : [])
+    .map((c) => `${c?.appearance || ''} ${c?.fixedPrompt || ''}`)
+    .join(' ')
+    .replace(/_/g, ' ')
+    .toLowerCase();
+  let wantsOutfitChange = false;
+  const matches = normPos.match(OUTFIT_CHANGE_TERM_RE) || [];
+  for (const rawTerm of matches) {
+    const t = rawTerm.trim().toLowerCase();
+    // 只有不是角色卡自身原本固有服装词时，才视作「换装」意图（避免女仆角色画原皮时自清服装）
+    if (t && !canonBlob.includes(t)) {
+      wantsOutfitChange = true;
+      break;
+    }
+  }
   return {
-    wantsReveal: REVEAL_INTENT_RE.test(pos),
-    wantsOutfitChange: OUTFIT_CHANGE_RE.test(pos),
+    wantsReveal: REVEAL_INTENT_RE.test(normPos),
+    wantsOutfitChange,
   };
 }
 
@@ -1284,7 +1306,11 @@ function shouldSkipTagForIntent(tag, intent, positiveKeys) {
   const k = normalizeTagKey(tag);
   if (!k) return true;
   if (positiveKeys?.has(k)) return true;
-  if ((intent.wantsReveal || intent.wantsOutfitChange) && CLOTHING_OR_COVER_TAG_RE.test(tag)) {
+  const cleanTag = stripTagWeightWrapper(tag).replace(/_/g, ' ');
+  if (intent.wantsOutfitChange && !HAIR_ACCESSORY_RE.test(cleanTag) && FULL_OUTFIT_TAG_RE.test(cleanTag)) {
+    return true;
+  }
+  if (intent.wantsReveal && CHEST_COVER_TAG_RE.test(cleanTag)) {
     return true;
   }
   return false;
@@ -1294,7 +1320,7 @@ export function applyFixedCharacterPrompts(positive, matchedCharacters = []) {
   if (!matchedCharacters.some((card) => card.fixedPrompt)) return positive;
   const parts = promptParts(positive);
   const seen = new Set(parts.map(normalizeTagKey));
-  const intent = detectPromptOutfitIntent(positive);
+  const intent = detectPromptOutfitIntent(positive, matchedCharacters);
   const additions = [];
   for (const card of matchedCharacters) {
     for (const tag of promptParts(card.fixedPrompt)) {
@@ -1321,16 +1347,20 @@ export function applyFixedCharacterNegative(negative, matchedCharacters = [], po
   if (!matchedCharacters.some((card) => card.fixedNegative)) return negative;
   const base = String(negative || '').trim();
   const seen = new Set(promptParts(base).map(normalizeTagKey));
-  const posKeys = new Set(promptParts(positive).map(normalizeTagKey));
-  const intent = detectPromptOutfitIntent(positive);
+  const posNormParts = promptParts(positive).map(normalizeTagKey).filter(Boolean);
+  const posKeys = new Set(posNormParts);
+  const posSpace = ` ${posNormParts.join(' , ')} `;
+  const intent = detectPromptOutfitIntent(positive, matchedCharacters);
   const additions = [];
   for (const card of matchedCharacters) {
     for (const tag of promptParts(card.fixedNegative)) {
       const key = normalizeTagKey(tag);
       if (!key || seen.has(key)) continue;
-      // 正向词已经明确要的标签，绝不能被固定负向词反手压掉
-      if (posKeys.has(key)) continue;
-      if (intent.wantsReveal && ANTI_REVEAL_NEG_RE.test(tag)) continue;
+      // 正向词已经明确要的标签（含子词组如 school swimsuit vs swimsuit），绝不能被固定负向词反手压掉
+      if (posKeys.has(key) || posNormParts.some((pk) => pk === key || pk.includes(` ${key}`) || pk.includes(`${key} `))) continue;
+      const cleanTag = stripTagWeightWrapper(tag).replace(/_/g, ' ');
+      if ((intent.wantsReveal || intent.wantsOutfitChange) && ANTI_REVEAL_NEG_RE.test(cleanTag)) continue;
+      if (key.length >= 4 && posSpace.includes(` ${key} `)) continue;
       additions.push(tag);
       seen.add(key);
     }
@@ -1351,7 +1381,7 @@ export function composeCharacterPromptInjection(positive = '', {
   matchedCharacters = [],
 } = {}) {
   const parts = promptParts(positive);
-  const intent = detectPromptOutfitIntent(positive);
+  const intent = detectPromptOutfitIntent(positive, matchedCharacters);
   const triggerSet = buildTriggerKeySet(matchedCharacters);
   for (const t of Array.isArray(missingTriggers) ? missingTriggers : []) {
     const k = normalizeTagKey(t);
@@ -1365,7 +1395,7 @@ export function composeCharacterPromptInjection(positive = '', {
   const leadFraming = [];
   const leadTriggers = [];
   for (const p of parts.slice(0, splitIdx)) {
-    const bare = normalizeTagKey(stripTagWeightWrapper(p));
+    const bare = normalizeTagKey(p);
     if (triggerSet.has(bare)) leadTriggers.push(p);
     else leadFraming.push(p);
   }
@@ -1689,14 +1719,14 @@ export function unwrapCharacterTriggerWeights(positive = '', matchedCharacters =
 }
 
 export function stripTermsFromPositive(positive = '', terms = []) {
-  const drop = new Set((terms || []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean));
+  const drop = new Set((terms || []).map(normalizeTagKey).filter(Boolean));
   if (!drop.size) return String(positive || '');
-  const parts = String(positive || '').split(',');
+  const parts = promptParts(positive);
   const kept = parts.filter((p) => {
-    const inner = p.replace(/^[\(\[]+|[\)\]]+:?[\d.]*$/g, '').trim().toLowerCase();
-    return !drop.has(inner) && !drop.has(p.trim().toLowerCase());
+    const inner = normalizeTagKey(p);
+    return !drop.has(inner) && !drop.has(String(p || '').trim().toLowerCase());
   });
-  return kept.join(',').replace(/,\s*,/g, ',').replace(/^\s*,|,\s*$/g, '');
+  return kept.join(', ').replace(/,\s*,/g, ',').replace(/^\s*,|,\s*$/g, '');
 }
 
 /**

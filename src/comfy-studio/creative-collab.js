@@ -906,6 +906,7 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     const rawOv = typeof p.runWorkflow === 'object' ? p.runWorkflow : {};
     const ov = {};
     if (typeof rawOv.positive === 'string' && rawOv.positive.trim()) ov.positive = trimStr(rawOv.positive, 4000);
+    if (typeof rawOv.negative === 'string') ov.negative = trimStr(rawOv.negative, 4000);
     if (rawOv.seed !== undefined && Number.isFinite(Number(rawOv.seed))) ov.seed = Math.round(Number(rawOv.seed));
     const ovSteps = clampRoundStep(rawOv.steps, 1, 80, 1);
     if (ovSteps !== undefined) ov.steps = ovSteps;
@@ -938,7 +939,9 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
   }
 
   // 5c. 点名角色卡出图默认走「一次性出图」（2026-12-30）：不把角色提示词写脏工作流固定词，出完工作流自动保持初版固定词
-  if (hasRun && !runOverrides?.batchItems?.length && patchInput?.params && (patchInput.params.positive || patchInput.params.negative)) {
+  const hasPosProp = Boolean(patchInput?.params && Object.prototype.hasOwnProperty.call(patchInput.params, 'positive'));
+  const hasNegProp = Boolean(patchInput?.params && Object.prototype.hasOwnProperty.call(patchInput.params, 'negative'));
+  if (hasRun && !runOverrides?.batchItems?.length && patchInput?.params && (hasPosProp || hasNegProp)) {
     const ut = String(userText || '');
     const wantsPersistPrompt = /(保存(为|成)?默认|永久修改|改(成|为)默认|写进工作流|覆盖固定词)/i.test(ut);
     const posCandidate = String(patchInput.params.positive || '');
@@ -948,14 +951,14 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     );
     if (hitCharInPrompt && !wantsPersistPrompt) {
       runOverrides = { ...(runOverrides || {}) };
-      if (patchInput.params.positive) {
+      if (hasPosProp) {
         runOverrides.positive = patchInput.params.positive;
         delete patchInput.params.positive;
         for (let idx = ops.length - 1; idx >= 0; idx -= 1) {
           if (ops[idx]?.type === 'patch_params' && ops[idx]?.field === 'positive') ops.splice(idx, 1);
         }
       }
-      if (patchInput.params.negative) {
+      if (hasNegProp) {
         runOverrides.negative = patchInput.params.negative;
         delete patchInput.params.negative;
         for (let idx = ops.length - 1; idx >= 0; idx -= 1) {
@@ -1200,28 +1203,25 @@ export function sanitizeComfyActionForViewer(record) {
 }
 
 export const COMFY_ACTION_PROTOCOL = [
-  '【创作工作流直接调整协议 v2（通用协议，适用于全部 AI 模型 / CLI）】',
-  '- 当用户明确要求修改提示词、采样步数、CFG、分辨率、放大(HiRes)、分块VAE、显存适配、挂载/调整/移除本机 LoRA，或希望你给出一套调参/出图/批量出图/长视频方案时，请在中文说明后于回复末尾附上一个 ```comfy-action``` JSON 块：',
+  '【创作工作流直接调整协议 v2（通用协议）】',
+  '- 用户要求改提示词、调参、挂/改本机 LoRA、出图、批量出图或长视频时，先中文说明并在末尾附 ```comfy-action``` JSON 块：',
   '```comfy-action',
   '{',
-  '  "summary": "一句话说明调整内容",',
+  '  "summary": "一句话说明",',
   '  "params": { "positive": "...", "negative": "...", "width": 1024, "height": 1536, "steps": 12, "cfg": 4.5, "sampler": "dpmpp_2m_sde_gpu", "scheduler": "sgm_uniform", "seed": -1, "tiledVae": true, "clipDevice": "cpu", "hiresEnabled": true, "hiresScale": 1.3, "hiresSteps": 4, "hiresDenoise": 0.45, "length": 49, "fps": 16, "videoSegments": 1, "lightx2vEnabled": true },',
-  '  "loras": [{ "action": "add|remove|set_strength|toggle|clear", "name": "必须与【本机可用 LoRA 清单】完全一致的文件名", "strength": 0.75, "triggerWords": "..." }],',
-  '  "loraMeta": [{ "name": "角色卡LoRA名", "fixedPrompt": "正向微调(身材/腿袜，勿抄默认外观)", "fixedNegative": "负向排除(如ponytail,see-through)" }],',
+  '  "loras": [{ "action": "add|remove|set_strength|toggle|clear", "name": "清单内文件名", "strength": 0.75, "triggerWords": "..." }],',
+  '  "loraMeta": [{ "name": "角色LoRA", "fixedPrompt": "正向微调(勿抄默认外观)", "fixedNegative": "负向排除" }],',
   '  "autoAdapt": false,',
   '  "runWorkflow": false,',
-  '  "batchRun": { "items": [{ "label": "方案/角色名", "positive": "完整英文提示词（构图+角色触发词开头）", "negative": "可选" }] },',
-  '  "directorLongVideo": { "mode": "full_auto|keyframes_only", "length": 49, "keyframes": [{ "prompt": "英文关键帧1", "hardCut": false }, { "prompt": "英文关键帧2" }], "transitions": [{ "prompt": "镜1→镜2英文过渡词", "hardCut": false }] }',
+  '  "batchRun": { "items": [{ "label": "方案/角色名", "positive": "构图+触发词+标签", "negative": "可选" }] },',
+  '  "directorLongVideo": { "mode": "full_auto|keyframes_only", "length": 49, "keyframes": [{ "prompt": "英文关键帧", "hardCut": false }], "transitions": [{ "prompt": "过渡词", "hardCut": false }] }',
   '}',
   '```',
-  '- 通用规则与安全红线：',
-  '  1. 所有字段可选，只填需修改项；长视频只填 `directorLongVideo`（2~12 张 `keyframes` 与 `transitions`），勿将生图 LoRA 挂到视频工作流。',
-  '  2. **锁定用户 LoRA 链**：严禁擅自输出 `loras` 增删或改权重，仅在用户明确点名改 LoRA/权重时才允许输出（文件名须与清单一致）。',
-  '  3. 需用户拍板的改词、调参或出图一律输出 ```comfy-action``` 卡（勿纯文字追问）；含出图或改节点时切勿谎称已完成。',
-  '  4. 多角色或多方案出图须输出单张 `batchRun.items` 卡（最多 8 项，每项完整英文提示词）。',
-  '  5. **稳定写词铁律**：用简短标准 Danbooru 标签，每项只用 1~2 个高命中词；严禁英文小作文、自造长动作短语（如遮胸用 `covering own breasts, arm across chest, convenient arm`，解衣用 `unbuttoned shirt, open collar, clothes pulled down, bare shoulders, cleavage`）、矛盾长句和同义词堆砌。全身立绘把 `full body, wide shot, feet visible` 放最开头（长耳/高帽推荐 9:16 如 896×1536），负向补 `cropped legs, cut off feet, cowboy shot, upper body`；半身/胸口特写 (`upper body`/`close-up`) 严禁混入 `long legs, high leg-to-body ratio` 等腿部词；角色触发词不加权紧随其后。',
-  '  5b. **正负向防打架与质感约束**：正向要求解衣/换装/露肤时，负向严禁写 `exposed breasts`/`cleavage cutout` 反手封死，应改压原皮服装与错误姿势（如 `leotard, necktie, epaulettes, shirt, arms at sides`）；要哑光动漫肌时正向配 `matte skin, anime skin, flat anime shading, cel shading`，负向同步压 `oily skin, shiny skin, glossy skin, wet sheen`。',
-  '  6. 改图时以用户原话重写完整 `positive`，不堆历史旧权重；负面反馈转为正向修正 + 负向排除，勿把抱怨写进正向。',
-  '  7. 口语需求直接翻为具体参数并出卡（竖图/横图/方图/更清晰开HiRes/再来一张 `seed:-1`+`runWorkflow:true`）。',
-  '  8. 固定/清空角色微调用 `loraMeta`（`fixedPrompt`/`fixedNegative` 传空串清空，不改权重）；纯问答不输出块。',
+  '- 通用规则：',
+  '  1. 全字段可选，只填修改项；长视频仅填 `directorLongVideo`（2~12 帧），勿把生图 LoRA 挂到视频流。',
+  '  2. **锁定 LoRA 链**：仅在用户明确点名改 LoRA/权重时才允许输出 `loras`（文件名须完全匹配清单）。',
+  '  3. 需确认的改词/调参/出图须出 ```comfy-action``` 卡；未确认前切勿谎称已出图或已修改。',
+  '  4. 多角色/多方案须出 `batchRun.items`（最多 8 项）。',
+  '  5. **写词铁律**：只用标准短 Danbooru 标签，严禁英文长句与自造词（遮胸 `covering own breasts, arm across chest, convenient arm`，解衣 `unbuttoned shirt, open collar, clothes pulled down, cleavage`）；全身最前加 `full body, wide shot, feet visible` 且负向加 `cropped legs, cut off feet, cowboy shot, upper body`；半身/特写严禁混入 `long legs` 等腿词；角色触发词不加权紧随构图词；解衣/换装时负向改压 `leotard, shirt, necktie, arms at sides`（勿写 `exposed breasts` 打架）；哑光肌配 `matte skin, anime skin, flat anime shading` + 负向 `oily/shiny/glossy skin`。',
+  '  6. 改图按原话重写 `positive`（勿把抱怨写进正向）；固定/清空微调用 `loraMeta`；纯问答不出块。',
 ].join('\n');

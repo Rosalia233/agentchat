@@ -165,14 +165,17 @@ export function createEnvDoctor({
     const comfyDir = String(cfg.comfyDir || '').trim();
     const dirExists = Boolean(comfyDir && fs.existsSync(comfyDir));
     let online = false;
+    let timer = null;
     try {
       const h = await Promise.race([
         Promise.resolve(getComfyHealth?.()),
-        new Promise((resolve) => setTimeout(() => resolve({ online: false }), 1800)),
+        new Promise((resolve) => { timer = setTimeout(() => resolve({ online: false }), 1800); }),
       ]);
       online = Boolean(h?.online);
     } catch {
       online = false;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
 
     if (online) {
@@ -185,7 +188,9 @@ export function createEnvDoctor({
         action: null,
       };
     }
-    if (dirExists && processManager?.canStartManaged?.()) {
+    const canStartCheck = processManager?.canStartManaged?.();
+    const canStart = canStartCheck === true || canStartCheck?.ok === true;
+    if (dirExists && canStart) {
       return {
         id: 'comfy',
         title: 'ComfyUI 创作台（本地生图）',
@@ -207,16 +212,19 @@ export function createEnvDoctor({
 
   async function checkMobileRelay(ownerId) {
     let info = null;
+    let timer = null;
     try {
       info = await Promise.race([
         Promise.resolve(getMobileStatus?.(ownerId)),
-        new Promise((resolve) => setTimeout(() => resolve(null), 1800)),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), 1800); }),
       ]);
     } catch {
       info = null;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
 
-    const connected = Boolean(info?.connected || info?.online || info?.relayOnline || info?.devices?.length > 0);
+    const connected = Boolean(info?.enabled || info?.connected || info?.online || info?.relayOnline || info?.devices?.length > 0);
     const deviceCount = Array.isArray(info?.devices) ? info.devices.length : 0;
 
     if (connected) {
@@ -296,7 +304,12 @@ export function createEnvDoctor({
 
     if (act === 'start_comfy') {
       if (!processManager?.ensureStarted) throw new EnvDoctorError('当前未配置托管的 ComfyUI 目录', 400);
-      const res = await processManager.ensureStarted();
+      let res;
+      try {
+        res = await processManager.ensureStarted();
+      } catch (err) {
+        throw new EnvDoctorError(err?.message || '启动 ComfyUI 失败，请检查创作台设置', 500);
+      }
       if (res?.ok === false) throw new EnvDoctorError(res.error || '启动 ComfyUI 失败，请检查创作台设置', 500);
       return { ok: true, message: 'ComfyUI 已启动就绪' };
     }
