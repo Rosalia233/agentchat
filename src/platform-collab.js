@@ -6533,20 +6533,44 @@ export function createCollabRoutes({
       list() {
         const clis = Array.isArray(lastDiscovered?.clis) ? lastDiscovered.clis : [];
         if (!clis.length) { void discoverLocalHarnesses().catch(() => {}); }
-        return clis
-          .filter((c) => c && c.available && c.command && c.id && c.id !== 'custom-cli')
-          .map((c) => ({
+        const out = [];
+        for (const c of clis) {
+          if (!c || !c.available || !c.command || !c.id || c.id === 'custom-cli') continue;
+          const baseName = c.name || c.id;
+          out.push({
             id: `cli:${c.id}`,
             kind: c.id,
-            name: `🔑 订阅 CLI · ${c.name || c.id}`,
+            name: `🔑 订阅 CLI · ${baseName}（默认）`,
             command: c.command,
             argsTemplate: c.argsTemplate || '',
             promptMode: c.promptMode || 'stdin',
             defaultModel: c.defaultModel || '',
-          }));
+          });
+          const subModels = Array.isArray(c.models) ? c.models.slice(0, 16) : [];
+          const seenSub = new Set();
+          for (const sm of subModels) {
+            const subId = String(typeof sm === 'string' ? sm : (sm?.id || '')).trim();
+            if (!subId || seenSub.has(subId) || subId.length > 100) continue;
+            seenSub.add(subId);
+            const subLabel = String(typeof sm === 'string' ? sm : (sm?.label || sm?.name || sm?.id || subId)).trim();
+            out.push({
+              id: `cli:${c.id}:${subId}`,
+              kind: c.id,
+              subModel: subId,
+              name: `🔑 ${baseName} · ${subLabel}`,
+              command: c.command,
+              argsTemplate: c.argsTemplate || '',
+              promptMode: c.promptMode || 'stdin',
+              defaultModel: subId,
+            });
+          }
+        }
+        return out;
       },
       async chat({ cliId, messages, signal, isTranslate = false }) {
-        const kind = String(cliId || '').replace(/^cli:/, '');
+        const parsedCli = /^cli:([^:]+)(?::(.+))?$/.exec(String(cliId || '').trim());
+        const kind = parsedCli ? parsedCli[1] : String(cliId || '').replace(/^cli:/, '');
+        const subModel = parsedCli?.[2] ? parsedCli[2].trim() : '';
         let clis = Array.isArray(lastDiscovered?.clis) ? lastDiscovered.clis : [];
         let info = clis.find((c) => c && c.id === kind && c.available && c.command);
         if (!info) {
@@ -6570,7 +6594,7 @@ export function createCollabRoutes({
             command: info.command,
             argsTemplate: info.argsTemplate || '',
             promptMode: info.promptMode || 'stdin',
-            model: info.defaultModel || '',
+            model: subModel || info.defaultModel || '',
           },
           promptText,
           {

@@ -361,16 +361,32 @@
         });
       }
 
-      // Readonly local slots & CLIs
+      // Readonly local slots & CLIs (with one-click select when opened from a role/room)
       const ro = q('[data-mv-readonly]');
       ro.replaceChildren();
       [
-        ...data.localSlots.map((s) => ({ title: `🖥️ ${s.label}`, sub: `${s.model || '本机算力中枢'} · ${s.endpoint || '自动唤醒'}` })),
-        ...data.cliModels.map((c) => ({ title: `💻 ${c.label}`, sub: '本机订阅 CLI · 免单独填 Key' })),
+        ...data.localSlots.map((s) => ({ id: s.id, title: `🖥️ ${s.label}`, sub: `${s.model || '本机算力中枢'} · ${s.endpoint || '自动唤醒'}` })),
+        ...data.cliModels.map((c) => ({ id: c.id, title: `💻 ${c.label}`, sub: '本机订阅 CLI · 免单独填 Key' })),
       ].forEach((item) => {
         const el = document.createElement('div');
         el.className = 'mv-ro-item';
-        el.innerHTML = `<b>${esc(item.title)}</b><small>${esc(item.sub)}</small>`;
+        el.style.display = 'flex';
+        el.style.alignItems = 'center';
+        el.style.justifyContent = 'space-between';
+        el.style.gap = '8px';
+        el.innerHTML = `<div style="min-width:0;flex:1;"><b>${esc(item.title)}</b><small>${esc(item.sub)}</small></div>`;
+        if (typeof opts.onSelect === 'function' && item.id) {
+          const useBtn = document.createElement('button');
+          useBtn.type = 'button';
+          useBtn.className = 'mv-btn primary';
+          useBtn.style.flex = 'none';
+          useBtn.textContent = '选用';
+          useBtn.onclick = () => {
+            opts.onSelect(item.id, item);
+            dialog.close();
+          };
+          el.appendChild(useBtn);
+        }
         ro.appendChild(el);
       });
       if (!ro.childElementCount) {

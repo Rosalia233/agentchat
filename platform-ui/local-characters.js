@@ -168,7 +168,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h7cb9abf1';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=hc3b01145';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
