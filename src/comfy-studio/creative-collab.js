@@ -379,7 +379,8 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     };
   }
 
-  const p = payload && typeof payload === 'object' ? payload : {};
+  const p = payload && typeof payload === 'object' ? { ...payload } : {};
+  if(p.params && typeof p.params==='object' && !Array.isArray(p.params)) p.params={...p.params};
   const metaByName = new Map();
   for (const m of (Array.isArray(loraMetaList) ? loraMetaList : [])) {
     if (m?.name) metaByName.set(String(m.name).toLowerCase(), m);
@@ -739,8 +740,15 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
       if (!l || l.enabled === false) continue;
       const meta = metaIndex.get(String(l.name || '').toLowerCase()) || null;
       const category = String(meta?.category || l.category || 'style').trim().toLowerCase();
+      const GENERIC_TRIG_BLOCKLIST = new Set([
+        '1girl','2girls','3girls','1boy','2boys','solo','multiple girls','girl','boy','female','male',
+        'long hair','short hair','medium hair','light blue hair','white hair','black hair','blonde hair','silver hair','pink hair','brown hair',
+        'ponytail','twintails','ahoge','braid','blue eyes','red eyes','green eyes','purple eyes','yellow eyes','brown eyes',
+        'large breasts','medium breasts','small breasts','maid','black dress','white dress','white apron','off-shoulder','frills','choker',
+        'puffy short sleeves','black ribbon','white lace trim','black hair bow','blue streak','white','black','smile','blush','looking at viewer',
+      ]);
       const rawTrig = String(meta?.triggerWords || l.triggerWords || '').trim();
-      const triggers = rawTrig.split(',').map((s) => s.trim()).filter(Boolean);
+      const triggers = rawTrig.split(',').map((s) => s.trim()).filter((s) => s && !GENERIC_TRIG_BLOCKLIST.has(s.toLowerCase()));
       const rawLook = String(meta?.appearance || l.appearance || '').trim();
       const appearance = rawLook.split(',').map((s) => s.trim()).filter(Boolean);
       const rawAliases = String(meta?.aliases || l.aliases || '').trim();
@@ -804,26 +812,33 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     const normTag = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
     const stripTerms = (text, terms) => {
       let out = text;
-      for (const t of terms) {
+      for (const t of new Set(terms)) {
         if (!t) continue;
-        out = out.replace(new RegExp(`(^|[^\\w])${escapeReTok(t)}([^\\w]|$)`, 'gi'), '$1');
+        const token=escapeReTok(t);
+        // Remove complete weighted tags, keeping the delimiter for adjacent matches.
+        out=out.replace(new RegExp('\\(\\s*'+token+'\\s*(?::\\s*[-+]?\\d*\\.?\\d+)?\\s*\\)','gi'),'');
+        out=out.replace(new RegExp('(^|[^\\w])'+token+'(?=[^\\w]|$)','gi'),'$1');
       }
-      return out.replace(/,\s*,/g, ',').replace(/^(\s*,\s*)+/, '').trim();
+      return out.replace(/(?:\s*,\s*){2,}/g, ', ').replace(/^[,\s]+|[,\s]+$/g, '').trim();
     };
     const userLow = String(userText || '').toLowerCase();
-    const userNamedHits = hits.filter((h) => {
-      const baseName = h.name.replace(/\.safetensors$/i, '').toLowerCase();
-      return (h.trigger && userLow.includes(h.trigger.toLowerCase()))
-        || (h.aliases || []).some((a) => a && userLow.includes(a.toLowerCase()))
-        || (baseName.length >= 3 && userLow.includes(baseName));
+    const namedCards = characterLoras.filter(c=>{
+      const base=c.name.replace(/\.safetensors$/i,'');
+      return c.triggers.some(t=>t.length>=2 && matchTriggerInText(userLow,t)) ||
+        c.aliases.some(a=>/[\u3400-\u9fff]/.test(a)?userLow.includes(a.toLowerCase()):matchTriggerInText(userLow,a)) ||
+        (base.length>=3 && matchTriggerInText(userLow,base));
     });
     const wantsGroup = /(同框|一起|合影|双人|三人|多人|俩人|两个人|同屏|hug|together|group|both)/i.test(String(userText || '')) && !/(各|分别|各自|每(个|人|张)|各来|各出)/i.test(String(userText || ''));
-    if (hits.length >= 2 && userNamedHits.length === 1 && !wantsGroup) {
-      const keep = userNamedHits[0];
-      const ownLookSet = new Set((keep.look || []).map(normTag).filter(Boolean));
-      const dropTriggers = hits.filter((x) => x !== keep).map((x) => x.trigger);
+    if (hits.length && namedCards.length===1 && !wantsGroup && hits.some(h=>h.name!==namedCards[0].name)) {
+      const card=namedCards[0];
+      const keep=hits.find(h=>h.name===card.name) || {name:card.name,trigger:card.triggers[0],look:card.appearance};
+      const ownLookSet = new Set([...keep.look,...card.triggers].map(normTag).filter(Boolean));
+      const protectedTags=new Set(card.triggers.map(normTag));
+      const dropTriggers=characterLoras.filter(c=>c!==card && hits.some(h=>h.name===c.name))
+        .flatMap(c=>c.triggers).filter(t=>!protectedTags.has(normTag(t)));
       const dropLooks = hits.filter((x) => x !== keep).flatMap((x) => x.look || []).filter((t) => t && !ownLookSet.has(normTag(t)));
       posText = stripTerms(stripTerms(posText, dropTriggers), dropLooks);
+      if(!card.triggers.some(t=>matchTriggerInText(posText,t)))posText=keep.trigger+', '+posText;
       p.params.positive = posText;
       if (nextParams && Object.prototype.hasOwnProperty.call(nextParams, 'positive')) nextParams.positive = posText;
       ignored.push({ type: 'autofix', reason: `你只点名了「${keep.trigger}」，已自动剔除残留角色词「${dropTriggers.join('、')}」，避免串卡出 2 张`, items: dropTriggers });
