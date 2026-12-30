@@ -131,9 +131,9 @@ export function createDeviceHub(ctx){
 
    if(route.startsWith('/characters/')){
     const action=route.slice('/characters/'.length);
-    if(!['overview','avatar','detail','model','import','chat','translate','memory','community'].includes(action))fail(404,'角色操作不可用');
+    if(!['overview','avatar','detail','model','import','chat','translate','memory','community','saves'].includes(action))fail(404,'角色操作不可用');
     if(req.method!==(action==='overview'?'GET':'POST'))fail(405,'角色请求方式错误');
-    const limit=action==='import'?48*1024*1024:(action==='chat'?128*1024:(action==='translate'?65536:16384));
+    const limit=action==='import'?48*1024*1024:(action==='chat'?2*1024*1024:(action==='saves'?1024*1024:(action==='translate'?65536:16384)));
     const input=post?await read(req,limit):{};
     if(!allowed())fail(403,'授权已失效');
     if(!ctx.character)fail(404,'请更新电脑端的酒馆角色功能');

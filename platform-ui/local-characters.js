@@ -30,7 +30,7 @@
           await new Promise(ok=>setTimeout(ok,650));
           if(token===state.token&&!document.hidden)return callRemote(false);
         }
-        const hint={401:'请重新登录 AC',403:'请用同一账号登录电脑，并在创作台打开同账号访问',404:'请先更新电脑端角色功能，或重新打开角色列表',413:'图片太大，请选择较小的 PNG 原图',503:'请确认电脑已联网且 AC 正在运行'};
+        const hint={401:'请重新登录 AC',403:'请用同一账号登录电脑，并在创作台打开同账号访问',404:'请先更新电脑端角色功能，或重新打开角色列表',413:action==='import'?'图片太大，请选择较小的 PNG 原图':'请求内容过长，请精简后重试',503:'请确认电脑已联网且 AC 正在运行'};
         throw Object.assign(Error(hint[res.status]||result?.error||'电脑未响应，请检查电脑上的模型'),{status:res.status});
       }catch(e){
         if(extSignal?.aborted)throw Object.assign(Error('已停止生成'),{aborted:true});
@@ -185,7 +185,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h0add9d94';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h88127ce8';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const dialog=document.createElement('dialog');
@@ -193,7 +193,7 @@
     dialog.className='lkb-root';
     dialog.setAttribute('aria-labelledby','ac-card-title');
     dialog.innerHTML=`
-      <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-game-fs hidden title="进入全屏游戏模式，模型在后台无感刷新画面">🎮 全屏</button><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
+      <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-open-saves hidden title="手动存档 / 读取进度 / 查看每 5 分钟自动存档">💾 存档</button><button type="button" class="lkb-btn" data-game-fs hidden title="进入全屏游戏模式，模型在后台无感刷新画面">🎮 全屏</button><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
       <div class="ac-card-body">
         <section class="ac-card-library">
           <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 32 MB</small>
@@ -241,6 +241,7 @@
           <label class="ac-zh-toggle" data-toggle-preview="forceZh"><input type="checkbox" data-force-zh> <span>强制角色用简体中文回复（英文卡也能直接中文聊）</span><span class="ac-preview-pill" data-preview-trigger="forceZh">效果对比</span></label>
           <label class="ac-zh-toggle" data-toggle-preview="storyGuide"><input type="checkbox" data-story-guide checked> <span>开启剧情引导（状态栏下方提示 3 个下一步剧情方向）</span><span class="ac-preview-pill" data-preview-trigger="storyGuide">效果对比</span></label>
           <label class="ac-zh-toggle" data-toggle-preview="frontendUi"><input type="checkbox" data-frontend-ui checked> <span>启用前端卡美化 / 交互面板（关闭后按纯文本显示）</span><span class="ac-preview-pill" data-preview-trigger="frontendUi">效果对比</span></label>
+          <label class="ac-zh-toggle"><input type="checkbox" data-auto-save checked> <span>每 5 分钟自动存档（独立自动槽位，不覆盖手动存档）</span></label>
           <details data-config><summary>模型接口设置（OpenAI 兼容 / 本机 / 云端 API）</summary>
             <div class="ac-cfg-body">
               <p class="ac-cfg-remote-hint" data-cfg-remote-hint hidden></p>
@@ -1166,6 +1167,7 @@ attachHeightObserver();
         <span class="ac-game-status" data-fs-status hidden>✨ 剧情演算中…</span>
         <div class="ac-game-hud-acts">
           <button type="button" class="ac-game-btn danger" data-fs-stop hidden>⏹ 停止</button>
+          <button type="button" class="ac-game-btn" data-fs-saves title="手动存档或读取历史存档">💾 存档</button>
           <button type="button" class="ac-game-btn" data-fs-dock-toggle title="展开/收起底部指令栏">⌨ 指令栏</button>
           <button type="button" class="ac-game-btn primary" data-fs-exit>✕ 退出全屏</button>
         </div>
@@ -1189,6 +1191,7 @@ attachHeightObserver();
       };
       window.addEventListener('keydown',onKey,true);
       hudExit.onclick=()=>exitGameFullscreen();
+      hudTop.querySelector('[data-fs-saves]').onclick=()=>openSavesModal();
       hudDockToggle.onclick=()=>{
         hudForm.hidden=!hudForm.hidden;
         if(gameFs?.wrap)gameFs.wrap.classList.toggle('no-bottom-dock',hudForm.hidden);
@@ -1854,6 +1857,15 @@ attachHeightObserver();
       if(sgIn)sgIn.checked=sg;
       const fuiIn=q('[data-frontend-ui]');
       if(fuiIn)fuiIn.checked=fui;
+      let autoSaveOn=true;
+      if(bot.id){
+        try{if(localStorage.getItem('ac_role_auto_save_'+bot.id)==='0')autoSaveOn=false;}catch{}
+      }
+      bot.autoSave=autoSaveOn;
+      const autoSaveIn=q('[data-auto-save]');
+      if(autoSaveIn)autoSaveIn.checked=autoSaveOn;
+      const savesBtn=q('[data-open-saves]');
+      if(savesBtn)savesBtn.hidden=false;
       renderSessionMenu();
       modelMenu();
       const localPending=inFlightChats.get(bot.id);
@@ -2077,6 +2089,178 @@ attachHeightObserver();
       if(Array.isArray(bot.messages))history(bot.messages,{preserveScroll:true});
       status.textContent=checked?'已启用前端卡美化 / 交互面板':'已切换为纯文本模式（关闭前端卡美化）';
     };
+    if(q('[data-auto-save]'))q('[data-auto-save]').onchange=()=>{
+      if(!bot)return;
+      const checked=Boolean(q('[data-auto-save]').checked);
+      bot.autoSave=checked;
+      try{localStorage.setItem('ac_role_auto_save_'+bot.id,checked?'1':'0');}catch{}
+      status.textContent=checked?'已开启每 5 分钟自动存档（独立自动槽位，不覆盖手动存档）':'已关闭自动存档，可随时点顶部「💾 存档」手动保存';
+    };
+    function fmtSaveTime(ts){
+      const d=new Date(Number(ts)||Date.now());
+      const p=n=>String(n).padStart(2,'0');
+      return `${d.getMonth()+1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    }
+    function buildSaveSig(){
+      if(!bot?.id)return '';
+      const msgs=Array.isArray(bot.messages)?bot.messages:[];
+      const st=readCardStorage(bot.id);
+      let varsLen=0;
+      try{varsLen=JSON.stringify(bot.variables||{}).length;}catch{}
+      let stLen=0;
+      try{stLen=JSON.stringify(st).length;}catch{}
+      return `${bot.id}|${msgs.length}|${msgs.at(-1)?.content?.slice(-64)||''}|${varsLen}|${stLen}`;
+    }
+    let lastAutoSaveSig='',autoSaving=false;
+    async function performAutoSave(){
+      if(autoSaving||isStashed||!alive()||!bot?.id||busy||document.hidden||inFlightChats.has(bot.id))return;
+      if(bot.autoSave===false)return;
+      const sig=buildSaveSig();
+      if(!sig||sig===lastAutoSaveSig)return;
+      autoSaving=true;
+      const targetId=bot.id;
+      try{
+        await request('saves',{id:targetId,op:'save',kind:'auto',cardStorage:readCardStorage(targetId)});
+        if(bot?.id===targetId){
+          lastAutoSaveSig=sig;
+          const now=new Date();
+          const hh=String(now.getHours()).padStart(2,'0'),mm=String(now.getMinutes()).padStart(2,'0');
+          status.textContent=`💾 已自动存档（${hh}:${mm}）`;
+        }
+      }catch{}finally{autoSaving=false;}
+    }
+    function openSavesModal(){
+      if(!bot?.id)return;
+      const targetId=bot.id;
+      document.getElementById('ac-saves-modal')?.remove();
+      const modal=document.createElement('dialog');
+      modal.id='ac-saves-modal';
+      modal.className='lkb-root';
+      modal.innerHTML=`
+        <header class="ac-card-bar">
+          <h3>💾 存档与读档 · ${bot.name.replace(/[<>&]/g,'')}</h3>
+          <button type="button" class="lkb-btn" data-saves-close>关闭</button>
+        </header>
+        <div class="ac-saves-bar">
+          <input class="lkb-input" data-save-note maxlength="48" placeholder="可选备注（如：进入第二章前 / 捏完人后）…" autocomplete="off">
+          <button type="button" class="lkb-btn primary" data-save-now>💾 手动存档</button>
+        </div>
+        <div class="ac-saves-hint">
+          <span>${bot.autoSave===false?'自动存档：已关闭（可在角色设置开启）':'🕒 每 5 分钟自动存档：已开启（独立槽位）'}</span>
+          <span data-saves-status>正在读取存档列表…</span>
+        </div>
+        <div class="ac-saves-list" data-saves-list></div>`;
+      const host=gameFs?document.body:dialog;
+      host.append(modal);
+      const mq=s=>modal.querySelector(s);
+      const closeM=()=>{if(modal.open)modal.close();modal.remove();};
+      mq('[data-saves-close]').onclick=closeM;
+      modal.oncancel=e=>{e.preventDefault();closeM();};
+      const renderList=(list)=>{
+        const box=mq('[data-saves-list]');
+        if(!Array.isArray(list)||!list.length){
+          box.innerHTML='<div class="ac-saves-empty">还没有存档，点上方「💾 手动存档」即可保存当前对话、变量与前端卡进度。</div>';
+          return;
+        }
+        box.replaceChildren(...list.map(s=>{
+          const item=document.createElement('div');
+          item.className='ac-save-item'+(s.kind==='auto'?' is-auto':'');
+          const info=document.createElement('div');
+          info.className='ac-save-info';
+          const title=document.createElement('b');
+          const badge=document.createElement('span');
+          badge.className='ac-save-badge';
+          badge.textContent=s.kind==='auto'?'🕒 自动存档':'📌 手动存档';
+          title.append(badge,document.createTextNode(s.name||'存档'));
+          const meta=document.createElement('div');
+          meta.className='ac-save-meta';
+          meta.textContent=`${fmtSaveTime(s.savedAt)} · ${s.messageCount||0} 条消息${s.varCount?` · ${s.varCount} 项变量`:''}${s.storageCount?` · ${s.storageCount} 项本地数据`:''}`;
+          const prev=document.createElement('div');
+          prev.className='ac-save-preview';
+          prev.textContent=s.preview||'无预览';
+          info.append(title,meta,prev);
+          const acts=document.createElement('div');
+          acts.className='ac-save-acts';
+          const loadBtn=document.createElement('button');
+          loadBtn.type='button';loadBtn.className='lkb-btn primary';loadBtn.textContent='读取';
+          loadBtn.onclick=async()=>{
+            if(!confirm(`确定读取存档「${s.name}」（${fmtSaveTime(s.savedAt)}）吗？当前未保存的进度将被覆盖。`))return;
+            loadBtn.disabled=true;loadBtn.textContent='读取中…';
+            mq('[data-saves-status]').textContent='正在恢复存档…';
+            try{
+              const res=await call('saves',{id:targetId,op:'load',slotId:s.id});
+              if(res.cardStorage&&typeof res.cardStorage==='object'){
+                try{
+                  if(Object.keys(res.cardStorage).length)localStorage.setItem('ac_card_store_'+targetId,JSON.stringify(res.cardStorage));
+                  else localStorage.removeItem('ac_card_store_'+targetId);
+                }catch{}
+              }
+              if(res.bot&&bot?.id===targetId){
+                bot.messages=Array.isArray(res.bot.messages)?res.bot.messages:[];
+                bot.variables=res.bot.variables&&typeof res.bot.variables==='object'?res.bot.variables:{};
+                bot.more=Boolean(res.bot.more);
+                bot._syncSig='';
+                rememberChat({...bot,messages:bot.messages});
+                history(bot.messages);
+                if(gameFs)syncGameFullscreen();
+              }
+              lastAutoSaveSig=buildSaveSig();
+              closeM();
+              status.textContent=`✅ 已读取存档「${s.name}」`;
+            }catch(err){
+              loadBtn.disabled=false;loadBtn.textContent='读取';
+              mq('[data-saves-status]').textContent=err?.message||'读取存档失败';
+            }
+          };
+          const delBtn=document.createElement('button');
+          delBtn.type='button';delBtn.className='lkb-btn danger';delBtn.textContent='删';
+          delBtn.onclick=async()=>{
+            if(!confirm(`删除存档「${s.name}」？`))return;
+            delBtn.disabled=true;
+            try{
+              const res=await call('saves',{id:targetId,op:'delete',slotId:s.id});
+              renderList(res.saves||[]);
+              mq('[data-saves-status]').textContent='已删除存档';
+            }catch(err){
+              delBtn.disabled=false;
+              mq('[data-saves-status]').textContent=err?.message||'删除失败';
+            }
+          };
+          acts.append(loadBtn,delBtn);
+          item.append(info,acts);
+          return item;
+        }));
+      };
+      const doManualSave=async()=>{
+        const btn=mq('[data-save-now]');
+        const note=mq('[data-save-note]').value.trim();
+        btn.disabled=true;btn.textContent='保存中…';
+        mq('[data-saves-status]').textContent='正在写入存档…';
+        try{
+          const res=await call('saves',{id:targetId,op:'save',kind:'manual',name:note,cardStorage:readCardStorage(targetId)});
+          mq('[data-save-note]').value='';
+          lastAutoSaveSig=buildSaveSig();
+          renderList(res.saves||[]);
+          mq('[data-saves-status]').textContent=`✅ 已保存「${res.saved?.name||'手动存档'}」`;
+          status.textContent=`💾 已手动存档「${res.saved?.name||'手动存档'}」`;
+        }catch(err){
+          mq('[data-saves-status]').textContent=err?.message||'存档失败';
+        }finally{
+          btn.disabled=false;btn.textContent='💾 手动存档';
+        }
+      };
+      mq('[data-save-now]').onclick=doManualSave;
+      mq('[data-save-note]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();doManualSave();}};
+      modal.showModal();
+      call('saves',{id:targetId,op:'list'}).then(res=>{
+        const list=res.saves||[];
+        mq('[data-saves-status]').textContent=`共 ${list.length} 个存档（最多保留 1 个自动 + 10 个手动）`;
+        renderList(list);
+      }).catch(err=>{
+        mq('[data-saves-status]').textContent=err?.message||'加载存档列表失败';
+      });
+    }
+    if(q('[data-open-saves]'))q('[data-open-saves]').onclick=openSavesModal;
 
     // 三个角色开关的悬停 / 点击对比图预览浮层（纯矢量 DOM 模拟真实效果，暗/浅主题自适应）
     const TOGGLE_PREVIEWS={
@@ -2932,6 +3116,7 @@ attachHeightObserver();
       // 若远端正在流式生成（退出重进或另一端在生成），每 1.2s 顺滑拉取增量；空闲时每 3.6s 静默检查一次
       if(bot?.pending||syncTick%3===0)void silentSync();
     },1200);
+    const autoSaveTimer=setInterval(()=>{void performAutoSave();},5*60*1000);
     const watchdog=setInterval(()=>{
       if(isStashed){
         if(!owner||owner!==user()||dialogSession!==sessionKey()||!dialog.isConnected)destroy();
@@ -2944,7 +3129,7 @@ attachHeightObserver();
       isStashed=false;
       if(friend&&stashedDialogs.get(friend)?.dialog===dialog)stashedDialogs.delete(friend);
       exitGameFullscreen();
-      lazy.disconnect();clearInterval(watchdog);clearInterval(syncTimer);
+      lazy.disconnect();clearInterval(watchdog);clearInterval(syncTimer);clearInterval(autoSaveTimer);
       sandboxFrames.clear();
       window.removeEventListener('message',onSandboxMessage);
       document.removeEventListener('visibilitychange',onResumeSync);

@@ -1593,6 +1593,133 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     });
   }
 
+  async function savesOp(owner, input = {}) {
+    const id = String(input.id || '');
+    const op = String(input.op || 'list');
+    const fileKey = location(owner, id);
+    const savesFile = fileKey + '.saves.json';
+    const readSaves = () => {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(savesFile, 'utf8'));
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    };
+    const cloneSafe = (val, fallback) => {
+      try { return JSON.parse(JSON.stringify(val)); } catch { return fallback; }
+    };
+    const sanitizeStorage = (raw) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+      const out = {};
+      let bytes = 2;
+      for (const [k, v] of Object.entries(raw)) {
+        const ks = String(k || '').slice(0, 200);
+        if (!ks) continue;
+        const vs = String(v ?? '').slice(0, 120000);
+        if (bytes + ks.length + vs.length + 8 > 512 * 1024) break;
+        out[ks] = vs;
+        bytes += ks.length + vs.length + 8;
+      }
+      return out;
+    };
+    const summarizeSlot = (s) => {
+      const msgs = Array.isArray(s.messages) ? s.messages : [];
+      const vars = s.variables && typeof s.variables === 'object' ? s.variables : {};
+      const st = s.cardStorage && typeof s.cardStorage === 'object' ? s.cardStorage : {};
+      return {
+        id: String(s.id || ''),
+        kind: s.kind === 'auto' ? 'auto' : 'manual',
+        name: String(s.name || (s.kind === 'auto' ? '自动存档' : '手动存档')),
+        savedAt: Number(s.savedAt || 0),
+        messageCount: msgs.length,
+        varCount: Object.keys(vars).length,
+        storageCount: Object.keys(st).length,
+        preview: String(s.preview || '').slice(0, 120),
+      };
+    };
+    const sortSlots = (list) => {
+      const auto = list.filter((s) => s && s.kind === 'auto').sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0)).slice(0, 1);
+      const manual = list.filter((s) => s && s.kind !== 'auto').sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0)).slice(0, 10);
+      return [...auto, ...manual];
+    };
+    if (op === 'list') {
+      load(owner, id);
+      return { ok: true, saves: sortSlots(readSaves()).map(summarizeSlot) };
+    }
+    return serialized(fileKey, async () => {
+      const bot = load(owner, id);
+      let list = readSaves();
+      if (op === 'save') {
+        const kind = input.kind === 'auto' ? 'auto' : 'manual';
+        const now = Date.now();
+        const rawName = String(input.name || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 48);
+        const msgs = Array.isArray(bot.messages) ? cloneSafe(bot.messages, []) : [];
+        const vars = bot.variables && typeof bot.variables === 'object' ? cloneSafe(bot.variables, {}) : {};
+        const cardStorage = sanitizeStorage(input.cardStorage);
+        const lastMsg = msgs.at(-1)?.content || '';
+        const preview = String(lastMsg)
+          .replace(/<[^>]{1,200}>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 90) || `共 ${msgs.length} 条记录`;
+        const slot = {
+          id: kind === 'auto' ? 'auto' : `slot_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          kind,
+          name: rawName || (kind === 'auto' ? '每 5 分钟自动存档' : `手动存档 · 第 ${msgs.length} 条`),
+          savedAt: now,
+          activeSessionId: bot.activeSessionId || 's_main',
+          messages: msgs,
+          variables: vars,
+          cardStorage,
+          preview,
+        };
+        if (kind === 'auto') {
+          list = [slot, ...list.filter((s) => s && s.kind !== 'auto')];
+        } else {
+          list = [slot, ...list];
+        }
+        list = sortSlots(list);
+        persist(savesFile, JSON.stringify(list));
+        return { ok: true, saved: summarizeSlot(slot), saves: list.map(summarizeSlot) };
+      }
+      if (op === 'load') {
+        const slotId = String(input.slotId || '');
+        const slot = list.find((s) => s && String(s.id) === slotId);
+        if (!slot) fail('找不到指定的存档槽位', 404);
+        bot.messages = Array.isArray(slot.messages) ? cloneSafe(slot.messages, []) : [];
+        bot.variables = slot.variables && typeof slot.variables === 'object' ? cloneSafe(slot.variables, {}) : {};
+        if (Array.isArray(bot.sessions)) {
+          const activeSid = bot.activeSessionId || 's_main';
+          const sess = bot.sessions.find((s) => s && s.id === activeSid);
+          if (sess) {
+            sess.messages = cloneSafe(bot.messages, []);
+            sess.variables = cloneSafe(bot.variables, {});
+            sess.updatedAt = Date.now();
+          }
+        }
+        bot.updatedAt = Date.now();
+        save(owner, bot);
+        return {
+          ok: true,
+          restored: summarizeSlot(slot),
+          cardStorage: slot.cardStorage && typeof slot.cardStorage === 'object' ? slot.cardStorage : {},
+          bot: detail(owner, bot.id, { view: 'chat' }).bot,
+          saves: sortSlots(list).map(summarizeSlot),
+        };
+      }
+      if (op === 'delete') {
+        const slotId = String(input.slotId || '');
+        const next = list.filter((s) => s && String(s.id) !== slotId);
+        if (next.length === list.length) fail('找不到要删除的存档', 404);
+        list = sortSlots(next);
+        persist(savesFile, JSON.stringify(list));
+        return { ok: true, saves: list.map(summarizeSlot) };
+      }
+      fail('未知存档操作');
+    });
+  }
+
   function abort(owner,id) {
     const file=location(owner,id);
     const ctrl=active.get(file);
@@ -1611,7 +1738,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     fs.rmSync(file+'.gallery',{force:true});
     fs.rmSync(file+'.thumb',{force:true});
     fs.rmSync(file+'.memory.json',{force:true});
+    fs.rmSync(file+'.saves.json',{force:true});
     return {ok:true};
   }
-  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,abort,remove,dispose(){for(const c of active.values())c.abort();}};
+  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,abort,remove,dispose(){for(const c of active.values())c.abort();}};
 }

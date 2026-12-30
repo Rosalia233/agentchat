@@ -537,3 +537,21 @@ html[data-theme=light] #ac-chub-modal{background:#fff;color:#242936}
  #ac-chub-modal .ac-chub-detail-body{grid-template-columns:minmax(0,1fr)}
  #ac-chub-modal .ac-chub-detail-cover{width:100%;max-width:240px;margin:0 auto}
 }
+#ac-saves-modal{box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(560px,95vw);max-height:86dvh;padding:16px;border-radius:16px;border:1px solid var(--line,#454552);background:var(--panel-bg,#212228);color:var(--text,#ececf0);overflow:hidden}
+#ac-saves-modal:not([open]){display:none!important}
+#ac-saves-modal::backdrop{background:rgba(7,9,18,.6)}
+html[data-theme=light] #ac-saves-modal{background:#fff;color:#242936}
+#ac-saves-modal .ac-saves-bar{display:flex;gap:8px;align-items:center}
+#ac-saves-modal .ac-saves-bar input{flex:1 1 0;min-width:0}
+#ac-saves-modal .ac-saves-bar button{flex:none;white-space:nowrap}
+#ac-saves-modal .ac-saves-hint{font-size:12px;opacity:.78;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#ac-saves-modal .ac-saves-list{display:flex;flex-direction:column;gap:8px;overflow:auto;min-height:120px;flex:1;padding-right:2px}
+#ac-saves-modal .ac-save-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:10px;border:1px solid color-mix(in srgb,currentColor 14%,transparent);background:color-mix(in srgb,currentColor 4%,transparent)}
+#ac-saves-modal .ac-save-item.is-auto{border-color:color-mix(in srgb,var(--accent,#9c82f5) 42%,transparent);background:color-mix(in srgb,var(--accent,#9c82f5) 10%,transparent)}
+#ac-saves-modal .ac-save-info{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+#ac-saves-modal .ac-save-info b{font-size:13px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#ac-saves-modal .ac-save-badge{font-size:10.5px;padding:1px 6px;border-radius:99px;background:color-mix(in srgb,var(--accent,#9c82f5) 24%,transparent);color:var(--accent,#b7a2ff);font-weight:600}
+#ac-saves-modal .ac-save-meta{font-size:11.5px;opacity:.74}
+#ac-saves-modal .ac-save-preview{font-size:12px;opacity:.86;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ac-saves-modal .ac-save-acts{display:flex;gap:6px;flex:none}
+#ac-saves-modal .ac-saves-empty{padding:26px 12px;text-align:center;font-size:13px;opacity:.72}
