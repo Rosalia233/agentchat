@@ -793,26 +793,42 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     }
   } catch {}
 
-  // 4a. 多角色自动拆分：仅识别明确 category=character 的角色卡；保护两角色共有外观特征，不误删共有标签，并重算 hasMutation 避免空 patch。
+  // 4a. 多角色自动拆分（2026-12-30 防残留串卡：若用户原话只明确点名了 1 个角色，直接剔除未点名的残留角色词，不误拆 2 张）
   if (!p.batchRun && typeof p.params?.positive === 'string' && p.params.positive.trim()) {
-    const posText = p.params.positive;
+    let posText = p.params.positive;
     const hits = [];
     for (const c of characterLoras) {
       const found = c.triggers.find((t) => matchTriggerInText(posText, t));
-      if (found) hits.push({ name: c.name, trigger: found, look: c.appearance });
+      if (found) hits.push({ name: c.name, trigger: found, look: c.appearance, aliases: c.aliases || [] });
     }
+    const normTag = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const stripTerms = (text, terms) => {
+      let out = text;
+      for (const t of terms) {
+        if (!t) continue;
+        out = out.replace(new RegExp(`(^|[^\\w])${escapeReTok(t)}([^\\w]|$)`, 'gi'), '$1');
+      }
+      return out.replace(/,\s*,/g, ',').replace(/^(\s*,\s*)+/, '').trim();
+    };
+    const userLow = String(userText || '').toLowerCase();
+    const userNamedHits = hits.filter((h) => {
+      const baseName = h.name.replace(/\.safetensors$/i, '').toLowerCase();
+      return (h.trigger && userLow.includes(h.trigger.toLowerCase()))
+        || (h.aliases || []).some((a) => a && userLow.includes(a.toLowerCase()))
+        || (baseName.length >= 3 && userLow.includes(baseName));
+    });
     const wantsGroup = /(同框|一起|合影|双人|三人|多人|俩人|两个人|同屏|hug|together|group|both)/i.test(String(userText || '')) && !/(各|分别|各自|每(个|人|张)|各来|各出)/i.test(String(userText || ''));
-    if (hits.length >= 2 && !wantsGroup) {
-      const normTag = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (hits.length >= 2 && userNamedHits.length === 1 && !wantsGroup) {
+      const keep = userNamedHits[0];
+      const ownLookSet = new Set((keep.look || []).map(normTag).filter(Boolean));
+      const dropTriggers = hits.filter((x) => x !== keep).map((x) => x.trigger);
+      const dropLooks = hits.filter((x) => x !== keep).flatMap((x) => x.look || []).filter((t) => t && !ownLookSet.has(normTag(t)));
+      posText = stripTerms(stripTerms(posText, dropTriggers), dropLooks);
+      p.params.positive = posText;
+      if (nextParams && Object.prototype.hasOwnProperty.call(nextParams, 'positive')) nextParams.positive = posText;
+      ignored.push({ type: 'autofix', reason: `你只点名了「${keep.trigger}」，已自动剔除残留角色词「${dropTriggers.join('、')}」，避免串卡出 2 张`, items: dropTriggers });
+    } else if (hits.length >= 2 && !wantsGroup) {
       const others = hits.map((h) => h.trigger);
-      const stripTerms = (text, terms) => {
-        let out = text;
-        for (const t of terms) {
-          if (!t) continue;
-          out = out.replace(new RegExp(`(^|[^\\w])${escapeReTok(t)}([^\\w]|$)`, 'gi'), '$1');
-        }
-        return out.replace(/,\s*,/g, ',').replace(/^(\s*,\s*)+/, '').trim();
-      };
       const items = hits.map((h) => {
         const ownLookSet = new Set((h.look || []).map(normTag).filter(Boolean));
         const otherTriggers = others.filter((t) => t !== h.trigger);
@@ -903,6 +919,38 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
       if (typeof p.summary === 'string') {
         p.summary = p.summary.replace(/[；;，,\s]*不出图[，,、\s]*由创作台接力[^\n]*/g, '').trim();
       }
+    }
+  }
+
+  // 5c. 点名角色卡出图默认走「一次性出图」（2026-12-30）：不把角色提示词写脏工作流固定词，出完工作流自动保持初版固定词
+  if (hasRun && !runOverrides?.batchItems?.length && patchInput?.params && (patchInput.params.positive || patchInput.params.negative)) {
+    const ut = String(userText || '');
+    const wantsPersistPrompt = /(保存(为|成)?默认|永久修改|改(成|为)默认|写进工作流|覆盖固定词)/i.test(ut);
+    const posCandidate = String(patchInput.params.positive || '');
+    const hitCharInPrompt = characterLoras.some((c) =>
+      c.triggers.some((t) => t.length >= 2 && matchTriggerInText(posCandidate, t))
+      || (c.aliases || []).some((a) => a && ut.toLowerCase().includes(a.toLowerCase()))
+    );
+    if (hitCharInPrompt && !wantsPersistPrompt) {
+      runOverrides = { ...(runOverrides || {}) };
+      if (patchInput.params.positive) {
+        runOverrides.positive = patchInput.params.positive;
+        delete patchInput.params.positive;
+        for (let idx = ops.length - 1; idx >= 0; idx -= 1) {
+          if (ops[idx]?.type === 'patch_params' && ops[idx]?.field === 'positive') ops.splice(idx, 1);
+        }
+      }
+      if (patchInput.params.negative) {
+        runOverrides.negative = patchInput.params.negative;
+        delete patchInput.params.negative;
+        for (let idx = ops.length - 1; idx >= 0; idx -= 1) {
+          if (ops[idx]?.type === 'patch_params' && ops[idx]?.field === 'negative') ops.splice(idx, 1);
+        }
+      }
+      if (Object.keys(patchInput.params).length === 0) delete patchInput.params;
+      hasMutation = Object.keys(patchInput).length > 0;
+      const runOp = ops.find((o) => o.type === 'run_workflow');
+      if (runOp) runOp.text = '一次性角色卡出图（不改工作流固定词，出完保持初版词）';
     }
   }
 

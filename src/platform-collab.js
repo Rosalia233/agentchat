@@ -10437,7 +10437,7 @@ export function createCollabRoutes({
               if (!relPath || relPath.startsWith('..') || !isCollabInternalPath(relPath)) {
                 onTestEvent?.({ workspaceMayHaveChanged: true });
               }
-              checkpointManager.recordBeforeWrite(room, run?.runId || 'manual', cwd, absPath);
+              return checkpointManager.recordBeforeWrite(room, run?.runId || 'manual', cwd, absPath);
             },
             skillRegistry,
             permissionMode,
@@ -19998,7 +19998,7 @@ export function createCollabRoutes({
               ...baseOv,
               positive: it.positive,
               ...(it.negative ? { negative: it.negative } : {}),
-              syncWorkflowPrompt: true,
+              syncWorkflowPrompt: false,
               batchLabel: it.label,
               batchIndex: i + 1,
               batchTotal: batchItems.length,
