@@ -491,6 +491,13 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       return fs.promises.readFile(location(owner,id)+'.gallery','utf8').then(raw=>({ok:true,photo:JSON.parse(raw)[opts.image-1]}));
     }
     if(opts.view==='history')return {ok:true,messages:b.messages};
+    // Polls need no template scripts, thumbnails, model scans or greeting list.
+    if(opts.view==='chat' && opts.syncOnly===true){
+      const p=pendingTurns.get(location(owner,id));
+      const pending=p?{userText:p.userText,partial:p.partial,startedAt:p.startedAt}:null;
+      if(opts.partialOnly===true)return {ok:true,bot:{pending}};
+      return {ok:true,bot:{pending,variables:b.variables||{},messages:b.messages.slice(-16),more:b.messages.length>16}};
+    }
     const greetList=openings(b);
     const greetingIndex=b.messages.length===1&&b.messages[0]?.role==='assistant'?Math.max(0,greetList.indexOf(b.messages[0].content)):0;
     const activeSessionId=b.activeSessionId||'s_main';
@@ -1027,7 +1034,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       bot.messages.push(turn,answer);
       while(bot.messages.length>64)bot.messages.splice(0,4);
       save(owner,bot);
-      return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount};
+      return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(nextVars?{variables:nextVars}:{})};
       } finally {
         pendingTurns.delete(fileKey);
       }

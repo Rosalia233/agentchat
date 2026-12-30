@@ -430,6 +430,13 @@ test('frontend card parses regex_scripts, prompts, depth_prompt, preserves card 
   assert.match(seenVarsPrompt,/"hp":100/);
   const afterVars=(await api('detail',{id:first.id,view:'chat'})).payload.bot.variables;
   assert.deepEqual(afterVars,{hero:{hp:85,gold:60}});
+  assert.deepEqual(mvuTurn.payload.variables,afterVars);
+  const sync=(await api('detail',{id:first.id,view:'chat',syncOnly:true})).payload;
+  assert.deepEqual(sync.bot.variables,afterVars);
+  assert.ok(sync.bot.messages.length);
+  assert.ok(!('regexScripts' in sync.bot)&&!('models' in sync));
+  const partial=(await api('detail',{id:first.id,view:'chat',syncOnly:true,partialOnly:true})).payload;
+  assert.deepEqual(partial.bot,{pending:null});
   assert.equal(({}).polluted,undefined,'prototype pollution must be blocked');
 
   // Verify rawGenerate runs against the bot model without mutating chat history
