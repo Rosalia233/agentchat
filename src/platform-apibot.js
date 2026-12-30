@@ -3535,7 +3535,8 @@ export class ApiBotStore {
         function: { name: definition.name, description: definition.description, parameters: definition.parameters },
       });
     }
-    const currentUserText = extractMessageText(messages.at(-1)?.content);
+    // Intent checks must never search the appended clock or private memory.
+    const currentUserText = options.turnIntentText ?? extractMessageText(messages.at(-1)?.content);
     const drawAllowed = useTools && isExplicitDrawRequest(currentUserText);
     const drawTool = drawAllowed ? drawImageTool(bot) : null;
     if (drawTool) tools.push(drawTool);
@@ -5065,20 +5066,23 @@ export class ApiBotStore {
       const restHours = hours % 24;
       return restHours ? `${days} 天 ${restHours} 小时` : `${days} 天`;
     };
-    const currentTimePrompt = [
+    const clockData = [
       '【当前时间】',
       `现在是 ${nowForPrompt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}（北京时间）。`,
       `今天是 ${nowForPrompt.toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai', weekday: 'long' })}。`,
-      '记忆里标注的“X 天前 / X 个月前 / 今天”都是相对这个时间点计算的。',
-      '回答涉及“最近 / 上次 / 前几天”时，先按这个当前时间换算，不要凭感觉猜日期。',
       lastPrivateUserAt
         ? `你和主人上一次私聊发消息是在 ${new Date(lastPrivateUserAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}，距现在约 ${elapsedChinese(nowForPrompt.getTime() - lastPrivateUserAt)}。`
         : '这是目前没有找到主人私聊消息时间的会话，不要编造上次聊天时间。',
       lastPrivateMessageAt
         ? `这个 Bot 的私聊记录最近一条消息时间是 ${new Date(lastPrivateMessageAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}。`
         : '这个 Bot 目前没有可用的私聊消息时间记录。',
-      '以上是运行时钟信息，不是长期记忆。只有用户问到上次聊天、多久没聊或相对时间时才引用；日常闲聊不要主动播报时间。',
     ].join('');
+    const clockRules = [
+      '记忆里标注的“X 天前 / X 个月前 / 今天”都是相对这个时间点计算的。',
+      '回答涉及“最近 / 上次 / 前几天”时，先按这个当前时间换算，不要凭感觉猜日期。',
+      '本轮【当前时间】是运行时钟信息，不是长期记忆。只有用户问到上次聊天、多久没聊或相对时间时才引用；日常闲聊不要主动播报时间。',
+    ].join('');
+    const currentTimePrompt = clockRules + clockData;
     // INDEX-CONTRACT: fitMemoryContext 和 systemParts[3]=memoryPart 都约定索引 3 是记忆段。
     // 之前 commandModePrompt 占用了索引 3，把 memoryPrompt 挤到 4 —— 记忆召回被整段丢掉。
     const storedPersona = bot.systemPrompt || '你是一个助手。';
@@ -5388,7 +5392,12 @@ ${senderVerifiedNote}
     }
     const innerVoiceActive = innerVoiceCandidate && !ledgerProtected && !sourceAnswer;
     const dynamicMemoryPart = String(systemParts[3] || '').trim();
+    // Budget the complete clock above. Only relocate its changing values, not the
+    // system rules. Both private and group paths attach memoryPrefix to the live turn.
+    const clockIndex = compactEverydayMode ? 4 : 0;
+    const hasRuntimeClock = !intimatePrivateChat && systemParts[clockIndex]===currentTimePrompt;
     const staticSystemParts = systemParts.map((part, idx) => {
+      if (hasRuntimeClock && idx===clockIndex) return clockRules;
       if (idx === 3) return '';
       if (!innerVoiceActive && part === INNER_VOICE_PROMPT_RULE) return '';
       return part;
@@ -5609,7 +5618,7 @@ ${senderVerifiedNote}
       this.#memoryTraces.get(id).groupView = { chars: groupView.length, historyMatch: !!groupStatement,
         ownVoiceAvailable: historySource.some(m=>m.innerThought), recentQuestion: recentGroupQuestion(groupQuery) };
     }
-    const memoryPrefix = groupView + groupStatement + (dynamicMemoryPart ? `${dynamicMemoryPart}\n\n` : '');
+    const memoryPrefix = groupView + groupStatement + (hasRuntimeClock ? clockData+'\n\n' : '') + (dynamicMemoryPart ? `${dynamicMemoryPart}\n\n` : '');
     const userPromptPayload = text || '请看看这张图片。';
     let promptHistory = fitted.history;
     let modelUserText;
@@ -5927,7 +5936,7 @@ ${senderVerifiedNote}
       const streamOnDelta = holdLiveStream
         ? undefined
         : (innerVoiceStreamParser ? (chunk) => innerVoiceStreamParser.push(chunk) : options.onDelta);
-      const callOpts = { ...options, signal: replySignal, deepThinking: effectiveDeepThinking, localThinkingBudget: effectiveThinkingBudget, everydayCap, innerVoiceActive, skipAllTools: intimatePrivateChat, intimatePrivateChat, intimateMultiBeat, didClimaxThisTurn, loraScale: intimatePrivateChat ? 0.85 : (publicSisterGroup && isGemma4Model ? 0.85 : (chillPrivateEveryday && isGemma4Model ? 0.90 : 1)), publicSearchAllowed: effectivePublicSearchAllowed, onDelta: streamOnDelta, approvedCommand, memoryAccess, skipMemoryTools: skipMemoryTools || memoryAccess?.trace.deadlineEvidence?.terminal || memoryAccess?.trace.projectRevision?.terminal || (!explicitSourceRead && memoryAccess?.trace.ownerPromise?.hasObservation && !/(?:还有|哪些|几个|所有)/u.test(conversationText)) || (!explicitSourceRead && (memoryAccess?.trace.priorCommitment?.kind === 'owner_requested_wording' || memoryAccess?.trace.priorCommitment?.verifiedTrigger)) || fullTaskEvidence || selfContainedEdit || (taskRelevance && !fitted.projectedMemories.length), terminalBackground, boundedTaskDisposition, bufferProviderStream: ledgerProtected && localOrnithThinking && memoryFeature('QQA_Q5_BUFFERED_PROVIDER_STREAM'), cloudRecovery: memoryFeature('QQA_R651_ISOLATED_CANDIDATE') ? { retried: false, published: false } : undefined, memoryWrite, memoryWriteMode, memoryAutoCapture: memoryConfig(bot.memoryEngine, !!bot.localProfile).autoCapture === true, timing, systemPartFingerprints };
+      const callOpts = { ...options, turnIntentText: conversationText, signal: replySignal, deepThinking: effectiveDeepThinking, localThinkingBudget: effectiveThinkingBudget, everydayCap, innerVoiceActive, skipAllTools: intimatePrivateChat, intimatePrivateChat, intimateMultiBeat, didClimaxThisTurn, loraScale: intimatePrivateChat ? 0.85 : (publicSisterGroup && isGemma4Model ? 0.85 : (chillPrivateEveryday && isGemma4Model ? 0.90 : 1)), publicSearchAllowed: effectivePublicSearchAllowed, onDelta: streamOnDelta, approvedCommand, memoryAccess, skipMemoryTools: skipMemoryTools || memoryAccess?.trace.deadlineEvidence?.terminal || memoryAccess?.trace.projectRevision?.terminal || (!explicitSourceRead && memoryAccess?.trace.ownerPromise?.hasObservation && !/(?:还有|哪些|几个|所有)/u.test(conversationText)) || (!explicitSourceRead && (memoryAccess?.trace.priorCommitment?.kind === 'owner_requested_wording' || memoryAccess?.trace.priorCommitment?.verifiedTrigger)) || fullTaskEvidence || selfContainedEdit || (taskRelevance && !fitted.projectedMemories.length), terminalBackground, boundedTaskDisposition, bufferProviderStream: ledgerProtected && localOrnithThinking && memoryFeature('QQA_Q5_BUFFERED_PROVIDER_STREAM'), cloudRecovery: memoryFeature('QQA_R651_ISOLATED_CANDIDATE') ? { retried: false, published: false } : undefined, memoryWrite, memoryWriteMode, memoryAutoCapture: memoryConfig(bot.memoryEngine, !!bot.localProfile).autoCapture === true, timing, systemPartFingerprints };
       try {
         result = verifiedSource ? { text: '', promptTokens: 0, completionTokens: 0 } : await this.#callApi(requestBot, messages, callOpts);
         innerVoiceStreamParser?.flush();

@@ -277,6 +277,25 @@ function openings(bot){
   return [...new Set([bot.first_mes,...(bot.alternate_greetings||[])].filter(Boolean).map(s=>substitute(s,bot.name,u)))];
 }
 
+export function characterHistoryStart(history) {
+  const n=history.length;
+  if(n<=10)return 0;
+  const latest=Math.floor((n-7)/4)*4;
+  // Saved sessions evict four messages at a time. Use the same alignment.
+  let start=Math.max(0,Math.ceil((n-32)/8)*8);
+  const sizes=[];
+  let bytes=0;
+  for(let i=start;i<n;i++){
+    const cost=Buffer.byteLength(String(history[i]?.content||''))+32;
+    sizes[i]=cost;
+    bytes+=cost;
+  }
+  while(start<latest && bytes>12288){
+    for(let i=0;i<4;i++)bytes-=sizes[start++];
+  }
+  return start;
+}
+
 export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,modelVault=null,comfyOutputs=null,fetchImpl=globalThis.fetch}) {
   const active=new Map();
   const pendingTurns=new Map();
@@ -761,7 +780,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const uniqueStatusTags=[...new Set(statusTagMatches.map(t=>t.trim()).filter(Boolean))].slice(0,4);
       const cardRequiresStatus=uniqueStatusTags.length>0||/StatusBlock|状态栏/i.test(cardPromptsText);
       const statusTagHint=uniqueStatusTags.length?uniqueStatusTags.map(t=>`<${t}>...</${t}>`).join('、'):'<StatusBlock>...</StatusBlock>';
-      const recalledMemories=recallCharacterMemories(fileKey,`${text}\n${priorHistory.slice(-4).map(m=>m?.content||'').join('\n')}`);
+      const recalledMemories=isRawGenerate?[]:recallCharacterMemories(fileKey,`${text}\n${priorHistory.slice(-4).map(m=>m?.content||'').join('\n')}`);
       const memoryBlock=formatCharacterMemoryBlock(recalledMemories);
       const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${substitute(bot.system_prompt,bot.name,userLabel)}`:'';
       const cardPhiPrompt=bot.post_history_instructions?`\n【角色卡输出格式要求】\n${substitute(bot.post_history_instructions,bot.name,userLabel)}`:'';
@@ -773,13 +792,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
         +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用完整闭合的 <options>...</options> 标签给出 3 条简短的下一步行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，不要在句尾附带“（推进互动）”等括号分类标签）。':'')
         +cardPhiPrompt;
-      // 块对齐滑窗（每 4 条消息推进一次起点，保留最近 7~10 条）：
-      // 1) 相比 16~20 条（花子可达 21,494 tokens）直接砍半 Prefill 耗时，和桐子/椿花/小柚体量接近；
-      // 2) 每 4 条才推进一次起点，且将动态 memoryBlock 放在最新用户消息旁（不污染 systemWithUser），连续多轮 100% 命中前缀 KV Cache。
-      const winStart=priorHistory.length<=10?0:Math.floor((priorHistory.length-7)/4)*4;
+      // Keep the old 7–10 message minimum for long cards. Short turns can share
+      // a longer prefix; trim only whole blocks and never persist retrieved text.
+      const winStart=isRawGenerate?priorHistory.length:characterHistoryStart(priorHistory);
       const cardRegexes=Array.isArray(bot.regex_scripts)?bot.regex_scripts:[];
       const historySlice=priorHistory.slice(winStart);
-      const formattedHistory=historySlice.map(({role,content},idx)=>{
+      let formattedHistory=historySlice.map(({role,content},idx)=>{
         const base=substitute(role==='user'?stripLegacyDirectives(content):content,bot.name,userLabel);
         const depth=historySlice.length-idx;
         const cleaned=cardRegexes.length
@@ -787,6 +805,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           : base;
         return {role,content:cleaned};
       });
+      // Regex substitutions and name expansion can make the formatted turns much larger.
+      if(formattedHistory.length>10)formattedHistory=formattedHistory.slice(characterHistoryStart(formattedHistory));
       const promptTurnText=cardRegexes.length
         ? applyRegexScripts(text,cardRegexes,{placement:1,mode:'prompt',depth:0,userName:userLabel,charName:bot.name})
         : text;

@@ -249,3 +249,22 @@ test('collab real loopback Bot and stdio round trip, revocation before next call
   assert.match(await extraTools.execute(f.names.calc,{limit:4}),/授权已失效/);
   assert.equal(f.remoteCalls(),0);
 });
+
+test('long card prefix fits a small context after bounded retries without losing the live turn', async () => {
+  const messages = [{role:'system',content:'persona'},
+    ...Array.from({length:32}, (_,i)=>({role:i%2?'assistant':'user',content:String(i)})),
+    {role:'user',content:'live'}];
+  const lengths = [];
+  const result = await runLocalToolChat({endpoint:'http://127.0.0.1:1234',model:'mock',messages,hub:null,
+    fetchImpl:async (_,init)=>{
+      const batch=JSON.parse(init.body).messages;
+      lengths.push(batch.length);
+      assert.deepEqual(batch[0],messages[0]);
+      assert.deepEqual(batch.slice(-3),messages.slice(-3));
+      if(batch.length>10)return new Response('context_length_exceeded',{status:400});
+      return Response.json({choices:[{message:{content:'done'}}]});
+    }});
+  assert.equal(result.reply,'done');
+  assert.deepEqual(lengths,[34,18,10]);
+  assert.equal(messages.length,34);
+});

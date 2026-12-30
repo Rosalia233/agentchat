@@ -89,6 +89,8 @@ test('API Bot vision + web search (OpenAI & Anthropic, streaming & non-streaming
   assert.match(res1.text, /图片/);
   const lastUser1 = seenPayloads.at(-1).messages.at(-1);
   assert.ok(Array.isArray(lastUser1.content));
+  assert.ok(!seenPayloads.at(-1).messages.slice(0,-1).some(m=>String(m.content).includes('（北京时间）')));
+  assert.ok(lastUser1.content.some(p=>p.type==='text' && p.text.includes('（北京时间）')));
   assert.ok(lastUser1.content.some((p) => p.type === 'image_url' && p.image_url?.url === TINY_PNG_DATAURL));
 
   // 2. Anthropic-compatible image conversion (base64 block)

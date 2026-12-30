@@ -439,3 +439,45 @@ test('frontend card parses regex_scripts, prompts, depth_prompt, preserves card 
   assert.match(rawGenRes.payload.text,/战斗结束/);
   assert.equal((await api('detail',{id:first.id,view:'chat'})).payload.bot.messages.length,msgCountBefore,'rawGenerate must not mutate chat history');
 });
+
+test('short card chats preserve the full wire prefix while lore stays in the live turn',async t=>{
+  const {api}=fixture(t),calls=[];
+  const model=http.createServer(async(req,res)=>{
+    let body='';for await(const b of req)body+=b;
+    calls.push(JSON.parse(body).messages);
+    res.writeHead(200,{'content-type':'application/json'});
+    res.end(JSON.stringify({choices:[{message:{content:'reply-'+calls.length}}]}));
+  });
+  await new Promise(resolve=>model.listen(0,'127.0.0.1',resolve));
+  t.after(()=>model.close());
+  const {bot}=(await api('import',{png:cardPng({key:'ccv3'}).toString('base64')})).payload;
+  for(let i=0;i<14;i++){
+    const result=await api('chat',{id:bot.id,model:'mock',text:i===7?'lighthouse signal':'question-'+i,
+      endpoint:'http://127.0.0.1:'+model.address().port+'/v1'});
+    assert.equal(result.status,200);
+  }
+  assert.equal(calls.length,14);
+  let full=0;
+  for(let i=0;i<calls.length;i++){
+    const now=calls[i],prev=calls[i-1];
+    assert.equal(now[0].role,'system');
+    assert.equal(now[0].content,calls[0][0].content);
+    assert.ok(!now.slice(0,-1).some(m=>m.content.includes('sapphire')));
+    if(i===7)assert.ok(now.at(-1).content.includes('sapphire'));
+    if(prev && prev.every((m,j)=>m.role===now[j]?.role && m.content===now[j]?.content))full++;
+  }
+  t.diagnostic('fully preserved prior request prefixes: '+full+'/13');
+  assert.ok(full>=12);
+  assert.ok(calls.at(-1).some(m=>m.content==='question-0'));
+});
+
+test('history budget retains recent turns for large cards and caps short histories',async()=>{
+  const {characterHistoryStart}=await import('./character-hub.js');
+  for(let n=0;n<=64;n++){
+    const short=Array.from({length:n},()=>({content:'short'}));
+    const long=short.map(()=>({content:'长'.repeat(3000)}));
+    const start=characterHistoryStart(short);
+    assert.ok(start%4===0 && n-start<=32 && n-start>=Math.min(n,7));
+    assert.equal(characterHistoryStart(long),n<=10?0:Math.floor((n-7)/4)*4);
+  }
+});

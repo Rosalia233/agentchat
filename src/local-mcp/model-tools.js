@@ -226,7 +226,7 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
     });
     // Gemma 4 默认先思考再回答，1024 token 全花在思考上导致正文为空且超时；优先尝试关闭思考并开启 KV Prompt 缓存，
     // 若后端不识别扩展字段（HTTP 400/422），自动去掉扩展字段重试一次；
-    // 若触发 exceed_context_size_error（上下文超限），自动裁剪最早的历史轮次无缝重试（最多 3 次）。
+    // 若触发 exceed_context_size_error（上下文超限），自动裁剪最早的历史轮次无缝重试（最多 4 次）。
     const fastExt = {
       reasoning_effort:'none',
       chat_template_kwargs:{ enable_thinking:false },
@@ -237,10 +237,17 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
     let resp = await sendCompletion({ ...basePayload, ...fastExt });
     if (resp.status === 400 || resp.status === 422) {
       const errTxt = await resp.text().catch(() => '');
-      if (/exceed_context_size_error|exceeds the available context size|context length/i.test(errTxt)) {
+      const contextOverflow = /exceed_context_size_error|context_length_exceeded|exceeds the available context size|context length/i;
+      if (contextOverflow.test(errTxt)) {
+        resp = new Response(errTxt, {status:resp.status});
         for (let trim = 0; trim < 4 && history.length > 3; trim++) {
           const dropIdx = history[0]?.role === 'system' ? 1 : 0;
-          const dropCount = Math.min(4, Math.max(2, history.length - dropIdx - 2));
+          // Shrink long plain chats geometrically so four attempts still cover
+          // small context windows. Keep the existing step for tool transcripts.
+          const turns = history.length - dropIdx - 1;
+          const plain = turns > 12 && history.slice(dropIdx).every(m =>
+            (m.role === 'user' || m.role === 'assistant') && !m.tool_calls);
+          const dropCount = plain ? Math.floor(turns / 8) * 4 : Math.min(4, Math.max(2, turns - 1));
           if (dropCount <= 0) break;
           history.splice(dropIdx, dropCount);
           const trimmedHistory = normalizeStrictAlternatingMessages(history);
@@ -249,10 +256,8 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
           resp = await sendCompletion({ ...basePayload, ...fastExt });
           if (resp.ok) break;
           const nextErr = await resp.text().catch(() => '');
-          if (!/exceed_context_size_error|exceeds the available context size|context length/i.test(nextErr)) {
-            resp = new Response(nextErr, { status: resp.status, headers: resp.headers });
-            break;
-          }
+          resp = new Response(nextErr, { status: resp.status, headers: resp.headers });
+          if (![400,422].includes(resp.status) || !contextOverflow.test(nextErr)) break;
         }
       } else {
         resp = await sendCompletion(basePayload);
