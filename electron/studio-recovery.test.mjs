@@ -313,3 +313,160 @@ test('Edge compute opens settings from assistant and updates launch state even w
   `);
   assert.deepEqual(live,[true,'My Files',false,'http://127.0.0.1:8090/v1','在线 · 测试.gguf','模型进程已退出',true,'loading\noffline','8192',true]);
 });
+
+test('Edge desktop bridge recovers from fallback 3320 to standalone 3323 and clears sticky hostProbe',async t=>{
+  const {js}=await openWorkspace(t,1280,'dark',800);
+  const result=await js(`
+    const nap=ms=>new Promise(r=>setTimeout(r,ms));
+    const waitUntil=async(fn,timeout=2500)=>{const t0=Date.now();while(!fn()){if(Date.now()-t0>timeout)break;await nap(30);}};
+    const fakeWf={id:'wf_recover',name:'Anima Turbo v1.1',revision:1,mode:'preset',kind:'image',
+      params:{width:896,height:1536,steps:18},loras:[],graph:{},lastValidation:{executable:true,errors:[],missingModels:[]}};
+    let bridgePhase=1;
+    let device3322Online=false;
+    let device3322Probes=0;
+    const bootCalls=[];
+    const cancelCalls=[];
+    window.AgentChatDesktop={
+      collabBridge:async()=>{
+        if(bridgePhase===1)return{ok:true,baseUrl:'http://127.0.0.1:3320',token:'tok_3320',standalone:false};
+        return{ok:true,baseUrl:'http://127.0.0.1:3323',token:'tok_3323',standalone:true};
+      }
+    };
+    const dlTask={id:'dl_busy',status:'downloading',presetId:'anima',slot:'unet',mirror:'hf-mirror',filename:'m.gguf'};
+    const origFetch=window.fetch;
+    window.fetch=async(input,init={})=>{
+      const url=String(input.url||input);
+      const u=new URL(url,location.href);
+      if(u.origin==='http://127.0.0.1:3322'){
+        if(u.pathname==='/api/collab/comfy/devices'){
+          device3322Probes++;
+          if(!device3322Online)return Response.json({ok:false},{status:503});
+          return Response.json({ok:true,accountOnly:true,enabled:false});
+        }
+        if(u.pathname==='/api/collab/comfy/downloads/dl_busy/cancel'){
+          cancelCalls.push('3322');
+          return Response.json({ok:false,error:'busy'},{status:409});
+        }
+        if(u.pathname==='/api/collab/comfy/bootstrap'){
+          bootCalls.push({origin:u.origin,search:u.search});
+          return Response.json({ok:true,localExecution:true,config:{workspaceConfirmed:true,comfyDir:'D:/deepseek/comfyui'},
+            health:{online:true},workflows:[fakeWf],downloads:{tasks:[dlTask]},hardware:{gpus:[],vramTier:'mid_vram'},catalog:{items:[],effectiveTier:'mid_vram'},jobs:[]});
+        }
+        return Response.json({ok:true,items:[]});
+      }
+      if(u.origin==='http://127.0.0.1:3320'||u.origin==='http://127.0.0.1:3323'){
+        const auth=init.headers instanceof Headers?init.headers.get('authorization'):(init.headers?.authorization||'');
+        if(u.pathname==='/api/collab/rooms')return Response.json({ok:true,rooms:[{id:'r1',name:'Room'}]});
+        if(u.pathname==='/api/collab/comfy/bootstrap'){
+          const is3323=u.origin==='http://127.0.0.1:3323';
+          bootCalls.push({origin:u.origin,auth,search:u.search});
+          return Response.json({ok:true,localExecution:true,config:{workspaceConfirmed:true,comfyDir:'D:/deepseek/comfyui'},
+            health:{online:true},workflows:is3323?[fakeWf]:[],downloads:{tasks:is3323?[dlTask]:[]},hardware:{gpus:[],vramTier:'mid_vram'},catalog:{items:[],effectiveTier:'mid_vram'},jobs:[]});
+        }
+        if(u.pathname==='/api/collab/comfy/loras')return Response.json({ok:true,items:[]});
+        if(u.pathname==='/api/collab/comfy/polisher/status')return Response.json({ok:true,status:{models:[]}});
+        if(u.pathname==='/api/collab/comfy/comics')return Response.json({ok:true,projects:[]});
+        if(u.pathname==='/api/collab/comfy/drives')return Response.json({ok:true,drives:[]});
+        if(u.pathname==='/api/collab/comfy/downloads/dl_busy/cancel'){
+          cancelCalls.push('3323');
+          return Response.json({ok:false,error:'should-not-fallthrough'},{status:500});
+        }
+        return Response.json({ok:true});
+      }
+      return origFetch(input,init);
+    };
+
+    await AgentChatCollabBridge.apiJson('/api/collab/rooms');
+    await AgentChatComfyStudio.open();
+    await waitUntil(()=>document.getElementById('cs-tab-catalog')?.classList.contains('active'));
+    const phase1={
+      catalogActive:document.getElementById('cs-tab-catalog')?.classList.contains('active'),
+      workbenchActive:document.getElementById('cs-tab-workbench')?.classList.contains('active'),
+      gotoWb:Boolean(document.getElementById('cs-cat-goto-wb')),
+    };
+
+    bridgePhase=2;
+    document.getElementById('cs-refresh-btn')?.click();
+    await waitUntil(()=>document.getElementById('cs-tab-workbench')?.classList.contains('active')&&document.querySelector('[data-wf-select="wf_recover"]'));
+    const phase2Refresh={
+      catalogActive:document.getElementById('cs-tab-catalog')?.classList.contains('active'),
+      workbenchActive:document.getElementById('cs-tab-workbench')?.classList.contains('active'),
+      hasWfCard:Boolean(document.querySelector('[data-wf-select="wf_recover"]')),
+      lastBoot:bootCalls.at(-1),
+    };
+
+    AgentChatComfyStudio.close();
+    device3322Online=true;
+    const probesBefore=device3322Probes;
+    await AgentChatComfyStudio.open();
+    await waitUntil(()=>document.getElementById('cs-tab-workbench')?.classList.contains('active')&&!document.getElementById('cs-devices-btn')?.hidden);
+    const devicesVisible=!document.getElementById('cs-devices-btn')?.hidden;
+    const devicesMoved=device3322Probes>probesBefore;
+    const phase3RecoveredWorkbench=document.getElementById('cs-tab-workbench')?.classList.contains('active');
+
+    if(!document.querySelector('[data-dl-cancel="dl_busy"]'))document.getElementById('cs-dl-dock-toggle')?.click();
+    document.querySelector('[data-dl-cancel="dl_busy"]')?.click();
+    await waitUntil(()=>cancelCalls.length>0);
+    await nap(60);
+
+    const bAfter=await AgentChatCollabBridge.ensureDesktopCollabBridge();
+    AgentChatComfyStudio.close();
+    return{
+      phase1,phase2Refresh,devicesVisible,devicesMoved,phase3RecoveredWorkbench,
+      cancelCalls,bAfterBase:bAfter?.baseUrl,bAfterStandalone:Boolean(bAfter?.standalone),
+      fixtureErrors:[...fixtureErrors],
+    };
+  `);
+  assert.deepEqual(result.phase1,{catalogActive:true,workbenchActive:false,gotoWb:false});
+  assert.equal(result.phase2Refresh.workbenchActive,true);
+  assert.equal(result.phase2Refresh.hasWfCard,true);
+  assert.equal(result.phase2Refresh.lastBoot?.origin,'http://127.0.0.1:3323');
+  assert.equal(result.phase2Refresh.lastBoot?.auth,'Bearer tok_3323');
+  assert.equal(result.devicesVisible,true);
+  assert.equal(result.devicesMoved,true);
+  assert.equal(result.phase3RecoveredWorkbench,true);
+  assert.deepEqual(result.cancelCalls,['3322']);
+  assert.equal(result.bAfterBase,'http://127.0.0.1:3323');
+  assert.equal(result.bAfterStandalone,true);
+  assert.deepEqual(result.fixtureErrors,[]);
+});
+
+test('Edge desktop bridge auto-upgrades 3320 to 3323 on studio reopen without manual refresh',async t=>{
+  const {js}=await openWorkspace(t,1280,'dark',800);
+  const res=await js(`
+    const nap=ms=>new Promise(r=>setTimeout(r,ms));
+    const waitUntil=async(fn,timeout=2500)=>{const t0=Date.now();while(!fn()){if(Date.now()-t0>timeout)break;await nap(30);}};
+    const fakeWf={id:'wf_reopen',name:'Anima Turbo v1.1',revision:1,mode:'preset',kind:'image',
+      params:{width:896,height:1536,steps:18},loras:[],graph:{},lastValidation:{executable:true,errors:[],missingModels:[]}};
+    let phase=1;
+    window.AgentChatDesktop={
+      collabBridge:async()=>phase===1
+        ? {ok:true,baseUrl:'http://127.0.0.1:3320',token:'tok_3320',standalone:false}
+        : {ok:true,baseUrl:'http://127.0.0.1:3323',token:'tok_3323',standalone:true},
+    };
+    const origFetch=window.fetch;
+    window.fetch=async(input,init={})=>{
+      const u=new URL(String(input.url||input),location.href);
+      if(u.origin==='http://127.0.0.1:3322')return Response.json({ok:false},{status:503});
+      if(u.origin==='http://127.0.0.1:3320'||u.origin==='http://127.0.0.1:3323'){
+        if(u.pathname==='/api/collab/comfy/bootstrap'){
+          return Response.json({ok:true,localExecution:true,config:{workspaceConfirmed:true,comfyDir:'D:/deepseek/comfyui'},
+            health:{online:true},workflows:u.origin==='http://127.0.0.1:3323'?[fakeWf]:[],downloads:{tasks:[]},hardware:{gpus:[],vramTier:'mid_vram'},catalog:{items:[],effectiveTier:'mid_vram'},jobs:[]});
+        }
+        return Response.json({ok:true,items:[],drives:[],projects:[],status:{models:[]}});
+      }
+      return origFetch(input,init);
+    };
+    await AgentChatComfyStudio.open();
+    await waitUntil(()=>document.getElementById('cs-tab-catalog')?.classList.contains('active'));
+    const trapped=document.getElementById('cs-tab-catalog')?.classList.contains('active')&&!document.getElementById('cs-cat-goto-wb');
+    AgentChatComfyStudio.close();
+    phase=2;
+    await AgentChatComfyStudio.open();
+    await waitUntil(()=>document.getElementById('cs-tab-workbench')?.classList.contains('active')&&document.querySelector('[data-wf-select="wf_reopen"]'));
+    const recovered=document.getElementById('cs-tab-workbench')?.classList.contains('active')&&Boolean(document.querySelector('[data-wf-select="wf_reopen"]'));
+    AgentChatComfyStudio.close();
+    return{trapped,recovered,errors:[...fixtureErrors]};
+  `);
+  assert.deepEqual(res,{trapped:true,recovered:true,errors:[]});
+});

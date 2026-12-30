@@ -384,23 +384,35 @@
     },6000);
   }
 
-  let studioHost=null,hostProbe=null;
-  async function selectStudioHost(){
-    if(studioHost)return studioHost;
-    if(hostProbe)return hostProbe;
-    hostProbe=(async()=>{
-      const desktop=await window.AgentChatDesktop?.collabBridge?.().catch(()=>null);
-      const token=/^http:\/\/127\.0\.0\.1:332[23]\/?$/.test(desktop?.baseUrl||'')?desktop.token:
-        /^(127\.0\.0\.1|localhost)$/.test(location.hostname)?readLocalBridge()?.token:'';
-      if(!token)return null;
-      const host={base:'http://127.0.0.1:3322',token};
-      try{
-        const r=await studioFetch('/api/collab/comfy/devices',{signal:AbortSignal.timeout(3000)},host);
-        if(r.ok&&(await r.json()).ok)return studioHost=host;
-      }catch{}
+  let studioHost = null, hostProbe = null, hostProbeFailedAt = 0;
+  async function selectStudioHost({ force = false } = {}) {
+    if (studioHost) return studioHost;
+    if (hostProbe) return hostProbe;
+    if (!force && hostProbeFailedAt && (Date.now() - hostProbeFailedAt) < 5000) return null;
+    const pending = (async () => {
+      const desktop = await window.AgentChatDesktop?.collabBridge?.().catch(() => null);
+      const token = /^http:\/\/127\.0\.0\.1:332[23]\/?$/.test(desktop?.baseUrl || '')
+        ? desktop.token
+        : (/^(127\.0\.0\.1|localhost)$/.test(location.hostname) ? readLocalBridge()?.token : '');
+      if (!token) {
+        hostProbeFailedAt = Date.now();
+        return null;
+      }
+      const host = { base: 'http://127.0.0.1:3322', token };
+      try {
+        const r = await studioFetch('/api/collab/comfy/devices', { signal: AbortSignal.timeout(3000) }, host);
+        if (r.ok && (await r.json()).ok) {
+          hostProbeFailedAt = 0;
+          return (studioHost = host);
+        }
+      } catch {}
+      hostProbeFailedAt = Date.now();
       return null;
-    })();
-    return hostProbe;
+    })().finally(() => {
+      if (hostProbe === pending) hostProbe = null;
+    });
+    hostProbe = pending;
+    return pending;
   }
   function studioFetch(path,opts,host=studioHost){
     const url=new URL(path,host.base);
@@ -417,10 +429,30 @@
       },
       signal: opts.signal || AbortSignal.timeout(timeoutMs),
     };
-    if(path.startsWith('/api/collab/comfy/')&&await selectStudioHost()){
-      const resp=await studioFetch(path,reqOpts);
-      const data=await resp.json().catch(()=>({ok:false,error:'创作台服务未返回有效信息'}));
-      if(!resp.ok||data.ok===false)throw Object.assign(Error(data.error||'创作台请求失败'),{status:resp.status,data});return data;
+    if (path.startsWith('/api/collab/comfy/') && await selectStudioHost()) {
+      let fellThrough = false;
+      try {
+        const resp = await studioFetch(path, reqOpts);
+        if (resp.status === 401) {
+          studioHost = null;
+          hostProbeFailedAt = Date.now();
+          fellThrough = true;
+        } else {
+          const data = await resp.json().catch(() => ({ ok: false, error: '创作台服务未返回有效信息' }));
+          if (!resp.ok || data.ok === false) {
+            throw Object.assign(Error(data.error || '创作台请求失败'), { status: resp.status, data });
+          }
+          return data;
+        }
+      } catch (err) {
+        if (opts.signal?.aborted || err?.name === 'AbortError' || err?.status) throw err;
+        studioHost = null;
+        hostProbeFailedAt = Date.now();
+        fellThrough = true;
+      }
+      if (fellThrough && !opts.signal) {
+        reqOpts.signal = AbortSignal.timeout(timeoutMs);
+      }
     }
     if (window.AgentChatCollabBridge?.collabFetch) {
       try {
@@ -2812,7 +2844,15 @@
     if (bodyEl && !state.bootstrap) {
       bodyEl.innerHTML = '<p class="cs-muted">正在查找电脑上的模型和创作工具…</p>';
     }
+    const prevModeWfCount = domainWorkflows(state.studioMode).length;
     try {
+      if (refresh || !studioHost || prevModeWfCount === 0) {
+        hostProbeFailedAt = 0;
+        invalidateApiBaseCache();
+        if (window.AgentChatCollabBridge?.ensureDesktopCollabBridge) {
+          await window.AgentChatCollabBridge.ensureDesktopCollabBridge({ force: Boolean(refresh || prevModeWfCount === 0) }).catch(() => null);
+        }
+      }
       const data = await comfyApi(`/api/collab/comfy/bootstrap${refresh ? '?refresh=1' : ''}`);
       if (epoch !== bootstrapEpoch) return;
       state.bootstrap = data;
@@ -2848,6 +2888,8 @@
         if (!data.localExecution || data.config?.workspaceConfirmed || wfs.length > 0) {
           safeStorageSet('agent-chat-comfy-visited', '1');
         }
+      } else if (prevModeWfCount === 0 && modeWfs.length > 0 && state.viewTab === 'catalog') {
+        state.viewTab = 'workbench';
       }
       if (data.jobs?.length) {
         const running = pickActiveLiveJob(data.jobs);
@@ -16193,7 +16235,7 @@
 
   function closeStudio({ clearWorkspaceFlag = true } = {}) {
     graphObserver?.disconnect(); graphObserver = null;
-    clearInterval(devicePoll);devicePoll=0;lastActivity='';studioHost=null;hostProbe=null;document.querySelector('dialog.cs-devices')?.close();
+    clearInterval(devicePoll);devicePoll=0;lastActivity='';studioHost=null;hostProbe=null;hostProbeFailedAt=0;document.querySelector('dialog.cs-devices')?.close();
     stopTrainingPoll();trainUi.observer?.disconnect();
     state.open = false;
     openingStudio = null;

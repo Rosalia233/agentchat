@@ -207,20 +207,43 @@
     return plat ? { authorization: 'Bearer ' + plat } : {};
   }
 
+  const isStandaloneBridge = (b) => Boolean(b && (b.standalone || /:3323(?:\/|$)/.test(String(b.baseUrl || ''))));
+
   async function ensureDesktopCollabBridge({ force = false } = {}) {
-    if (!force && studio.desktopBridge?.baseUrl && studio.desktopBridge?.token) return studio.desktopBridge;
-    try {
-      const fn = window.AgentChatDesktop?.collabBridge;
-      if (typeof fn === 'function') {
-        const res = await fn();
-        if (res && res.ok && res.baseUrl && res.token) {
-          studio.desktopBridge = { baseUrl: String(res.baseUrl).replace(/\/+$/, ''), token: res.token };
-          return studio.desktopBridge;
-        }
+    if (!force && studio.desktopBridge?.baseUrl && studio.desktopBridge?.token) {
+      if (isStandaloneBridge(studio.desktopBridge) || (Date.now() - (studio.desktopBridgeProbedAt || 0)) < 4000) {
+        return studio.desktopBridge;
       }
-    } catch { /* ignore */ }
-    if (force) studio.desktopBridge = null;
-    return null;
+    }
+    if (!force && studio._desktopBridgePending) return studio._desktopBridgePending;
+    const probe = (async () => {
+      try {
+        const fn = window.AgentChatDesktop?.collabBridge;
+        if (typeof fn === 'function') {
+          const res = await fn();
+          studio.desktopBridgeProbedAt = Date.now();
+          if (res && res.ok && res.baseUrl && res.token) {
+            const nextBase = String(res.baseUrl).replace(/\/+$/, '');
+            const nextStandalone = Boolean(res.standalone || /:3323(?:\/|$)/.test(nextBase));
+            studio.desktopBridge = { baseUrl: nextBase, token: res.token, standalone: nextStandalone };
+            if (nextStandalone && studio.activeEngine?.isDesktopCollab && String(studio.activeEngine.base || '').includes(':3320') && !studio.forceEngineBase) {
+              studio.activeEngine = null;
+            }
+            return studio.desktopBridge;
+          }
+        }
+      } catch {
+        studio.desktopBridgeProbedAt = Date.now();
+      }
+      if (force) studio.desktopBridge = null;
+      return studio.desktopBridge || null;
+    })();
+    studio._desktopBridgePending = probe;
+    try {
+      return await probe;
+    } finally {
+      if (studio._desktopBridgePending === probe) studio._desktopBridgePending = null;
+    }
   }
 
   function engineLabelFor(target) {
@@ -279,6 +302,18 @@
       if (!resp.ok) return;
       const info = await resp.json().catch(() => null);
       if (!info || info.ok !== true || info.service !== 'AgentChat-CollabStandalone') return;
+      const fresh = await ensureDesktopCollabBridge({ force: true }).catch(() => null);
+      if (fresh?.baseUrl && /:3323(?:\/|$)/.test(fresh.baseUrl)) {
+        const curBanner = $('#collab-bridge-banner');
+        if (curBanner) curBanner.hidden = true;
+        studio.activeEngine = null;
+        studio.rooms = [];
+        studio.groups = [];
+        studio.currentRoom = null;
+        await loadInitialData();
+        showToast('检测到 3323 独立协作引擎已上线，已自动切换', 'ok');
+        return;
+      }
       const banner = $('#collab-bridge-banner');
       if (!banner) return;
       banner.hidden = false;
@@ -697,6 +732,8 @@
     openPopover: '',
     sseRetryTimer: 0,
     desktopBridge: undefined,
+    desktopBridgeProbedAt: 0,
+    _desktopBridgePending: null,
     pendingAttachments: [],
     attachmentBlobUrls: new Map(),
     activeEngine: null,
