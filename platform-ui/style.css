@@ -3121,3 +3121,11 @@ html{background:#eceff4}
 
 .history-pager{display:flex;align-items:center;justify-content:center;gap:10px;padding:12px 0}
 .history-tools #history-global{width:auto;margin:0}
+
+/* Global dark/light select dropdown option contrast fix (Windows native popup) */
+html:not([data-theme="light"]) select { color-scheme: dark; }
+html:not([data-theme="light"]) select option,
+html:not([data-theme="light"]) select optgroup { background-color: #1e2028; color: #ececf2; }
+html[data-theme="light"] select { color-scheme: light; }
+html[data-theme="light"] select option,
+html[data-theme="light"] select optgroup { background-color: #ffffff; color: #242936; }
