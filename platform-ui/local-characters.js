@@ -1739,20 +1739,21 @@ attachHeightObserver();
           if(isViewing())current.syncStop?.();
           return;
         }
-        // 手机切后台/锁屏/网关超时（30-60s）时，电脑端通常仍在后台继续推理并保存：
-        // 不要立刻回滚“吞掉”用户消息，而是保留气泡并每 3 秒静默轮询最多 90 秒，拿到回复立刻上屏！
-        const isTransient=!err?.status||err.status>=500||err.status===408;
+        // 仅在真正网络断连（无 HTTP 状态码）或手机经中继遇到网关超时/502/503/504 时进入自动同步恢复；
+        // 桌面端本机 3323 明确返回 502/504 时代表上游模型已失败结束，不要假装“仍在生成”干等 90 秒！
+        const isTransient=!err?.status||(remote()&&[408,502,503,504].includes(err.status));
         if(isTransient){
           if(isViewing()){
             const st=current.dialog.querySelector('output');
-            if(st)st.textContent='连接中断，电脑仍在后台生成中，正在自动同步回复…';
+            if(st)st.textContent='连接中断，正在检查电脑端生成状态…';
             const pendingBubble=current.dialog.querySelector('[data-pending="true"] .ac-msg-body');
-            if(pendingBubble&&!entry.partial)pendingBubble.textContent='电脑仍在生成回复，正在自动同步…';
+            if(pendingBubble&&!entry.partial)pendingBubble.textContent='正在自动同步回复…';
           }
           const deadline=Date.now()+90000;
+          let idlePolls=0;
           while(Date.now()<deadline&&!entry.aborted){
             try{
-              const fresh=await request('detail',{id:targetBotId,view:'chat'});
+              const fresh=await request('detail',{id:targetBotId,view:'chat',syncOnly:true});
               if(entry.aborted)return;
               const freshMsgs=Array.isArray(fresh?.bot?.messages)?fresh.bot.messages:null;
               if(freshMsgs&&(freshMsgs.length>baseMessages.length||freshMsgs.at(-1)?.content!==baseMessages.at(-1)?.content)){
@@ -1771,8 +1772,14 @@ attachHeightObserver();
                 }
                 return;
               }
+              // 若连续 2 次确认电脑端已经没有正在生成的任务（pending=null），立刻结束等待并把真实报错提示给用户
+              if(!fresh?.bot?.pending){
+                if(++idlePolls>=2)break;
+              }else{
+                idlePolls=0;
+              }
             }catch{}
-            await new Promise(ok=>setTimeout(ok,3000));
+            await new Promise(ok=>setTimeout(ok,2500));
           }
           if(entry.aborted)return;
         }
