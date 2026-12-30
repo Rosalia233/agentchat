@@ -457,6 +457,7 @@ html[data-theme=light] #ac-characters .ac-pv-badge{color:#be185d}
 #ac-characters [data-role]:has(.ac-card-sandbox-wrap){width:100%;max-width:min(96%,980px);box-sizing:border-box}
 #ac-characters .ac-card-sandbox-wrap{position:relative;width:100%;max-width:100%;margin:6px 0;border-radius:10px;overflow:hidden;border:1px solid color-mix(in srgb,currentColor 14%,transparent);background:color-mix(in srgb,currentColor 3%,transparent)}
 #ac-characters .ac-card-sandbox{display:block;width:100%;min-height:120px;height:360px;border:0;background:transparent;overflow:hidden}
+#ac-characters .ac-card-sandbox-wrap[data-sandbox-kind="aux"] .ac-card-sandbox{min-height:36px;height:46px}
 #ac-characters .ac-sandbox-fs-btn{position:absolute;top:8px;right:8px;z-index:4;padding:3px 9px;border-radius:99px;border:1px solid rgba(255,255,255,.22);background:rgba(18,20,28,.76);color:#f3f4f8;font-size:11.5px;line-height:1.4;cursor:pointer;backdrop-filter:blur(6px);transition:background .15s ease,transform .15s ease}
 #ac-characters .ac-sandbox-fs-btn:hover{background:var(--accent,#9c82f5);color:#fff;transform:translateY(-1px)}
 body.ac-game-fs-active #home main.conversation:has(> .card-private[open]){isolation:auto!important;z-index:2147482000!important}
