@@ -191,9 +191,34 @@ function tryApplyJsonPatchArray(root,rawJson){
   }
   return changed;
 }
+function deepMergeVars(target,patch,depth=0){
+  if(depth>10||!patch||typeof patch!=='object'||Array.isArray(patch))return false;
+  let changed=false;
+  for(const [k,v] of Object.entries(patch)){
+    if(!k||UNSAFE_VAR_KEYS.has(k))continue;
+    if(v&&typeof v==='object'&&!Array.isArray(v)&&target[k]&&typeof target[k]==='object'&&!Array.isArray(target[k])){
+      if(deepMergeVars(target[k],v,depth+1))changed=true;
+    }else{
+      target[k]=sanitizeVarObject(v);
+      changed=true;
+    }
+  }
+  return changed;
+}
+function tryApplyJsonObjectMerge(root,rawJson){
+  const text=String(rawJson||'').trim();
+  if(!text)return false;
+  const start=text.indexOf('{');
+  const end=text.lastIndexOf('}');
+  if(start<0||end<=start)return false;
+  let obj;
+  try{obj=JSON.parse(text.slice(start,end+1));}catch{return false;}
+  if(!obj||typeof obj!=='object'||Array.isArray(obj))return false;
+  return deepMergeVars(root,obj,0);
+}
 export function applyMvuVariableUpdates(baseVars,replyText){
   const text=String(replyText||'');
-  const blocks=[...text.matchAll(/<(?:UpdateVariable(?:variable)?|update)[^>]*>([\s\S]*?)<\/(?:UpdateVariable(?:variable)?|update)>/gi)];
+  const blocks=[...text.matchAll(/<(?:UpdateVariable(?:variable)?|update)[^>]*>([\s\S]*?)(?:<\/(?:UpdateVariable(?:variable)?|update)>|$)/gi)];
   if(!blocks.length)return null;
   const next=sanitizeVarObject(baseVars&&typeof baseVars==='object'&&!Array.isArray(baseVars)?baseVars:{})||{};
   let changed=false;
@@ -215,6 +240,11 @@ export function applyMvuVariableUpdates(baseVars,replyText){
     if(!cleanedBody)continue;
     // 2) 直接输出 JSON Patch 数组（无 <JSONPatch> 包裹）
     if(cleanedBody.startsWith('[')&&tryApplyJsonPatchArray(next,cleanedBody)){
+      changed=true;
+      continue;
+    }
+    // 3) 直接输出嵌套 JSON 对象增量（DeepSeek 等模型最常用格式，递归深度合并到 stat_data）
+    if(cleanedBody.startsWith('{')&&tryApplyJsonObjectMerge(next,cleanedBody)){
       changed=true;
       continue;
     }
@@ -710,7 +740,29 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     thumbQueue=job.catch(()=>{});
     thumbnails.set(dir,job);return job;
   }
+  // A large frontend card stores its template and all sessions together. Idle
+  // and streaming polls only need a file revision and the in-memory live turn.
+  async function syncDetail(owner,id,opts){
+    const key=location(owner,id),file=key+'.json';
+    try{
+      const st=await fs.promises.stat(file,{bigint:true});
+      const p=pendingTurns.get(key);
+      const pending=p?{userText:p.userText,partial:p.partial,startedAt:p.startedAt}:null;
+      if(opts.partialOnly===true)return {ok:true,bot:{pending}};
+      const revision=hash([key,st.ino,st.size,st.mtimeNs,st.ctimeNs].join('|'));
+      if(opts.revision===revision)return {ok:true,bot:{revision,unchanged:true,pending}};
+      const b=JSON.parse((await fs.promises.readFile(file,'utf8')).replace(/^\uFEFF/,''));
+      if(b.id!==id)fail('本机角色损坏');
+      const limit=opts.expanded===true?64:16;
+      return {ok:true,bot:{revision,pending,variables:b.variables||{},messages:b.messages.slice(-limit),
+        activeSessionId:b.activeSessionId||'s_main',sessions:sessionSummaries(b),more:b.messages.length>limit}};
+    }catch(err){
+      if(err.code==='ENOENT')fail('找不到本机角色',404);
+      throw err;
+    }
+  }
   function detail(owner,id,opts={}){
+    if(opts.view==='chat'&&opts.syncOnly===true)return syncDetail(owner,id,opts);
     const b=load(owner,id);
     const names=b.galleryNames||[];
     if(opts.view==='image'){
@@ -718,13 +770,6 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       return fs.promises.readFile(location(owner,id)+'.gallery','utf8').then(raw=>({ok:true,photo:JSON.parse(raw)[opts.image-1]}));
     }
     if(opts.view==='history')return {ok:true,messages:b.messages};
-    // Polls need no template scripts, thumbnails, model scans or greeting list.
-    if(opts.view==='chat' && opts.syncOnly===true){
-      const p=pendingTurns.get(location(owner,id));
-      const pending=p?{userText:p.userText,partial:p.partial,startedAt:p.startedAt}:null;
-      if(opts.partialOnly===true)return {ok:true,bot:{pending}};
-      return {ok:true,bot:{pending,variables:b.variables||{},messages:b.messages.slice(-16),more:b.messages.length>16}};
-    }
     const greetList=openings(b);
     const greetingIndex=b.messages.length===1&&b.messages[0]?.role==='assistant'?Math.max(0,greetList.indexOf(b.messages[0].content)):0;
     const activeSessionId=b.activeSessionId||'s_main';
@@ -993,7 +1038,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       }
       if (!isRawGenerate && (!text || text.length>64000))fail('请发送 1 到 64000 字内容');
       const fileKey=location(owner,bot.id);
-      const pendingState={userText:isRegen?'':text,partial:'',startedAt:Date.now()};
+      const pendingState={turnId:typeof input.turnId==='string'?input.turnId.slice(0,96):'',userText:isRegen?'':text,partial:'',startedAt:Date.now()};
       pendingTurns.set(fileKey,pendingState);
       const trackDelta=(delta)=>{
         if(typeof delta==='string'&&delta)pendingState.partial+=delta;
@@ -2036,8 +2081,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     });
   }
 
-  function abort(owner,id) {
+  function abort(owner,id,turnId) {
     const file=location(owner,id);
+    if(turnId && pendingTurns.get(file)?.turnId!==turnId)return {ok:true,aborted:false};
     const ctrl=active.get(file);
     if(ctrl){try{ctrl.abort();}catch{}return {ok:true,aborted:true};}
     return {ok:true,aborted:false};
