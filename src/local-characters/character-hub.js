@@ -377,7 +377,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       name:`🗂 模型库 · ${p.name}${p.model&&!p.name.includes(p.model)?' · '+p.model:''}`,
     }));
     return [
-      ...(hub?.listFleetGatewayModels()||[]),
+      ...(hub?.listFleetGatewayModels?.()||[]),
       ...(hub?.characterSlots?.()||[]).map(({id,name,model,engine})=>{
         const label=model.split(/[\\/]/).pop();
         return {id,name:[name,engine!==name?engine:'',label!=='local'?label:''].filter(Boolean).join(' · ')};

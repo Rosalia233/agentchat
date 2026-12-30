@@ -2515,7 +2515,10 @@ async function polishForStudio(ownerId,wf,input) {
           return json(200,await characters.detail(ownerId,input.id,input));
         } catch (err) {
           // Never echo provider errors, card content or local paths.
-          const safe=[400,401,404,409,502,503,504].includes(err.status) && err instanceof CharacterError;
+          if (err?.status === 413 || err?.code === 'REQUEST_BODY_TOO_LARGE') {
+            return json(413, { ok: false, error: action === 'import' ? '角色卡文件超过当前电脑端上传上限，请更新电脑端客户端或换较小的 PNG 原图' : '请求内容过大，请精简后重试' });
+          }
+          const safe=[400,401,404,409,502,503,504].includes(err?.status) && err instanceof CharacterError;
           json(safe?err.status:400,{ok:false,error:safe?err.message:'本机角色操作失败，请检查文件、模型或存储空间'});
         }
       },
