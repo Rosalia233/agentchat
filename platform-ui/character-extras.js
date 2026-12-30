@@ -31,6 +31,7 @@
 .ce-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .ce-btn {
   padding: 7px 12px; border-radius: 8px; font-size: 12.5px; cursor: pointer;
+  white-space: nowrap; flex: none;
   background: rgba(148,163,184,.16); color: #f1f5f9; border: 1px solid rgba(148,163,184,.26);
 }
 .ce-btn:hover:not(:disabled) { background: rgba(148,163,184,.28); }
@@ -84,7 +85,8 @@
   }
 
   async function callCharApi(action, body) {
-    const bridge = window.AgentChatCollabBridge?.privateLocalApi;
+    const isRemote = !!window.AgentChatBridge || (!window.AgentChatDesktop && /Android|iPhone|iPad|Mobile|HarmonyOS/i.test(navigator.userAgent));
+    const bridge = !isRemote ? window.AgentChatCollabBridge?.privateLocalApi : null;
     if (bridge) {
       const res = await bridge('/api/collab/comfy/characters/' + action, {
         method: 'POST',
@@ -93,10 +95,16 @@
       if (!res?.ok) throw new Error(res?.error || '操作失败');
       return res;
     }
+    const token = (typeof state !== 'undefined' && state?.token) || '';
+    if (!token) throw new Error('请先登录 AC');
     const r = await fetch('/studio/characters/' + action, {
       method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer ' + token,
+      },
       body: JSON.stringify(body || {}),
     });
     const data = await r.json().catch(() => null);

@@ -3395,11 +3395,13 @@ attachHeightObserver();
     if(q('[data-cloud-sync]')){
       q('[data-cloud-sync]').onclick=()=>run(async()=>{
         if(!bot?.id)return;
+        const token=state.token;
+        if(!token)throw Error('请先登录 AC 账号');
         status.textContent='正在打包角色卡、进度、存档、记忆与预设同步到云端…';
         const bundle=await call('export-bundle',{id:bot.id});
         const r=await fetch('/api/cloud-characters/sync',{
-          method:'POST',credentials:'same-origin',
-          headers:{'Content-Type':'application/json'},
+          method:'POST',credentials:'omit',
+          headers:{'Content-Type':'application/json',authorization:'Bearer '+token},
           body:JSON.stringify(bundle),
         });
         const data=await r.json().catch(()=>null);
@@ -3410,10 +3412,12 @@ attachHeightObserver();
     if(q('[data-cloud-pull]')){
       q('[data-cloud-pull]').onclick=()=>run(async()=>{
         if(!bot?.id)return;
+        const token=state.token;
+        if(!token)throw Error('请先登录 AC 账号');
         status.textContent='正在从云端拉取最新进度…';
         const r=await fetch('/api/cloud-characters/pull',{
-          method:'POST',credentials:'same-origin',
-          headers:{'Content-Type':'application/json'},
+          method:'POST',credentials:'omit',
+          headers:{'Content-Type':'application/json',authorization:'Bearer '+token},
           body:JSON.stringify({id:bot.id}),
         });
         const bundle=await r.json().catch(()=>null);
