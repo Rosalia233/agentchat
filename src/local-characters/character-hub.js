@@ -1654,7 +1654,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       load(owner, id);
       return { ok: true, saves: sortSlots(readSaves()).map(summarizeSlot) };
     }
-    return serialized(fileKey, async () => {
+    return exclusive(owner, id, async () => {
       const bot = load(owner, id);
       let list = readSaves();
       if (op === 'save') {
