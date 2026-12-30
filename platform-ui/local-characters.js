@@ -154,24 +154,39 @@
     search.after(b);
   }
   installCardEntry();
+  const stashedDialogs=new Map();
+  function destroyAllStashed(){
+    for(const entry of stashedDialogs.values()){try{entry.destroy();}catch{}}
+    stashedDialogs.clear();
+  }
   function reload(){refreshAt=0;redraw()}
-  window.addEventListener('agent-chat-login',()=>{recentChats.clear();reload()});
+  window.addEventListener('agent-chat-login',()=>{destroyAllStashed();recentChats.clear();reload()});
   window.addEventListener('online',reload);
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)reload()});
   window.ACCharacterFriends={contacts,open:id=>open(null,id),close:()=>{if(current?.friend)current.close()}};
   queueMicrotask(()=>{if(user())contacts()});
   function open(file,friend){
-    if(current?.friend)current.close();
+    if(current?.friend&&current.friend!==friend)current.close();
     if(current?.dialog.open) {
       if(file)current.load(file);
       return;
+    }
+    const owner=user();
+    if(!file&&friend&&stashedDialogs.has(friend)){
+      const st=stashedDialogs.get(friend);
+      if(st&&st.owner===owner&&st.session===sessionKey()&&st.dialog?.isConnected){
+        stashedDialogs.delete(friend);
+        st.restore();
+        return;
+      }
+      try{st?.destroy();}catch{}
+      stashedDialogs.delete(friend);
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
       css.rel='stylesheet';css.href='/local-kb.css?v=h0b861010';css.dataset.localKbCss='true';
       document.head.append(css);
     }
-    const owner=user();
     const dialog=document.createElement('dialog');
     dialog.id='ac-characters';
     dialog.className='lkb-root';
@@ -2611,14 +2626,14 @@ attachHeightObserver();
         show({...cached.data});
       }
     }else dialog.showModal();
-    let syncingBg=false;
+    let syncingBg=false,isStashed=false;
     async function silentSync(){
-      if(syncingBg||!alive()||!bot||busy||document.hidden||inFlightChats.has(bot.id))return;
+      if(isStashed||syncingBg||!alive()||!bot||busy||document.hidden||inFlightChats.has(bot.id))return;
       syncingBg=true;
       const targetId=bot.id;
       try{
         const res=await request('detail',{id:targetId,view:'chat'});
-        if(!alive()||!bot||bot.id!==targetId||inFlightChats.has(targetId))return;
+        if(isStashed||!alive()||!bot||bot.id!==targetId||inFlightChats.has(targetId))return;
         const nextMsgs=Array.isArray(res?.bot?.messages)?res.bot.messages:null;
         if(!nextMsgs)return;
         const remotePending=res?.bot?.pending||null;
@@ -2634,6 +2649,11 @@ attachHeightObserver();
         const prevKey=bot._syncSig||'';
         const nextKey=`${nextMsgs.length}|${nextMsgs.at(-1)?.role||''}|${nextMsgs.at(-1)?.content?.slice(-64)||''}|${remotePending?remotePending.userText.slice(0,32)+':'+remotePending.partial.length:''}`;
         if(prevKey===nextKey)return;
+        // 若消息条数和末条内容完全一致且无远端流式输出，仅记录签名，不重建 DOM（避免打断前端卡 iframe 内的捏人/游戏进度）
+        if(!remotePending&&Array.isArray(bot.messages)&&bot.messages.length===nextMsgs.length&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content){
+          bot._syncSig=nextKey;
+          return;
+        }
         const onlyPartialGrew=Boolean(remotePending&&bot.messages?.length===nextMsgs.length&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content);
         bot._syncSig=nextKey;
         const log=q('[data-messages]');
@@ -2666,8 +2686,16 @@ attachHeightObserver();
       // 若远端正在流式生成（退出重进或另一端在生成），每 1.2s 顺滑拉取增量；空闲时每 3.6s 静默检查一次
       if(bot?.pending||syncTick%3===0)void silentSync();
     },1200);
-    const watchdog=setInterval(()=>{if(!alive())close();},500);
-    function close(){
+    const watchdog=setInterval(()=>{
+      if(isStashed){
+        if(!owner||owner!==user()||dialogSession!==sessionKey()||!dialog.isConnected)destroy();
+        return;
+      }
+      if(!alive())destroy();
+    },500);
+    function destroy(){
+      isStashed=false;
+      if(friend&&stashedDialogs.get(friend)?.dialog===dialog)stashedDialogs.delete(friend);
       exitGameFullscreen();
       lazy.disconnect();clearInterval(watchdog);clearInterval(syncTimer);
       sandboxFrames.clear();
@@ -2681,7 +2709,44 @@ attachHeightObserver();
       if(dialog.open)dialog.close();
       dialog.remove();
     }
-    dialog.onclose=close;
+    function restore(){
+      isStashed=false;
+      dialog.id='ac-characters';
+      dialog.hidden=false;
+      dialog.removeAttribute('data-stashed-card');
+      current={dialog,load,friend,close,getBot:()=>bot,renderHistory:history,syncStop:syncStopButton};
+      if(innerWidth<760){
+        document.body.classList.add('chat-open');
+        if(!window.history.state?.chatOpen)window.history.pushState({chatOpen:true},'');
+      }
+      if(!dialog.open)dialog.show();
+      syncStopButton();
+    }
+    function close(){
+      // 私聊模式含前端卡 iframe 时，返回主界面保活隐藏（不销毁 iframe，最多缓存 2 张卡），再次点进来 0ms 续玩不丢进度！
+      const canStash=Boolean(friend&&owner&&owner===user()&&dialogSession===sessionKey()&&dialog.isConnected&&dialog.querySelector('.ac-card-sandbox-wrap'));
+      if(canStash){
+        exitGameFullscreen();
+        isStashed=true;
+        if(current?.dialog===dialog&&innerWidth<760)document.body.classList.remove('chat-open');
+        if(current?.dialog===dialog)current=null;
+        dialog.removeAttribute('open');
+        dialog.hidden=true;
+        dialog.removeAttribute('id');
+        dialog.dataset.stashedCard=friend;
+        if(stashedDialogs.size>=2){
+          const oldestKey=stashedDialogs.keys().next().value;
+          if(oldestKey&&oldestKey!==friend){
+            try{stashedDialogs.get(oldestKey)?.destroy();}catch{}
+            stashedDialogs.delete(oldestKey);
+          }
+        }
+        stashedDialogs.set(friend,{dialog,owner,session:dialogSession,restore,destroy});
+        return;
+      }
+      destroy();
+    }
+    dialog.onclose=()=>{if(!isStashed)destroy();};
     dialog.oncancel=e=>{e.preventDefault();close();};
     if(file)load(file);else run(async()=>{await refresh();});
   }
