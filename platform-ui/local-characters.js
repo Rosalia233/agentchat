@@ -242,6 +242,7 @@
           <label class="ac-zh-toggle" data-toggle-preview="storyGuide"><input type="checkbox" data-story-guide checked> <span>开启剧情引导（状态栏下方提示 3 个下一步剧情方向）</span><span class="ac-preview-pill" data-preview-trigger="storyGuide">效果对比</span></label>
           <label class="ac-zh-toggle" data-toggle-preview="frontendUi"><input type="checkbox" data-frontend-ui checked> <span>启用前端卡美化 / 交互面板（关闭后按纯文本显示）</span><span class="ac-preview-pill" data-preview-trigger="frontendUi">效果对比</span></label>
           <label class="ac-zh-toggle"><input type="checkbox" data-auto-save checked> <span>每 5 分钟自动存档（独立自动槽位，不覆盖手动存档）</span></label>
+          <label class="ac-zh-toggle"><input type="checkbox" data-scroll-reply-top> <span>回复完自动定位到新正文顶部（适合长文 / 大型前端 RPG 卡）</span></label>
           <details data-config><summary>模型接口设置（OpenAI 兼容 / 本机 / 云端 API）</summary>
             <div class="ac-cfg-body">
               <p class="ac-cfg-remote-hint" data-cfg-remote-hint hidden></p>
@@ -1177,10 +1178,28 @@ attachHeightObserver();
       if(!log)return null;
       const lastMsg=log.querySelector('[data-role="assistant"]:last-of-type');
       const lastStages=lastMsg?Array.from(lastMsg.querySelectorAll('.ac-card-sandbox-wrap[data-sandbox-kind="stage"]')):[];
-      if(lastStages.length)return lastStages[lastStages.length-1];
+      // 同一轮有「正文界面 + 状态面板」多个画面时，优先停在第一张（正文界面），读完点顶部 › 切状态面板
+      if(lastStages.length)return lastStages[0];
       if(latestOnly)return null;
       const allStages=Array.from(log.querySelectorAll('.ac-card-sandbox-wrap[data-sandbox-kind="stage"]'));
       return allStages.length?allStages[allStages.length-1]:null;
+    }
+    function scrollToLatestReplyTop(){
+      if(!bot?.scrollReplyTop)return;
+      if(gameFs){
+        const firstStage=pickFullscreenWrap({latestOnly:true});
+        if(firstStage){bindFullscreenWrap(firstStage);syncGameFullscreenPager();}
+        return;
+      }
+      const align=()=>{
+        const log=q('[data-messages]');
+        const lastEl=log?.querySelector('[data-role="assistant"]:last-of-type');
+        if(log&&lastEl){
+          log.scrollTo({top:Math.max(0,lastEl.offsetTop-log.offsetTop-8),behavior:'smooth'});
+        }
+      };
+      requestAnimationFrame(align);
+      setTimeout(align,360);
     }
     function syncGameFullscreenHud(){
       if(!gameFs?.hudTop?.isConnected)return;
@@ -1552,6 +1571,7 @@ attachHeightObserver();
             if(result.delta&&activeBot.more)current.dialog.querySelector('[data-earlier]').hidden=false;
           }
           current.renderHistory(finalMessages,{preserveScroll:true});
+          current.scrollToLatestReplyTop?.();
           current.syncStop?.();
           const st=current.dialog.querySelector('output');
           if(st)st.textContent=result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成');
@@ -1587,6 +1607,7 @@ attachHeightObserver();
                   const activeBot=current.getBot();
                   if(activeBot)activeBot.messages=freshMsgs;
                   current.renderHistory(freshMsgs,{preserveScroll:true});
+                  current.scrollToLatestReplyTop?.();
                   current.syncStop?.();
                   const st=current.dialog.querySelector('output');
                   if(st)st.textContent='已自动同步最新回复';
@@ -1965,6 +1986,17 @@ attachHeightObserver();
       bot.autoSave=autoSaveOn;
       const autoSaveIn=q('[data-auto-save]');
       if(autoSaveIn)autoSaveIn.checked=autoSaveOn;
+      let scrollTopOn=Boolean(Array.isArray(bot.regexScripts)&&bot.regexScripts.length);
+      if(bot.id){
+        try{
+          const cachedSt=localStorage.getItem('ac_role_scroll_top_'+bot.id);
+          if(cachedSt==='1')scrollTopOn=true;
+          else if(cachedSt==='0')scrollTopOn=false;
+        }catch{}
+      }
+      bot.scrollReplyTop=scrollTopOn;
+      const scrollTopIn=q('[data-scroll-reply-top]');
+      if(scrollTopIn)scrollTopIn.checked=scrollTopOn;
       const savesBtn=q('[data-open-saves]');
       if(savesBtn)savesBtn.hidden=false;
       renderSessionMenu();
@@ -2112,7 +2144,7 @@ attachHeightObserver();
       await refresh(data.bot);
       return data.reused?'已打开已有角色':'已添加到好友。在顶部选择模型即可聊天。';
     });
-    current={dialog,load,friend,close,getBot:()=>bot,syncCardVariables,renderHistory:history,syncStop:syncStopButton};
+    current={dialog,load,friend,close,getBot:()=>bot,syncCardVariables,renderHistory:history,syncStop:syncStopButton,scrollToLatestReplyTop};
     q('[data-delete]').hidden=remote()||!!friend;
     if(q('[data-chub-entry]'))q('[data-chub-entry]').hidden=remote();
     if(remote()){
@@ -2227,6 +2259,13 @@ attachHeightObserver();
       bot.autoSave=checked;
       try{localStorage.setItem('ac_role_auto_save_'+bot.id,checked?'1':'0');}catch{}
       status.textContent=checked?'已开启每 5 分钟自动存档（独立自动槽位，不覆盖手动存档）':'已关闭自动存档，可随时点顶部「💾 存档」手动保存';
+    };
+    if(q('[data-scroll-reply-top]'))q('[data-scroll-reply-top]').onchange=()=>{
+      if(!bot)return;
+      const checked=Boolean(q('[data-scroll-reply-top]').checked);
+      bot.scrollReplyTop=checked;
+      try{localStorage.setItem('ac_role_scroll_top_'+bot.id,checked?'1':'0');}catch{}
+      status.textContent=checked?'已开启「回复完自动定位到新正文顶部」，每轮输出完成后将直接带你从头阅读':'已关闭自动定位到新正文顶部';
     };
     function fmtSaveTime(ts){
       const d=new Date(Number(ts)||Date.now());
@@ -3232,7 +3271,8 @@ attachHeightObserver();
           pendingBubble.textContent=remotePending.partial;
         }else{
           history(displayMsgs,{preserveScroll:true});
-          if(log)log.scrollTop=oldTop;
+          if(!remotePending&&bot.scrollReplyTop)scrollToLatestReplyTop();
+          else if(log)log.scrollTop=oldTop;
         }
         if(!remotePending&&status.textContent.includes('生成'))status.textContent='已同步最新回复';
       }catch{}finally{syncingBg=false;}
@@ -3278,7 +3318,7 @@ attachHeightObserver();
       dialog.id='ac-characters';
       dialog.hidden=false;
       dialog.removeAttribute('data-stashed-card');
-      current={dialog,load,friend,close,getBot:()=>bot,syncCardVariables,renderHistory:history,syncStop:syncStopButton};
+      current={dialog,load,friend,close,getBot:()=>bot,syncCardVariables,renderHistory:history,syncStop:syncStopButton,scrollToLatestReplyTop};
       if(innerWidth<760){
         document.body.classList.add('chat-open');
         if(!window.history.state?.chatOpen)window.history.pushState({chatOpen:true},'');
