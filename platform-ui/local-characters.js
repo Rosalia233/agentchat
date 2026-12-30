@@ -1025,33 +1025,72 @@ window.ST=window.SillyTavern={
   }),
 };
 function attachHeightObserver(){
-  let lastH=0,raf=0;
+  let lastH=0,raf=0,growStreak=0;
+  function measureContentHeight(){
+    const body=document.body;
+    if(!body)return 0;
+    const root=document.getElementById('ac-sandbox-root');
+    if(root){
+      const r=root.getBoundingClientRect();
+      return Math.ceil(Math.max(root.scrollHeight,r.height));
+    }
+    const bodyTop=body.getBoundingClientRect().top;
+    const vh=window.innerHeight||0;
+    let maxBottom=0;
+    const scan=(parent,depth)=>{
+      for(const el of parent.children){
+        const st=getComputedStyle(el);
+        if(st.display==='none'||st.visibility==='hidden'||st.position==='fixed')continue;
+        const rect=el.getBoundingClientRect();
+        if(rect.height<=0)continue;
+        const mb=parseFloat(st.marginBottom)||0;
+        // 如果某个壳容器被 100vh/100% 撑到和 iframe 视口一样高，就往里量真实子内容，绝不被自身视口高度带跑
+        if(depth<2&&vh>0&&Math.abs(rect.height-vh)<=12&&el.children.length){
+          scan(el,depth+1);
+        }else{
+          maxBottom=Math.max(maxBottom,rect.bottom-bodyTop+mb);
+        }
+      }
+    };
+    scan(body,0);
+    if(maxBottom<=0){
+      const appEl=document.getElementById('app');
+      maxBottom=appEl?Math.max(appEl.scrollHeight,appEl.getBoundingClientRect().height):body.scrollHeight;
+    }
+    return Math.ceil(maxBottom);
+  }
   function reportHeight(){
     raf=0;
     try{
-      const root=document.getElementById('app')||document.getElementById('ac-sandbox-root')||document.body;
-      const h=Math.max(root?root.scrollHeight:0,document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);
-      if(h>0&&Math.abs(h-lastH)>=2){lastH=h;post('resize',{height:h+8});}
+      const rawH=measureContentHeight();
+      if(rawH<=0)return;
+      const targetH=rawH+4;
+      if(Math.abs(targetH-lastH)<3)return;
+      // 防御 100vh 卡片自激循环：若高度仅按小步长连续单调上涨超过 8 次，立刻熔断
+      if(lastH>0&&targetH>lastH&&(targetH-lastH)<=32){
+        if(++growStreak>8)return;
+      }else{
+        growStreak=0;
+      }
+      lastH=targetH;
+      post('resize',{height:targetH});
     }catch{}
   }
   function scheduleReport(){if(!raf)raf=requestAnimationFrame(reportHeight);}
   if(typeof ResizeObserver!=='undefined'){
     const ro=new ResizeObserver(scheduleReport);
     const bind=()=>{
-      if(document.body)ro.observe(document.body);
-      const appEl=document.getElementById('app')||document.getElementById('ac-sandbox-root');
-      if(appEl)ro.observe(appEl);
+      const target=document.getElementById('ac-sandbox-root')||document.getElementById('app')||document.body;
+      if(target)ro.observe(target);
       scheduleReport();
     };
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bind,{once:true});
     else bind();
   }
-  window.addEventListener('load',()=>{scheduleReport();setTimeout(reportHeight,150);setTimeout(reportHeight,600);setTimeout(reportHeight,1500);});
-  window.addEventListener('resize',scheduleReport);
-  setTimeout(reportHeight,80);
-  setTimeout(reportHeight,400);
-  setTimeout(reportHeight,1200);
-  setTimeout(reportHeight,2500);
+  window.addEventListener('load',()=>{scheduleReport();setTimeout(reportHeight,200);setTimeout(reportHeight,800);});
+  setTimeout(reportHeight,100);
+  setTimeout(reportHeight,450);
+  setTimeout(reportHeight,1400);
 }
 // document.open clears listeners even on window. Reconnect after a card
 // replaces its loader with a full application, without exposing the host DOM.
@@ -1144,7 +1183,7 @@ attachHeightObserver();
         }
       }
       const hasFullDoc=/<!doctype\s+html|<html\b/i.test(htmlFragment);
-      const injectHead=`<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}html,body{margin:0;padding:0;background:transparent;color:var(--ac-text);font:13.5px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden;word-break:break-word}*{box-sizing:border-box}img,svg,video,canvas{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}button{cursor:pointer}</style>${shim}`;
+      const injectHead=`<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}html,body{margin:0;padding:0;height:auto!important;min-height:0!important;background:transparent;color:var(--ac-text);font:13.5px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden;word-break:break-word}*{box-sizing:border-box}img,svg,video,canvas{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}button{cursor:pointer}</style>${shim}`;
       if(hasFullDoc){
         if(/<head[^>]*>/i.test(htmlFragment))return htmlFragment.replace(/<head[^>]*>/i,m=>m+injectHead);
         return htmlFragment.replace(/<html[^>]*>/i,m=>m+'<head>'+injectHead+'</head>');
