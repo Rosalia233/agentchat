@@ -168,7 +168,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=hc3b01145';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h0b861010';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -492,8 +492,9 @@
       }
       if(data.type==='setInput'){
         const val=String(data.text||'').slice(0,2000);
-        if(gameFs?.overlay?.isConnected&&gameFs.hudInput){
+        if(gameFs?.hudForm?.isConnected&&gameFs.hudInput){
           gameFs.hudForm.hidden=false;
+          if(gameFs.wrap)gameFs.wrap.classList.remove('no-bottom-dock');
           gameFs.hudInput.value=val;
           gameFs.hudInput.focus();
           status.textContent='已将前端卡选项填入输入框';
@@ -538,7 +539,51 @@
         if(!bot||!data.data||typeof data.data!=='object'||Array.isArray(data.data))return;
         bot.variables=data.data;
         call('chat',{id:bot.id,setVariables:data.data}).catch(()=>{});
+        return;
       }
+      if(data.type==='cardStorage'){
+        if(!bot?.id)return;
+        writeCardStorage(bot.id,data.op,data.key,data.value);
+        return;
+      }
+      if(data.type==='generateRaw'){
+        const reqId=String(data.reqId||'');
+        if(!bot?.id||!reqId)return;
+        const targetWin=entry.iframe.contentWindow;
+        status.textContent='✨ 前端卡正在调用模型生成内容…';
+        request('chat',{id:bot.id,rawGenerate:true,messages:Array.isArray(data.messages)?data.messages:[]})
+          .then(res=>{
+            status.textContent='前端卡模型生成完成';
+            try{targetWin?.postMessage({__acCardResp:1,reqId,ok:true,text:String(res?.text||'')},'*');}catch{}
+          })
+          .catch(err=>{
+            const msg=String(err?.message||'模型生成失败');
+            status.textContent=msg;
+            try{targetWin?.postMessage({__acCardResp:1,reqId,ok:false,error:msg},'*');}catch{}
+          });
+      }
+    }
+    function readCardStorage(botId){
+      if(!botId)return {};
+      try{
+        const raw=localStorage.getItem('ac_card_store_'+botId);
+        const parsed=raw?JSON.parse(raw):null;
+        return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:{};
+      }catch{return {};}
+    }
+    function writeCardStorage(botId,op,key,value){
+      if(!botId)return;
+      try{
+        const storeKey='ac_card_store_'+botId;
+        if(op==='clear'){localStorage.removeItem(storeKey);return;}
+        const cur=readCardStorage(botId);
+        const k=String(key||'').slice(0,200);
+        if(!k)return;
+        if(op==='remove'){delete cur[k];}
+        else if(op==='set'){cur[k]=String(value??'').slice(0,120000);}
+        const serialized=JSON.stringify(cur);
+        if(serialized.length<=512*1024)localStorage.setItem(storeKey,serialized);
+      }catch{}
     }
     window.addEventListener('message',onSandboxMessage);
     function escapeCardRegex(s){
@@ -650,6 +695,7 @@
         swipes:Array.isArray(ctx?.swipes)?ctx.swipes.slice(0,64).map(x=>String(x||'').slice(0,32000)):[String(ctx?.rawText||'').slice(0,32000)],
         swipeId:Number.isInteger(ctx?.swipeId)?ctx.swipeId:0,
         variables:(ctx?.variables&&typeof ctx.variables==='object'&&!Array.isArray(ctx.variables))?ctx.variables:{},
+        cardStorage:(ctx?.cardStorage&&typeof ctx.cardStorage==='object'&&!Array.isArray(ctx.cardStorage))?ctx.cardStorage:{},
       });
       const cdnHosts='https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com';
       const csp=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' ${cdnHosts}; style-src 'unsafe-inline' https:; img-src data: https: blob:; font-src data: https:; media-src data: https: blob:; connect-src ${cdnHosts}; form-action 'none';`;
@@ -659,24 +705,78 @@
       const shim=`<script>(function(){
 const C=${snap};
 const post=(type,extra)=>{try{window.parent.postMessage(Object.assign({__acCard:1,token:C.token,type},extra||{}),'*');}catch{}};
-// Opaque-origin sandbox throws SecurityError on window.localStorage/sessionStorage; polyfill in-memory Storage so Vue/RPG cards never crash while remaining 100% isolated from host storage.
+// Opaque-origin sandbox throws SecurityError on window.localStorage/sessionStorage; polyfill in-memory Storage synced per-card to host (100% isolated from host keys).
 (function ensureMemStorage(){
-  const makeMem=()=>{
+  const makeMem=(persist)=>{
     const store=new Map();
+    if(persist&&C.cardStorage&&typeof C.cardStorage==='object'){
+      for(const [k,v] of Object.entries(C.cardStorage))store.set(String(k),String(v));
+    }
     return {
       get length(){return store.size;},
       key:(i)=>Array.from(store.keys())[i]??null,
       getItem:(k)=>store.has(String(k))?store.get(String(k)):null,
-      setItem:(k,v)=>{store.set(String(k),String(v));},
-      removeItem:(k)=>{store.delete(String(k));},
-      clear:()=>{store.clear();},
+      setItem:(k,v)=>{const ks=String(k),vs=String(v);store.set(ks,vs);if(persist)post('cardStorage',{op:'set',key:ks,value:vs});},
+      removeItem:(k)=>{const ks=String(k);store.delete(ks);if(persist)post('cardStorage',{op:'remove',key:ks});},
+      clear:()=>{store.clear();if(persist)post('cardStorage',{op:'clear'});},
     };
   };
   for(const name of ['localStorage','sessionStorage']){
     try{void window[name];}
-    catch{try{Object.defineProperty(window,name,{value:makeMem(),configurable:true,writable:true});}catch{}}
+    catch{try{Object.defineProperty(window,name,{value:makeMem(name==='localStorage'),configurable:true,writable:true});}catch{}}
   }
 })();
+const pendingRaw=new Map();
+let rawSeq=0;
+window.addEventListener('message',(ev)=>{
+  const d=ev&&ev.data;
+  if(!d||d.__acCardResp!==1||!pendingRaw.has(d.reqId))return;
+  const p=pendingRaw.get(d.reqId);
+  pendingRaw.delete(d.reqId);
+  if(d.ok)p.resolve(String(d.text||''));
+  else p.reject(new Error(String(d.error||'generateRaw 调用失败')));
+});
+function normalizeRawMessages(opts){
+  if(typeof opts==='string')return [{role:'user',content:opts}];
+  const o=opts&&typeof opts==='object'?opts:{};
+  const msgs=[];
+  if(typeof o.system_prompt==='string'&&o.system_prompt.trim())msgs.push({role:'system',content:o.system_prompt.trim()});
+  if(Array.isArray(o.ordered_prompts)&&o.ordered_prompts.length){
+    const skip=new Set(['chat_history','world_info_before','world_info_after','persona_description','char_description','char_personality','scenario','dialogue_examples']);
+    for(const item of o.ordered_prompts){
+      if(typeof item==='string'){
+        if(item.trim()&&!skip.has(item.trim()))msgs.push({role:'user',content:item.trim()});
+      }else if(item&&typeof item==='object'&&typeof item.content==='string'&&item.content.trim()){
+        const r=['system','user','assistant'].includes(item.role)?item.role:'user';
+        msgs.push({role:r,content:item.content.trim()});
+      }
+    }
+  }
+  if(Array.isArray(o.injects)){
+    for(const inj of o.injects){
+      if(inj&&typeof inj.content==='string'&&inj.content.trim()){
+        const r=['system','user','assistant'].includes(inj.role)?inj.role:'system';
+        msgs.push({role:r,content:inj.content.trim()});
+      }
+    }
+  }
+  if(typeof o.user_input==='string'&&o.user_input.trim())msgs.push({role:'user',content:o.user_input.trim()});
+  if(!msgs.length&&typeof o.prompt==='string'&&o.prompt.trim())msgs.push({role:'user',content:o.prompt.trim()});
+  return msgs;
+}
+window.generateRaw=function(opts){
+  const messages=normalizeRawMessages(opts);
+  if(!messages.length)return Promise.reject(new Error('generateRaw 缺少提示词'));
+  const reqId='raw_'+(++rawSeq)+'_'+Math.random().toString(36).slice(2,8);
+  return new Promise((resolve,reject)=>{
+    pendingRaw.set(reqId,{resolve,reject});
+    post('generateRaw',{reqId,messages});
+    setTimeout(()=>{
+      if(pendingRaw.has(reqId)){pendingRaw.delete(reqId);reject(new Error('generateRaw 响应超时'));}
+    },180000);
+  });
+};
+window.generate=window.generateRaw;
 const clone=(v)=>{try{return JSON.parse(JSON.stringify(v??{}));}catch{return {};}};
 let statData=clone(C.variables);
 const evMap={};
@@ -800,6 +900,8 @@ if(typeof window._==='undefined'){
 }
 window.TavernHelper={
   triggerSlash:window.triggerSlash,
+  generateRaw:window.generateRaw,
+  generate:window.generateRaw,
   getCurrentMessageId:window.getCurrentMessageId,
   getLastMessageId:window.getLastMessageId,
   getChatMessages:window.getChatMessages,
@@ -880,135 +982,100 @@ attachHeightObserver();
       iframe.setAttribute('sandbox','allow-scripts');
       iframe.setAttribute('referrerpolicy','no-referrer');
       iframe.setAttribute('title',isFs?'角色卡全屏游戏画面':'角色卡交互面板');
-      iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,ctx);
+      iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,{...ctx,cardStorage:readCardStorage(bot?.id)});
       sandboxFrames.set(token,{iframe,fullscreen:isFs});
       if(!isFs){
         const fsBtn=document.createElement('button');
         fsBtn.type='button';
         fsBtn.className='ac-sandbox-fs-btn';
         fsBtn.textContent='⛶ 全屏';
-        fsBtn.title='进入全屏游戏模式，模型在后台无感刷新画面';
-        fsBtn.onclick=(e)=>{e.stopPropagation();enterGameFullscreen(htmlFragment,ctx);};
+        fsBtn.title='进入全屏游戏模式（保留当前进度，退出不重来）';
+        fsBtn.onclick=(e)=>{e.stopPropagation();enterGameFullscreen(wrap);};
         wrap.append(fsBtn);
       }
       wrap.append(iframe);
       wrap.dataset.sandboxToken=token;
       return wrap;
     }
-    function extractLatestGameFrame(messages){
-      if(!bot||!Array.isArray(messages)||!messages.length)return null;
-      const userLabel=String(bot.userName||'').trim()||'你';
-      for(let i=messages.length-1;i>=0;i--){
-        const m=messages[i];
-        if(!m||m.role!=='assistant'||m.pending)continue;
-        let text=String(m.content||'')
-          .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
-          .replace(/^【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1\. 2\. 3\. 开头，每条不超过28字】\r?\n?/,'')
-          .replace(/<(?:options|choices|reply_options|actions)>[\s\S]*?(?:<\/(?:options|choices|reply_options|actions)>|$)/gi,'')
-          .replace(/\{\{user\}\}/gi,()=>userLabel)
-          .replace(/\{\{char\}\}/gi,()=>bot.name||'角色')
-          .trim();
-        if(bot.frontendUi!==false&&Array.isArray(bot.regexScripts)&&bot.regexScripts.length){
-          text=applyCardDisplayRegex(text,bot.regexScripts,{
-            role:'assistant',depth:messages.length-1-i,userName:userLabel,charName:bot.name||'角色',
-          });
-        }
-        const key=`${bot.id}:${i}:${text.length}:${text.slice(0,80)}:${text.slice(-40)}`;
-        if(bot.frontendUi!==false&&RICH_HTML_TAG_RE.test(text)){
-          const segs=splitFrontendHtmlSegments(text);
-          const htmlSegs=segs.filter(seg=>seg.type==='html').map(seg=>seg.content);
-          if(htmlSegs.length){
-            const msgSwipes=(i===0&&Array.isArray(bot.greetings)&&bot.greetings.length)
-              ? bot.greetings
-              : (Array.isArray(m.swipes)&&m.swipes.length?m.swipes:[String(m.content||'')]);
-            const msgSwipeId=i===0?Math.max(0,msgSwipes.indexOf(String(m.content||''))):(Number.isInteger(m.swipeIndex)?m.swipeIndex:0);
-            return {
-              kind:'html',
-              key,
-              html:htmlSegs.length===1?htmlSegs[0]:htmlSegs.join('\n'),
-              ctx:{
-                messageId:i,lastMessageId:messages.length-1,userName:userLabel,charName:bot.name||'角色',
-                rawText:String(m.content||''),swipes:msgSwipes,swipeId:msgSwipeId,variables:bot.variables||{},
-              },
-            };
-          }
-        }
-        return {kind:'prose',key,text,rawText:String(m.content||'')};
-      }
-      return null;
-    }
     function syncGameFullscreenHud(){
-      if(!gameFs?.overlay?.isConnected)return;
+      if(!gameFs?.hudTop?.isConnected)return;
       const busyNow=Boolean(bot&&(inFlightChats.has(bot.id)||bot.pending));
       gameFs.hudStatus.hidden=!busyNow;
       gameFs.hudStop.hidden=!busyNow;
       gameFs.hudSend.disabled=busyNow;
       if(bot?.name)gameFs.hudTitle.textContent='🎮 '+bot.name;
     }
-    function mountGameFullscreenFrame(frame){
-      if(!gameFs?.overlay?.isConnected||!frame)return;
-      if(gameFs.lastRenderedKey===frame.key)return;
-      const oldToken=gameFs.activeToken;
-      gameFs.lastRenderedKey=frame.key;
-      if(frame.kind==='html'){
-        const wrap=createFrontendSandbox(frame.html,frame.ctx,{fullscreen:true});
-        gameFs.activeToken=wrap.dataset.sandboxToken||'';
-        gameFs.stage.replaceChildren(wrap);
-      }else{
-        gameFs.activeToken='';
-        const box=document.createElement('div');
-        box.className='ac-game-prose-stage';
-        renderNativeMessageBody(box,frame.text,{isLast:true});
-        gameFs.stage.replaceChildren(box);
+    function bindFullscreenWrap(targetWrap){
+      if(!gameFs||!targetWrap?.isConnected)return;
+      if(gameFs.wrap===targetWrap)return;
+      if(gameFs.wrap?.isConnected){
+        gameFs.wrap.classList.remove('is-fullscreen-inplace','no-bottom-dock');
+        const oldEntry=sandboxFrames.get(gameFs.activeToken);
+        if(oldEntry)oldEntry.fullscreen=false;
       }
-      if(oldToken&&oldToken!==gameFs.activeToken)sandboxFrames.delete(oldToken);
+      gameFs.wrap=targetWrap;
+      gameFs.activeToken=targetWrap.dataset.sandboxToken||'';
+      targetWrap.classList.add('is-fullscreen-inplace');
+      targetWrap.classList.toggle('no-bottom-dock',Boolean(gameFs.hudForm?.hidden));
+      const nextEntry=sandboxFrames.get(gameFs.activeToken);
+      if(nextEntry)nextEntry.fullscreen=true;
     }
-    function syncGameFullscreen(messages){
-      if(!gameFs?.overlay?.isConnected)return;
+    function syncGameFullscreen(){
+      if(!gameFs?.hudTop?.isConnected)return;
       if(!bot||bot.id!==gameFs.activeBotId){exitGameFullscreen();return;}
       syncGameFullscreenHud();
-      const frame=extractLatestGameFrame(messages||bot.messages||[]);
-      if(frame)mountGameFullscreenFrame(frame);
+      const wraps=q('[data-messages]')?.querySelectorAll('.ac-card-sandbox-wrap');
+      const latestWrap=wraps?.length?wraps[wraps.length-1]:null;
+      if(latestWrap&&latestWrap!==gameFs.wrap){
+        bindFullscreenWrap(latestWrap);
+      }
     }
     function exitGameFullscreen(){
       if(!gameFs)return;
-      const {overlay,activeToken,onKey}=gameFs;
+      const {wrap,activeToken,hudTop,hudForm,onKey,needsHistoryRefresh}=gameFs;
       gameFs=null;
+      document.body.classList.remove('ac-game-fs-active');
       if(onKey)window.removeEventListener('keydown',onKey,true);
-      if(activeToken)sandboxFrames.delete(activeToken);
-      if(overlay?.isConnected)overlay.remove();
+      if(wrap?.isConnected)wrap.classList.remove('is-fullscreen-inplace','no-bottom-dock');
+      const entry=sandboxFrames.get(activeToken);
+      if(entry)entry.fullscreen=false;
+      if(hudTop?.isConnected)hudTop.remove();
+      if(hudForm?.isConnected)hudForm.remove();
+      if(needsHistoryRefresh&&Array.isArray(bot?.messages))history(bot.messages,{preserveScroll:true});
     }
-    function enterGameFullscreen(initialHtml,initialCtx){
+    function enterGameFullscreen(targetWrap){
       if(!bot)return;
+      const wraps=q('[data-messages]')?.querySelectorAll('.ac-card-sandbox-wrap');
+      const chosen=(targetWrap&&targetWrap.isConnected)?targetWrap:(wraps?.length?wraps[wraps.length-1]:null);
+      if(!chosen){status.textContent='当前消息没有可全屏的前端面板';return;}
       exitGameFullscreen();
-      const overlay=document.createElement('div');
-      overlay.className='ac-game-fs';
-      overlay.dataset.gameFsOverlay='1';
-      overlay.innerHTML=`
-        <div class="ac-game-hud-top">
-          <span class="ac-game-title"></span>
-          <span class="ac-game-status" data-fs-status hidden>✨ 剧情演算中…</span>
-          <div class="ac-game-hud-acts">
-            <button type="button" class="ac-game-btn danger" data-fs-stop hidden>⏹ 停止</button>
-            <button type="button" class="ac-game-btn" data-fs-dock-toggle title="展开/收起底部指令栏">⌨ 指令栏</button>
-            <button type="button" class="ac-game-btn primary" data-fs-exit>✕ 退出全屏</button>
-          </div>
+      const mountHost=dialog.classList.contains('card-private')?document.body:dialog;
+      const hudTop=document.createElement('div');
+      hudTop.className='ac-game-hud-top ac-game-hud-floating';
+      hudTop.dataset.gameFsOverlay='1';
+      hudTop.innerHTML=`
+        <span class="ac-game-title"></span>
+        <span class="ac-game-status" data-fs-status hidden>✨ 剧情演算中…</span>
+        <div class="ac-game-hud-acts">
+          <button type="button" class="ac-game-btn danger" data-fs-stop hidden>⏹ 停止</button>
+          <button type="button" class="ac-game-btn" data-fs-dock-toggle title="展开/收起底部指令栏">⌨ 指令栏</button>
+          <button type="button" class="ac-game-btn primary" data-fs-exit>✕ 退出全屏</button>
         </div>
-        <div class="ac-game-stage" data-fs-stage></div>
-        <form class="ac-game-hud-bottom" data-fs-form>
-          <input class="lkb-input" data-fs-input maxlength="4000" placeholder="输入行动或台词，回车驱动下一帧…" autocomplete="off">
-          <button type="submit" class="lkb-btn primary" data-fs-send>发送</button>
-        </form>
       `;
-      const hudTitle=overlay.querySelector('.ac-game-title');
-      const hudStatus=overlay.querySelector('[data-fs-status]');
-      const hudStop=overlay.querySelector('[data-fs-stop]');
-      const hudDockToggle=overlay.querySelector('[data-fs-dock-toggle]');
-      const hudExit=overlay.querySelector('[data-fs-exit]');
-      const stage=overlay.querySelector('[data-fs-stage]');
-      const hudForm=overlay.querySelector('[data-fs-form]');
-      const hudInput=overlay.querySelector('[data-fs-input]');
-      const hudSend=overlay.querySelector('[data-fs-send]');
+      const hudForm=document.createElement('form');
+      hudForm.className='ac-game-hud-bottom ac-game-hud-floating';
+      hudForm.dataset.fsForm='1';
+      hudForm.innerHTML=`
+        <input class="lkb-input" data-fs-input maxlength="4000" placeholder="输入行动或台词，回车驱动下一帧…" autocomplete="off">
+        <button type="submit" class="lkb-btn primary" data-fs-send>发送</button>
+      `;
+      const hudTitle=hudTop.querySelector('.ac-game-title');
+      const hudStatus=hudTop.querySelector('[data-fs-status]');
+      const hudStop=hudTop.querySelector('[data-fs-stop]');
+      const hudDockToggle=hudTop.querySelector('[data-fs-dock-toggle]');
+      const hudExit=hudTop.querySelector('[data-fs-exit]');
+      const hudInput=hudForm.querySelector('[data-fs-input]');
+      const hudSend=hudForm.querySelector('[data-fs-send]');
       const onKey=(e)=>{
         if(e.key==='Escape'){e.preventDefault();e.stopPropagation();exitGameFullscreen();}
       };
@@ -1016,6 +1083,7 @@ attachHeightObserver();
       hudExit.onclick=()=>exitGameFullscreen();
       hudDockToggle.onclick=()=>{
         hudForm.hidden=!hudForm.hidden;
+        if(gameFs?.wrap)gameFs.wrap.classList.toggle('no-bottom-dock',hudForm.hidden);
         if(!hudForm.hidden)hudInput.focus();
       };
       hudStop.onclick=()=>q('[data-stop-chat]')?.click();
@@ -1027,16 +1095,11 @@ attachHeightObserver();
         sendChatMessage(txt);
         syncGameFullscreenHud();
       };
-      gameFs={overlay,stage,hudTitle,hudStatus,hudStop,hudForm,hudInput,hudSend,activeToken:'',activeBotId:bot.id,lastRenderedKey:'',onKey};
-      // 私聊嵌入模式（.card-private）位于 main.conversation 的独立 stacking context 内，挂到 document.body 才能彻底盖住左侧栏；弹窗模式（showModal）挂在 dialog 内以留在 Top Layer
-      (dialog.classList.contains('card-private')?document.body:dialog).append(overlay);
+      document.body.classList.add('ac-game-fs-active');
+      mountHost.append(hudTop,hudForm);
+      gameFs={wrap:null,activeToken:'',hudTop,hudTitle,hudStatus,hudStop,hudForm,hudInput,hudSend,activeBotId:bot.id,onKey,needsHistoryRefresh:false};
+      bindFullscreenWrap(chosen);
       syncGameFullscreenHud();
-      if(initialHtml){
-        mountGameFullscreenFrame({kind:'html',key:'init:'+initialHtml.length+':'+initialHtml.slice(0,60),html:initialHtml,ctx:initialCtx||{}});
-      }else{
-        const latest=extractLatestGameFrame(bot.messages||[]);
-        if(latest)mountGameFullscreenFrame(latest);
-      }
     }
     function renderNativeMessageBody(el,text,ctx){
       const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;
@@ -1338,6 +1401,12 @@ attachHeightObserver();
       });
     }
     function history(messages,opts) {
+      // 全屏游玩且后台正在生成回复时，保持当前全屏 iframe 原地存活（零闪烁、不丢失页面内状态），等最终回复落盘后再热切到新帧
+      if(gameFs?.hudTop?.isConnected&&Array.isArray(messages)&&messages.some(m=>m?.pending)){
+        gameFs.needsHistoryRefresh=true;
+        syncGameFullscreenHud();
+        return;
+      }
       const log=q('[data-messages]');
       const preserveScroll=Boolean(opts?.preserveScroll);
       const prevScrollTop=preserveScroll?log.scrollTop:0;

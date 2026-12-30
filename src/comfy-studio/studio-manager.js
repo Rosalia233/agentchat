@@ -2475,7 +2475,7 @@ async function polishForStudio(ownerId,wf,input) {
       handler:async({req,res,json,ownerId,readBody})=>{
         try {
           if(action==='overview')return json(200,characters.overview(ownerId));
-          const input=await readBody(['import','gallery'].includes(action)?48*1024*1024:32768);
+          const input=await readBody(['import','gallery'].includes(action)?48*1024*1024:(action==='chat'?128*1024:32768));
           if(action==='memory')return json(200,await characters.memoryOp(ownerId,input));
           if(action==='gallery')return json(200,await characters.galleryOp(ownerId,input));
           if(action==='community')return json(200,await characters.searchCommunity(input));

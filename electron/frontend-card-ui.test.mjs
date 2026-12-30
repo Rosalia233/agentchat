@@ -33,6 +33,8 @@ async function mountFrontendCard(t, width, theme) {
       '  try{ void window.parent.localStorage.length; }catch(e){ lsBlocked=true; }',
       '  const msg = (docBlocked && lsBlocked) ? "SANDBOX_OK" : "SANDBOX_LEAK";',
       '  document.getElementById("sec-probe").textContent = msg;',
+      '  localStorage.setItem("wizard_step", "3");',
+      '  window.TavernHelper.generateRaw({ ordered_prompts: [{ role: "user", content: "生成防反剑士技能树" }] }).then(r => { window.__rawGenOut = r; }).catch(() => {});',
       '  window.triggerSlash("/setinput " + msg + ":" + TavernHelper.getCurrentMessageId() + ":递给她一杯热茶");',
       '  setTimeout(() => { if (!window.__sentOnce) { window.__sentOnce = 1; window.TavernHelper.triggerSlash("/send 继续探索星图"); } }, 220);',
       '})();',
@@ -94,6 +96,9 @@ async function mountFrontendCard(t, width, theme) {
       if (p.includes('/characters/chat')) {
         const body = JSON.parse(init.body || '{}');
         window.cardApiCalls.push({ action: 'chat', body });
+        if (body.rawGenerate === true) {
+          return Response.json({ ok: true, text: '防反剑士技能树：格挡反击 / 剑气震荡' });
+        }
         const nextMsgs = [
           ...sampleBot.messages,
           { role: 'user', content: body.text },
@@ -116,7 +121,7 @@ async function mountFrontendCard(t, width, theme) {
   await js(`
     const deadline = Date.now() + 2500;
     while (Date.now() < deadline) {
-      if (document.querySelector('#ac-characters iframe.ac-card-sandbox') && window.cardApiCalls.some(c => c.action === 'chat')) break;
+      if (document.querySelector('#ac-characters iframe.ac-card-sandbox') && window.cardApiCalls.some(c => c.action === 'chat' && !c.body?.rawGenerate)) break;
       await nap(80);
     }
     await nap(150);
@@ -189,45 +194,68 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
     `);
     assert.ok(restored >= 2, `re-enabling frontendUi must restore sandbox iframes for assistant messages, got ${restored}`);
 
-    // 5. Fullscreen Game Mode: enter fullscreen via card button, send a turn from bottom HUD bar, verify seamless hot-swap & Esc exit
+    // 5. Fullscreen Game Mode (zero-reload in-place!), cardStorage persistence, generateRaw bridge & seamless hot-swap
     const fsResult = await js(`
-      const fsBtn = document.querySelector('#ac-characters .ac-sandbox-fs-btn');
+      const wrapsBefore = [...document.querySelectorAll('#ac-characters .ac-card-sandbox-wrap')];
+      const targetWrap = wrapsBefore.at(-1);
+      const origToken = targetWrap?.dataset?.sandboxToken || '';
+      const origIframe = targetWrap?.querySelector('iframe.ac-card-sandbox');
+      const fsBtn = targetWrap?.querySelector('.ac-sandbox-fs-btn');
       if (!fsBtn) return { hasBtn: false };
       fsBtn.click();
-      await nap(180);
-      const ov = document.querySelector('[data-game-fs-overlay]');
-      const fsFrame = ov?.querySelector('iframe.ac-card-sandbox');
-      const beforeToken = ov?.querySelector('.ac-card-sandbox-wrap.is-fullscreen')?.dataset?.sandboxToken || '';
-      const beforeChats = window.cardApiCalls.filter(c => c.action === 'chat').length;
-      const inp = ov?.querySelector('[data-fs-input]');
+      await nap(120);
+      const hudTop = document.querySelector('[data-game-fs-overlay]');
+      const hudForm = document.querySelector('[data-fs-form]');
+      const sameIframeOnEnter = targetWrap.classList.contains('is-fullscreen-inplace') && targetWrap.querySelector('iframe.ac-card-sandbox') === origIframe;
+      const fsSandbox = origIframe?.getAttribute('sandbox') || '';
+      const fsOverflow = Math.max(0, document.documentElement.scrollWidth - innerWidth);
+      // Exit fullscreen and confirm ZERO iframe reload (exact same DOM node & token!)
+      hudTop?.querySelector('[data-fs-exit]')?.click();
+      await nap(80);
+      const sameIframeOnExit = !targetWrap.classList.contains('is-fullscreen-inplace') && targetWrap.querySelector('iframe.ac-card-sandbox') === origIframe && targetWrap.dataset.sandboxToken === origToken;
+      // Re-enter fullscreen and send a turn from bottom HUD bar -> seamless hot-swap to new frame
+      fsBtn.click();
+      await nap(100);
+      const beforeChats = window.cardApiCalls.filter(c => c.action === 'chat' && !c.body?.rawGenerate).length;
+      const hudForm2 = document.querySelector('[data-fs-form]');
+      const inp = hudForm2?.querySelector('[data-fs-input]');
       inp.value = '全屏推进下一幕';
-      ov.querySelector('[data-fs-form]').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      hudForm2.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
       const deadline = Date.now() + 2500;
       while (Date.now() < deadline) {
-        const nowToken = ov?.querySelector('.ac-card-sandbox-wrap.is-fullscreen')?.dataset?.sandboxToken || '';
-        if (window.cardApiCalls.filter(c => c.action === 'chat').length > beforeChats && nowToken && nowToken !== beforeToken) break;
+        const activeWrap = document.querySelector('#ac-characters .ac-card-sandbox-wrap.is-fullscreen-inplace');
+        const nowToken = activeWrap?.dataset?.sandboxToken || '';
+        if (window.cardApiCalls.filter(c => c.action === 'chat' && !c.body?.rawGenerate).length > beforeChats && nowToken && nowToken !== origToken) break;
         await nap(60);
       }
-      const afterToken = ov?.querySelector('.ac-card-sandbox-wrap.is-fullscreen')?.dataset?.sandboxToken || '';
-      const fsSandbox = fsFrame?.getAttribute('sandbox') || '';
-      const fsOverflow = Math.max(0, document.documentElement.scrollWidth - innerWidth);
-      ov?.querySelector('[data-fs-exit]')?.click();
+      const afterToken = document.querySelector('#ac-characters .ac-card-sandbox-wrap.is-fullscreen-inplace')?.dataset?.sandboxToken || '';
+      document.querySelector('[data-game-fs-overlay] [data-fs-exit]')?.click();
       await nap(80);
+      const cardStoreRaw = localStorage.getItem('ac_card_store_' + ${JSON.stringify(BOT_ID)}) || '';
+      const rawGenCalls = window.cardApiCalls.filter(c => c.action === 'chat' && c.body?.rawGenerate === true);
       return {
         hasBtn: true,
-        opened: Boolean(ov && fsFrame),
+        opened: Boolean(hudTop && hudForm),
+        sameIframeOnEnter,
+        sameIframeOnExit,
         fsSandbox,
-        swapped: Boolean(beforeToken && afterToken && afterToken !== beforeToken),
-        sentText: window.cardApiCalls.filter(c => c.action === 'chat').at(-1)?.body?.text || '',
+        swapped: Boolean(origToken && afterToken && afterToken !== origToken),
+        sentText: window.cardApiCalls.filter(c => c.action === 'chat' && !c.body?.rawGenerate).at(-1)?.body?.text || '',
+        rawGenCount: rawGenCalls.length,
+        cardStoreSaved: cardStoreRaw.includes('"wizard_step":"3"'),
         fsOverflow,
         closedAfterExit: !document.querySelector('[data-game-fs-overlay]'),
       };
     `);
     assert.equal(fsResult.hasBtn, true, 'frontend card should have fullscreen button');
-    assert.equal(fsResult.opened, true, 'fullscreen game stage should open with sandboxed iframe');
+    assert.equal(fsResult.opened, true, 'fullscreen HUD should open');
+    assert.equal(fsResult.sameIframeOnEnter, true, 'entering fullscreen must reuse exact same iframe without reloading');
+    assert.equal(fsResult.sameIframeOnExit, true, 'exiting fullscreen must reuse exact same iframe without losing progress');
     assert.equal(fsResult.fsSandbox, 'allow-scripts', 'fullscreen iframe must keep strict sandbox="allow-scripts"');
     assert.equal(fsResult.swapped, true, 'fullscreen stage must seamlessly hot-swap to the newly generated frame');
     assert.match(fsResult.sentText, /全屏推进下一幕/, 'fullscreen HUD form must submit user action');
+    assert.ok(fsResult.rawGenCount >= 1, 'TavernHelper.generateRaw must bridge to backend rawGenerate');
+    assert.equal(fsResult.cardStoreSaved, true, 'in-sandbox localStorage must persist per-card across reloads');
     assert.equal(fsResult.fsOverflow, 0, 'fullscreen game mode must have zero horizontal overflow');
     assert.equal(fsResult.closedAfterExit, true, 'exit button must cleanly close fullscreen overlay');
   });

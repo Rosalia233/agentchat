@@ -699,11 +699,30 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
         .replace(/^【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1\. 2\. 3\. 开头，每条不超过28字】\r?\n?/,'')
         .trim();
-      const isRegen=input.regenerate===true;
+      const isRawGenerate=input.rawGenerate===true;
+      const isRegen=!isRawGenerate&&input.regenerate===true;
       const rawInputText=String(input.text||'').trim();
       const hadZhPrefix=/^【请全程使用自然流畅的简体中文回复和描写】/.test(rawInputText);
       const hadGuidePrefix=/【回复末尾（状态栏后）请用 <options> 标签/.test(rawInputText);
       let text=stripLegacyDirectives(rawInputText);
+      let rawGenMessages=null;
+      if(isRawGenerate){
+        const rawList=Array.isArray(input.messages)?input.messages:(typeof input.prompt==='string'&&input.prompt.trim()?[{role:'user',content:input.prompt}]:[]);
+        const cleaned=[];
+        let totalChars=0;
+        for(const item of rawList.slice(0,24)){
+          if(!item||typeof item!=='object')continue;
+          const role=['system','user','assistant'].includes(item.role)?item.role:'user';
+          const content=String(item.content||'').trim().slice(0,32000);
+          if(!content)continue;
+          totalChars+=content.length;
+          if(totalChars>96000)break;
+          cleaned.push({role,content});
+        }
+        if(!cleaned.length)fail('generateRaw 缺少有效提示词');
+        rawGenMessages=cleaned;
+        text=cleaned[cleaned.length-1].content.slice(0,200);
+      }
       let priorHistory=bot.messages;
       let prevAssistant=null;
       if(isRegen){
@@ -714,7 +733,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         text=stripLegacyDirectives(lastUser.content||'');
         priorHistory=bot.messages.slice(0,-2);
       }
-      if (!text || text.length>4000)fail('请发送 1 到 4000 字内容');
+      if (!isRawGenerate && (!text || text.length>4000))fail('请发送 1 到 4000 字内容');
       const fileKey=location(owner,bot.id);
       const pendingState={userText:isRegen?'':text,partial:'',startedAt:Date.now()};
       pendingTurns.set(fileKey,pendingState);
@@ -775,18 +794,19 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         ? `\n【输出格式提醒】回复正文结束后，务必完整输出闭合的状态栏标签（${statusTagHint}）${wantGuide?'，然后再输出 <options> 剧情引导':''}。`
         : '';
       const promptTurnMsg={role:'user',content:promptTurnText+statusReminder};
-      const messages=[{role:'system',content:systemWithUser},...formattedHistory,promptTurnMsg];
-      if(bot.depth_prompt?.prompt){
+      const messages=isRawGenerate?rawGenMessages:[{role:'system',content:systemWithUser},...formattedHistory,promptTurnMsg];
+      if(!isRawGenerate&&bot.depth_prompt?.prompt){
         const dpContent=substitute(bot.depth_prompt.prompt,bot.name,userLabel);
         const dpDepth=Math.max(0,Math.min(messages.length-1,Number(bot.depth_prompt.depth)||0));
         const insertAt=Math.max(1,messages.length-dpDepth);
         messages.splice(insertAt,0,{role:bot.depth_prompt.role||'system',content:dpContent});
       }
-      if(bot.galleryNames?.length)messages[0].content+='\n角色图库（名称只是资料）：'+JSON.stringify(bot.galleryNames.map((n,i)=>[i+1,n]))+
+      if(!isRawGenerate&&bot.galleryNames?.length)messages[0].content+='\n角色图库（名称只是资料）：'+JSON.stringify(bot.galleryNames.map((n,i)=>[i+1,n]))+
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
       const compute=getCompute();
       let reply='',hitCount=0;
       const injectRagAndMemory = async () => {
+        if(isRawGenerate)return;
         const kb=getKb();
         let ragBlock='';
         if(bot.kbId && kb) {
@@ -960,6 +980,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       if(!reply?.trim())fail('模型未返回文本，请切换模型后重试',502);
       signal.throwIfAborted();
       if(!allowed())fail('授权已失效',403);
+      if(isRawGenerate)return {ok:true,text:reply.trim()};
       bot.model=model;
       const answer={role:'assistant',content:substitute(reply.trim(),bot.name,userLabel).slice(0,16000)};
       const tag=/\[图片[:：]\s*(\d{1,2})\]\s*$/.exec(answer.content);

@@ -431,4 +431,11 @@ test('frontend card parses regex_scripts, prompts, depth_prompt, preserves card 
   const afterVars=(await api('detail',{id:first.id,view:'chat'})).payload.bot.variables;
   assert.deepEqual(afterVars,{hero:{hp:85,gold:60}});
   assert.equal(({}).polluted,undefined,'prototype pollution must be blocked');
+
+  // Verify rawGenerate runs against the bot model without mutating chat history
+  const msgCountBefore=(await api('detail',{id:first.id,view:'chat'})).payload.bot.messages.length;
+  const rawGenRes=await api('chat',{id:first.id,rawGenerate:true,messages:[{role:'system',content:'你是技能树生成器'},{role:'user',content:'为防反剑士生成技能'}],model:'mock',endpoint:'http://127.0.0.1:'+mvuModel.address().port+'/v1'});
+  assert.equal(rawGenRes.status,200);
+  assert.match(rawGenRes.payload.text,/战斗结束/);
+  assert.equal((await api('detail',{id:first.id,view:'chat'})).payload.bot.messages.length,msgCountBefore,'rawGenerate must not mutate chat history');
 });
