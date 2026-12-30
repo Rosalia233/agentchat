@@ -274,22 +274,26 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
       await nap(450);
       const firstIframe = document.querySelector('#ac-characters.card-private iframe.ac-card-sandbox');
       const firstToken = document.querySelector('#ac-characters.card-private .ac-card-sandbox-wrap')?.dataset?.sandboxToken || '';
-      window.ACCharacterFriends.close();
-      await nap(120);
+      // Click the actual 返回 button (exercises mobile non-history.back() stash path on 360px!)
+      document.querySelector('#ac-characters.card-private [data-close]')?.click();
+      await nap(180);
       const hiddenWhileStashed = !document.querySelector('#ac-characters.card-private[open]');
+      const chatOpenWhileStashed = document.body.classList.contains('chat-open');
       window.ACCharacterFriends.open(${JSON.stringify(BOT_ID)});
-      await nap(120);
+      await nap(180);
       const secondIframe = document.querySelector('#ac-characters.card-private iframe.ac-card-sandbox');
       const secondToken = document.querySelector('#ac-characters.card-private .ac-card-sandbox-wrap')?.dataset?.sandboxToken || '';
       return {
         hasFirst: Boolean(firstIframe),
         hiddenWhileStashed,
+        chatOpenWhileStashed,
         sameIframe: Boolean(firstIframe && secondIframe && firstIframe === secondIframe),
         sameToken: Boolean(firstToken && firstToken === secondToken),
       };
     `);
     assert.equal(keepAlive.hasFirst, true, 'private frontend card should render iframe');
     assert.equal(keepAlive.hiddenWhileStashed, true, 'stashed dialog should not be open while on main list');
+    if (width < 760) assert.equal(keepAlive.chatOpenWhileStashed, false, 'returning to main list must clear body.chat-open on mobile');
     assert.equal(keepAlive.sameIframe, true, 'reopening private frontend card must keep exact same iframe without reloading');
     assert.equal(keepAlive.sameToken, true, 'reopening private frontend card must keep exact same sandbox token');
   });

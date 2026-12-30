@@ -1042,26 +1042,45 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   }
 
   const isChineseCommunityCard=(item)=>HAS_CJK_RE.test(String(item?.name||''))||HAS_CJK_RE.test(String(item?.tagline||''));
+  const FRONTEND_TOPIC_RE=/^(?:html|css|stscript|scripted|mvu|frontend|ui|gui|hud|status[\s_-]*bar|game[\s_-]*system|regex|interactive[\s_-]*ui|前端|前端卡|状态栏|美化|界面|小游戏|互动面板|变量)$/i;
+  const FRONTEND_TEXT_RE=/(?:前端卡|前端美化|前端界面|带前端|含前端|状态栏|互动面板|可视化面板|UI美化|界面美化|仪表盘|MVU|STScript|HTML[\s/]*CSS|HTML界面|HTML状态栏|JS面板|小游戏|三消|战棋|内置游戏|Status\s*Bar|Interactive\s*UI|Game\s*System)/i;
+  const isFrontendCommunityCard=(item)=>{
+    if(!item||typeof item!=='object')return false;
+    if(item.cardType==='frontend')return true;
+    const topics=Array.isArray(item.topics)?item.topics:[];
+    if(topics.some((t)=>FRONTEND_TOPIC_RE.test(String(t||'').trim())))return true;
+    const text=`${item.name||''}\n${item.tagline||''}`;
+    return FRONTEND_TEXT_RE.test(text);
+  };
+  const tagCommunityCard=(item)=>({...item,cardType:isFrontendCommunityCard(item)?'frontend':'text'});
 
-  function mergeAndRankCommunity(lists,langMode,limit){
+  function mergeAndRankCommunity(lists,langMode,limit,cardType='all'){
     const merged=[];
     const seen=new Set();
     for(const arr of lists){
-      for(const it of (arr||[])){
-        if(!it?.fullPath)continue;
-        const key=`${it.source||'chub'}:${it.fullPath}`;
+      for(const raw of (arr||[])){
+        if(!raw?.fullPath)continue;
+        const key=`${raw.source||'chub'}:${raw.fullPath}`;
         if(seen.has(key))continue;
         seen.add(key);
+        const it=tagCommunityCard(raw);
+        if(cardType==='text'&&it.cardType==='frontend')continue;
         merged.push(it);
       }
     }
-    if(langMode==='zh_only')return merged.filter(isChineseCommunityCard).slice(0,limit);
+    let filtered=merged;
+    if(langMode==='zh_only')filtered=filtered.filter(isChineseCommunityCard);
+    if(cardType==='frontend'){
+      const fe=[],rest=[];
+      for(const it of filtered)(it.cardType==='frontend'?fe:rest).push(it);
+      filtered=fe.length?fe:rest;
+    }
     if(langMode==='zh_prefer'){
       const zh=[],other=[];
-      for(const it of merged)(isChineseCommunityCard(it)?zh:other).push(it);
+      for(const it of filtered)(isChineseCommunityCard(it)?zh:other).push(it);
       return [...zh,...other].slice(0,limit);
     }
-    return merged.slice(0,limit);
+    return filtered.slice(0,limit);
   }
 
   async function fetchChubPage({query='',topics='',page=1,sort='download_count',nsfw=false,first=18}){
@@ -1191,24 +1210,73 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     if(input?.mode==='detail')return getCommunityDetail(input);
     const source=input?.source==='character-tavern'?'character-tavern':'chub';
     const langMode=['zh_only','zh_prefer','all'].includes(input?.langMode)?input.langMode:'zh_prefer';
+    const cardType=['all','frontend','text'].includes(input?.cardType)?input.cardType:'all';
     const q=String(input?.query||'').trim().slice(0,120);
     const pg=Math.max(1,Math.min(50,Math.round(Number(input?.page)||1)));
     const first=Math.max(1,Math.min(24,Math.round(Number(input?.limit)||18)));
     const safeSort=['download_count','star_count','rating','created_at','last_activity_at'].includes(input?.sort)?input.sort:'download_count';
     const nsfw=Boolean(input?.nsfw);
     if(source==='character-tavern'){
+      if(cardType==='frontend'){
+        if(!q){
+          const [feRes,stRes,htmlRes]=await Promise.all([
+            fetchCharacterTavernPage({query:'前端',page:pg,sort:safeSort}).catch(()=>({total:0,items:[],hasMore:false})),
+            fetchCharacterTavernPage({query:'状态栏',page:pg,sort:safeSort}).catch(()=>({total:0,items:[],hasMore:false})),
+            langMode==='zh_only'
+              ? Promise.resolve({total:0,items:[],hasMore:false})
+              : fetchCharacterTavernPage({query:'html',page:pg,sort:safeSort}).catch(()=>({total:0,items:[],hasMore:false})),
+          ]);
+          const marked=[...feRes.items,...stRes.items,...htmlRes.items].map((it)=>({...it,cardType:'frontend'}));
+          const items=mergeAndRankCommunity([marked],langMode,24,'frontend');
+          return{ok:true,source,langMode,cardType,page:pg,total:Math.max(items.length,feRes.total+stRes.total),hasMore:Boolean(feRes.hasMore||stRes.hasMore||htmlRes.hasMore),items};
+        }
+        const [qRes,feQRes]=await Promise.all([
+          fetchCharacterTavernPage({query:q,page:pg,sort:safeSort}),
+          FRONTEND_TEXT_RE.test(q)
+            ? Promise.resolve({total:0,items:[],hasMore:false})
+            : fetchCharacterTavernPage({query:`${q} 前端`,page:pg,sort:safeSort}).catch(()=>({total:0,items:[],hasMore:false})),
+        ]);
+        const items=mergeAndRankCommunity([qRes.items.filter(isFrontendCommunityCard),feQRes.items.map((it)=>({...it,cardType:'frontend'}))],langMode,24,'frontend');
+        return{ok:true,source,langMode,cardType,page:pg,total:items.length,hasMore:Boolean(qRes.hasMore||feQRes.hasMore),items};
+      }
       if(!q&&langMode==='zh_prefer'){
         const [zhRes,animeRes]=await Promise.all([
           fetchCharacterTavernPage({query:'的',page:pg,sort:safeSort}),
           fetchCharacterTavernPage({tags:'anime',page:pg,sort:safeSort}).catch(()=>({total:0,items:[]})),
         ]);
-        const items=mergeAndRankCommunity([zhRes.items.filter(isChineseCommunityCard),animeRes.items,zhRes.items],langMode,24);
-        return{ok:true,source,langMode,page:pg,total:Math.max(zhRes.total,items.length),hasMore:Boolean(zhRes.hasMore||animeRes.hasMore),items};
+        const items=mergeAndRankCommunity([zhRes.items.filter(isChineseCommunityCard),animeRes.items,zhRes.items],langMode,24,cardType);
+        return{ok:true,source,langMode,cardType,page:pg,total:Math.max(zhRes.total,items.length),hasMore:Boolean(zhRes.hasMore||animeRes.hasMore),items};
       }
       const effectiveQ=(!q&&langMode==='zh_only')?'的':q;
       const res=await fetchCharacterTavernPage({query:effectiveQ,page:pg,sort:safeSort});
-      const items=mergeAndRankCommunity([res.items],langMode,langMode==='zh_only'?30:24);
-      return{ok:true,source,langMode,page:pg,total:langMode==='zh_only'?items.length:res.total,hasMore:Boolean(res.hasMore),items};
+      const items=mergeAndRankCommunity([res.items],langMode,langMode==='zh_only'?30:24,cardType);
+      return{ok:true,source,langMode,cardType,page:pg,total:langMode==='zh_only'||cardType!=='all'?items.length:res.total,hasMore:Boolean(res.hasMore),items};
+    }
+    if(cardType==='frontend'){
+      const split=Math.max(6,Math.min(12,Math.ceil(first*0.6)));
+      if(!q){
+        const jobs=[
+          fetchChubPage({query:'前端',page:pg,sort:safeSort,nsfw,first:split}).catch(()=>({total:0,items:[]})),
+          fetchChubPage({query:'状态栏',page:pg,sort:safeSort,nsfw,first:split}).catch(()=>({total:0,items:[]})),
+        ];
+        if(langMode!=='zh_only'){
+          jobs.push(fetchChubPage({topics:'STScript',page:pg,sort:safeSort,nsfw,first:split}).catch(()=>({total:0,items:[]})));
+          jobs.push(fetchChubPage({topics:'html',page:pg,sort:safeSort,nsfw,first:split}).catch(()=>({total:0,items:[]})));
+        }
+        const results=await Promise.all(jobs);
+        const marked=results.flatMap((r)=>r.items.map((it)=>({...it,cardType:'frontend'})));
+        const items=mergeAndRankCommunity([marked],langMode,first,'frontend');
+        const total=results.reduce((s,r)=>s+(r.total||0),0);
+        return{ok:true,source:'chub.ai',langMode,cardType,page:pg,total:Math.max(items.length,total),hasMore:results.some((r)=>r.items.length>=split),items};
+      }
+      const [qRes,feQRes]=await Promise.all([
+        fetchChubPage({query:q,page:pg,sort:safeSort,nsfw,first}),
+        FRONTEND_TEXT_RE.test(q)
+          ? Promise.resolve({total:0,items:[]})
+          : fetchChubPage({query:`${q} 前端`,page:pg,sort:safeSort,nsfw,first:split}).catch(()=>({total:0,items:[]})),
+      ]);
+      const items=mergeAndRankCommunity([qRes.items.filter(isFrontendCommunityCard),feQRes.items.map((it)=>({...it,cardType:'frontend'}))],langMode,first,'frontend');
+      return{ok:true,source:'chub.ai',langMode,cardType,page:pg,total:items.length,hasMore:qRes.items.length>=first||feQRes.items.length>=split,items};
     }
     if(!q&&langMode==='zh_prefer'){
       const splitLimit=Math.max(6,Math.min(12,Math.ceil(first*0.67)));
@@ -1216,13 +1284,13 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         fetchChubPage({query:'的',page:pg,sort:safeSort,nsfw,first:splitLimit}),
         fetchChubPage({topics:'Anime',page:pg,sort:safeSort,nsfw,first:splitLimit}).catch(()=>({total:0,items:[]})),
       ]);
-      const items=mergeAndRankCommunity([zhRes.items.filter(isChineseCommunityCard),animeRes.items,zhRes.items],langMode,first);
-      return{ok:true,source:'chub.ai',langMode,page:pg,total:zhRes.total+animeRes.total,hasMore:zhRes.items.length>=splitLimit||animeRes.items.length>=splitLimit,items};
+      const items=mergeAndRankCommunity([zhRes.items.filter(isChineseCommunityCard),animeRes.items,zhRes.items],langMode,first,cardType);
+      return{ok:true,source:'chub.ai',langMode,cardType,page:pg,total:zhRes.total+animeRes.total,hasMore:zhRes.items.length>=splitLimit||animeRes.items.length>=splitLimit,items};
     }
     const effectiveQ=(!q&&langMode==='zh_only')?'的':q;
     const res=await fetchChubPage({query:effectiveQ,page:pg,sort:safeSort,nsfw,first});
-    const items=mergeAndRankCommunity([res.items],langMode,first);
-    return{ok:true,source:'chub.ai',langMode,page:pg,total:langMode==='zh_only'&&res.items.length>items.length?items.length:res.total,hasMore:res.items.length>=first,items};
+    const items=mergeAndRankCommunity([res.items],langMode,first,cardType);
+    return{ok:true,source:'chub.ai',langMode,cardType,page:pg,total:(langMode==='zh_only'||cardType!=='all')&&res.items.length>items.length?items.length:res.total,hasMore:res.items.length>=first,items};
   }
 
   async function importFromChub(owner,{chubPath='',ctPath='',communityUrl='',fullPath='',source='',pngUrl:rawPngUrl='',importLore=true,view='settings'}={},allowed=()=>true){

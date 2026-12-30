@@ -185,7 +185,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=he03c2e8a';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=hd6901564';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const dialog=document.createElement('dialog');
@@ -2008,6 +2008,14 @@ attachHeightObserver();
     }
     if(q('[data-game-fs]'))q('[data-game-fs]').onclick=()=>enterGameFullscreen();
     q('[data-close]').onclick=()=>{
+      // 前端卡在手机端返回主界面时直接保活隐藏，不调用 history.back()，避免 Chromium/WebView 联合会话历史把 document.write iframe 重置回初始状态
+      if(friend&&innerWidth<760&&dialog.querySelector('.ac-card-sandbox-wrap')){
+        close();
+        if(window.history.state?.chatOpen){
+          try{window.history.replaceState({chatOpen:false},'');}catch{}
+        }
+        return;
+      }
       if(friend&&innerWidth<760&&window.history.state?.chatOpen)window.history.back();
       else close();
     };
@@ -2149,17 +2157,59 @@ attachHeightObserver();
         }).filter(x=>x.fullPath),
       };
     }
-    async function searchChubDirect({query='',page=1,sort='download_count',nsfw=false,limit=18,langMode='zh_prefer'}={}){
+    const FRONTEND_TOPIC_RE=/^(?:html|css|stscript|scripted|mvu|frontend|ui|gui|hud|status[\s_-]*bar|game[\s_-]*system|regex|interactive[\s_-]*ui|前端|前端卡|状态栏|美化|界面|小游戏|互动面板|变量)$/i;
+    const FRONTEND_TEXT_RE=/(?:前端卡|前端美化|前端界面|带前端|含前端|状态栏|互动面板|可视化面板|UI美化|界面美化|仪表盘|MVU|STScript|HTML[\s/]*CSS|HTML界面|HTML状态栏|JS面板|小游戏|三消|战棋|内置游戏|Status\s*Bar|Interactive\s*UI|Game\s*System)/i;
+    const isFrontendCardItem=(it)=>{
+      if(!it||typeof it!=='object')return false;
+      if(it.cardType==='frontend')return true;
+      if(Array.isArray(it.topics)&&it.topics.some(t=>FRONTEND_TOPIC_RE.test(String(t||'').trim())))return true;
+      return FRONTEND_TEXT_RE.test(`${it.name||''}\n${it.tagline||''}`);
+    };
+    const tagCardItem=(it)=>({...it,cardType:isFrontendCardItem(it)?'frontend':'text'});
+    async function searchChubDirect({query='',page=1,sort='download_count',nsfw=false,limit=18,langMode='zh_prefer',cardType='all'}={}){
       const q=String(query||'').trim();
       const first=Math.min(24,Math.max(1,Number(limit)||18));
       const dedupe=(lists)=>{
         const out=[],seen=new Set();
-        for(const arr of lists)for(const it of arr||[]){
-          if(!it?.fullPath||seen.has(it.fullPath))continue;
-          seen.add(it.fullPath);out.push(it);
+        for(const arr of lists)for(const raw of arr||[]){
+          if(!raw?.fullPath||seen.has(raw.fullPath))continue;
+          seen.add(raw.fullPath);
+          const it=tagCardItem(raw);
+          if(cardType==='text'&&it.cardType==='frontend')continue;
+          out.push(it);
         }
         return out;
       };
+      if(cardType==='frontend'){
+        const split=Math.max(6,Math.min(12,Math.ceil(first*0.6)));
+        if(!q){
+          const jobs=[
+            fetchChubDirectPage({query:'前端',page,sort,nsfw,first:split}).catch(()=>({total:0,items:[]})),
+            fetchChubDirectPage({query:'状态栏',page,sort,nsfw,first:split}).catch(()=>({total:0,items:[]})),
+          ];
+          if(langMode!=='zh_only'){
+            jobs.push(fetchChubDirectPage({topics:'STScript',page,sort,nsfw,first:split}).catch(()=>({total:0,items:[]})));
+            jobs.push(fetchChubDirectPage({topics:'html',page,sort,nsfw,first:split}).catch(()=>({total:0,items:[]})));
+          }
+          const results=await Promise.all(jobs);
+          let items=dedupe(results.map(r=>r.items.map(it=>({...it,cardType:'frontend'}))));
+          if(langMode==='zh_only')items=items.filter(isCjkCard);
+          else if(langMode==='zh_prefer')items=[...items.filter(isCjkCard),...items.filter(x=>!isCjkCard(x))];
+          return{
+            total:Math.max(items.length,results.reduce((s,r)=>s+(r.total||0),0)),
+            hasMore:results.some(r=>r.items.length>=split),
+            items:items.slice(0,first),
+          };
+        }
+        const [qR,feR]=await Promise.all([
+          fetchChubDirectPage({query:q,page,sort,nsfw,first}),
+          FRONTEND_TEXT_RE.test(q)?Promise.resolve({total:0,items:[]}):fetchChubDirectPage({query:`${q} 前端`,page,sort,nsfw,first:split}).catch(()=>({total:0,items:[]})),
+        ]);
+        let items=dedupe([qR.items.filter(isFrontendCardItem),feR.items.map(it=>({...it,cardType:'frontend'}))]);
+        if(langMode==='zh_only')items=items.filter(isCjkCard);
+        else if(langMode==='zh_prefer')items=[...items.filter(isCjkCard),...items.filter(x=>!isCjkCard(x))];
+        return{total:items.length,hasMore:qR.items.length>=first||feR.items.length>=split,items:items.slice(0,first)};
+      }
       if(!q&&langMode==='zh_prefer'){
         const split=Math.max(6,Math.min(12,Math.ceil(first*0.67)));
         const [zhR,animeR]=await Promise.all([
@@ -2172,11 +2222,11 @@ attachHeightObserver();
       }
       const effQ=(!q&&langMode==='zh_only')?'的':q;
       const res=await fetchChubDirectPage({query:effQ,page,sort,nsfw,first});
-      let items=res.items;
+      let items=dedupe([res.items]);
       if(langMode==='zh_only')items=items.filter(isCjkCard);
       else if(langMode==='zh_prefer')items=[...items.filter(isCjkCard),...items.filter(x=>!isCjkCard(x))];
       return{
-        total:langMode==='zh_only'&&res.items.length>items.length?items.length:res.total,
+        total:(langMode==='zh_only'||cardType!=='all')&&res.items.length>items.length?items.length:res.total,
         hasMore:res.items.length>=first,
         items,
       };
@@ -2236,13 +2286,15 @@ attachHeightObserver();
       const modal=document.createElement('dialog');
       modal.id='ac-chub-modal';
       modal.className='lkb-root ac-chub-modal';
-      let autoZh=false,source='chub',langMode='zh_prefer';
+      let autoZh=false,source='chub',langMode='zh_prefer',cardType='all';
       try{
         autoZh=localStorage.getItem('ac_chub_auto_zh')==='1';
         const s=localStorage.getItem('ac_community_src');
         if(s==='character-tavern'||s==='chub')source=s;
         const l=localStorage.getItem('ac_community_lang');
         if(l==='zh_only'||l==='zh_prefer'||l==='all')langMode=l;
+        const t=localStorage.getItem('ac_community_card_type');
+        if(t==='all'||t==='frontend'||t==='text')cardType=t;
       }catch{}
       modal.innerHTML=`
         <header class="ac-card-bar">
@@ -2256,6 +2308,11 @@ attachHeightObserver();
           <select class="lkb-input" data-chub-source aria-label="社区数据源">
             <option value="chub">Chub.ai</option>
             <option value="character-tavern">Character Tavern (日系/中文)</option>
+          </select>
+          <select class="lkb-input" data-chub-type aria-label="卡片类型">
+            <option value="all">全部类型</option>
+            <option value="frontend">🎨 前端卡（界面/状态栏）</option>
+            <option value="text">📝 文本卡（纯对话）</option>
           </select>
           <select class="lkb-input" data-chub-lang aria-label="语言与审美筛选">
             <option value="zh_prefer">优先中文 / 二次元</option>
@@ -2286,11 +2343,14 @@ attachHeightObserver();
       document.body.append(modal);
       const mq=s=>modal.querySelector(s);
       const srcSel=mq('[data-chub-source]');
+      const typeSel=mq('[data-chub-type]');
       const langSel=mq('[data-chub-lang]');
       srcSel.value=source;
+      typeSel.value=cardType;
       langSel.value=langMode;
       const syncSourceUi=()=>{
         source=srcSel.value==='character-tavern'?'character-tavern':'chub';
+        cardType=['all','frontend','text'].includes(typeSel.value)?typeSel.value:'all';
         langMode=['zh_only','zh_prefer','all'].includes(langSel.value)?langSel.value:'zh_prefer';
         mq('[data-chub-title]').textContent=source==='character-tavern'
           ? '🌐 社区搜卡 · Character Tavern（日系 / 中文）'
@@ -2506,6 +2566,11 @@ attachHeightObserver();
           meta.textContent=`@${item.author}${stars}${item.nTokens?` · ${item.nTokens} tok`:''}`;
           const desc=document.createElement('p');desc.textContent=tx(item.tagline||'点击封面查看开场白与设定');
           const tags=document.createElement('div');tags.className='ac-chub-tags';
+          const isFe=isFrontendCardItem(item);
+          const typeBadge=document.createElement('span');
+          typeBadge.className=isFe?'ac-chub-type-fe':'ac-chub-type-text';
+          typeBadge.textContent=isFe?'🎨 前端卡':'📝 文本卡';
+          tags.append(typeBadge);
           if(isCjkCard(item)){const sp=document.createElement('span');sp.textContent='中文原卡';tags.append(sp);}
           (item.topics||[]).slice(0,4).forEach(t=>{const sp=document.createElement('span');sp.textContent=tx(t);tags.append(sp);});
           const foot=document.createElement('div');foot.className='ac-chub-actions';
@@ -2576,6 +2641,7 @@ attachHeightObserver();
           }
           const params={
             source,
+            cardType,
             langMode,
             query:searchQ,
             sort:mq('[data-chub-sort]').value,
@@ -2596,12 +2662,15 @@ attachHeightObserver();
           }
           currentItems=Array.isArray(res.items)?res.items:[];
           const qHint=(searchQ&&searchQ!==rawQ)?`（已自动转英文词「${searchQ}」搜索）`:'';
+          const typeHint=cardType==='frontend'?' · 🎨 前端卡':(cardType==='text'?' · 📝 文本卡':'');
           const modeHint=langMode==='zh_only'?'（只看中文原卡）':(langMode==='zh_prefer'?'（优先中文 / 二次元）':'');
           mq('[data-chub-status]').textContent=currentItems.length
-            ? `${siteName}${modeHint} · 第 ${page} 页共 ${currentItems.length} 张${res.total?`（约 ${res.total} 张匹配）`:''}${qHint}`
-            : (langMode==='zh_only'
-              ? '当前页没有搜到带中文简介的原卡，试试搜中文词或切到「优先中文 / 二次元」。'
-              : '没有搜到匹配的角色卡，试试换个关键词、切换数据源或开启 NSFW。');
+            ? `${siteName}${typeHint}${modeHint} · 第 ${page} 页共 ${currentItems.length} 张${res.total?`（约 ${res.total} 张匹配）`:''}${qHint}`
+            : (cardType==='frontend'
+              ? '当前条件下没有匹配到前端卡，试试清空关键词或切到「全部语言」查看 HTML/STScript 前端卡。'
+              : (langMode==='zh_only'
+                ? '当前页没有搜到带中文简介的原卡，试试搜中文词或切到「优先中文 / 二次元」。'
+                : '没有搜到匹配的角色卡，试试换个关键词、切换数据源或开启 NSFW。'));
           mq('[data-chub-page]').textContent=`第 ${page} 页`;
           mq('[data-chub-prev]').disabled=page<=1;
           mq('[data-chub-next]').disabled=res.hasMore===false||(res.hasMore===undefined&&currentItems.length<18);
@@ -2617,6 +2686,11 @@ attachHeightObserver();
       mq('[data-chub-q]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search(1);}};
       srcSel.onchange=()=>{
         try{localStorage.setItem('ac_community_src',srcSel.value);}catch{}
+        syncSourceUi();
+        search(1);
+      };
+      typeSel.onchange=()=>{
+        try{localStorage.setItem('ac_community_card_type',typeSel.value);}catch{}
         syncSourceUi();
         search(1);
       };
