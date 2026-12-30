@@ -168,7 +168,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h64a02431';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=hf8cac62d';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -177,7 +177,7 @@
     dialog.className='lkb-root';
     dialog.setAttribute('aria-labelledby','ac-card-title');
     dialog.innerHTML=`
-      <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
+      <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-game-fs hidden title="进入全屏游戏模式，模型在后台无感刷新画面">🎮 全屏</button><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
       <div class="ac-card-body">
         <section class="ac-card-library">
           <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 32 MB</small>
@@ -476,12 +476,14 @@
     const sandboxFrames=new Map();
     let sandboxSeq=0;
     let lastSandboxSendAt=0;
+    let gameFs=null;
     function onSandboxMessage(ev){
       const data=ev?.data;
       if(!data||data.__acCard!==1||typeof data.token!=='string')return;
       const entry=sandboxFrames.get(data.token);
       if(!entry||!entry.iframe?.isConnected||ev.source!==entry.iframe.contentWindow)return;
       if(data.type==='resize'){
+        if(entry.fullscreen)return;
         const h=Number(data.height);
         if(Number.isFinite(h)&&h>0){
           entry.iframe.style.height=Math.max(44,Math.min(1600,Math.ceil(h)))+'px';
@@ -490,6 +492,13 @@
       }
       if(data.type==='setInput'){
         const val=String(data.text||'').slice(0,2000);
+        if(gameFs?.overlay?.isConnected&&gameFs.hudInput){
+          gameFs.hudForm.hidden=false;
+          gameFs.hudInput.value=val;
+          gameFs.hudInput.focus();
+          status.textContent='已将前端卡选项填入输入框';
+          return;
+        }
         const inp=q('[data-text]');
         if(inp){
           inp.value=val;
@@ -860,20 +869,173 @@ attachHeightObserver();
       }
       return `<!DOCTYPE html><html><head>${injectHead}</head><body><div id="ac-sandbox-root">${htmlFragment}</div></body></html>`;
     }
-    function createFrontendSandbox(htmlFragment,ctx){
+    function createFrontendSandbox(htmlFragment,ctx,opts={}){
+      const isFs=Boolean(opts.fullscreen);
       const wrap=document.createElement('div');
-      wrap.className='ac-card-sandbox-wrap';
+      wrap.className=isFs?'ac-card-sandbox-wrap is-fullscreen':'ac-card-sandbox-wrap';
       const token='acsb_'+(++sandboxSeq)+'_'+Math.random().toString(36).slice(2,10);
       const iframe=document.createElement('iframe');
       iframe.className='ac-card-sandbox';
       // 严禁添加 allow-same-origin：确保卡片脚本运行在独立 opaque origin，无法触碰宿主 Cookie/Token/localStorage/DOM
       iframe.setAttribute('sandbox','allow-scripts');
       iframe.setAttribute('referrerpolicy','no-referrer');
-      iframe.setAttribute('title','角色卡交互面板');
+      iframe.setAttribute('title',isFs?'角色卡全屏游戏画面':'角色卡交互面板');
       iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,ctx);
-      sandboxFrames.set(token,{iframe});
+      sandboxFrames.set(token,{iframe,fullscreen:isFs});
+      if(!isFs){
+        const fsBtn=document.createElement('button');
+        fsBtn.type='button';
+        fsBtn.className='ac-sandbox-fs-btn';
+        fsBtn.textContent='⛶ 全屏';
+        fsBtn.title='进入全屏游戏模式，模型在后台无感刷新画面';
+        fsBtn.onclick=(e)=>{e.stopPropagation();enterGameFullscreen(htmlFragment,ctx);};
+        wrap.append(fsBtn);
+      }
       wrap.append(iframe);
+      wrap.dataset.sandboxToken=token;
       return wrap;
+    }
+    function extractLatestGameFrame(messages){
+      if(!bot||!Array.isArray(messages)||!messages.length)return null;
+      const userLabel=String(bot.userName||'').trim()||'你';
+      for(let i=messages.length-1;i>=0;i--){
+        const m=messages[i];
+        if(!m||m.role!=='assistant'||m.pending)continue;
+        let text=String(m.content||'')
+          .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
+          .replace(/^【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1\. 2\. 3\. 开头，每条不超过28字】\r?\n?/,'')
+          .replace(/<(?:options|choices|reply_options|actions)>[\s\S]*?(?:<\/(?:options|choices|reply_options|actions)>|$)/gi,'')
+          .replace(/\{\{user\}\}/gi,()=>userLabel)
+          .replace(/\{\{char\}\}/gi,()=>bot.name||'角色')
+          .trim();
+        if(bot.frontendUi!==false&&Array.isArray(bot.regexScripts)&&bot.regexScripts.length){
+          text=applyCardDisplayRegex(text,bot.regexScripts,{
+            role:'assistant',depth:messages.length-1-i,userName:userLabel,charName:bot.name||'角色',
+          });
+        }
+        const key=`${bot.id}:${i}:${text.length}:${text.slice(0,80)}:${text.slice(-40)}`;
+        if(bot.frontendUi!==false&&RICH_HTML_TAG_RE.test(text)){
+          const segs=splitFrontendHtmlSegments(text);
+          const htmlSegs=segs.filter(seg=>seg.type==='html').map(seg=>seg.content);
+          if(htmlSegs.length){
+            const msgSwipes=(i===0&&Array.isArray(bot.greetings)&&bot.greetings.length)
+              ? bot.greetings
+              : (Array.isArray(m.swipes)&&m.swipes.length?m.swipes:[String(m.content||'')]);
+            const msgSwipeId=i===0?Math.max(0,msgSwipes.indexOf(String(m.content||''))):(Number.isInteger(m.swipeIndex)?m.swipeIndex:0);
+            return {
+              kind:'html',
+              key,
+              html:htmlSegs.length===1?htmlSegs[0]:htmlSegs.join('\n'),
+              ctx:{
+                messageId:i,lastMessageId:messages.length-1,userName:userLabel,charName:bot.name||'角色',
+                rawText:String(m.content||''),swipes:msgSwipes,swipeId:msgSwipeId,variables:bot.variables||{},
+              },
+            };
+          }
+        }
+        return {kind:'prose',key,text,rawText:String(m.content||'')};
+      }
+      return null;
+    }
+    function syncGameFullscreenHud(){
+      if(!gameFs?.overlay?.isConnected)return;
+      const busyNow=Boolean(bot&&(inFlightChats.has(bot.id)||bot.pending));
+      gameFs.hudStatus.hidden=!busyNow;
+      gameFs.hudStop.hidden=!busyNow;
+      gameFs.hudSend.disabled=busyNow;
+      if(bot?.name)gameFs.hudTitle.textContent='🎮 '+bot.name;
+    }
+    function mountGameFullscreenFrame(frame){
+      if(!gameFs?.overlay?.isConnected||!frame)return;
+      if(gameFs.lastRenderedKey===frame.key)return;
+      const oldToken=gameFs.activeToken;
+      gameFs.lastRenderedKey=frame.key;
+      if(frame.kind==='html'){
+        const wrap=createFrontendSandbox(frame.html,frame.ctx,{fullscreen:true});
+        gameFs.activeToken=wrap.dataset.sandboxToken||'';
+        gameFs.stage.replaceChildren(wrap);
+      }else{
+        gameFs.activeToken='';
+        const box=document.createElement('div');
+        box.className='ac-game-prose-stage';
+        renderNativeMessageBody(box,frame.text,{isLast:true});
+        gameFs.stage.replaceChildren(box);
+      }
+      if(oldToken&&oldToken!==gameFs.activeToken)sandboxFrames.delete(oldToken);
+    }
+    function syncGameFullscreen(messages){
+      if(!gameFs?.overlay?.isConnected)return;
+      if(!bot||bot.id!==gameFs.activeBotId){exitGameFullscreen();return;}
+      syncGameFullscreenHud();
+      const frame=extractLatestGameFrame(messages||bot.messages||[]);
+      if(frame)mountGameFullscreenFrame(frame);
+    }
+    function exitGameFullscreen(){
+      if(!gameFs)return;
+      const {overlay,activeToken,onKey}=gameFs;
+      gameFs=null;
+      if(onKey)window.removeEventListener('keydown',onKey,true);
+      if(activeToken)sandboxFrames.delete(activeToken);
+      if(overlay?.isConnected)overlay.remove();
+    }
+    function enterGameFullscreen(initialHtml,initialCtx){
+      if(!bot)return;
+      exitGameFullscreen();
+      const overlay=document.createElement('div');
+      overlay.className='ac-game-fs';
+      overlay.dataset.gameFsOverlay='1';
+      overlay.innerHTML=`
+        <div class="ac-game-hud-top">
+          <span class="ac-game-title"></span>
+          <span class="ac-game-status" data-fs-status hidden>✨ 剧情演算中…</span>
+          <div class="ac-game-hud-acts">
+            <button type="button" class="ac-game-btn danger" data-fs-stop hidden>⏹ 停止</button>
+            <button type="button" class="ac-game-btn" data-fs-dock-toggle title="展开/收起底部指令栏">⌨ 指令栏</button>
+            <button type="button" class="ac-game-btn primary" data-fs-exit>✕ 退出全屏</button>
+          </div>
+        </div>
+        <div class="ac-game-stage" data-fs-stage></div>
+        <form class="ac-game-hud-bottom" data-fs-form>
+          <input class="lkb-input" data-fs-input maxlength="4000" placeholder="输入行动或台词，回车驱动下一帧…" autocomplete="off">
+          <button type="submit" class="lkb-btn primary" data-fs-send>发送</button>
+        </form>
+      `;
+      const hudTitle=overlay.querySelector('.ac-game-title');
+      const hudStatus=overlay.querySelector('[data-fs-status]');
+      const hudStop=overlay.querySelector('[data-fs-stop]');
+      const hudDockToggle=overlay.querySelector('[data-fs-dock-toggle]');
+      const hudExit=overlay.querySelector('[data-fs-exit]');
+      const stage=overlay.querySelector('[data-fs-stage]');
+      const hudForm=overlay.querySelector('[data-fs-form]');
+      const hudInput=overlay.querySelector('[data-fs-input]');
+      const hudSend=overlay.querySelector('[data-fs-send]');
+      const onKey=(e)=>{
+        if(e.key==='Escape'){e.preventDefault();e.stopPropagation();exitGameFullscreen();}
+      };
+      window.addEventListener('keydown',onKey,true);
+      hudExit.onclick=()=>exitGameFullscreen();
+      hudDockToggle.onclick=()=>{
+        hudForm.hidden=!hudForm.hidden;
+        if(!hudForm.hidden)hudInput.focus();
+      };
+      hudStop.onclick=()=>q('[data-stop-chat]')?.click();
+      hudForm.onsubmit=(e)=>{
+        e.preventDefault();
+        const txt=hudInput.value.trim();
+        if(!txt)return;
+        hudInput.value='';
+        sendChatMessage(txt);
+        syncGameFullscreenHud();
+      };
+      gameFs={overlay,stage,hudTitle,hudStatus,hudStop,hudForm,hudInput,hudSend,activeToken:'',activeBotId:bot.id,lastRenderedKey:'',onKey};
+      dialog.append(overlay);
+      syncGameFullscreenHud();
+      if(initialHtml){
+        mountGameFullscreenFrame({kind:'html',key:'init:'+initialHtml.length+':'+initialHtml.slice(0,60),html:initialHtml,ctx:initialCtx||{}});
+      }else{
+        const latest=extractLatestGameFrame(bot.messages||[]);
+        if(latest)mountGameFullscreenFrame(latest);
+      }
     }
     function renderNativeMessageBody(el,text,ctx){
       const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;
@@ -986,6 +1148,7 @@ attachHeightObserver();
       const sendBtn=q('[data-send-chat]');
       if(stopBtn)stopBtn.hidden=!active;
       if(sendBtn)sendBtn.hidden=active;
+      syncGameFullscreenHud();
     }
     if(q('[data-stop-chat]'))q('[data-stop-chat]').onclick=()=>{
       if(!bot)return;
@@ -1178,7 +1341,10 @@ attachHeightObserver();
       const preserveScroll=Boolean(opts?.preserveScroll);
       const prevScrollTop=preserveScroll?log.scrollTop:0;
       for(const old of log.querySelectorAll('.pending-photo'))lazy.unobserve(old);
-      sandboxFrames.clear();
+      const keepFsToken=gameFs?.activeToken||'';
+      for(const tok of [...sandboxFrames.keys()]){
+        if(tok!==keepFsToken)sandboxFrames.delete(tok);
+      }
       const nodes=messages.map((m,idx)=>{
         const el=document.createElement('div');
         el.dataset.role=m.role;
@@ -1327,6 +1493,12 @@ attachHeightObserver();
       }
       const last=log.lastElementChild?.querySelector('.pending-photo');
       if(last){lazy.unobserve(last);last.loading='eager';void last.loadCardPhoto()}
+      const fsHeadBtn=q('[data-game-fs]');
+      if(fsHeadBtn){
+        const hasCardUi=Boolean(bot&&bot.frontendUi!==false&&(log.querySelector('.ac-card-sandbox-wrap')||(Array.isArray(bot.regexScripts)&&bot.regexScripts.length)));
+        fsHeadBtn.hidden=!hasCardUi;
+      }
+      syncGameFullscreen(messages);
     }
     const managed=id=>/^(group|pipe|slot|engine|cli|vault):/.test(id);
     const isCloud=id=>id==='cloud:custom';
@@ -1660,6 +1832,7 @@ attachHeightObserver();
       q('[data-direct]').hidden=true;
       q('.ac-card-library small:last-child').textContent='通过同账号连接电脑。请使用原始 PNG，角色和对话保存在电脑。';
     }
+    if(q('[data-game-fs]'))q('[data-game-fs]').onclick=()=>enterGameFullscreen();
     q('[data-close]').onclick=()=>{
       if(friend&&innerWidth<760&&window.history.state?.chatOpen)window.history.back();
       else close();
@@ -2425,6 +2598,7 @@ attachHeightObserver();
     },1200);
     const watchdog=setInterval(()=>{if(!alive())close();},500);
     function close(){
+      exitGameFullscreen();
       lazy.disconnect();clearInterval(watchdog);clearInterval(syncTimer);
       sandboxFrames.clear();
       window.removeEventListener('message',onSandboxMessage);

@@ -188,5 +188,47 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
       return document.querySelectorAll('#ac-characters iframe.ac-card-sandbox').length;
     `);
     assert.ok(restored >= 2, `re-enabling frontendUi must restore sandbox iframes for assistant messages, got ${restored}`);
+
+    // 5. Fullscreen Game Mode: enter fullscreen via card button, send a turn from bottom HUD bar, verify seamless hot-swap & Esc exit
+    const fsResult = await js(`
+      const fsBtn = document.querySelector('#ac-characters .ac-sandbox-fs-btn');
+      if (!fsBtn) return { hasBtn: false };
+      fsBtn.click();
+      await nap(180);
+      const ov = document.querySelector('#ac-characters [data-game-fs-overlay]');
+      const fsFrame = ov?.querySelector('iframe.ac-card-sandbox');
+      const beforeToken = ov?.querySelector('.ac-card-sandbox-wrap.is-fullscreen')?.dataset?.sandboxToken || '';
+      const beforeChats = window.cardApiCalls.filter(c => c.action === 'chat').length;
+      const inp = ov?.querySelector('[data-fs-input]');
+      inp.value = '全屏推进下一幕';
+      ov.querySelector('[data-fs-form]').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline) {
+        const nowToken = ov?.querySelector('.ac-card-sandbox-wrap.is-fullscreen')?.dataset?.sandboxToken || '';
+        if (window.cardApiCalls.filter(c => c.action === 'chat').length > beforeChats && nowToken && nowToken !== beforeToken) break;
+        await nap(60);
+      }
+      const afterToken = ov?.querySelector('.ac-card-sandbox-wrap.is-fullscreen')?.dataset?.sandboxToken || '';
+      const fsSandbox = fsFrame?.getAttribute('sandbox') || '';
+      const fsOverflow = Math.max(0, document.documentElement.scrollWidth - innerWidth);
+      ov?.querySelector('[data-fs-exit]')?.click();
+      await nap(80);
+      return {
+        hasBtn: true,
+        opened: Boolean(ov && fsFrame),
+        fsSandbox,
+        swapped: Boolean(beforeToken && afterToken && afterToken !== beforeToken),
+        sentText: window.cardApiCalls.filter(c => c.action === 'chat').at(-1)?.body?.text || '',
+        fsOverflow,
+        closedAfterExit: !document.querySelector('#ac-characters [data-game-fs-overlay]'),
+      };
+    `);
+    assert.equal(fsResult.hasBtn, true, 'frontend card should have fullscreen button');
+    assert.equal(fsResult.opened, true, 'fullscreen game stage should open with sandboxed iframe');
+    assert.equal(fsResult.fsSandbox, 'allow-scripts', 'fullscreen iframe must keep strict sandbox="allow-scripts"');
+    assert.equal(fsResult.swapped, true, 'fullscreen stage must seamlessly hot-swap to the newly generated frame');
+    assert.match(fsResult.sentText, /全屏推进下一幕/, 'fullscreen HUD form must submit user action');
+    assert.equal(fsResult.fsOverflow, 0, 'fullscreen game mode must have zero horizontal overflow');
+    assert.equal(fsResult.closedAfterExit, true, 'exit button must cleanly close fullscreen overlay');
   });
 }
