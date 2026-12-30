@@ -52,6 +52,11 @@ async function handleCloudCharacterFallback(req, res, ownerId, rawBody) {
     res.setHeader('X-AC-Char-Source', 'cloud');
     return json(res, 200, result);
   } catch (err) {
+    // 若电脑短暂网络抖动触发了云端兜底，但该角色尚未同步到云端，不要误报 404（会被手机端误判为“请先更新电脑端角色功能”）
+    // 改为返回 503，让手机端触发正常的重连与自动同步恢复
+    if (err instanceof CharacterError && err.status === 404 && input?.id && accounts.hasGatewayBinding?.(ownerId, studioLink?.pc || 'https://bot.agent-chat.top')) {
+      return json(res, 503, { ok: false, error: '电脑连接短暂波动，请稍候重试（如需关电脑也能玩，可在电脑端点「☁️ 同步到云端」）' });
+    }
     const status = (err instanceof CharacterError && [400, 401, 403, 404, 409, 502, 503, 504].includes(err.status)) ? err.status : 500;
     return json(res, status, { ok: false, error: err?.message || '云端角色服务暂时不可用' });
   }
