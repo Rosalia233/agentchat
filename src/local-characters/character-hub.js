@@ -30,6 +30,7 @@ import {
   loadOwnerPresets,
   saveOwnerPresets,
   toggleOwnerGlobalRegex,
+  toggleOwnerPresetEntry,
 } from './character-presets.js';
 
 function fail(message,status=400) {throw Object.assign(new CharacterError(message),{status});}
@@ -2108,6 +2109,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     }
     if (op === 'deletePreset') {
       const store = deleteOwnerPreset(dir, String(input.presetId || '').trim());
+      return { ok: true, presets: store.presets, globalRegex: store.globalRegex };
+    }
+    if (op === 'toggleEntry') {
+      const store = toggleOwnerPresetEntry(dir, String(input.presetId || '').trim(), String(input.entryId || '').trim(), input.enabled === true);
       return { ok: true, presets: store.presets, globalRegex: store.globalRegex };
     }
     if (op === 'toggleRegex') {

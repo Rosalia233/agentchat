@@ -4,6 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 const MAX_PRESETS = 24;
 const MAX_GLOBAL_REGEX = 64;
+const MAX_PRESET_ENTRIES = 120;
+const MAX_ENTRY_CONTENT_LEN = 12000;
 const MAX_SYSTEM_LEN = 16000;
 const MAX_POST_LEN = 8000;
 
@@ -80,6 +82,26 @@ function isMarkerPrompt(p) {
   return ['chathistory', 'chardescription', 'charpersonality', 'scenario', 'personadescription', 'worldinfobefore', 'worldinfoafter', 'dialogueexamples'].includes(id);
 }
 
+export function rebuildPresetFromEntries(preset) {
+  if (!preset || !Array.isArray(preset.entries) || !preset.entries.length) return preset;
+  const sysParts = [];
+  const postParts = [];
+  let promptCount = 0;
+  for (const e of preset.entries) {
+    if (!e || !e.enabled) continue;
+    const content = String(e.content || '').trim();
+    if (!content) continue;
+    promptCount++;
+    if (e.position === 'post') postParts.push(content);
+    else sysParts.push(content);
+  }
+  preset.systemPrompt = sysParts.join('\n\n').slice(0, MAX_SYSTEM_LEN);
+  preset.postHistoryPrompt = postParts.join('\n\n').slice(0, MAX_POST_LEN);
+  preset.promptCount = promptCount;
+  preset.updatedAt = Date.now();
+  return preset;
+}
+
 export function parseSillyTavernJson(jsonText, fallbackName = '导入预设') {
   const rawStr = String(jsonText || '').trim();
   if (!rawStr) throw Object.assign(new Error('JSON 内容为空'), { status: 400 });
@@ -132,6 +154,7 @@ export function parseSillyTavernJson(jsonText, fallbackName = '导入预设') {
 
   const sysParts = [];
   const postParts = [];
+  const entries = [];
   let promptCount = 0;
 
   if (Array.isArray(parsed.prompts)) {
@@ -157,11 +180,22 @@ export function parseSillyTavernJson(jsonText, fallbackName = '导入预设') {
       }
       if (isMarkerPrompt(p)) return;
       const isEnabled = enabledOverride !== undefined ? Boolean(enabledOverride) : (p.enabled !== false);
-      if (!isEnabled) return;
       const content = String(p.content || '').trim();
       if (!content) return;
+      const position = (seenChatHistory || p.injection_position === 1) ? 'post' : 'sys';
+      if (entries.length < MAX_PRESET_ENTRIES) {
+        entries.push({
+          id: String(p.identifier || `e_${entries.length}`).slice(0, 64),
+          name: String(p.name || p.identifier || `条目 ${entries.length + 1}`).trim().slice(0, 80),
+          role: String(p.role || 'system').slice(0, 16),
+          position,
+          enabled: isEnabled,
+          content: content.slice(0, MAX_ENTRY_CONTENT_LEN),
+        });
+      }
+      if (!isEnabled) return;
       promptCount++;
-      if (seenChatHistory || p.injection_position === 1) {
+      if (position === 'post') {
         postParts.push(content);
       } else {
         sysParts.push(content);
@@ -233,6 +267,7 @@ export function parseSillyTavernJson(jsonText, fallbackName = '导入预设') {
     repeatPenalty,
     maxTokens: maxTokens ? Math.round(maxTokens) : null,
     promptCount,
+    entries,
     createdAt: now,
     updatedAt: now,
   };
@@ -278,6 +313,20 @@ export function deleteOwnerPreset(ownerDir, presetId) {
   const before = store.presets.length;
   store.presets = store.presets.filter((p) => p.id !== presetId);
   if (store.presets.length === before) throw Object.assign(new Error('未找到指定的预设'), { status: 404 });
+  return saveOwnerPresets(ownerDir, store);
+}
+
+export function toggleOwnerPresetEntry(ownerDir, presetId, entryId, enabled) {
+  const store = loadOwnerPresets(ownerDir);
+  const preset = store.presets.find((p) => p.id === presetId);
+  if (!preset) throw Object.assign(new Error('未找到指定的预设'), { status: 404 });
+  if (!Array.isArray(preset.entries) || !preset.entries.length) {
+    throw Object.assign(new Error('该预设为旧版导入，请重新导入一次原 JSON 文件以解锁子条目开关'), { status: 400 });
+  }
+  const entry = preset.entries.find((e) => e && e.id === entryId);
+  if (!entry) throw Object.assign(new Error('未找到指定的预设子条目'), { status: 404 });
+  entry.enabled = Boolean(enabled);
+  rebuildPresetFromEntries(preset);
   return saveOwnerPresets(ownerDir, store);
 }
 

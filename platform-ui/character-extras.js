@@ -498,22 +498,66 @@
             p.topP != null ? `topP=${p.topP}` : '',
             p.minP != null ? `minP=${p.minP}` : '',
           ].filter(Boolean).join(' · ') || '自定义预设';
+          const entries = Array.isArray(p.entries) ? p.entries : [];
+          const enabledEntries = entries.filter((e) => e.enabled).length;
           const card = document.createElement('div');
           card.className = 'ce-mem-card' + (isCur ? ' is-pinned' : '');
+          card.style.flexDirection = 'column';
+          card.style.alignItems = 'stretch';
           card.innerHTML = `
-            <div style="flex:1;min-width:220px;">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
-                <strong style="font-size:13.5px;">${esc(p.name)}</strong>
-                ${isCur ? '<span class="ce-tag pin">✓ 当前角色使用中</span>' : ''}
-                <span class="ce-tag">${esc(meta)}</span>
+            <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="flex:1;min-width:200px;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                  <strong style="font-size:13.5px;">${esc(p.name)}</strong>
+                  ${isCur ? '<span class="ce-tag pin">✓ 当前角色使用中</span>' : ''}
+                  <span class="ce-tag">${esc(meta)}</span>
+                </div>
+                <div style="font-size:12px;color:#94a3b8;line-height:1.45;">${esc((p.systemPrompt || p.postHistoryPrompt || '（仅包含采样参数或内嵌正则）').slice(0, 120))}</div>
               </div>
-              <div style="font-size:12px;color:#94a3b8;line-height:1.45;">${esc((p.systemPrompt || p.postHistoryPrompt || '（仅包含采样参数或内嵌正则）').slice(0, 120))}</div>
+              <div style="display:flex;gap:6px;">
+                ${botId ? `<button type="button" class="ce-btn ${isCur ? '' : 'primary'}" data-use>${isCur ? '取消套用' : '套用到 ' + esc(botName)}</button>` : ''}
+                <button type="button" class="ce-btn danger" data-del>删除</button>
+              </div>
             </div>
-            <div style="display:flex;gap:6px;">
-              ${botId ? `<button type="button" class="ce-btn ${isCur ? '' : 'primary'}" data-use>${isCur ? '取消套用' : '套用到 ' + esc(botName)}</button>` : ''}
-              <button type="button" class="ce-btn danger" data-del>删除</button>
-            </div>
+            ${entries.length ? `
+              <details data-pre-entries style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,.2);">
+                <summary style="cursor:pointer;font-size:12px;color:#c4b5fd;user-select:none;">⚙️ 展开预设子条目开关（已开 ${enabledEntries} / 共 ${entries.length} 条，可勾选切换桃萌/轻小说等文风）</summary>
+                <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;">
+                  <input type="search" class="ce-input" data-entry-search placeholder="搜索子条目名称（如：桃萌、文风、轻小说、破限）…" style="padding:6px 10px;font-size:12px;">
+                  <div data-entry-list style="max-height:240px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding-right:4px;"></div>
+                </div>
+              </details>
+            ` : '<small style="margin-top:6px;color:#94a3b8;font-size:11.5px;">提示：重新导入一次原 JSON 文件即可解锁预设内部子条目（文风/模块）逐条勾选开关。</small>'}
           `;
+          if (entries.length) {
+            const eList = card.querySelector('[data-entry-list]');
+            const eSearch = card.querySelector('[data-entry-search]');
+            const drawEntries = (kw = '') => {
+              const qStr = kw.trim().toLowerCase();
+              const filtered = qStr ? entries.filter((e) => (e.name || '').toLowerCase().includes(qStr) || (e.content || '').toLowerCase().includes(qStr)) : entries;
+              eList.replaceChildren();
+              filtered.forEach((ent) => {
+                const row = document.createElement('label');
+                row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:7px;background:rgba(255,255,255,.03);cursor:pointer;font-size:12px;';
+                row.innerHTML = `<input type="checkbox" ${ent.enabled ? 'checked' : ''}><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(ent.name)}</span><span style="font-size:10.5px;opacity:.55;flex:none;">${ent.position === 'post' ? '后置' : '前置'}</span>`;
+                row.querySelector('input').onchange = async (ev) => {
+                  const want = ev.target.checked;
+                  try {
+                    const res = await callCharApi('presets', { op: 'toggleEntry', presetId: p.id, entryId: ent.id, enabled: want });
+                    ent.enabled = want;
+                    onChanged?.(res);
+                    setStatus(`${want ? '✅ 已开启' : '已关闭'}子条目「${ent.name}」，下轮对话生效`, 'ok');
+                  } catch (err) {
+                    ev.target.checked = !want;
+                    setStatus(err.message, 'err');
+                  }
+                };
+                eList.appendChild(row);
+              });
+            };
+            drawEntries('');
+            eSearch.oninput = () => drawEntries(eSearch.value);
+          }
           const useBtn = card.querySelector('[data-use]');
           if (useBtn) {
             useBtn.onclick = async () => {
