@@ -69,6 +69,123 @@ export function singleIllustration(name,src){
   if(!image)invalid('请选择 4 MB 以内的 PNG、JPG、GIF 或 WebP 配图');
   return {...image,name};
 }
+function normalizeDepthPrompt(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const prompt = field(raw.prompt, 16000);
+  if (!prompt) return null;
+  const depthRaw = Number(raw.depth);
+  const depth = Number.isFinite(depthRaw) ? Math.max(0, Math.min(20, Math.floor(depthRaw))) : 4;
+  const role = ['system', 'user', 'assistant'].includes(raw.role) ? raw.role : 'system';
+  return { prompt, depth, role };
+}
+function normalizeRegexScripts(raw) {
+  if (!Array.isArray(raw) || !raw.length) return [];
+  const out = [];
+  for (const item of raw.slice(0, 64)) {
+    if (!item || typeof item !== 'object') continue;
+    const findRegex = typeof item.findRegex === 'string' ? item.findRegex.replace(/\0/g, '').trim() : '';
+    if (!findRegex || findRegex.length > 4000) continue;
+    const replaceString = typeof item.replaceString === 'string' ? item.replaceString.replace(/\0/g, '').slice(0, 65000) : '';
+    const trimStrings = Array.isArray(item.trimStrings)
+      ? item.trimStrings.slice(0, 32).map(s => (typeof s === 'string' ? s.replace(/\0/g, '').slice(0, 200) : '')).filter(Boolean)
+      : [];
+    const placement = Array.isArray(item.placement)
+      ? [...new Set(item.placement.map(n => Number(n)).filter(n => Number.isInteger(n) && n >= 1 && n <= 6))]
+      : [2];
+    const minDepth = item.minDepth != null && item.minDepth !== '' && Number.isFinite(Number(item.minDepth))
+      ? Math.max(0, Math.floor(Number(item.minDepth)))
+      : null;
+    const maxDepth = item.maxDepth != null && item.maxDepth !== '' && Number.isFinite(Number(item.maxDepth))
+      ? Math.max(0, Math.floor(Number(item.maxDepth)))
+      : null;
+    const subMode = Number(item.substituteRegex);
+    out.push({
+      id: typeof item.id === 'string' ? item.id.replace(/\0/g, '').slice(0, 80) : '',
+      scriptName: typeof item.scriptName === 'string' ? item.scriptName.replace(/\0/g, '').trim().slice(0, 120) : '',
+      findRegex,
+      replaceString,
+      trimStrings,
+      placement: placement.length ? placement : [2],
+      disabled: Boolean(item.disabled),
+      markdownOnly: Boolean(item.markdownOnly),
+      promptOnly: Boolean(item.promptOnly),
+      substituteRegex: subMode === 1 || subMode === 2 ? subMode : 0,
+      minDepth,
+      maxDepth,
+    });
+  }
+  return out;
+}
+function escapeRegexText(s) {
+  return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function compileCardRegex(rawPattern, substituteMode, userName, charName) {
+  let src = String(rawPattern || '').trim();
+  if (!src || src.length > 4000) return null;
+  if (substituteMode === 1 || substituteMode === 2) {
+    const u = substituteMode === 2 ? escapeRegexText(userName) : userName;
+    const c = substituteMode === 2 ? escapeRegexText(charName) : charName;
+    src = src.replace(/\{\{user\}\}/gi, () => u).replace(/\{\{char\}\}/gi, () => c);
+  }
+  let body = src;
+  let flags = 'g';
+  const slashMatch = /^\/([\s\S]+)\/([a-z]*)$/i.exec(src);
+  if (slashMatch) {
+    body = slashMatch[1];
+    flags = [...new Set(slashMatch[2].replace(/[^gimsuy]/g, '').split(''))].join('') || '';
+  }
+  if (!body || body.length > 4000) return null;
+  try {
+    return new RegExp(body, flags);
+  } catch {
+    return null;
+  }
+}
+export function applyRegexScripts(text, scripts, opts = {}) {
+  let out = String(text ?? '');
+  if (!out || !Array.isArray(scripts) || !scripts.length) return out;
+  if (out.length > 200000) out = out.slice(0, 200000);
+  const placement = Number.isInteger(opts.placement) ? opts.placement : 2;
+  const mode = opts.mode === 'prompt' ? 'prompt' : 'display';
+  const depth = Number.isFinite(opts.depth) ? Math.max(0, Math.floor(opts.depth)) : 0;
+  const userName = String(opts.userName || '').trim() || '你';
+  const charName = String(opts.charName || '').trim();
+  for (const script of scripts.slice(0, 64)) {
+    if (!script || script.disabled) continue;
+    if (Array.isArray(script.placement) && script.placement.length && !script.placement.includes(placement)) continue;
+    if (mode === 'display' && script.promptOnly) continue;
+    if (mode === 'prompt' && script.markdownOnly) continue;
+    if (script.minDepth != null && depth < script.minDepth) continue;
+    if (script.maxDepth != null && depth > script.maxDepth) continue;
+    const re = compileCardRegex(script.findRegex, script.substituteRegex, userName, charName);
+    if (!re) continue;
+    const trims = Array.isArray(script.trimStrings) ? script.trimStrings : [];
+    const tpl = String(script.replaceString ?? '');
+    let hits = 0;
+    try {
+      const next = out.replace(re, (...args) => {
+        if (++hits > 500) return args[0];
+        let matched = String(args[0] ?? '');
+        for (const t of trims) {
+          if (t) matched = matched.split(t).join('');
+        }
+        const groups = args.slice(1, -2);
+        return tpl
+          .replace(/\{\{match\}\}/gi, () => matched)
+          .replace(/\{\{user\}\}/gi, () => userName)
+          .replace(/\{\{char\}\}/gi, () => charName)
+          .replace(/\$(?:\$|&|(\d{1,2}))/g, (tok, idx) => {
+            if (tok === '$$') return '$';
+            if (tok === '$&') return matched;
+            const n = Number(idx) - 1;
+            return n >= 0 && n < groups.length ? String(groups[n] ?? '') : '';
+          });
+      });
+      if (next.length <= 260000) out = next;
+    } catch {}
+  }
+  return out;
+}
 function normalize(json) {
   const data=json?.data;
   if(!['chara_card_v2','chara_card_v3'].includes(json?.spec) || !data || !field(data.name,96))invalid('请使用带名称的 V2 或 V3 角色卡');
@@ -86,6 +203,9 @@ function normalize(json) {
   const tags=Array.isArray(data.tags)?data.tags.slice(0,32).map(t=>field(typeof t==='string'?t:'',48)).filter(Boolean):[];
   return {alternate_greetings,spec:json.spec,name:field(data.name,96),description:field(data.description),personality:field(data.personality),
     scenario:field(data.scenario),first_mes:field(data.first_mes),mes_example:field(data.mes_example,65000),
+    system_prompt:field(data.system_prompt,16000),post_history_instructions:field(data.post_history_instructions,16000),
+    depth_prompt:normalizeDepthPrompt(data.extensions?.depth_prompt),
+    regex_scripts:normalizeRegexScripts(data.extensions?.regex_scripts),
     tags,creator:field(data.creator,96),creator_notes:field(data.creator_notes,2000),
     character_book:{name:field(data.character_book?.name,180),entries}};
 }

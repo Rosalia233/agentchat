@@ -412,6 +412,8 @@ body.chat-open #feedback-fab,body.chat-open .feedback-fab,body.chat-open #feedba
 #ac-characters .ac-cfg-tabs{display:flex;gap:6px;margin:8px 0}
 #ac-characters .ac-cfg-tabs .ac-act-btn.is-active{border-color:var(--accent,#9c82f5);background:color-mix(in srgb,var(--accent,#9c82f5) 22%,transparent);font-weight:600}
 #ac-characters .ac-cfg-remote-hint{margin:6px 0 0;font-size:12px;line-height:1.5;opacity:.82}
+#ac-characters .ac-card-sandbox-wrap{width:100%;max-width:100%;margin:6px 0;border-radius:10px;overflow:hidden;border:1px solid color-mix(in srgb,currentColor 14%,transparent);background:color-mix(in srgb,currentColor 3%,transparent)}
+#ac-characters .ac-card-sandbox{display:block;width:100%;min-height:64px;height:140px;border:0;background:transparent;overflow:hidden}
 #ac-characters [data-pending="true"]{opacity:.75;font-style:italic}
 #ac-chub-modal{width:min(940px,94vw)!important;max-width:94vw;max-height:88dvh;margin:auto;padding:18px;box-sizing:border-box;border-radius:16px;border:1px solid var(--line,rgba(255,255,255,.16));background:var(--panel-bg,#1d1f24);color:var(--text,#ececf0);display:flex;flex-direction:column;gap:12px}
 #ac-chub-modal:not([open]){display:none!important}

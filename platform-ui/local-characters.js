@@ -168,7 +168,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h111bf296';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h7f705e60';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -224,6 +224,7 @@
           </div>
           <label class="ac-zh-toggle"><input type="checkbox" data-force-zh> 强制角色用简体中文回复（英文卡也能直接中文聊）</label>
           <label class="ac-zh-toggle"><input type="checkbox" data-story-guide checked> 开启剧情引导（状态栏下方提示 3 个下一步剧情方向）</label>
+          <label class="ac-zh-toggle"><input type="checkbox" data-frontend-ui checked> 启用前端卡美化 / 交互面板（关闭后按纯文本显示）</label>
           <details data-config><summary>模型接口设置（本机 / 云端 API）</summary>
             <div class="ac-cfg-tabs" data-cfg-tabs>
               <button type="button" class="ac-act-btn" data-cfg-tab="direct">本机 OpenAI 接口</button>
@@ -472,15 +473,240 @@
       appendEntries(root,wrap);
       box.append(wrap);
     }
-    function renderMessageBody(el,s){
-      const userLabel=String(bot?.userName||'').trim()||'你';
-      const text=String(s||'')
-        .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
-        .replace(/^【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1\. 2\. 3\. 开头，每条不超过28字】\r?\n?/,'')
-        .replace(/<(?:options|choices|reply_options|actions)>[\s\S]*?(?:<\/(?:options|choices|reply_options|actions)>|$)/gi,'')
-        .replace(/\{\{user\}\}/gi,()=>userLabel)
-        .replace(/\{\{char\}\}/gi,()=>bot?.name||'角色')
-        .trim();
+    const sandboxFrames=new Map();
+    let sandboxSeq=0;
+    let lastSandboxSendAt=0;
+    function onSandboxMessage(ev){
+      const data=ev?.data;
+      if(!data||data.__acCard!==1||typeof data.token!=='string')return;
+      const entry=sandboxFrames.get(data.token);
+      if(!entry||!entry.iframe?.isConnected||ev.source!==entry.iframe.contentWindow)return;
+      if(data.type==='resize'){
+        const h=Number(data.height);
+        if(Number.isFinite(h)&&h>0){
+          entry.iframe.style.height=Math.max(44,Math.min(1600,Math.ceil(h)))+'px';
+        }
+        return;
+      }
+      if(data.type==='setInput'){
+        const val=String(data.text||'').slice(0,2000);
+        const inp=q('[data-text]');
+        if(inp){
+          inp.value=val;
+          inp.focus();
+          status.textContent='已将前端卡选项填入输入框';
+        }
+        return;
+      }
+      if(data.type==='send'){
+        const val=String(data.text||'').trim().slice(0,2000);
+        const now=Date.now();
+        if(!val||now-lastSandboxSendAt<800)return;
+        lastSandboxSendAt=now;
+        sendChatMessage(val);
+        return;
+      }
+      if(data.type==='echo'){
+        const val=String(data.text||'').trim().slice(0,200);
+        if(val)status.textContent=val;
+      }
+    }
+    window.addEventListener('message',onSandboxMessage);
+    function escapeCardRegex(s){
+      return String(s||'').replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+    }
+    function compileDisplayRegex(rawPattern,subMode,userName,charName){
+      let src=String(rawPattern||'').trim();
+      if(!src||src.length>4000)return null;
+      if(subMode===1||subMode===2){
+        const u=subMode===2?escapeCardRegex(userName):userName;
+        const c=subMode===2?escapeCardRegex(charName):charName;
+        src=src.replace(/\{\{user\}\}/gi,()=>u).replace(/\{\{char\}\}/gi,()=>c);
+      }
+      let body=src,flags='g';
+      const slashM=/^\/([\s\S]+)\/([a-z]*)$/i.exec(src);
+      if(slashM){
+        body=slashM[1];
+        flags=[...new Set(slashM[2].replace(/[^gimsuy]/g,'').split(''))].join('')||'';
+      }
+      if(!body||body.length>4000)return null;
+      try{return new RegExp(body,flags);}catch{return null;}
+    }
+    function applyCardDisplayRegex(text,scripts,opts){
+      let out=String(text??'');
+      if(!out||!Array.isArray(scripts)||!scripts.length)return out;
+      if(out.length>200000)out=out.slice(0,200000);
+      const placement=opts?.role==='user'?1:2;
+      const depth=Number.isFinite(opts?.depth)?Math.max(0,Math.floor(opts.depth)):0;
+      const userName=String(opts?.userName||'').trim()||'你';
+      const charName=String(opts?.charName||'').trim();
+      for(const script of scripts.slice(0,64)){
+        if(!script||script.disabled||script.promptOnly)continue;
+        if(Array.isArray(script.placement)&&script.placement.length&&!script.placement.includes(placement))continue;
+        if(script.minDepth!=null&&depth<script.minDepth)continue;
+        if(script.maxDepth!=null&&depth>script.maxDepth)continue;
+        const re=compileDisplayRegex(script.findRegex,script.substituteRegex,userName,charName);
+        if(!re)continue;
+        const trims=Array.isArray(script.trimStrings)?script.trimStrings:[];
+        const tpl=String(script.replaceString??'');
+        let hits=0;
+        try{
+          const next=out.replace(re,(...args)=>{
+            if(++hits>500)return args[0];
+            let matched=String(args[0]??'');
+            for(const t of trims){if(t)matched=matched.split(t).join('');}
+            const groups=args.slice(1,-2);
+            return tpl
+              .replace(/\{\{match\}\}/gi,()=>matched)
+              .replace(/\{\{user\}\}/gi,()=>userName)
+              .replace(/\{\{char\}\}/gi,()=>charName)
+              .replace(/\$(?:\$|&|(\d{1,2}))/g,(tok,idx)=>{
+                if(tok==='$$')return '$';
+                if(tok==='$&')return matched;
+                const n=Number(idx)-1;
+                return n>=0&&n<groups.length?String(groups[n]??''):'';
+              });
+          });
+          if(next.length<=260000)out=next;
+        }catch{}
+      }
+      return out;
+    }
+    const RICH_HTML_TAG_RE=/<!doctype\s+html|<html\b|<style\b|<script\b|<(?:div|section|article|table|svg|header|main|form|nav|details|canvas|aside)\b[^>]*>/i;
+    const RICH_HTML_END_RE=/<\/(?:html|style|script|div|section|article|table|svg|header|main|form|nav|details|canvas|aside)>/gi;
+    function splitFrontendHtmlSegments(text){
+      const raw=String(text||'');
+      if(!raw)return [{type:'text',content:''}];
+      const fenceRe=/```(?:html|htm)\s*\r?\n([\s\S]*?)```/gi;
+      const chunks=[];
+      let last=0;
+      for(const m of raw.matchAll(fenceRe)){
+        const body=String(m[1]||'').trim();
+        if(!RICH_HTML_TAG_RE.test(body))continue;
+        if(m.index>last)chunks.push({type:'text',content:raw.slice(last,m.index)});
+        chunks.push({type:'html',content:body});
+        last=m.index+m[0].length;
+      }
+      if(last<raw.length)chunks.push({type:'text',content:raw.slice(last)});
+      const out=[];
+      for(const seg of chunks){
+        if(seg.type==='html'){out.push(seg);continue;}
+        const t=seg.content;
+        const startM=RICH_HTML_TAG_RE.exec(t);
+        if(!startM){out.push(seg);continue;}
+        let lastEnd=-1;
+        RICH_HTML_END_RE.lastIndex=startM.index;
+        let em;
+        while((em=RICH_HTML_END_RE.exec(t))!==null){lastEnd=em.index+em[0].length;}
+        if(lastEnd<=startM.index){out.push(seg);continue;}
+        const before=t.slice(0,startM.index).trim();
+        const htmlPart=t.slice(startM.index,lastEnd).trim();
+        const after=t.slice(lastEnd).trim();
+        if(before)out.push({type:'text',content:before});
+        if(htmlPart)out.push({type:'html',content:htmlPart});
+        if(after)out.push({type:'text',content:after});
+      }
+      return out.length?out:[{type:'text',content:raw}];
+    }
+    function buildSandboxSrcdoc(htmlFragment,token,ctx){
+      const isLight=document.documentElement.dataset.theme==='light'||document.body.classList.contains('light');
+      const safeJson=(v)=>JSON.stringify(v).replace(/<\//g,'<\\/');
+      const snap=safeJson({
+        token,
+        messageId:Number.isInteger(ctx?.messageId)?ctx.messageId:0,
+        lastMessageId:Number.isInteger(ctx?.lastMessageId)?ctx.lastMessageId:0,
+        userName:String(ctx?.userName||'你'),
+        charName:String(ctx?.charName||'角色'),
+        messageText:String(ctx?.rawText||'').slice(0,32000),
+      });
+      const csp="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https: blob:; font-src data: https:; media-src data: https: blob:; connect-src 'none'; form-action 'none';";
+      const baseCss=isLight
+        ? ':root{color-scheme:light;--ac-bg:transparent;--ac-surface:rgba(255,255,255,0.88);--ac-text:#202430;--ac-muted:#5a6275;--ac-border:rgba(32,36,48,0.14);--ac-accent:#6c5ce7;}'
+        : ':root{color-scheme:dark;--ac-bg:transparent;--ac-surface:rgba(28,30,38,0.86);--ac-text:#ececf2;--ac-muted:#a4aab8;--ac-border:rgba(255,255,255,0.14);--ac-accent:#9c82f5;}';
+      const shim=`<script>(function(){
+const C=${snap};
+const post=(type,extra)=>{try{window.parent.postMessage(Object.assign({__acCard:1,token:C.token,type},extra||{}),'*');}catch{}};
+let lastH=0,raf=0;
+function reportHeight(){
+  raf=0;
+  try{
+    const root=document.getElementById('ac-sandbox-root')||document.body;
+    const h=Math.max(root?root.scrollHeight:0,document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);
+    if(h>0&&Math.abs(h-lastH)>=2){lastH=h;post('resize',{height:h+6});}
+  }catch{}
+}
+function scheduleReport(){if(!raf)raf=requestAnimationFrame(reportHeight);}
+const memVars={};
+const evMap={};
+function parseSlash(raw){
+  const parts=String(raw||'').split(/\\s*\\|\\s*/).map(s=>s.trim()).filter(Boolean);
+  let pendingInput='';
+  for(const p of parts){
+    let m;
+    if((m=/^\\/(?:send|sendas)(?:\\s+name=\\S+)?\\s+([\\s\\S]+)$/i.exec(p))){
+      post('send',{text:m[1].trim()});pendingInput='';
+    }else if((m=/^\\/setinput\\s+([\\s\\S]+)$/i.exec(p))){
+      pendingInput=m[1].trim();
+      post('setInput',{text:pendingInput});
+    }else if(/^\\/(?:trigger|gen|generate)\\b/i.test(p)){
+      if(pendingInput){post('send',{text:pendingInput});pendingInput='';}
+    }else if((m=/^\\/echo(?:\\s+\\S+=\\S+)*\\s+([\\s\\S]+)$/i.exec(p))){
+      post('echo',{text:m[1].trim()});
+    }
+  }
+}
+window.triggerSlash=async function(cmd){parseSlash(cmd);return '';};
+window.TavernHelper={
+  triggerSlash:window.triggerSlash,
+  getCurrentMessageId:()=>C.messageId,
+  getLastMessageId:()=>C.lastMessageId,
+  getChatMessages:()=>[{message_id:C.messageId,name:C.charName,is_user:false,message:C.messageText}],
+  substitudeMacros:(s)=>String(s||'').replace(/\\{\\{user\\}\\}/gi,()=>C.userName).replace(/\\{\\{char\\}\\}/gi,()=>C.charName),
+  getVariables:()=>Object.assign({},memVars),
+  replaceVariables:(v)=>{if(v&&typeof v==='object')Object.assign(memVars,v);return Object.assign({},memVars);},
+  eventOn:(k,fn)=>{if(typeof fn==='function')(evMap[k]=evMap[k]||[]).push(fn);},
+  eventEmit:(k,...a)=>{(evMap[k]||[]).forEach(fn=>{try{fn(...a);}catch{}});},
+};
+window.ST=window.SillyTavern={
+  triggerSlash:window.triggerSlash,
+  getContext:()=>({name1:C.userName,name2:C.charName,chat:[{mes:C.messageText}]}),
+};
+if(typeof ResizeObserver!=='undefined'){
+  const ro=new ResizeObserver(scheduleReport);
+  document.addEventListener('DOMContentLoaded',()=>{
+    if(document.body)ro.observe(document.body);
+    const root=document.getElementById('ac-sandbox-root');
+    if(root)ro.observe(root);
+    scheduleReport();
+  });
+}
+window.addEventListener('load',()=>{scheduleReport();setTimeout(reportHeight,150);});
+setTimeout(reportHeight,60);
+})();</script>`;
+      const hasFullDoc=/<!doctype\s+html|<html\b/i.test(htmlFragment);
+      const injectHead=`<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}html,body{margin:0;padding:0;background:transparent;color:var(--ac-text);font:13.5px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden;word-break:break-word}*{box-sizing:border-box}img,svg,video,canvas{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}button{cursor:pointer}</style>${shim}`;
+      if(hasFullDoc){
+        if(/<head[^>]*>/i.test(htmlFragment))return htmlFragment.replace(/<head[^>]*>/i,m=>m+injectHead);
+        return htmlFragment.replace(/<html[^>]*>/i,m=>m+'<head>'+injectHead+'</head>');
+      }
+      return `<!DOCTYPE html><html><head>${injectHead}</head><body><div id="ac-sandbox-root">${htmlFragment}</div></body></html>`;
+    }
+    function createFrontendSandbox(htmlFragment,ctx){
+      const wrap=document.createElement('div');
+      wrap.className='ac-card-sandbox-wrap';
+      const token='acsb_'+(++sandboxSeq)+'_'+Math.random().toString(36).slice(2,10);
+      const iframe=document.createElement('iframe');
+      iframe.className='ac-card-sandbox';
+      // 严禁添加 allow-same-origin：确保卡片脚本运行在独立 opaque origin，无法触碰宿主 Cookie/Token/localStorage/DOM
+      iframe.setAttribute('sandbox','allow-scripts');
+      iframe.setAttribute('referrerpolicy','no-referrer');
+      iframe.setAttribute('title','角色卡交互面板');
+      iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,ctx);
+      sandboxFrames.set(token,{iframe});
+      wrap.append(iframe);
+      return wrap;
+    }
+    function renderNativeMessageBody(el,text){
       const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;
       let last=0,hit=false;
       for(const m of text.matchAll(blockRe)){
@@ -502,6 +728,45 @@
       if(!hit){renderText(el,text);return;}
       const tail=text.slice(last).trim();
       if(tail)renderText(el,'\n'+tail);
+    }
+    function renderMessageBody(el,s,ctx){
+      const userLabel=String(bot?.userName||'').trim()||'你';
+      let text=String(s||'')
+        .replace(/^【请全程使用自然流畅的简体中文回复和描写】\r?\n?/,'')
+        .replace(/^【回复末尾（状态栏后）请用 <options> 标签给出 3 条下一步剧情方向，以 1\. 2\. 3\. 开头，每条不超过28字】\r?\n?/,'')
+        .replace(/<(?:options|choices|reply_options|actions)>[\s\S]*?(?:<\/(?:options|choices|reply_options|actions)>|$)/gi,'')
+        .replace(/\{\{user\}\}/gi,()=>userLabel)
+        .replace(/\{\{char\}\}/gi,()=>bot?.name||'角色')
+        .trim();
+      const enableFrontend=bot?.frontendUi!==false && !ctx?.pending;
+      if(enableFrontend && Array.isArray(bot?.regexScripts) && bot.regexScripts.length){
+        text=applyCardDisplayRegex(text,bot.regexScripts,{
+          role:ctx?.role||'assistant',
+          depth:ctx?.depth??0,
+          userName:userLabel,
+          charName:bot?.name||'角色',
+        });
+      }
+      if(enableFrontend && ctx?.role!=='user' && RICH_HTML_TAG_RE.test(text)){
+        const segs=splitFrontendHtmlSegments(text);
+        if(segs.some(seg=>seg.type==='html')){
+          for(const seg of segs){
+            if(seg.type==='html'){
+              el.append(createFrontendSandbox(seg.content,{
+                messageId:ctx?.messageId??0,
+                lastMessageId:ctx?.lastMessageId??0,
+                userName:userLabel,
+                charName:bot?.name||'角色',
+                rawText:String(s||''),
+              }));
+            }else if(seg.content.trim()){
+              renderNativeMessageBody(el,seg.content.trim());
+            }
+          }
+          return;
+        }
+      }
+      renderNativeMessageBody(el,text);
     }
     function extractChoiceOptions(s){
       const cleaned=String(s||'')
@@ -734,6 +999,7 @@
       const preserveScroll=Boolean(opts?.preserveScroll);
       const prevScrollTop=preserveScroll?log.scrollTop:0;
       for(const old of log.querySelectorAll('.pending-photo'))lazy.unobserve(old);
+      sandboxFrames.clear();
       const nodes=messages.map((m,idx)=>{
         const el=document.createElement('div');
         el.dataset.role=m.role;
@@ -742,7 +1008,8 @@
         bodyWrap.className='ac-msg-body';
         const trKey=`${bot?.id||''}:${m.content.length}:${m.content.slice(0,96)}`;
         let showingZh=!m.pending&&zhTranslations.has(trKey);
-        renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content);
+        const msgCtx={role:m.role,depth:messages.length-1-idx,messageId:idx,lastMessageId:messages.length-1,pending:Boolean(m.pending)};
+        renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content,msgCtx);
         el.append(bodyWrap);
         const photo=m.role==='assistant'&&!m.pending&&bot.gallery?.[m.image-1];
         if(photo)el.append(picture(photo,m.image));
@@ -790,7 +1057,7 @@
             if(zhTranslations.has(trKey)){
               showingZh=!showingZh;
               bodyWrap.replaceChildren();
-              renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content);
+              renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content,msgCtx);
               trBtn.textContent=showingZh?'查看原文':'查看译文';
               return;
             }
@@ -800,7 +1067,7 @@
               zhTranslations.set(trKey,res.text);
               showingZh=true;
               bodyWrap.replaceChildren();
-              renderMessageBody(bodyWrap,res.text);
+              renderMessageBody(bodyWrap,res.text,msgCtx);
               trBtn.textContent='查看原文';
               status.textContent=res.engine==='model'?'已由当前选用模型翻译为中文':'已翻译为中文（勾选「强制角色用简体中文回复」后新消息将直接由模型输出中文）';
             }catch(err){
@@ -1045,12 +1312,23 @@
         }catch{}
       }
       bot.storyGuide=sg;
+      let fui=bot.frontendUi!==false;
+      if(bot.id){
+        try{
+          const cachedFui=localStorage.getItem('ac_role_frontend_ui_'+bot.id);
+          if(cachedFui==='0')fui=false;
+          else if(cachedFui==='1')fui=true;
+        }catch{}
+      }
+      bot.frontendUi=fui;
       const uNameIn=q('[data-user-name]');
       if(uNameIn)uNameIn.value=bot.userName||'';
       const zhIn=q('[data-force-zh]');
       if(zhIn)zhIn.checked=Boolean(bot.forceZh);
       const sgIn=q('[data-story-guide]');
       if(sgIn)sgIn.checked=sg;
+      const fuiIn=q('[data-frontend-ui]');
+      if(fuiIn)fuiIn.checked=fui;
       renderSessionMenu();
       modelMenu();
       const localPending=inFlightChats.get(bot.id);
@@ -1077,7 +1355,8 @@
       q('[data-book]').textContent=bot.spec.endsWith('v3')?'V3':'V2';
       const lore=bot.kbId?'世界书 '+bot.bookSize+' 条':bot.availableEntries===0?'卡片无可用世界书':bot.availableEntries?'世界书未导入，勾选后重新导入原图':'未绑定世界书';
       const lines=bot.greetings||[];
-      q('[data-book]').textContent+=' · '+lore+(lines.length?' · '+lines.length+' 条开场白':'');
+      const rxCount=Array.isArray(bot.regexScripts)?bot.regexScripts.length:Number(bot.regexCount||0);
+      q('[data-book]').textContent+=' · '+lore+(lines.length?' · '+lines.length+' 条开场白':'')+(rxCount?' · '+rxCount+' 条前端正则':'');
       q('[data-profile]').textContent=[bot.description,bot.personality,bot.scenario].filter(Boolean).join('\n');
       const preview=q('[data-preview]');
       preview.replaceChildren();q('[data-card-info]').open=false;
@@ -1113,7 +1392,7 @@
         const target=bot;
         target.detailsJob=call('detail',{id:target.id,view:'settings'}).then(({bot:info})=>{
           if(target!==bot)return;
-          for(const key of ['greetings','description','personality','scenario','example','bookPreview','bookName','availableEntries'])target[key]=info[key];
+          for(const key of ['greetings','description','personality','scenario','example','bookPreview','bookName','availableEntries','regexScripts','regexCount','frontendUi'])target[key]=info[key];
           target.compact=false;describe();
         }).catch(()=>{target.detailsJob=null;status.textContent='设置未加载，收起后再试。'});
       }
@@ -1259,6 +1538,15 @@
       try{localStorage.setItem('ac_role_story_guide_'+bot.id,checked?'1':'0');}catch{}
       call('model',{id:bot.id,storyGuide:checked}).catch(()=>{});
       status.textContent=checked?'已开启剧情引导，下轮回复状态栏下方将给出 3 个剧情方向':'已关闭剧情引导';
+    };
+    if(q('[data-frontend-ui]'))q('[data-frontend-ui]').onchange=()=>{
+      if(!bot)return;
+      const checked=Boolean(q('[data-frontend-ui]').checked);
+      bot.frontendUi=checked;
+      try{localStorage.setItem('ac_role_frontend_ui_'+bot.id,checked?'1':'0');}catch{}
+      call('model',{id:bot.id,frontendUi:checked}).catch(()=>{});
+      if(Array.isArray(bot.messages))history(bot.messages,{preserveScroll:true});
+      status.textContent=checked?'已启用前端卡美化 / 交互面板':'已切换为纯文本模式（关闭前端卡美化）';
     };
 
     const HAS_CJK=/[\u4e00-\u9fff]/;
@@ -1959,6 +2247,8 @@
     const watchdog=setInterval(()=>{if(!alive())close();},500);
     function close(){
       lazy.disconnect();clearInterval(watchdog);clearInterval(syncTimer);
+      sandboxFrames.clear();
+      window.removeEventListener('message',onSandboxMessage);
       document.removeEventListener('visibilitychange',onResumeSync);
       window.removeEventListener('focus',onResumeSync);
       window.removeEventListener('pageshow',onResumeSync);

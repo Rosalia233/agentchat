@@ -1,0 +1,192 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { openWorkspace } from './edge-workspace-fixture.mjs';
+
+const BOT_ID = 'card_' + 'a'.repeat(32);
+
+async function mountFrontendCard(t, width, theme) {
+  const { js } = await openWorkspace(t, width, theme, width === 360 ? 780 : 800);
+  await js(`
+    const original = window.fetch;
+    window.cardApiCalls = [];
+    window.frontendUiState = true;
+    const htmlCardReplace = [
+      '<style>',
+      '.st-box{padding:12px;border-radius:10px;border:1px solid var(--ac-border);background:var(--ac-surface);}',
+      '.st-title{font-weight:700;margin-bottom:8px;color:var(--ac-accent);}',
+      '.st-acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;}',
+      '.st-btn{padding:6px 10px;border-radius:8px;border:1px solid var(--ac-border);background:transparent;color:var(--ac-text);}',
+      '</style>',
+      '<div class="st-box">',
+      '  <div class="st-title">{{char}} · 状态面板</div>',
+      '  <div class="st-val">$1</div>',
+      '  <div class="st-acts">',
+      '    <button id="btn-set" class="st-btn" onclick="triggerSlash(\\'/setinput 递给她一杯热茶\\')">填入动作</button>',
+      '    <button id="btn-send" class="st-btn" onclick="TavernHelper.triggerSlash(\\'/send 继续探索星图\\')">直接发送</button>',
+      '  </div>',
+      '  <div id="sec-probe"></div>',
+      '</div>',
+      '<script>',
+      '(function(){',
+      '  let docBlocked=false, lsBlocked=false;',
+      '  try{ void window.parent.document.title; }catch(e){ docBlocked=true; }',
+      '  try{ void window.parent.localStorage.length; }catch(e){ lsBlocked=true; }',
+      '  const msg = (docBlocked && lsBlocked) ? "SANDBOX_OK" : "SANDBOX_LEAK";',
+      '  document.getElementById("sec-probe").textContent = msg;',
+      '  window.triggerSlash("/setinput " + msg + ":" + TavernHelper.getCurrentMessageId() + ":递给她一杯热茶");',
+      '  setTimeout(() => { if (!window.__sentOnce) { window.__sentOnce = 1; window.TavernHelper.triggerSlash("/send 继续探索星图"); } }, 220);',
+      '})();',
+      '<\\/script>'
+    ].join('');
+    const sampleBot = {
+      id: ${JSON.stringify(BOT_ID)},
+      updatedAt: Date.now(),
+      name: '星河前端卡',
+      spec: 'chara_card_v3',
+      bookSize: 0,
+      kbId: '',
+      model: 'local',
+      endpoint: '',
+      userName: '旅人',
+      forceZh: false,
+      storyGuide: false,
+      frontendUi: true,
+      regexCount: 1,
+      regexScripts: [
+        {
+          id: 'rx-1',
+          scriptName: '状态栏美化',
+          findRegex: '/<st>([\\\\s\\\\S]*?)<\\\\/st>/gi',
+          replaceString: htmlCardReplace,
+          trimStrings: [],
+          placement: [2],
+          disabled: false,
+          markdownOnly: true,
+          promptOnly: false,
+        }
+      ],
+      greetings: ['星河望向星空。<st>HP: 100 / 心情: 期待</st>'],
+      greetingsCount: 1,
+      greetingIndex: 0,
+      messages: [
+        { role: 'assistant', content: '星河望向星空。<st>HP: 100 / 心情: 期待</st>' }
+      ],
+      gallery: [],
+      description: '前端卡测试',
+      personality: '温柔',
+      scenario: '天文台',
+    };
+    window.fetch = async (input, init = {}) => {
+      const url = new URL(input.url || input, location.href);
+      const p = url.pathname;
+      if (p.includes('/characters/overview')) {
+        return Response.json({ ok: true, bots: [{ ...sampleBot, frontendUi: window.frontendUiState }], models: [{ id: 'local', name: '本地测试模型' }] });
+      }
+      if (p.includes('/characters/detail')) {
+        return Response.json({ ok: true, models: [{ id: 'local', name: '本地测试模型' }], bot: { ...sampleBot, frontendUi: window.frontendUiState } });
+      }
+      if (p.includes('/characters/model')) {
+        const body = JSON.parse(init.body || '{}');
+        window.cardApiCalls.push({ action: 'model', body });
+        if (body.frontendUi !== undefined) window.frontendUiState = Boolean(body.frontendUi);
+        return Response.json({ ok: true, frontendUi: window.frontendUiState, model: 'local', endpoint: '' });
+      }
+      if (p.includes('/characters/chat')) {
+        const body = JSON.parse(init.body || '{}');
+        window.cardApiCalls.push({ action: 'chat', body });
+        const nextMsgs = [
+          ...sampleBot.messages,
+          { role: 'user', content: body.text },
+          { role: 'assistant', content: '收到你的指令！<st>HP: 98 / 心情: 开心</st>' },
+        ];
+        sampleBot.messages = nextMsgs;
+        return Response.json({ ok: true, messages: nextMsgs, more: false });
+      }
+      return original(input, init);
+    };
+    window.nap = ms => new Promise(r => setTimeout(r, ms));
+    let opener = document.querySelector('[data-open-characters]');
+    if (!opener) {
+      opener = document.createElement('button');
+      opener.setAttribute('data-open-characters', '');
+      document.body.append(opener);
+    }
+    opener.click();
+  `);
+  await js(`
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      if (document.querySelector('#ac-characters iframe.ac-card-sandbox') && window.cardApiCalls.some(c => c.action === 'chat')) break;
+      await nap(80);
+    }
+    await nap(150);
+  `);
+  return js;
+}
+
+for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
+  test(`Edge ${width} (${theme}) frontend card renders in strict sandbox iframe, isolates parent, bridges triggerSlash & falls back to plain text`, async (t) => {
+    const js = await mountFrontendCard(t, width, theme);
+
+    // 1. Verify sandboxed iframe attributes, auto-resize, zero horizontal overflow, sandbox isolation, /setinput & /send
+    const state = await js(`
+      const dlg = document.querySelector('#ac-characters');
+      const frame = dlg?.querySelector('iframe.ac-card-sandbox');
+      const inputVal = dlg?.querySelector('[data-text]')?.value || '';
+      const chatCalls = window.cardApiCalls.filter(c => c.action === 'chat');
+      const overflow = Math.max(0, document.documentElement.scrollWidth - innerWidth);
+      return {
+        hasFrame: Boolean(frame),
+        sandboxAttr: frame?.getAttribute('sandbox') || '',
+        hasSameOrigin: (frame?.getAttribute('sandbox') || '').includes('allow-same-origin'),
+        height: frame ? parseInt(getComputedStyle(frame).height, 10) : 0,
+        inputVal,
+        chatTexts: chatCalls.map(c => c.body?.text || ''),
+        overflow,
+      };
+    `);
+    assert.equal(state.hasFrame, true, 'sandboxed iframe should be rendered');
+    assert.equal(state.sandboxAttr, 'allow-scripts', 'iframe must only allow-scripts');
+    assert.equal(state.hasSameOrigin, false, 'iframe must NEVER include allow-same-origin');
+    assert.ok(state.height >= 44 && state.height <= 1600, `iframe height should be auto-resized cleanly, got ${state.height}`);
+    assert.equal(state.overflow, 0, 'no horizontal overflow');
+    assert.match(state.inputVal, /^SANDBOX_OK:\d+:递给她一杯热茶$/, 'iframe must be isolated from parent DOM/localStorage and bridge triggerSlash(/setinput)');
+    assert.ok(state.chatTexts.some(x => x.includes('继续探索星图')), 'TavernHelper.triggerSlash(/send) must submit chat message');
+
+    // 2. Verify interactive /setinput and /send via postMessage from the iframe (simulate clicking inside iframe? No — cross-origin iframe cannot be queried by parent! Instead verify via a test trigger or real pointer click at iframe coordinates!)
+    // Since sandbox="allow-scripts" has an opaque origin, even parent JS cannot reach frame.contentDocument — which itself proves isolation!
+    // Let's double check parent cannot read frame.contentDocument, then test toggling frontendUi off -> plain text fallback.
+    const parentBlocked = await js(`
+      const frame = document.querySelector('#ac-characters iframe.ac-card-sandbox');
+      try { return Boolean(frame.contentDocument?.body?.innerHTML); } catch { return false; }
+    `);
+    assert.equal(parentBlocked, false, 'parent cannot directly access opaque-origin sandbox contentDocument');
+
+    // 3. Toggle frontendUi off -> iframe removed, plain text shown, and backend notified
+    const fallback = await js(`
+      const cb = document.querySelector('#ac-characters [data-frontend-ui]');
+      cb.checked = false;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+      await nap(120);
+      const dlg = document.querySelector('#ac-characters');
+      return {
+        frameCount: dlg.querySelectorAll('iframe.ac-card-sandbox').length,
+        hasRawTag: dlg.querySelector('[data-messages]')?.textContent?.includes('<st>HP: 100') || false,
+        modelCalls: window.cardApiCalls.filter(c => c.action === 'model'),
+      };
+    `);
+    assert.equal(fallback.frameCount, 0, 'turning off frontendUi must remove sandbox iframes');
+    assert.equal(fallback.hasRawTag, true, 'plain text fallback must display raw content');
+    assert.equal(fallback.modelCalls.at(-1)?.body?.frontendUi, false, 'model endpoint should persist frontendUi: false');
+
+    // 4. Toggle frontendUi back on -> iframe restored
+    const restored = await js(`
+      const cb = document.querySelector('#ac-characters [data-frontend-ui]');
+      cb.checked = true;
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+      await nap(200);
+      return document.querySelectorAll('#ac-characters iframe.ac-card-sandbox').length;
+    `);
+    assert.ok(restored >= 2, `re-enabling frontendUi must restore sandbox iframes for assistant messages, got ${restored}`);
+  });
+}

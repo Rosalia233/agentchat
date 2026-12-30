@@ -6,7 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { cardPng } from '../../scripts/fixtures/character-png.mjs';
-import { parseCharacterPng, CharacterError } from './character-card.js';
+import { parseCharacterPng, CharacterError, applyRegexScripts } from './character-card.js';
 import { createCharacterHub } from './character-hub.js';
 import { createComfyStudioManager } from '../comfy-studio/studio-manager.js';
 
@@ -305,4 +305,109 @@ test('PNG supports zTXt and iTXt character chunks and rejects corrupted compress
 
   const badZ=Buffer.concat([avatar.subarray(0,iendStart),makeChunk('zTXt',Buffer.from('chara\0\0badbytes','latin1')),avatar.subarray(iendStart)]);
   assert.throws(()=>parseCharacterPng(badZ),CharacterError);
+});
+
+test('frontend card parses regex_scripts, prompts, depth_prompt, preserves card id on upgrade, and runs promptOnly regex before model call',async t=>{
+  const {api}=fixture(t);
+  const basePng=cardPng({version:3,key:'ccv3'}).toString('base64');
+  const first=(await api('import',{png:basePng,importLore:false})).payload.bot;
+
+  const frontendPng=cardPng({
+    version:3,
+    key:'ccv3',
+    data:{
+      system_prompt:'你是前端卡测试角色 {{char}}，称呼 {{user}}。',
+      post_history_instructions:'请在末尾输出 <st>HP:99</st>',
+      extensions:{
+        depth_prompt:{prompt:'【深度提醒】保持语气柔和，对象={{user}}',depth:0,role:'system'},
+        regex_scripts:[
+          {
+            id:'rx-prompt-strip',
+            scriptName:'清理旧状态栏',
+            findRegex:'/<st>[\\s\\S]*?<\\/st>/gi',
+            replaceString:'',
+            trimStrings:[],
+            placement:[2],
+            disabled:false,
+            markdownOnly:false,
+            promptOnly:true,
+            minDepth:1,
+          },
+          {
+            id:'rx-display-card',
+            scriptName:'美化状态栏',
+            findRegex:'/<st>([\\s\\S]*?)<\\/st>/gi',
+            replaceString:'<div class="st-card">{{char}}状态:$1</div>',
+            trimStrings:['<st>','</st>'],
+            placement:[2],
+            disabled:false,
+            markdownOnly:true,
+            promptOnly:false,
+          },
+          {
+            id:'rx-broken',
+            scriptName:'坏正则容错',
+            findRegex:'/[unclosed(/g',
+            replaceString:'BAD',
+            placement:[2],
+            disabled:false,
+            markdownOnly:false,
+            promptOnly:false,
+          },
+        ],
+      },
+    },
+  }).toString('base64');
+
+  const upgraded=(await api('import',{png:frontendPng,importLore:false})).payload;
+  assert.equal(upgraded.reused,true);
+  assert.equal(upgraded.bot.id,first.id);
+  assert.equal(upgraded.bot.frontendUi,true);
+  // Display regexScripts returned to UI excludes promptOnly scripts
+  assert.equal(upgraded.bot.regexScripts.some(r=>r.id==='rx-display-card'),true);
+  assert.equal(upgraded.bot.regexScripts.some(r=>r.id==='rx-prompt-strip'),false);
+
+  // Unit-check applyRegexScripts in both display & prompt modes
+  const sample='正文内容 <st>HP:80</st>';
+  assert.equal(
+    applyRegexScripts(sample,upgraded.bot.regexScripts,{placement:2,mode:'display',depth:0,charName:'星河',userName:'旅人'}),
+    '正文内容 <div class="st-card">星河状态:HP:80</div>'
+  );
+  assert.equal(
+    applyRegexScripts(sample,[{findRegex:'/<st>[\\s\\S]*?<\\/st>/gi',replaceString:'',placement:[2],promptOnly:true,minDepth:1}],{placement:2,mode:'prompt',depth:1}),
+    '正文内容 '
+  );
+  assert.equal(
+    applyRegexScripts(sample,[{findRegex:'/<st>[\\s\\S]*?<\\/st>/gi',replaceString:'',placement:[2],promptOnly:true,minDepth:1}],{placement:2,mode:'prompt',depth:0}),
+    sample
+  );
+
+  // Toggle frontendUi via model endpoint and verify persistence
+  const toggled=await api('model',{id:first.id,frontendUi:false});
+  assert.equal(toggled.status,200);
+  assert.equal(toggled.payload.frontendUi,false);
+  assert.equal((await api('detail',{id:first.id,view:'chat'})).payload.bot.frontendUi,false);
+
+  // Verify chat() sends system_prompt, post_history_instructions, depth_prompt, and strips old <st> via promptOnly regex
+  let seenMessages=null;
+  const mockModel=http.createServer(async(req,res)=>{
+    let body='';for await(const b of req)body+=b;
+    seenMessages=JSON.parse(body).messages;
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:'第一轮回复 <st>HP:95</st>'}}]}));
+  });
+  await new Promise(resolve=>mockModel.listen(0,'127.0.0.1',resolve));
+  t.after(()=>mockModel.close());
+  const ep='http://127.0.0.1:'+mockModel.address().port+'/v1';
+
+  const turn1=await api('chat',{id:first.id,text:'你好',model:'mock',endpoint:ep});
+  assert.equal(turn1.status,200);
+  const turn2=await api('chat',{id:first.id,text:'继续',model:'mock',endpoint:ep});
+  assert.equal(turn2.status,200);
+  assert.ok(Array.isArray(seenMessages)&&seenMessages.length>=4);
+  assert.match(seenMessages[0].content,/你是前端卡测试角色 星河/);
+  assert.match(seenMessages[0].content,/请在末尾输出 <st>HP:99<\/st>/);
+  assert.ok(seenMessages.some(m=>m.role==='system'&&/【深度提醒】保持语气柔和/.test(m.content)));
+  const prevAi=seenMessages.find(m=>m.role==='assistant'&&m.content.includes('第一轮回复'));
+  assert.ok(prevAi,'previous assistant turn should be in prompt history');
+  assert.equal(prevAi.content.includes('<st>HP:95</st>'),false,'promptOnly regex must strip old <st> block before sending to LLM');
 });
