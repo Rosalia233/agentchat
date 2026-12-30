@@ -4,11 +4,14 @@ import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 const mac=(secret,fields)=>createHmac('sha256',secret).update(JSON.stringify(fields)).digest('hex');
 const equal=(x,y)=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x)&&timingSafeEqual(Buffer.from(x),Buffer.from(y));
-const allowed=/^\/studio\/(?:available|state|polish|run|cancel|characters\/(?:overview|avatar|detail|model|import|chat|translate|memory|community)|(?:thumb|file|save)\/[\w.-]+)$/;
-const reject=(res,status)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:status===401?'请先登录 AC':'当前账号未连接到已授权的电脑'}))};
+const allowed=/^\/studio\/(?:available|state|polish|run|cancel|characters\/(?:overview|avatar|detail|model|import|chat|translate|memory|community|saves)|(?:thumb|file|save)\/[\w.-]+)$/;
+const reject=(res,status,msg)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify({error:msg||(status===401?'请先登录 AC':(status===413?'请求内容过大，超出限制':'当前账号未连接到已授权的电脑'))}))};
 async function read(req){
- const limit=req.url==='/studio/characters/import'?12*1024*1024:(req.url==='/studio/characters/translate'?65536:16384);
- let b='';req.setEncoding('utf8');for await(const c of req){b+=c;if(b.length>limit)throw Error('limit')}return b;
+ const limit=req.url==='/studio/characters/import'?48*1024*1024
+  :(req.url==='/studio/characters/chat'?2*1024*1024
+  :(req.url==='/studio/characters/saves'?1536*1024
+  :(req.url==='/studio/characters/translate'?128*1024:32768)));
+ let b='';req.setEncoding('utf8');for await(const c of req){b+=c;if(b.length>limit)throw Object.assign(Error('limit'),{status:413})}return b;
 }
 export function testRelay({accounts,origin,pc,secret,botKey,handle,fetchFn=fetch}){
  const used=new Map();
@@ -38,12 +41,13 @@ export function testRelay({accounts,origin,pc,secret,botKey,handle,fetchFn=fetch
    if(range)headers.range=range;
    const clientAbort=new AbortController();
    res.once('close',()=>{if(!res.writableEnded)clientAbort.abort();});
-   const upstream=await fetchFn(pc+req.url,{method,headers,body:method==='POST'?raw:undefined,redirect:'error',signal:AbortSignal.any([clientAbort.signal,AbortSignal.timeout(120000)])});
+   const timeoutMs=req.url==='/studio/characters/chat'?310000:(req.url==='/studio/characters/import'?90000:120000);
+   const upstream=await fetchFn(pc+req.url,{method,headers,body:method==='POST'?raw:undefined,redirect:'error',signal:AbortSignal.any([clientAbort.signal,AbortSignal.timeout(timeoutMs)])});
    if(auth.current()!==id){await upstream.body?.cancel();return reject(res,401)}
    res.setHeader('Cache-Control','private, no-store');
    for(const k of ['content-type','content-disposition','content-range','accept-ranges'])if(upstream.headers.has(k))res.setHeader(k,upstream.headers.get(k));
    res.statusCode=upstream.status;if(!upstream.body)return res.end();
    await pipeline(Readable.fromWeb(upstream.body),res);
-  }catch{if(res.headersSent)res.destroy();else reject(res,503)}
+  }catch(err){if(res.headersSent)res.destroy();else reject(res,err?.status===413?413:503)}
  };
 }

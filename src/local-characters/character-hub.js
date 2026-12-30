@@ -34,7 +34,7 @@ const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
 const UNSAFE_VAR_KEYS=new Set(['__proto__','constructor','prototype']);
 function sanitizeVarObject(val,depth=0){
   if(depth>12||val==null)return val??null;
-  if(typeof val==='string')return val.slice(0,16000);
+  if(typeof val==='string')return val.slice(0,256000);
   if(typeof val==='number')return Number.isFinite(val)?val:0;
   if(typeof val==='boolean')return val;
   if(Array.isArray(val))return val.slice(0,256).map(x=>sanitizeVarObject(x,depth+1));
@@ -744,13 +744,13 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         const rawList=Array.isArray(input.messages)?input.messages:(typeof input.prompt==='string'&&input.prompt.trim()?[{role:'user',content:input.prompt}]:[]);
         const cleaned=[];
         let totalChars=0;
-        for(const item of rawList.slice(0,24)){
+        for(const item of rawList.slice(0,32)){
           if(!item||typeof item!=='object')continue;
           const role=['system','user','assistant'].includes(item.role)?item.role:'user';
-          const content=String(item.content||'').trim().slice(0,32000);
+          const content=String(item.content||'').trim().slice(0,200000);
           if(!content)continue;
           totalChars+=content.length;
-          if(totalChars>96000)break;
+          if(totalChars>400000)break;
           cleaned.push({role,content});
         }
         if(!cleaned.length)fail('generateRaw 缺少有效提示词');
@@ -767,7 +767,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         text=stripLegacyDirectives(lastUser.content||'');
         priorHistory=bot.messages.slice(0,-2);
       }
-      if (!isRawGenerate && (!text || text.length>4000))fail('请发送 1 到 4000 字内容');
+      if (!isRawGenerate && (!text || text.length>64000))fail('请发送 1 到 64000 字内容');
       const fileKey=location(owner,bot.id);
       const pendingState={userText:isRegen?'':text,partial:'',startedAt:Date.now()};
       pendingTurns.set(fileKey,pendingState);
@@ -886,7 +886,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             headers,
             redirect: 'error',
             signal: AbortSignal.any([signal, AbortSignal.timeout(isRawGenerate ? 290000 : 120000)]),
-            body: JSON.stringify({ model: cfg.model, messages: cloudMessages, max_tokens: isRawGenerate ? 12000 : 2048, temperature: 0.72, top_p: 0.9, stream: wantStream }),
+            body: JSON.stringify({ model: cfg.model, messages: cloudMessages, max_tokens: isRawGenerate ? 16384 : 4096, temperature: 0.72, top_p: 0.9, stream: wantStream }),
           });
           let resp;
           try {
@@ -1002,7 +1002,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         // 同时将采样参数锁定在稳重生动的 RP 区间（避免 llama-server 默认 temperature=1.0 导致幻觉/串戏）
         const result=await runLocalToolChat({
           endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,
-          maxTokens:isRawGenerate?8192:1600,temperature:0.72,topP:0.9,minP:0.05,repeatPenalty:1.08,signal,onDelta:trackDelta
+          maxTokens:isRawGenerate?12288:2048,temperature:0.72,topP:0.9,minP:0.05,repeatPenalty:1.08,signal,onDelta:trackDelta
         })
           .catch((err)=>{
             if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
@@ -1017,7 +1017,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       if(!allowed())fail('授权已失效',403);
       if(isRawGenerate)return {ok:true,text:reply.trim()};
       bot.model=model;
-      const answer={role:'assistant',content:substitute(reply.trim(),bot.name,userLabel).slice(0,16000)};
+      const answer={role:'assistant',content:substitute(reply.trim(),bot.name,userLabel).slice(0,64000)};
       const tag=/\[图片[:：]\s*(\d{1,2})\]\s*$/.exec(answer.content);
       if(tag && bot.galleryNames?.[Number(tag[1])-1]){
         answer.image=Number(tag[1]);
@@ -1623,8 +1623,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       for (const [k, v] of Object.entries(raw)) {
         const ks = String(k || '').slice(0, 200);
         if (!ks) continue;
-        const vs = String(v ?? '').slice(0, 120000);
-        if (bytes + ks.length + vs.length + 8 > 512 * 1024) break;
+        const vs = String(v ?? '').slice(0, 512000);
+        if (bytes + ks.length + vs.length + 8 > 1024 * 1024) break;
         out[ks] = vs;
         bytes += ks.length + vs.length + 8;
       }

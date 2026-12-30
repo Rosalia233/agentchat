@@ -185,7 +185,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h88127ce8';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=he5511d3b';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const dialog=document.createElement('dialog');
@@ -259,7 +259,7 @@
           <label data-opening hidden>选择开场白<select class="lkb-input" data-greeting></select></label>
           </div><button type="button" class="lkb-btn" data-earlier hidden>查看更早消息</button>
           <div data-messages role="log" aria-label="本机对话"></div>
-          <form class="ac-card-bar"><input class="lkb-input" aria-label="消息" data-text required maxlength="4000" placeholder="发送给本机角色…" autocomplete="off">
+          <form class="ac-card-bar"><input class="lkb-input" aria-label="消息" data-text required maxlength="64000" placeholder="发送给本机角色…" autocomplete="off">
             <button type="button" class="lkb-btn danger" data-stop-chat hidden>⏹ 停止</button>
             <button type="submit" class="lkb-btn primary" data-send-chat>发送</button></form>
         </section>
@@ -514,7 +514,7 @@
         return;
       }
       if(data.type==='setInput'){
-        const val=String(data.text||'').slice(0,4000);
+        const val=String(data.text||'').slice(0,64000);
         if(gameFs?.hudForm?.isConnected&&gameFs.hudInput){
           gameFs.hudForm.hidden=false;
           if(gameFs.wrap)gameFs.wrap.classList.remove('no-bottom-dock');
@@ -533,8 +533,8 @@
       }
       if(data.type==='send'){
         const val=String(data.text||'').trim();
-        if(val.length>4000){
-          status.textContent='这条开局消息超过 4000 字，请精简后再发送，未自动截断。';
+        if(val.length>64000){
+          status.textContent='这条开局消息超过 64000 字，请精简后再发送，未自动截断。';
           return;
         }
         const now=Date.now();
@@ -611,9 +611,9 @@
         const k=String(key||'').slice(0,200);
         if(!k)return;
         if(op==='remove'){delete cur[k];}
-        else if(op==='set'){cur[k]=String(value??'').slice(0,120000);}
+        else if(op==='set'){cur[k]=String(value??'').slice(0,512000);}
         const serialized=JSON.stringify(cur);
-        if(serialized.length<=512*1024)localStorage.setItem(storeKey,serialized);
+        if(serialized.length<=1024*1024)localStorage.setItem(storeKey,serialized);
       }catch{}
     }
     window.addEventListener('message',onSandboxMessage);
@@ -736,8 +736,8 @@
         lastMessageId:Number.isInteger(ctx?.lastMessageId)?ctx.lastMessageId:0,
         userName:String(ctx?.userName||'你'),
         charName:String(ctx?.charName||'角色'),
-        messageText:String(ctx?.rawText||'').slice(0,32000),
-        swipes:Array.isArray(ctx?.swipes)?ctx.swipes.slice(0,64).map(x=>String(x||'').slice(0,32000)):[String(ctx?.rawText||'').slice(0,32000)],
+        messageText:String(ctx?.rawText||'').slice(0,128000),
+        swipes:Array.isArray(ctx?.swipes)?ctx.swipes.slice(0,64).map(x=>String(x||'').slice(0,128000)):[String(ctx?.rawText||'').slice(0,128000)],
         swipeId:Number.isInteger(ctx?.swipeId)?ctx.swipeId:0,
         variables:(ctx?.variables&&typeof ctx.variables==='object'&&!Array.isArray(ctx.variables))?ctx.variables:{},
         cardStorage:(ctx?.cardStorage&&typeof ctx.cardStorage==='object'&&!Array.isArray(ctx.cardStorage))?ctx.cardStorage:{},
