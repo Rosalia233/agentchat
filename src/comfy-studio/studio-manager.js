@@ -2485,6 +2485,7 @@ async function polishForStudio(ownerId,wf,input) {
           if(action==='community')return json(200,await characters.searchCommunity(input));
           if(action==='translate')return json(200,await characters.translate(ownerId,input));
           if(action==='avatar')return json(200,input.small?await characters.smallAvatar(ownerId,input.id):characters.avatar(ownerId,input.id));
+          if(action==='model'&&input.probeModels===true)return json(200,await characters.probeModels(ownerId,input));
           if(action==='model')return json(200,characters.setModel(ownerId,input));
           if(action==='import'&&input.attach===true)return json(200,await characters.attach(ownerId,input));
           if(action==='import'&&(input.chubPath||input.communityUrl||input.ctPath))return json(200,await characters.importFromChub(ownerId,input));

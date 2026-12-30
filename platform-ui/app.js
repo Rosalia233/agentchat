@@ -8291,16 +8291,70 @@ if (joinOfficialGroup) joinOfficialGroup.onclick = async () => {
     joinOfficialGroup.disabled = false;
   }
 };
+let feedbackPendingFiles = [];
+function renderFeedbackFiles() {
+  const box = $('feedback-file-list');
+  if (!box) return;
+  if (!feedbackPendingFiles.length) { box.replaceChildren(); return; }
+  box.replaceChildren(...feedbackPendingFiles.map((f, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'feedback-file-chip';
+    const isImg = /^image\//i.test(f.type);
+    const label = document.createElement('span');
+    label.textContent = `${isImg ? '🖼️' : '📄'} ${f.name} (${f.size < 1024 * 1024 ? Math.max(1, Math.round(f.size / 1024)) + ' KB' : (f.size / 1024 / 1024).toFixed(1) + ' MB'})`;
+    const rm = document.createElement('button');
+    rm.type = 'button'; rm.textContent = '×'; rm.title = '移除附件';
+    rm.onclick = () => { feedbackPendingFiles.splice(idx, 1); renderFeedbackFiles(); };
+    chip.append(label, rm);
+    return chip;
+  }));
+}
+function addFeedbackFiles(fileList) {
+  const incoming = Array.from(fileList || []);
+  for (const f of incoming) {
+    if (feedbackPendingFiles.length >= 4) { $('feedback-status').textContent = '最多上传 4 个附件'; break; }
+    if (f.size > 6 * 1024 * 1024) { $('feedback-status').textContent = `附件「${f.name}」超过 6 MB 限制`; continue; }
+    const total = feedbackPendingFiles.reduce((s, x) => s + x.size, 0) + f.size;
+    if (total > 15 * 1024 * 1024) { $('feedback-status').textContent = '所有附件合计不能超过 15 MB'; break; }
+    feedbackPendingFiles.push(f);
+  }
+  renderFeedbackFiles();
+}
+if ($('feedback-files')) {
+  $('feedback-files').onchange = () => {
+    addFeedbackFiles($('feedback-files').files);
+    $('feedback-files').value = '';
+  };
+}
+if ($('feedback-text')) {
+  $('feedback-text').addEventListener('paste', (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgs = items.filter((it) => it.kind === 'file' && /^image\//i.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
+    if (imgs.length) addFeedbackFiles(imgs);
+  });
+}
 $('settings-feedback').onclick = () => { $('settings-panel').close(); $('feedback-status').textContent = ''; openDialog('feedback-dialog'); };
 $('feedback-send').onclick = async () => {
   const text = $('feedback-text').value.trim();
   if (text.length < 2) { $('feedback-status').textContent = '多写一点吧，至少两个字'; return; }
   const button = $('feedback-send');
   button.disabled = true;
-  $('feedback-status').textContent = '正在送到开发者收件箱…';
+  $('feedback-status').textContent = feedbackPendingFiles.length ? '正在上传附件并发送反馈…' : '正在送到开发者收件箱…';
   try {
-    const result = await api('/api/feedback', { method: 'POST', body: JSON.stringify({ kind: $('feedback-kind').value, text, contact: $('feedback-contact').value.trim(), page: location.pathname, platform: navigator.platform || '', client: navigator.userAgent }) });
+    const attachments = [];
+    for (const f of feedbackPendingFiles) {
+      const dataUrl = await new Promise((ok, no) => {
+        const reader = new FileReader();
+        reader.onload = () => ok(String(reader.result || ''));
+        reader.onerror = () => no(new Error(`读取附件「${f.name}」失败`));
+        reader.readAsDataURL(f);
+      });
+      attachments.push({ name: f.name || 'screenshot.png', mime: f.type || 'application/octet-stream', dataUrl });
+    }
+    const result = await api('/api/feedback', { method: 'POST', body: JSON.stringify({ kind: $('feedback-kind').value, text, contact: $('feedback-contact').value.trim(), attachments, page: location.pathname, platform: navigator.platform || '', client: navigator.userAgent }) });
     $('feedback-text').value = '';
+    feedbackPendingFiles = [];
+    renderFeedbackFiles();
     $('feedback-status').textContent = result.message || '收到啦，谢谢你的反馈。';
     toast('反馈已送到，我们会认真看');
   } catch (error) { $('feedback-status').textContent = error.message; }

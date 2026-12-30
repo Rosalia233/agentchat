@@ -365,6 +365,11 @@ input:focus,textarea:focus{border-color:var(--accent)!important;box-shadow:0 0 0
 }
 /* 涓€閿叕缃戣闂?*/
 .tunnel-box{margin:10px 0;padding:12px;border:1px solid var(--line,#e3e8f0);border-radius:12px;background:#fbfcfe}
+.feedback-file-list{display:flex;flex-wrap:wrap;gap:6px;margin:-2px 0 8px}
+.feedback-file-chip{display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:99px;font-size:12px;background:color-mix(in srgb,currentColor 8%,transparent);border:1px solid color-mix(in srgb,currentColor 16%,transparent);max-width:100%}
+.feedback-file-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px}
+.feedback-file-chip button{border:0;background:transparent;color:inherit;cursor:pointer;padding:0 2px;font-size:14px;line-height:1;opacity:.75}
+.feedback-file-chip button:hover{opacity:1}
 .tunnel-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
 .tunnel-status{font-size:12px;color:#8b95a5}
 .tunnel-status.on{color:#1f9d55;font-weight:600}

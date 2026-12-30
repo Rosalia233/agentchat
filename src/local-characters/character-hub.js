@@ -264,6 +264,13 @@ function resolveCloudChatUrl(endpoint){
   return clean+'/v1/chat/completions';
 }
 
+function resolveCloudModelsUrl(endpoint){
+  const clean=String(endpoint||'').replace(/\/+$/,'').replace(/\/chat\/completions$/i,'');
+  if(/\/models$/i.test(clean))return clean;
+  if(/\/v\d+(?:alpha\d*|beta\d*)?$/i.test(clean))return clean+'/models';
+  return clean+'/v1/models';
+}
+
 function extractCloudReply(msg){
   let raw=typeof msg?.content==='string'?msg.content:'';
   if(Array.isArray(msg?.content))raw=msg.content.map(p=>typeof p==='string'?p:(p?.text||'')).join('');
@@ -1741,5 +1748,44 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     fs.rmSync(file+'.saves.json',{force:true});
     return {ok:true};
   }
-  return {overview,detail,avatar,smallAvatar,attach,setModel,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,abort,remove,dispose(){for(const c of active.values())c.abort();}};
+  async function probeModels(owner, input = {}) {
+    const bot = input.id ? (() => { try { return load(owner, input.id); } catch { return null; } })() : null;
+    const rawEp = String(input.endpoint || bot?.cloud?.endpoint || '').trim();
+    if (!rawEp) fail('请先填写 API 地址（Base URL）');
+    let parsed;
+    try { parsed = new URL(rawEp); } catch { fail('API 地址格式不正确，请以 http:// 或 https:// 开头'); }
+    if (!['http:', 'https:'].includes(parsed.protocol)) fail('API 地址仅支持 http:// 或 https://');
+    const apiKey = String(input.apiKey || bot?.cloud?.apiKey || '').trim().slice(0, 400);
+    const modelsUrl = resolveCloudModelsUrl(rawEp);
+    const headers = { accept: 'application/json' };
+    if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
+    let resp;
+    try {
+      resp = await fetchImpl(modelsUrl, {
+        method: 'GET',
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(12000),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('拉取模型列表超时，请检查 API 地址和网络', 504);
+      fail('无法连接该 API 接口，请检查地址是否正确或本机服务是否已启动', 502);
+    }
+    if (!resp.ok) fail(`模型列表接口返回 HTTP ${resp.status}（请检查地址与 API Key）`, 502);
+    const data = await resp.json().catch(() => null);
+    const rawList = Array.isArray(data?.data) ? data.data : (Array.isArray(data?.models) ? data.models : (Array.isArray(data) ? data : []));
+    const seen = new Set();
+    const list = [];
+    for (const entry of rawList) {
+      const id = String(typeof entry === 'string' ? entry : (entry?.id || entry?.name || entry?.model || '')).trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      list.push(id);
+      if (list.length >= 300) break;
+    }
+    if (!list.length) fail('该接口未返回任何可用模型，请手动填写模型名', 404);
+    return { ok: true, models: list, count: list.length, url: modelsUrl };
+  }
+
+  return {overview,detail,avatar,smallAvatar,attach,setModel,probeModels,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,abort,remove,dispose(){for(const c of active.values())c.abort();}};
 }

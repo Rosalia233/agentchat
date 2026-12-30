@@ -218,6 +218,72 @@
         + ' · ' + new Date(item.createdAt).toLocaleString();
       text.textContent = item.text;
       card.append(meta, text);
+      if (Array.isArray(item.attachments) && item.attachments.length) {
+        const attRow = document.createElement('div');
+        attRow.className = 'feedback-admin-attachments';
+        attRow.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 8px';
+        for (const att of item.attachments) {
+          const attUrl = '/api/feedback/attachment/' + encodeURIComponent(item.id) + '/' + encodeURIComponent(att.id);
+          const sz = att.size < 1024 * 1024 ? Math.max(1, Math.round((att.size || 0) / 1024)) + ' KB' : ((att.size || 0) / 1024 / 1024).toFixed(1) + ' MB';
+          if (att.isImage) {
+            const imgBtn = document.createElement('button');
+            imgBtn.type = 'button';
+            imgBtn.title = `点击查看原图：${att.name} (${sz})`;
+            imgBtn.style.cssText = 'padding:3px;border:1px solid rgba(255,255,255,.16);border-radius:8px;background:rgba(255,255,255,.04);cursor:pointer;display:inline-flex;flex-direction:column;align-items:center;gap:3px;max-width:140px';
+            const img = document.createElement('img');
+            img.alt = att.name;
+            img.style.cssText = 'width:128px;height:84px;object-fit:cover;border-radius:6px;display:block;background:rgba(0,0,0,.2)';
+            const cap = document.createElement('span');
+            cap.textContent = `${att.name} (${sz})`;
+            cap.style.cssText = 'font-size:11px;opacity:.8;max-width:128px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+            imgBtn.append(img, cap);
+            let blobUrl = '';
+            fetch(attUrl, { headers: token() ? { authorization: 'Bearer ' + token() } : {} })
+              .then((r) => r.ok ? r.blob() : null)
+              .then((b) => { if (b) { blobUrl = URL.createObjectURL(b); img.src = blobUrl; } })
+              .catch(() => {});
+            imgBtn.onclick = () => {
+              if (!blobUrl) return;
+              const viewer = document.createElement('dialog');
+              viewer.style.cssText = 'max-width:92vw;max-height:90dvh;padding:12px;border-radius:12px;background:#181a20;color:#eee;border:1px solid #3c404b';
+              const full = document.createElement('img');
+              full.src = blobUrl; full.alt = att.name;
+              full.style.cssText = 'max-width:86vw;max-height:78dvh;display:block;border-radius:8px';
+              const closeV = document.createElement('button');
+              closeV.type = 'button'; closeV.textContent = '关闭';
+              closeV.style.cssText = 'margin-top:8px;padding:4px 12px';
+              closeV.onclick = () => viewer.close();
+              viewer.onclick = (ev) => { if (ev.target === viewer) viewer.close(); };
+              viewer.onclose = () => viewer.remove();
+              viewer.append(full, closeV);
+              document.body.append(viewer);
+              viewer.showModal();
+            };
+            attRow.append(imgBtn);
+          } else {
+            const dlBtn = document.createElement('button');
+            dlBtn.type = 'button';
+            dlBtn.textContent = `📄 ${att.name} (${sz})`;
+            dlBtn.style.cssText = 'font-size:12px;padding:4px 10px;border-radius:8px';
+            dlBtn.onclick = async () => {
+              dlBtn.disabled = true;
+              try {
+                const r = await fetch(attUrl, { headers: token() ? { authorization: 'Bearer ' + token() } : {} });
+                if (!r.ok) throw new Error('下载失败 HTTP ' + r.status);
+                const b = await r.blob();
+                const u = URL.createObjectURL(b);
+                const a = document.createElement('a');
+                a.href = u; a.download = att.name || att.id;
+                document.body.append(a); a.click(); a.remove();
+                setTimeout(() => URL.revokeObjectURL(u), 3000);
+              } catch (e) { alert(e.message || '下载附件失败'); }
+              finally { dlBtn.disabled = false; }
+            };
+            attRow.append(dlBtn);
+          }
+        }
+        card.append(attRow);
+      }
       if (item.resolution) {
         const note = document.createElement('p');
         note.textContent = '解决说明：' + item.resolution;

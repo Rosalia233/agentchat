@@ -248,7 +248,8 @@
               <div data-api-form>
                 <label>API 地址（Base URL）<input class="lkb-input" data-cloud-endpoint placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:18088/v1"></label>
                 <label>API Key（仅存本机，本机接口可留空）<input class="lkb-input" type="password" data-cloud-key autocomplete="off" placeholder="sk-...（本机接口可留空）"></label>
-                <label>模型名<input class="lkb-input" data-cloud-model maxlength="160" placeholder="deepseek-chat / gpt-4o-mini / local"></label>
+                <label>模型名<div class="ac-chub-url-row"><input class="lkb-input" data-cloud-model maxlength="160" placeholder="deepseek-chat / gpt-4o-mini / local"><button type="button" class="lkb-btn" data-probe-models title="自动请求该接口的 /models 拉取可用模型列表">🔄 拉取模型</button></div></label>
+                <select class="lkb-input" data-probed-models hidden aria-label="选择已拉取的可用模型"></select>
                 <button type="button" class="lkb-btn primary" data-save-cloud>保存并使用此接口</button>
               </div>
             </div>
@@ -2044,6 +2045,37 @@ attachHeightObserver();
       });
     };
     if(q('[data-api-form]'))q('[data-api-form]').oninput=()=>{customChanged=true};
+    if(q('[data-probe-models]'))q('[data-probe-models]').onclick=async()=>{
+      const btn=q('[data-probe-models]');
+      const sel=q('[data-probed-models]');
+      const ep=(q('[data-cloud-endpoint]')?.value||'').trim();
+      const key=(q('[data-cloud-key]')?.value||'').trim();
+      if(!ep){status.textContent='请先填写 API 地址（Base URL）再拉取模型列表';q('[data-cloud-endpoint]')?.focus();return;}
+      btn.disabled=true;btn.textContent='拉取中…';
+      status.textContent='正在从该接口拉取可用模型列表…';
+      try{
+        const res=await call('model',{id:bot?.id,probeModels:true,endpoint:ep,apiKey:key});
+        const list=Array.isArray(res?.models)?res.models:[];
+        if(!list.length)throw Error('未拉取到可用模型');
+        sel.replaceChildren(new Option(`已拉取 ${list.length} 个可用模型，点击选择…`,''),...list.map(m=>new Option(m,m)));
+        const curModel=(q('[data-cloud-model]')?.value||'').trim();
+        if(curModel&&list.includes(curModel))sel.value=curModel;
+        else if(!curModel&&q('[data-cloud-model]')){q('[data-cloud-model]').value=list[0];sel.value=list[0];customChanged=true;}
+        sel.hidden=false;
+        status.textContent=`✅ 已拉取 ${list.length} 个可用模型，选择后点「保存并使用此接口」生效`;
+      }catch(err){
+        status.textContent=err?.message||'拉取模型列表失败，请检查 API 地址和 Key';
+      }finally{
+        btn.disabled=false;btn.textContent='🔄 拉取模型';
+      }
+    };
+    if(q('[data-probed-models]'))q('[data-probed-models]').onchange=()=>{
+      const val=q('[data-probed-models]').value;
+      if(!val)return;
+      if(q('[data-cloud-model]'))q('[data-cloud-model]').value=val;
+      customChanged=true;
+      status.textContent=`已选中模型「${val}」，点「保存并使用此接口」即可启用`;
+    };
     q('[data-save-cloud]').onclick=()=>run(()=>saveCloudModel());
     const saveUserName=()=>run(async()=>{
       if(!bot)return;

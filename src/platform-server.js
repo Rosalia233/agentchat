@@ -3302,7 +3302,7 @@ async function handle(req, res) {
 
     try {
 
-      const input = await body(req);
+      const input = await body(req, 22 * 1024 * 1024);
 
       const me = user();
 
@@ -3312,8 +3312,25 @@ async function handle(req, res) {
 
       return json(res, 201, { ok: true, id: item.id, message: '收到啦，这条已经送到开发者的反馈收件箱。' });
 
-    } catch (error) { return json(res, 400, { ok: false, error: error.message }); }
+    } catch (error) { return json(res, error?.status === 413 ? 413 : 400, { ok: false, error: error.message }); }
 
+  }
+
+  if (route.startsWith('/api/feedback/attachment/') && req.method === 'GET') {
+    if (!feedbackManager(user()) && (user() || !feedbackAdmin(req))) return json(res, 403, { ok: false, error: '仅服主、服务器管理员或持有管理令牌的人可读' });
+    const parts = route.slice('/api/feedback/attachment/'.length).split('/');
+    const att = parts.length === 2 ? feedback.getAttachment(decodeURIComponent(parts[0]), decodeURIComponent(parts[1])) : null;
+    if (!att) return json(res, 404, { ok: false, error: '找不到该反馈附件' });
+    const safeDisp = encodeURIComponent(att.name || att.id);
+    res.writeHead(200, {
+      'content-type': att.mime || 'application/octet-stream',
+      'content-length': att.size,
+      'x-content-type-options': 'nosniff',
+      'cache-control': 'private, max-age=300',
+      'content-disposition': `${att.isImage ? 'inline' : 'attachment'}; filename*=UTF-8''${safeDisp}`,
+    });
+    fs.createReadStream(att.filePath).pipe(res);
+    return;
   }
 
   if(route==='/api/feedback/unread'&&req.method==='GET'){const me=user();if(!feedbackManager(me))return json(res,403,{error:'仅服主或服务器管理员可查看反馈'});return json(res,200,{ok:true,...feedback.unread(me.id)});}
