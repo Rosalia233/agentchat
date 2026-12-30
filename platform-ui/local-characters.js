@@ -168,7 +168,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h9d4f39c4';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h111bf296';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -183,15 +183,15 @@
           <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 8 MB</small>
             <input aria-label="选择角色卡" type="file" accept="image/png,.png"></label>
           <div class="ac-chub-entry" data-chub-entry>
-            <button type="button" class="lkb-btn primary" data-open-chub style="width:100%">🌐 社区搜卡（Chub.ai 一键导入）</button>
+            <button type="button" class="lkb-btn primary" data-open-chub style="width:100%">🌐 社区搜卡（中文原卡 / 二次元）</button>
             <div class="ac-chub-url-row">
-              <input class="lkb-input" data-chub-url placeholder="或粘贴 Chub.ai 角色链接导入…" autocomplete="off">
+              <input class="lkb-input" data-chub-url placeholder="粘贴 Chub / Character Tavern 角色链接…" autocomplete="off">
               <button type="button" class="lkb-btn" data-import-chub-url>导入</button>
             </div>
             <div class="ac-chub-links">
-              <a href="https://chub.ai/characters" target="_blank" rel="noopener noreferrer">Chub.ai ↗</a>
-              <a href="https://realm.risuai.net" target="_blank" rel="noopener noreferrer">RisuRealm ↗</a>
-              <a href="https://character-tavern.com" target="_blank" rel="noopener noreferrer">Character Tavern ↗</a>
+              <a href="https://character-tavern.com/search/cards?query=%E7%9A%84" target="_blank" rel="noopener noreferrer" title="日系二次元 / 中文卡较多，支持站内直搜或贴链接导入">Character Tavern ↗</a>
+              <a href="https://chub.ai/characters" target="_blank" rel="noopener noreferrer" title="全球最大角色卡库，支持站内直搜或贴链接导入">Chub.ai ↗</a>
+              <a href="https://realm.risuai.net" target="_blank" rel="noopener noreferrer" title="受 Cloudflare 盾保护：请在浏览器下载 PNG 原图后直接拖入上方导入区">RisuRealm (手动拖入) ↗</a>
             </div>
           </div>
           <label><input type="checkbox" data-lore checked> 同时导入世界书，让角色记住背景设定</label>
@@ -1261,31 +1261,58 @@
       status.textContent=checked?'已开启剧情引导，下轮回复状态栏下方将给出 3 个剧情方向':'已关闭剧情引导';
     };
 
-    function parseChubPath(raw){
-      const text=String(raw||'').trim();
-      if(!text)return '';
-      if(/^https?:\/\//i.test(text)){
-        let u;try{u=new URL(text);}catch{return '';}
-        if(!['chub.ai','www.chub.ai','characterhub.org','www.characterhub.org'].includes(u.hostname.toLowerCase()))return '';
-        const parts=u.pathname.replace(/^\/+|\/+$/g,'').split('/').filter(Boolean);
-        const idx=parts[0]==='characters'?1:0;
-        if(parts.length-idx<2)return '';
-        const fp=`${parts[idx]}/${parts[idx+1]}`;
-        return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(fp)&&!fp.includes('..')?fp:'';
+    const HAS_CJK=/[\u4e00-\u9fff]/;
+    const isCjkCard=(item)=>HAS_CJK.test(String(item?.name||''))||HAS_CJK.test(String(item?.tagline||''));
+    function normalizeTwoSeg(raw,allowPct=false){
+      const parts=String(raw||'').trim().replace(/^\/+|\/+$/g,'').split('/').filter(Boolean);
+      if(parts.length!==2)return '';
+      const pat=allowPct?/^[A-Za-z0-9_.-]+(?:%[0-9A-Fa-f]{2}[A-Za-z0-9_.-]*)*$/:/^[A-Za-z0-9_.-]+$/;
+      for(const p of parts){
+        if(!p||p.includes('..')||!(allowPct?/^[A-Za-z0-9._%-]{1,140}$/.test(p):pat.test(p)))return '';
       }
-      const cleaned=text.replace(/^\/+|\/+$/g,'').replace(/^characters\//,'');
-      return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(cleaned)&&!cleaned.includes('..')?cleaned:'';
+      return `${parts[0]}/${parts[1]}`;
     }
-    async function searchChubDirect({query='',page=1,sort='download_count',nsfw=false,limit=18}={}){
+    function parseCommunityRef(raw,defaultSource='chub'){
+      const text=String(raw||'').trim();
+      if(!text)return null;
+      if(/^https?:\/\//i.test(text)){
+        let u;try{u=new URL(text);}catch{return null;}
+        const host=u.hostname.toLowerCase();
+        const parts=u.pathname.replace(/^\/+|\/+$/g,'').split('/').filter(Boolean);
+        if(['chub.ai','www.chub.ai','characterhub.org','www.characterhub.org'].includes(host)){
+          const idx=parts[0]==='characters'?1:0;
+          if(parts.length-idx<2)return null;
+          const fp=normalizeTwoSeg(`${parts[idx]}/${parts[idx+1]}`,false);
+          return fp?{source:'chub',fullPath:fp,pngUrl:''}:null;
+        }
+        if(['character-tavern.com','www.character-tavern.com'].includes(host)){
+          const idx=parts[0]==='character'?1:0;
+          if(parts.length-idx<2)return null;
+          const fp=normalizeTwoSeg(`${parts[idx]}/${parts[idx+1]}`,true);
+          return fp?{source:'character-tavern',fullPath:fp,pngUrl:''}:null;
+        }
+        if(host==='ct-cards.storage.character-tavern.com'&&parts.length===2&&/\.png$/i.test(parts[1])){
+          const fp=normalizeTwoSeg(`${parts[0]}/${parts[1].replace(/\.png$/i,'')}`,true);
+          return fp?{source:'character-tavern',fullPath:fp,pngUrl:`https://ct-cards.storage.character-tavern.com/${fp}.png`}:null;
+        }
+        return null;
+      }
+      const cleaned=text.replace(/^\/+|\/+$/g,'').replace(/^(?:characters|character)\//,'');
+      const allowPct=defaultSource==='character-tavern';
+      const fp=normalizeTwoSeg(cleaned,allowPct);
+      return fp?{source:allowPct?'character-tavern':'chub',fullPath:fp,pngUrl:''}:null;
+    }
+    async function fetchChubDirectPage({query='',topics='',page=1,sort='download_count',nsfw=false,first=18}={}){
       const safeSort=['download_count','star_count','rating','created_at','last_activity_at'].includes(sort)?sort:'download_count';
       const u=new URL('https://gateway.chub.ai/search');
       u.searchParams.set('namespace','characters');
-      u.searchParams.set('first',String(Math.min(24,Math.max(1,Number(limit)||18))));
+      u.searchParams.set('first',String(Math.min(24,Math.max(1,Number(first)||18))));
       u.searchParams.set('page',String(Math.max(1,Number(page)||1)));
       u.searchParams.set('sort',safeSort);
       u.searchParams.set('nsfw',nsfw?'true':'false');
       u.searchParams.set('nsfl','false');
       if(query)u.searchParams.set('search',query);
+      if(topics)u.searchParams.set('topics',topics);
       const r=await fetch(u.toString(),{headers:{Accept:'application/json'}});
       if(!r.ok)throw new Error(`Chub.ai 返回 ${r.status}`);
       const payload=await r.json().catch(()=>({}));
@@ -1297,30 +1324,79 @@
           const author=fp.includes('/')?fp.split('/')[0]:'';
           return {
             id:String(n.id||fp),
+            source:'chub',
             name:String(n.name||'未命名角色').trim(),
             fullPath:fp,
             author,
             tagline:String(n.tagline||n.description||'').replace(/\s+/g,' ').trim().slice(0,180),
             topics:Array.isArray(n.topics)?n.topics.slice(0,6).map(t=>String(t)):[],
             avatarUrl:String(n.avatar_url||n.max_res_url||(fp?`https://avatars.charhub.io/avatars/${fp}/chara_card_v2.png`:'')),
+            pngUrl:fp?`https://avatars.charhub.io/avatars/${fp}/chara_card_v2.png`:'',
             starCount:Number(n.starCount||0)||0,
             nTokens:Number(n.nTokens||0)||0,
+            rating:Number(n.rating||0)||0,
             sourceUrl:fp?`https://chub.ai/characters/${fp}`:'https://chub.ai',
           };
         }).filter(x=>x.fullPath),
       };
     }
-    async function importChubCard(rawPath,importLore){
-      const fp=parseChubPath(rawPath);
-      if(!fp)throw new Error('请输入有效的 Chub.ai 角色链接（例如 https://chub.ai/characters/作者/角色名）');
+    async function searchChubDirect({query='',page=1,sort='download_count',nsfw=false,limit=18,langMode='zh_prefer'}={}){
+      const q=String(query||'').trim();
+      const first=Math.min(24,Math.max(1,Number(limit)||18));
+      const dedupe=(lists)=>{
+        const out=[],seen=new Set();
+        for(const arr of lists)for(const it of arr||[]){
+          if(!it?.fullPath||seen.has(it.fullPath))continue;
+          seen.add(it.fullPath);out.push(it);
+        }
+        return out;
+      };
+      if(!q&&langMode==='zh_prefer'){
+        const split=Math.max(6,Math.min(12,Math.ceil(first*0.67)));
+        const [zhR,animeR]=await Promise.all([
+          fetchChubDirectPage({query:'的',page,sort,nsfw,first:split}),
+          fetchChubDirectPage({topics:'Anime',page,sort,nsfw,first:split}).catch(()=>({total:0,items:[]})),
+        ]);
+        const merged=dedupe([zhR.items.filter(isCjkCard),animeR.items,zhR.items]);
+        const ranked=[...merged.filter(isCjkCard),...merged.filter(x=>!isCjkCard(x))].slice(0,first);
+        return{total:(zhR.total||0)+(animeR.total||0),hasMore:zhR.items.length>=split||animeR.items.length>=split,items:ranked};
+      }
+      const effQ=(!q&&langMode==='zh_only')?'的':q;
+      const res=await fetchChubDirectPage({query:effQ,page,sort,nsfw,first});
+      let items=res.items;
+      if(langMode==='zh_only')items=items.filter(isCjkCard);
+      else if(langMode==='zh_prefer')items=[...items.filter(isCjkCard),...items.filter(x=>!isCjkCard(x))];
+      return{
+        total:langMode==='zh_only'&&res.items.length>items.length?items.length:res.total,
+        hasMore:res.items.length>=first,
+        items,
+      };
+    }
+    async function importCommunityCard(rawInput,importLore){
+      const ref=typeof rawInput==='object'&&rawInput?.fullPath
+        ? {source:rawInput.source||'chub',fullPath:rawInput.fullPath,pngUrl:rawInput.pngUrl||''}
+        : parseCommunityRef(rawInput);
+      if(!ref)throw new Error('请输入有效的 Chub.ai 或 Character Tavern 角色链接（例如 https://chub.ai/characters/作者/角色名）');
+      const siteLabel=ref.source==='character-tavern'?'Character Tavern':'Chub.ai';
       try{
-        return await call('import',{chubPath:fp,view:'settings',importLore});
+        return await call('import',{
+          communityUrl:typeof rawInput==='string'?rawInput.trim():'',
+          chubPath:ref.source==='chub'?ref.fullPath:'',
+          source:ref.source,
+          fullPath:ref.fullPath,
+          pngUrl:ref.pngUrl||'',
+          view:'settings',
+          importLore,
+        });
       }catch(err){
         const m=String(err?.message||'');
-        if(!/未知|404|PNG|原图|未提供|not found/i.test(m))throw err;
+        if(!/未知|404|不可用|PNG|原图|未提供|not found/i.test(m))throw err;
       }
-      const r=await fetch(`https://avatars.charhub.io/avatars/${fp}/chara_card_v2.png`);
-      if(!r.ok)throw new Error(`无法下载 Chub.ai 角色卡（HTTP ${r.status}），可点原站手动下载 PNG`);
+      const directPng=ref.source==='character-tavern'
+        ? (ref.pngUrl||`https://ct-cards.storage.character-tavern.com/${ref.fullPath}.png`)
+        : `https://avatars.charhub.io/avatars/${ref.fullPath}/chara_card_v2.png`;
+      const r=await fetch(directPng);
+      if(!r.ok)throw new Error(`无法下载 ${siteLabel} 角色卡（HTTP ${r.status}），可点原站手动下载 PNG`);
       const buf=await r.arrayBuffer();
       if(buf.byteLength<64||buf.byteLength>8*1024*1024)throw new Error('角色卡文件超过 8 MB 或大小异常，请从原站手动下载 PNG');
       const bytes=new Uint8Array(buf);
@@ -1329,17 +1405,19 @@
       return await call('import',{png,view:'settings',importLore});
     }
 
-    const importByChubPath=(chubPath)=>run(async()=>{
-      status.textContent='正在从 Chub.ai 下载并导入原卡…';
-      const data=await importChubCard(chubPath,q('[data-lore]').checked);
+    const importByCommunityUrl=(rawUrl)=>run(async()=>{
+      const ref=parseCommunityRef(rawUrl);
+      const label=ref?.source==='character-tavern'?'Character Tavern':'Chub.ai';
+      status.textContent=`正在从 ${label} 下载并导入原卡…`;
+      const data=await importCommunityCard(rawUrl,q('[data-lore]').checked);
       await refresh(data.bot);
-      return data.reused?'已打开已有角色':'已从 Chub.ai 导入角色卡，选择模型即可聊天';
+      return data.reused?'已打开已有角色':`已从 ${label} 导入角色卡，选择模型即可聊天`;
     });
     if(q('[data-import-chub-url]')){
       const doUrlImport=()=>{
         const u=String(q('[data-chub-url]')?.value||'').trim();
-        if(!u){status.textContent='请先粘贴 Chub.ai 角色链接';return;}
-        importByChubPath(u).then(()=>{if(q('[data-chub-url]'))q('[data-chub-url]').value='';});
+        if(!u){status.textContent='请先粘贴 Chub.ai 或 Character Tavern 角色链接';return;}
+        importByCommunityUrl(u).then(()=>{if(q('[data-chub-url]'))q('[data-chub-url]').value='';});
       };
       q('[data-import-chub-url]').onclick=doUrlImport;
       q('[data-chub-url]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();doUrlImport();}};
@@ -1349,18 +1427,33 @@
       const modal=document.createElement('dialog');
       modal.id='ac-chub-modal';
       modal.className='lkb-root ac-chub-modal';
-      let autoZh=false;
-      try{autoZh=localStorage.getItem('ac_chub_auto_zh')==='1';}catch{}
+      let autoZh=false,source='chub',langMode='zh_prefer';
+      try{
+        autoZh=localStorage.getItem('ac_chub_auto_zh')==='1';
+        const s=localStorage.getItem('ac_community_src');
+        if(s==='character-tavern'||s==='chub')source=s;
+        const l=localStorage.getItem('ac_community_lang');
+        if(l==='zh_only'||l==='zh_prefer'||l==='all')langMode=l;
+      }catch{}
       modal.innerHTML=`
         <header class="ac-card-bar">
-          <h3>🌐 社区搜卡 · Chub.ai（本机直连）</h3>
+          <h3 data-chub-title>🌐 社区搜卡 · Chub.ai</h3>
           <div class="ac-chub-head-acts">
-            <button type="button" class="lkb-btn${autoZh?' primary':''}" data-chub-zh title="开启后列表、详情与中文搜索全程自动翻译（类似 Edge 自动翻译）">${autoZh?'🌐 全程汉化：开':'🌐 全程汉化'}</button>
+            <button type="button" class="lkb-btn${autoZh?' primary':''}" data-chub-zh title="自动翻译非中文卡片的标题、简介与开场白">${autoZh?'🌐 译文辅助：开':'🌐 译文辅助'}</button>
             <button type="button" class="lkb-btn" data-chub-close>关闭</button>
           </div>
         </header>
         <div class="ac-chub-toolbar" data-chub-toolbar>
-          <input class="lkb-input" data-chub-q placeholder="搜索角色名 / 作品 / 标签（开启汉化支持直接搜中文）…" autocomplete="off">
+          <select class="lkb-input" data-chub-source aria-label="社区数据源">
+            <option value="chub">Chub.ai</option>
+            <option value="character-tavern">Character Tavern (日系/中文)</option>
+          </select>
+          <select class="lkb-input" data-chub-lang aria-label="语言与审美筛选">
+            <option value="zh_prefer">优先中文 / 二次元</option>
+            <option value="zh_only">只看中文原卡</option>
+            <option value="all">全部语言</option>
+          </select>
+          <input class="lkb-input" data-chub-q placeholder="搜角色名 / 作品 / 标签（搜中文直出中文原卡）…" autocomplete="off">
           <select class="lkb-input" data-chub-sort>
             <option value="download_count">热门下载</option>
             <option value="star_count">最多收藏</option>
@@ -1370,11 +1463,11 @@
           <label class="ac-chub-nsfw"><input type="checkbox" data-chub-nsfw> 显示 NSFW</label>
           <button type="button" class="lkb-btn primary" data-chub-go>搜索</button>
         </div>
-        <div class="ac-chub-status" data-chub-status>正在连接 Chub.ai 公开角色库…</div>
+        <div class="ac-chub-status" data-chub-status>正在加载社区角色库…</div>
         <div class="ac-chub-grid" data-chub-grid></div>
         <div class="ac-chub-detail" data-chub-detail hidden></div>
         <footer class="ac-chub-foot" data-chub-foot>
-          <small>点击封面或标题查看详情 · 所有角色卡均由你本机直连 Chub.ai 官方公开源下载。</small>
+          <small>中文词默认直搜中文原卡；切至「全部语言」并开译文辅助时可自动译英搜外文库。RisuRealm / 类脑请在浏览器下载 PNG 原图后拖入。</small>
           <div class="ac-chub-pager">
             <button type="button" class="lkb-btn" data-chub-prev disabled>上一页</button>
             <span data-chub-page>第 1 页</span>
@@ -1383,6 +1476,20 @@
         </footer>`;
       document.body.append(modal);
       const mq=s=>modal.querySelector(s);
+      const srcSel=mq('[data-chub-source]');
+      const langSel=mq('[data-chub-lang]');
+      srcSel.value=source;
+      langSel.value=langMode;
+      const syncSourceUi=()=>{
+        source=srcSel.value==='character-tavern'?'character-tavern':'chub';
+        langMode=['zh_only','zh_prefer','all'].includes(langSel.value)?langSel.value:'zh_prefer';
+        mq('[data-chub-title]').textContent=source==='character-tavern'
+          ? '🌐 社区搜卡 · Character Tavern（日系 / 中文）'
+          : '🌐 社区搜卡 · Chub.ai（直连卡库）';
+        const nsfwWrap=mq('.ac-chub-nsfw');
+        if(nsfwWrap)nsfwWrap.hidden=source==='character-tavern';
+      };
+      syncSourceUi();
       let page=1,loadingChub=false,currentItems=[],activeDetailItem=null,zhRunToken=0;
       const closeM=()=>{zhRunToken++;if(modal.open)modal.close();modal.remove();};
       mq('[data-chub-close]').onclick=closeM;
@@ -1398,7 +1505,7 @@
         return Array.isArray(j?.[0])?j[0].map(x=>x?.[0]||'').join(''):text;
       }
       async function ensureZhBatch(rawList){
-        const uniq=[...new Set(rawList.map(s=>String(s||'').trim()).filter(s=>s&&!chubZhCache.has(s)&&!/^[\d\s\W]+$/.test(s)))];
+        const uniq=[...new Set(rawList.map(s=>String(s||'').trim()).filter(s=>s&&!HAS_CJK.test(s)&&!chubZhCache.has(s)&&!/^[\d\s\W]+$/.test(s)))];
         if(!uniq.length)return;
         const SEP=' ||| ';
         const batches=[];
@@ -1430,14 +1537,15 @@
           }
         }
       }
-      const tx=s=>{const k=String(s||'').trim();return (autoZh&&k&&chubZhCache.has(k))?chubZhCache.get(k):s;};
+      const tx=s=>{const k=String(s||'').trim();return (autoZh&&k&&!HAS_CJK.test(k)&&chubZhCache.has(k))?chubZhCache.get(k):s;};
       async function doImportItem(item,btn){
         btn.disabled=true;btn.textContent='导入中…';
         try{
-          const data=await importChubCard(item.fullPath,q('[data-lore]').checked);
+          const data=await importCommunityCard(item,q('[data-lore]').checked);
           closeM();
           await refresh(data.bot);
-          status.textContent=data.reused?'已打开已有角色':'已从 Chub.ai 导入「'+item.name+'」，选择模型即可聊天';
+          const siteName=item.source==='character-tavern'?'Character Tavern':'Chub.ai';
+          status.textContent=data.reused?'已打开已有角色':`已从 ${siteName} 导入「${item.name}」，选择模型即可聊天`;
         }catch(err){
           btn.disabled=false;btn.textContent='一键导入';
           mq('[data-chub-status]').textContent=err?.message||'导入失败，可点原站手动下载 PNG 拖入';
@@ -1458,6 +1566,7 @@
         mq('[data-chub-toolbar]').hidden=true;
         const box=mq('[data-chub-detail]');
         box.hidden=false;
+        const detailKey=`${item.source||'chub'}:${item.fullPath}`;
         const renderDetailBody=(detailNode)=>{
           if(activeDetailItem!==item||!modal.isConnected)return;
           const coverSrc=detailNode?.max_res_url||detailNode?.avatar_url||item.avatarUrl||'';
@@ -1467,6 +1576,8 @@
           const altCount=Array.isArray(detailNode?.definition?.alternate_greetings)?detailNode.definition.alternate_greetings.length:0;
           const topics=Array.isArray(detailNode?.topics)&&detailNode.topics.length?detailNode.topics:(item.topics||[]);
           const ratingTxt=detailNode?.rating?` · ⭐ ${Number(detailNode.rating).toFixed(1)}`:'';
+          const bookTxt=detailNode?.bookCount?` · 📚 世界书 ${detailNode.bookCount} 条`:'';
+          const starTxt=item.starCount?` · ★${item.starCount}`:'';
           box.innerHTML='';
           const top=document.createElement('div');
           top.className='ac-chub-detail-top';
@@ -1497,7 +1608,7 @@
           const h4=document.createElement('h4');h4.textContent=tx(item.name);
           const meta=document.createElement('div');
           meta.className='ac-chub-detail-meta';
-          meta.textContent=`@${item.author} · ★${item.starCount}${item.nTokens?` · ${item.nTokens} tok`:''}${ratingTxt}${altCount?` · ${altCount+1} 条开场白`:''}`;
+          meta.textContent=`@${item.author}${starTxt}${item.nTokens?` · ${item.nTokens} tok`:''}${ratingTxt}${altCount?` · ${altCount+1} 条开场白`:''}${bookTxt}`;
           const tagsEl=document.createElement('div');tagsEl.className='ac-chub-tags';
           topics.slice(0,12).forEach(t=>{const sp=document.createElement('span');sp.textContent=tx(t);tagsEl.append(sp);});
           right.append(h4,meta,tagsEl);
@@ -1507,8 +1618,8 @@
           }
           if(fullDesc&&fullDesc!==fullTagline){
             const sec=document.createElement('div');sec.className='ac-chub-detail-sec';
-            const lb=document.createElement('b');lb.textContent='作者简介';
-            const pre=document.createElement('pre');pre.textContent=tx(fullDesc);
+            const lb=document.createElement('b');lb.textContent='角色设定 / 作者简介';
+            const pre=document.createElement('pre');pre.textContent=tx(fullDesc.slice(0,2200));
             sec.append(lb,pre);
             right.append(sec);
           }
@@ -1522,22 +1633,29 @@
           if(!detailNode){
             const loadingHint=document.createElement('small');
             loadingHint.style.opacity='.7';
-            loadingHint.textContent='正在加载完整角色简介与开场白…';
+            loadingHint.textContent='正在加载完整角色设定与开场白…';
             right.append(loadingHint);
           }
           body.append(left,right);
           box.append(top,body);
         };
-        let detailNode=chubDetailCache.get(item.fullPath)||null;
+        let detailNode=chubDetailCache.get(detailKey)||null;
         renderDetailBody(detailNode);
         if(!detailNode){
           try{
-            const r=await fetch(`https://gateway.chub.ai/api/characters/${item.fullPath}?full=true`,{headers:{Accept:'application/json'}});
-            if(r.ok){
-              const j=await r.json().catch(()=>null);
-              if(j?.node){detailNode=j.node;chubDetailCache.set(item.fullPath,detailNode);}
+            const res=await call('community',{mode:'detail',source:item.source||'chub',fullPath:item.fullPath,pngUrl:item.pngUrl||''});
+            if(res?.node){detailNode=res.node;chubDetailCache.set(detailKey,detailNode);}
+          }catch{
+            if((item.source||'chub')==='chub'){
+              try{
+                const r=await fetch(`https://gateway.chub.ai/api/characters/${item.fullPath}?full=true`,{headers:{Accept:'application/json'}});
+                if(r.ok){
+                  const j=await r.json().catch(()=>null);
+                  if(j?.node){detailNode=j.node;chubDetailCache.set(detailKey,detailNode);}
+                }
+              }catch{}
             }
-          }catch{}
+          }
           if(activeDetailItem===item)renderDetailBody(detailNode||{});
         }
         if(autoZh&&activeDetailItem===item){
@@ -1545,7 +1663,7 @@
           const texts=[
             item.name,
             detailNode?.tagline||item.tagline||'',
-            detailNode?.description||'',
+            String(detailNode?.description||'').slice(0,900),
             String(detailNode?.definition?.first_message||'').slice(0,1200),
             ...((detailNode?.topics||item.topics||[]).slice(0,12)),
           ];
@@ -1575,9 +1693,11 @@
           title.textContent=tx(item.name);
           title.onclick=()=>openDetail(item);
           const meta=document.createElement('small');
-          meta.textContent=`@${item.author} · ★${item.starCount}${item.nTokens?` · ${item.nTokens} tok`:''}`;
-          const desc=document.createElement('p');desc.textContent=tx(item.tagline||'暂无简介');
+          const stars=item.starCount?` · ★${item.starCount}`:'';
+          meta.textContent=`@${item.author}${stars}${item.nTokens?` · ${item.nTokens} tok`:''}`;
+          const desc=document.createElement('p');desc.textContent=tx(item.tagline||'点击封面查看开场白与设定');
           const tags=document.createElement('div');tags.className='ac-chub-tags';
+          if(isCjkCard(item)){const sp=document.createElement('span');sp.textContent='中文原卡';tags.append(sp);}
           (item.topics||[]).slice(0,4).forEach(t=>{const sp=document.createElement('span');sp.textContent=tx(t);tags.append(sp);});
           const foot=document.createElement('div');foot.className='ac-chub-actions';
           const link=document.createElement('a');
@@ -1596,11 +1716,11 @@
         const tok=++zhRunToken;
         if(activeDetailItem){
           const item=activeDetailItem;
-          const detailNode=chubDetailCache.get(item.fullPath)||{};
+          const detailNode=chubDetailCache.get(`${item.source||'chub'}:${item.fullPath}`)||{};
           await ensureZhBatch([
             item.name,
             detailNode.tagline||item.tagline||'',
-            detailNode.description||'',
+            String(detailNode.description||'').slice(0,900),
             String(detailNode.definition?.first_message||'').slice(0,1200),
             ...((detailNode.topics||item.topics||[]).slice(0,12)),
           ]);
@@ -1621,7 +1741,7 @@
         try{localStorage.setItem('ac_chub_auto_zh',autoZh?'1':'0');}catch{}
         const btn=mq('[data-chub-zh]');
         btn.classList.toggle('primary',autoZh);
-        btn.textContent=autoZh?'🌐 全程汉化：开':'🌐 全程汉化';
+        btn.textContent=autoZh?'🌐 译文辅助：开':'🌐 译文辅助';
         if(autoZh){
           void translateCurrentView();
         }else{
@@ -1632,17 +1752,22 @@
       };
       async function search(nextPage=1){
         if(loadingChub)return;
+        syncSourceUi();
         loadingChub=true;page=Math.max(1,nextPage);
         if(activeDetailItem)exitDetail();
-        mq('[data-chub-status]').textContent='正在从 Chub.ai 加载角色卡…';
+        const siteName=source==='character-tavern'?'Character Tavern':'Chub.ai';
+        mq('[data-chub-status]').textContent=`正在从 ${siteName} 加载角色卡…`;
         mq('[data-chub-go]').disabled=true;
         try{
           let rawQ=mq('[data-chub-q]').value.trim();
           let searchQ=rawQ;
-          if(autoZh&&rawQ&&/[\u4e00-\u9fff]/.test(rawQ)){
+          // 仅在「全部语言」下开启译文辅助时将中文搜索词译成英文；中文/二次元模式保留中文原词直搜
+          if(autoZh&&langMode==='all'&&rawQ&&HAS_CJK.test(rawQ)){
             try{searchQ=(await googleTrans(rawQ,'zh-CN','en')).trim()||rawQ;}catch{}
           }
           const params={
+            source,
+            langMode,
             query:searchQ,
             sort:mq('[data-chub-sort]').value,
             nsfw:mq('[data-chub-nsfw]').checked,
@@ -1653,26 +1778,44 @@
           try{
             res=await call('community',params);
           }catch(e){
-            if(/未知|404|not found/i.test(String(e?.message||''))){
+            if(/未知|404|不可用|not found/i.test(String(e?.message||''))){
+              if(source==='character-tavern'){
+                throw new Error('Character Tavern 搜卡需连接电脑端引擎；也可点上方「Character Tavern ↗」选卡后复制链接导入');
+              }
               res=await searchChubDirect(params);
             }else throw e;
           }
           currentItems=Array.isArray(res.items)?res.items:[];
           const qHint=(searchQ&&searchQ!==rawQ)?`（已自动转英文词「${searchQ}」搜索）`:'';
-          mq('[data-chub-status]').textContent=currentItems.length?`共找到 ${res.total||currentItems.length} 张角色卡 · 当前第 ${page} 页${qHint}`:'没有搜到匹配的角色卡，试试换个关键词或开启 NSFW。';
+          const modeHint=langMode==='zh_only'?'（只看中文原卡）':(langMode==='zh_prefer'?'（优先中文 / 二次元）':'');
+          mq('[data-chub-status]').textContent=currentItems.length
+            ? `${siteName}${modeHint} · 第 ${page} 页共 ${currentItems.length} 张${res.total?`（约 ${res.total} 张匹配）`:''}${qHint}`
+            : (langMode==='zh_only'
+              ? '当前页没有搜到带中文简介的原卡，试试搜中文词或切到「优先中文 / 二次元」。'
+              : '没有搜到匹配的角色卡，试试换个关键词、切换数据源或开启 NSFW。');
           mq('[data-chub-page]').textContent=`第 ${page} 页`;
           mq('[data-chub-prev]').disabled=page<=1;
-          mq('[data-chub-next]').disabled=currentItems.length<18;
+          mq('[data-chub-next]').disabled=res.hasMore===false||(res.hasMore===undefined&&currentItems.length<18);
           renderGrid();
           if(autoZh)void translateCurrentView();
         }catch(err){
-          mq('[data-chub-status]').textContent=err?.message||'搜索 Chub.ai 失败，请检查网络或代理';
+          mq('[data-chub-status]').textContent=err?.message||`搜索 ${siteName} 失败，请检查网络或代理`;
         }finally{
           loadingChub=false;mq('[data-chub-go]').disabled=false;
         }
       }
       mq('[data-chub-go]').onclick=()=>search(1);
       mq('[data-chub-q]').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search(1);}};
+      srcSel.onchange=()=>{
+        try{localStorage.setItem('ac_community_src',srcSel.value);}catch{}
+        syncSourceUi();
+        search(1);
+      };
+      langSel.onchange=()=>{
+        try{localStorage.setItem('ac_community_lang',langSel.value);}catch{}
+        syncSourceUi();
+        search(1);
+      };
       mq('[data-chub-sort]').onchange=()=>search(1);
       mq('[data-chub-nsfw]').onchange=()=>search(1);
       mq('[data-chub-prev]').onclick=()=>search(page-1);

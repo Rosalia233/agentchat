@@ -131,7 +131,7 @@ export function createDeviceHub(ctx){
 
    if(route.startsWith('/characters/')){
     const action=route.slice('/characters/'.length);
-    if(!['overview','avatar','detail','model','import','chat','translate','memory'].includes(action))fail(404,'角色操作不可用');
+    if(!['overview','avatar','detail','model','import','chat','translate','memory','community'].includes(action))fail(404,'角色操作不可用');
     if(req.method!==(action==='overview'?'GET':'POST'))fail(405,'角色请求方式错误');
     const limit=action==='import'?12*1024*1024:(action==='translate'?65536:16384);
     const input=post?await read(req,limit):{};

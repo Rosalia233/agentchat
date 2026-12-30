@@ -6,6 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { cardPng } from '../../scripts/fixtures/character-png.mjs';
 import { parseCharacterPng, CharacterError } from './character-card.js';
+import { createCharacterHub } from './character-hub.js';
 import { createComfyStudioManager } from '../comfy-studio/studio-manager.js';
 
 test('PNG V2 and V3 normalize role fields and strip metadata from avatar',()=>{
@@ -185,4 +186,89 @@ test('compact chat omits heavy fields, supports later picture repair and loads o
  const thumb=(await api('avatar',{id,small:true})).payload.avatar;
  assert.equal(Buffer.from(thumb,'base64').readUInt32BE(16),80);
  assert.equal((await api('avatar',{id,small:true})).payload.avatar,thumb);
+});
+
+test('community search supports Chinese filters, Character Tavern SSR without /api/, detail preview & safe multi-source import',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-comm-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true,maxRetries:5}));
+ const fetched=[];
+ const ctPng=cardPng({version:3,data:{name:'林小雨',description:'温柔学姐',first_mes:'{{char}}笑着看{{user}}'}});
+ const ctHtml=(cards)=>`<html><body>${cards.map(c=>`
+  <a href="../character/${c.path}" class="group"><img src="https://ct-cards.storage.character-tavern.com/${c.path}.png?width=400&amp;quality=80&amp;format=auto" alt="${c.name}"/><div class="meta"><h3>${c.name}</h3><p class="mt-0.5">${c.tag}</p><p class="mt-1.5">by ${c.author} · ${c.tok} tokens</p></div></a>
+ `).join('')}<a href="../search/cards?page=2">2</a></body></html>`;
+ const hub=createCharacterHub({
+  dataDir:dir,getKb:()=>null,getMcp:()=>null,getCompute:()=>null,
+  fetchImpl:async(url,opts={})=>{
+   fetched.push({url:String(url),redirect:opts.redirect});
+   const u=new URL(String(url));
+   assert.ok(!u.pathname.startsWith('/api/')||u.hostname==='gateway.chub.ai','never call disallowed /api/ path on CT');
+   assert.equal(opts.redirect,'error');
+   if(u.hostname==='gateway.chub.ai'&&u.pathname==='/search'){
+    const s=u.searchParams.get('search')||'';
+    const topics=u.searchParams.get('topics')||'';
+    if(s==='的')return Response.json({data:{count:2,nodes:[
+     {id:'c1',fullPath:'u1/zh-girl',name:'清冷学姐',tagline:'中文原生角色卡',topics:['Original'],starCount:120,nTokens:800},
+     {id:'c2',fullPath:'u2/en-only',name:'EnglishCard',tagline:'no cjk here',topics:['Chinese'],starCount:10,nTokens:400},
+    ]}});
+    if(topics==='Anime')return Response.json({data:{count:1,nodes:[
+     {id:'c3',fullPath:'u3/anime-girl',name:'Sakura',tagline:'Anime hero',topics:['Anime'],starCount:90,nTokens:700},
+    ]}});
+    return Response.json({data:{count:1,nodes:[
+     {id:'c4',fullPath:'u4/maid',name:'小梅女仆',tagline:'女仆咖啡厅',topics:['OC'],starCount:45,nTokens:650},
+    ]}});
+   }
+   if(u.hostname==='character-tavern.com'&&u.pathname==='/search/cards'){
+    if(u.searchParams.get('tags')==='anime'){
+     return new Response(ctHtml([{path:'ak/sakura',name:'&quot;樱&quot;',tag:'Anime &amp; Slice of Life',author:'ak',tok:'1,200'}]),{status:200});
+    }
+    return new Response(ctHtml([
+     {path:'leaf/%E5%B0%8F%E9%9B%A8',name:'小雨',tag:'&quot;校园&quot; 中文卡',author:'leaf',tok:'950'},
+     {path:'bob/knight',name:'Arthur',tag:'Western Knight',author:'bob',tok:'600'},
+    ]),{status:200});
+   }
+   if(u.hostname==='ct-cards.storage.character-tavern.com'&&u.pathname.endsWith('.png')){
+    return new Response(ctPng,{status:200,headers:{'content-type':'image/png'}});
+   }
+   if(u.hostname==='avatars.charhub.io'&&u.pathname==='/avatars/u1/zh-girl/chara_card_v2.png'){
+    return new Response(cardPng({version:2,data:{name:'ChubImported'}}),{status:200,headers:{'content-type':'image/png'}});
+   }
+   return new Response('not found',{status:404});
+  },
+ });
+
+ // 1. Chub zh_only keeps strictly CJK cards using default Chinese query
+ const chubZhOnly=await hub.searchCommunity({source:'chub',langMode:'zh_only'});
+ assert.deepEqual(chubZhOnly.items.map(i=>i.fullPath),['u1/zh-girl']);
+
+ // 2. Chub zh_prefer merges Chinese + Anime and puts Chinese first
+ const chubPref=await hub.searchCommunity({source:'chub',langMode:'zh_prefer'});
+ assert.deepEqual(chubPref.items.map(i=>i.fullPath),['u1/zh-girl','u3/anime-girl','u2/en-only']);
+
+ // 2b. Non-empty Chinese query stays Chinese without English translation
+ const chubMaid=await hub.searchCommunity({source:'chub',langMode:'zh_only',query:'女仆'});
+ assert.deepEqual(chubMaid.items.map(i=>i.fullPath),['u4/maid']);
+
+ // 3. Character Tavern SSR search parses entities, CJK slugs, prioritizes CJK + supports zh_only
+ const ctPref=await hub.searchCommunity({source:'character-tavern',langMode:'zh_prefer'});
+ assert.equal(ctPref.items[0].name,'小雨');
+ assert.equal(ctPref.items[0].tagline,'"校园" 中文卡');
+ assert.equal(ctPref.items[0].nTokens,950);
+ assert.ok(ctPref.items.some(i=>i.fullPath==='ak/sakura'&&i.name==='"樱"'));
+
+ const ctOnly=await hub.searchCommunity({source:'character-tavern',langMode:'zh_only'});
+ assert.deepEqual(ctOnly.items.map(i=>i.name),['小雨']);
+
+ // 4. Character Tavern detail loads V3 PNG metadata cleanly
+ const detail=await hub.searchCommunity({mode:'detail',source:'character-tavern',fullPath:'leaf/%E5%B0%8F%E9%9B%A8'});
+ assert.equal(detail.node.name,'林小雨');
+ assert.equal(detail.node.bookCount,1);
+ assert.match(detail.node.definition.first_message,/\{\{char\}\}笑着看\{\{user\}\}/);
+
+ // 5. Import accepts Chub & Character Tavern URLs and blocks RisuRealm / untrusted URLs / bad PNG URLs
+ const impCt=await hub.importFromChub('one',{communityUrl:'https://character-tavern.com/character/leaf/%E5%B0%8F%E9%9B%A8',importLore:false});
+ assert.equal(impCt.bot.name,'林小雨');
+ const impChub=await hub.importFromChub('one',{communityUrl:'https://chub.ai/characters/u1/zh-girl',importLore:false});
+ assert.equal(impChub.bot.name,'ChubImported');
+ await assert.rejects(()=>hub.importFromChub('one',{communityUrl:'https://realm.risuai.net/character/abc'}),CharacterError);
+ await assert.rejects(()=>hub.importFromChub('one',{communityUrl:'https://evil.example.com/a/b.png'}),CharacterError);
 });

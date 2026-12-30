@@ -1492,7 +1492,9 @@ async function polishForStudio(ownerId,wf,input) {
         if(action==='avatar')return await (input.small?characters.smallAvatar(owner,input.id):characters.avatar(owner,input.id));
         if(action==='model')return characters.setModel(owner,input,{remote:true});
         if(action==='detail')return await characters.detail(owner,input.id,input);
+        if(action==='community')return await characters.searchCommunity(input);
         if(action==='import'&&input.attach===true)return await characters.attach(owner,input,allowed);
+        if(action==='import'&&(input.chubPath||input.communityUrl||input.ctPath))return await characters.importFromChub(owner,input,allowed);
         if(action==='import')return await characters.importPng(owner,{png:input.png,importLore:input.importLore!==false,view:input.view},allowed);
         // The phone can select an existing fleet model but cannot redirect the PC to another endpoint.
         if(action==='translate')return await characters.translate(owner,{id:input.id,text:input.text});
@@ -2481,7 +2483,7 @@ async function polishForStudio(ownerId,wf,input) {
           if(action==='avatar')return json(200,input.small?await characters.smallAvatar(ownerId,input.id):characters.avatar(ownerId,input.id));
           if(action==='model')return json(200,characters.setModel(ownerId,input));
           if(action==='import'&&input.attach===true)return json(200,await characters.attach(ownerId,input));
-          if(action==='import'&&input.chubPath)return json(200,await characters.importFromChub(ownerId,input));
+          if(action==='import'&&(input.chubPath||input.communityUrl||input.ctPath))return json(200,await characters.importFromChub(ownerId,input));
           if(action==='import')return json(200,await characters.importPng(ownerId,input));
           if(action==='chat'&&input.abort===true)return json(200,characters.abort(ownerId,input.id));
           if(action==='chat'&&input.stream===true&&res){

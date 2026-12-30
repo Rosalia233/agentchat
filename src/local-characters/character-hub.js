@@ -36,20 +36,123 @@ const substitute=(s,name,userName='你')=>String(s||'')
   .replace(/\{\{char\}\}/gi,()=>name)
   .replace(/\{\{user\}\}/gi,()=>String(userName||'').trim()||'你');
 
-function parseChubFullPath(raw){
-  let s=String(raw||'').trim();
-  if(!s)fail('请输入 Chub.ai 角色链接或路径');
-  if(/^https?:\/\//i.test(s)){
-    let u;
-    try{u=new URL(s)}catch{fail('链接格式无效')}
-    if(!/^(?:www\.)?(?:chub\.ai|characterhub\.org)$/i.test(u.hostname))fail('目前仅支持 Chub.ai 角色链接');
-    const m=/^\/characters\/([a-zA-Z0-9._-]{1,80}\/[a-zA-Z0-9._-]{1,120})(?:\/.*)?$/i.exec(u.pathname);
-    if(!m)fail('未识别到有效的 Chub.ai 角色路径');
-    s=m[1];
+const HAS_CJK_RE=/[\u4e00-\u9fff]/;
+
+function safeDecodeSeg(seg){
+  try{return decodeURIComponent(String(seg||''));}catch{return String(seg||'');}
+}
+
+function normalizeTwoSegPath(raw,allowPct=false){
+  const parts=String(raw||'').trim().replace(/^\/+|\/+$/g,'').split('/').filter(Boolean);
+  if(parts.length!==2)fail('角色路径格式无效');
+  const pat=allowPct?/^[a-zA-Z0-9._%-]{1,100}$/:/^[a-zA-Z0-9._-]{1,120}$/;
+  const clean=[];
+  for(const part of parts){
+    if(!pat.test(part)||part.includes('..'))fail('角色路径格式无效');
+    const dec=safeDecodeSeg(part);
+    if(!dec||dec.includes('/')||dec.includes('\\')||dec.includes('..')||/[\x00-\x1f]/.test(dec))fail('角色路径格式无效');
+    clean.push(encodeURIComponent(dec));
   }
-  s=s.replace(/^\/+|\/+$/g,'');
-  if(!/^[a-zA-Z0-9._-]{1,80}\/[a-zA-Z0-9._-]{1,120}$/.test(s)||s.includes('..'))fail('角色路径格式无效');
-  return s;
+  return `${clean[0]}/${clean[1]}`;
+}
+
+function parseCommunityCardRef(input={},defaultSource=''){
+  const srcHint=String(typeof input==='object'&&input?input.source:defaultSource||'').trim().toLowerCase();
+  const raw=String(typeof input==='string'?input:(input?.communityUrl||input?.chubPath||input?.ctPath||input?.fullPath||'')).trim();
+  if(!raw)fail('请输入角色链接或路径');
+  if(/^https?:\/\//i.test(raw)){
+    let u;
+    try{u=new URL(raw);}catch{fail('链接格式无效');}
+    if(/^(?:www\.)?(?:chub\.ai|characterhub\.org)$/i.test(u.hostname)){
+      const m=/^\/characters\/([^/?#]+\/[^/?#]+)(?:\/.*)?$/i.exec(u.pathname);
+      if(!m)fail('未识别到有效的 Chub.ai 角色路径');
+      return{source:'chub',fullPath:normalizeTwoSegPath(m[1],false)};
+    }
+    if(/^(?:www\.)?character-tavern\.com$/i.test(u.hostname)){
+      const m=/^\/character\/([^/?#]+\/[^/?#]+)(?:\/.*)?$/i.exec(u.pathname);
+      if(!m)fail('未识别到有效的 Character Tavern 角色路径');
+      return{source:'character-tavern',fullPath:normalizeTwoSegPath(m[1],true)};
+    }
+    if(/^ct-cards\.storage\.character-tavern\.com$/i.test(u.hostname)){
+      const m=/^\/([^/?#]+\/[^/?#]+?)\.png$/i.exec(u.pathname);
+      if(!m)fail('未识别到有效的 Character Tavern 角色卡图片地址');
+      return{source:'character-tavern',fullPath:normalizeTwoSegPath(m[1],true)};
+    }
+    fail('目前仅支持一键导入 Chub.ai 与 Character Tavern 链接；RisuRealm 等站点请打开原站下载 PNG 原图后直接拖入');
+  }
+  const stripped=raw.replace(/^\/+|\/+$/g,'').replace(/^(?:characters|character)\//i,'');
+  if(srcHint==='character-tavern')return{source:'character-tavern',fullPath:normalizeTwoSegPath(stripped,true)};
+  return{source:'chub',fullPath:normalizeTwoSegPath(stripped,false)};
+}
+
+function normalizeCtPngUrl(raw){
+  const s=String(raw||'').trim();
+  if(!s)return '';
+  try{
+    const u=new URL(s);
+    if(u.origin!=='https://ct-cards.storage.character-tavern.com'||u.username||u.password||u.search||u.hash)return '';
+    const m=/^\/([^/?#]+\/[^/?#]+?)\.png$/i.exec(u.pathname);
+    if(!m)return '';
+    return `https://ct-cards.storage.character-tavern.com/${normalizeTwoSegPath(m[1],true)}.png`;
+  }catch{return '';}
+}
+
+function decodeHtmlEntities(s){
+  return String(s||'')
+    .replace(/&amp;/g,'&')
+    .replace(/&lt;/g,'<')
+    .replace(/&gt;/g,'>')
+    .replace(/&quot;/g,'"')
+    .replace(/&#39;|&#x27;/gi,"'")
+    .replace(/&#(\d+);/g,(_m,n)=>{const c=Number(n);return c>=32&&c<=0x10ffff?String.fromCodePoint(c):'';});
+}
+
+function parseCharacterTavernCards(html){
+  const items=[];
+  const seen=new Set();
+  const re=/<a\b[^>]*href="(?:\.\.)?\/character\/([^"/?#]+\/[^"/?#]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while((m=re.exec(String(html||'')))!==null){
+    let safePath='';
+    try{safePath=normalizeTwoSegPath(m[1],true);}catch{continue;}
+    if(seen.has(safePath))continue;
+    seen.add(safePath);
+    const block=m[2];
+    const imgM=/src="(https:\/\/ct-cards\.storage\.character-tavern\.com\/[^"?\s<>]+\.png)(?:\?[^"]*)?"/i.exec(block);
+    const altM=/alt="([^"]*)"/i.exec(block);
+    const h3M=/<h3[^>]*>([\s\S]*?)<\/h3>/i.exec(block);
+    const pMatches=[...block.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/gi)];
+    const taglineRaw=pMatches[0]?.[1]||'';
+    const metaRaw=pMatches[1]?.[1]||'';
+    const stripTags=(v)=>decodeHtmlEntities(String(v||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim());
+    const name=stripTags(h3M?.[1]||altM?.[1]||safeDecodeSeg(safePath.split('/')[1])).slice(0,100)||'未命名角色';
+    const tagline=stripTags(taglineRaw).slice(0,180);
+    const metaTxt=stripTags(metaRaw);
+    const byMatch=/\bby\s+([^\s·]+)/i.exec(metaTxt);
+    const tokMatch=/(\d[\d,]*)\s*tokens?\b/i.exec(metaTxt);
+    const author=(byMatch?.[1]||safeDecodeSeg(safePath.split('/')[0])).slice(0,60);
+    const nTokens=tokMatch?Number(tokMatch[1].replace(/,/g,''))||0:0;
+    const pngBase=imgM?imgM[1]:`https://ct-cards.storage.character-tavern.com/${safePath}.png`;
+    items.push({
+      id:`ct:${safePath}`,
+      source:'character-tavern',
+      name,
+      fullPath:safePath,
+      author,
+      tagline,
+      topics:[],
+      avatarUrl:`${pngBase}?width=400&quality=80&format=auto`,
+      pngUrl:pngBase,
+      starCount:0,
+      nTokens,
+      rating:0,
+      nsfw:false,
+      sourceUrl:`https://character-tavern.com/character/${safePath}`,
+    });
+  }
+  const pageNums=[...String(html||'').matchAll(/[?&]page=(\d+)/gi)].map(x=>Number(x[1])||0);
+  const maxPage=pageNums.length?Math.max(1,...pageNums):1;
+  return{items,maxPage};
 }
 
 function sanitizeCloudEndpoint(value){
@@ -740,69 +843,210 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     });
   }
 
-  async function searchCommunity({ query = '', page = 1, sort = 'download_count', nsfw = false, limit = 18 } = {}) {
-    const q = String(query || '').trim().slice(0, 120);
-    const pg = Math.max(1, Math.min(50, Math.round(Number(page) || 1)));
-    const first = Math.max(1, Math.min(24, Math.round(Number(limit) || 18)));
-    const safeSort = ['download_count', 'star_count', 'rating', 'created_at', 'last_activity_at'].includes(sort) ? sort : 'download_count';
-    const params = new URLSearchParams({
-      namespace: 'characters',
-      first: String(first),
-      page: String(pg),
-      sort: safeSort,
-      nsfw: nsfw ? 'true' : 'false',
-      nsfl: 'false',
-    });
-    if (q) params.set('search', q);
-    let resp;
-    try {
-      resp = await fetchImpl(`https://gateway.chub.ai/search?${params.toString()}`, {
-        headers: { accept: 'application/json', 'user-agent': 'AgentChat/3.0' },
-        signal: AbortSignal.timeout(15000),
-      });
-    } catch (err) {
-      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('连接 Chub.ai 社区超时，请检查网络或代理后重试', 504);
-      fail('无法连接 Chub.ai 社区，请检查当前网络环境', 502);
+  const isChineseCommunityCard=(item)=>HAS_CJK_RE.test(String(item?.name||''))||HAS_CJK_RE.test(String(item?.tagline||''));
+
+  function mergeAndRankCommunity(lists,langMode,limit){
+    const merged=[];
+    const seen=new Set();
+    for(const arr of lists){
+      for(const it of (arr||[])){
+        if(!it?.fullPath)continue;
+        const key=`${it.source||'chub'}:${it.fullPath}`;
+        if(seen.has(key))continue;
+        seen.add(key);
+        merged.push(it);
+      }
     }
-    if (!resp.ok) fail(`Chub.ai 社区接口返回 HTTP ${resp.status}`, 502);
-    const data = await resp.json().catch(() => null);
-    const nodes = Array.isArray(data?.data?.nodes) ? data.data.nodes : [];
-    const items = nodes
-      .filter((n) => n && typeof n.fullPath === 'string' && n.fullPath.includes('/'))
-      .map((n) => ({
-        id: n.id,
-        name: String(n.name || '未命名角色').slice(0, 100),
-        fullPath: n.fullPath,
-        author: String(n.fullPath.split('/')[0] || '').slice(0, 60),
-        tagline: String(n.tagline || n.description || '').replace(/\s+/g, ' ').trim().slice(0, 180),
-        topics: Array.isArray(n.topics) ? n.topics.slice(0, 6).map((t) => String(t).slice(0, 32)) : [],
-        avatarUrl: typeof n.avatar_url === 'string' && /^https:\/\//i.test(n.avatar_url) ? n.avatar_url : '',
-        starCount: Number(n.starCount || 0),
-        nTokens: Number(n.nTokens || 0),
-        rating: Number(n.rating || 0),
-        nsfw: Boolean(n.nsfw_image || (Array.isArray(n.topics) && n.topics.some((t) => /^nsfw$/i.test(String(t))))),
-        sourceUrl: `https://chub.ai/characters/${n.fullPath}`,
-      }));
-    return { ok: true, source: 'chub.ai', page: pg, total: Number(data?.data?.count || items.length), items };
+    if(langMode==='zh_only')return merged.filter(isChineseCommunityCard).slice(0,limit);
+    if(langMode==='zh_prefer'){
+      const zh=[],other=[];
+      for(const it of merged)(isChineseCommunityCard(it)?zh:other).push(it);
+      return [...zh,...other].slice(0,limit);
+    }
+    return merged.slice(0,limit);
   }
 
-  async function importFromChub(owner, { chubPath = '', importLore = true, view = 'settings' } = {}, allowed = () => true) {
-    const fullPath = parseChubFullPath(chubPath);
-    const pngUrl = `https://avatars.charhub.io/avatars/${fullPath}/chara_card_v2.png`;
+  async function fetchChubPage({query='',topics='',page=1,sort='download_count',nsfw=false,first=18}){
+    const params=new URLSearchParams({
+      namespace:'characters',
+      first:String(first),
+      page:String(page),
+      sort,
+      nsfw:nsfw?'true':'false',
+      nsfl:'false',
+    });
+    if(query)params.set('search',query);
+    if(topics)params.set('topics',topics);
     let resp;
-    try {
-      resp = await fetchImpl(pngUrl, {
-        headers: { accept: 'image/png,*/*', 'user-agent': 'AgentChat/3.0' },
-        signal: AbortSignal.timeout(30000),
+    try{
+      resp=await fetchImpl(`https://gateway.chub.ai/search?${params.toString()}`,{
+        headers:{accept:'application/json','user-agent':'AgentChat/3.0'},
+        redirect:'error',
+        signal:AbortSignal.timeout(15000),
       });
-    } catch (err) {
-      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('下载 Chub.ai 角色卡超时，请稍后重试', 504);
-      fail('无法下载 Chub.ai 角色卡原图，请检查网络或代理', 502);
+    }catch(err){
+      if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('连接 Chub.ai 社区超时，请检查网络或代理后重试',504);
+      fail('无法连接 Chub.ai 社区，请检查当前网络环境',502);
     }
-    if (!resp.ok) fail(`该角色卡暂不支持直接下载（HTTP ${resp.status}），可点原站链接手动下载 PNG 后拖入`, 502);
-    const buf = Buffer.from(await resp.arrayBuffer());
-    if (buf.length < 64 || buf.length > 12 * 1024 * 1024) fail('下载到的角色卡文件大小异常（需在 12 MB 内）', 400);
-    return importPng(owner, { png: buf.toString('base64'), importLore, view }, allowed);
+    if(!resp.ok)fail(`Chub.ai 社区接口返回 HTTP ${resp.status}`,502);
+    const data=await resp.json().catch(()=>null);
+    const nodes=Array.isArray(data?.data?.nodes)?data.data.nodes:[];
+    const items=nodes
+      .filter((n)=>n&&typeof n.fullPath==='string'&&n.fullPath.includes('/'))
+      .map((n)=>({
+        id:n.id,
+        source:'chub',
+        name:String(n.name||'未命名角色').slice(0,100),
+        fullPath:n.fullPath,
+        author:String(n.fullPath.split('/')[0]||'').slice(0,60),
+        tagline:String(n.tagline||n.description||'').replace(/\s+/g,' ').trim().slice(0,180),
+        topics:Array.isArray(n.topics)?n.topics.slice(0,6).map((t)=>String(t).slice(0,32)):[],
+        avatarUrl:typeof n.avatar_url==='string'&&/^https:\/\//i.test(n.avatar_url)?n.avatar_url:'',
+        pngUrl:`https://avatars.charhub.io/avatars/${n.fullPath}/chara_card_v2.png`,
+        starCount:Number(n.starCount||0),
+        nTokens:Number(n.nTokens||0),
+        rating:Number(n.rating||0),
+        nsfw:Boolean(n.nsfw_image||(Array.isArray(n.topics)&&n.topics.some((t)=>/^nsfw$/i.test(String(t))))),
+        sourceUrl:`https://chub.ai/characters/${n.fullPath}`,
+      }));
+    return{total:Number(data?.data?.count||items.length)||0,items};
+  }
+
+  async function fetchCharacterTavernPage({query='',tags='',page=1,sort='download_count'}){
+    const params=new URLSearchParams({page:String(page)});
+    if(query)params.set('query',query);
+    if(tags)params.set('tags',tags);
+    if(['download_count','star_count','rating'].includes(sort))params.set('sort','popular');
+    let resp;
+    try{
+      resp=await fetchImpl(`https://character-tavern.com/search/cards?${params.toString()}`,{
+        headers:{accept:'text/html,application/xhtml+xml','user-agent':'AgentChat/3.0'},
+        redirect:'error',
+        signal:AbortSignal.timeout(15000),
+      });
+    }catch(err){
+      if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('连接 Character Tavern 超时，请检查网络或代理后重试',504);
+      fail('无法连接 Character Tavern，请检查当前网络环境',502);
+    }
+    if(!resp.ok)fail(`Character Tavern 返回 HTTP ${resp.status}`,502);
+    const html=await resp.text();
+    const parsed=parseCharacterTavernCards(html);
+    return{total:Math.max(parsed.items.length,parsed.maxPage*30),items:parsed.items,hasMore:parsed.maxPage>page||parsed.items.length>=24};
+  }
+
+  async function getCommunityDetail({source='chub',fullPath='',pngUrl:rawPngUrl=''}={}){
+    const ref=parseCommunityCardRef({source,fullPath},source);
+    if(ref.source==='character-tavern'){
+      const pngUrl=normalizeCtPngUrl(rawPngUrl)||`https://ct-cards.storage.character-tavern.com/${ref.fullPath}.png`;
+      let resp;
+      try{
+        resp=await fetchImpl(pngUrl,{
+          headers:{accept:'image/png,*/*','user-agent':'AgentChat/3.0'},
+          redirect:'error',
+          signal:AbortSignal.timeout(20000),
+        });
+      }catch(err){
+        if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('读取 Character Tavern 角色详情超时',504);
+        fail('无法读取 Character Tavern 角色详情',502);
+      }
+      if(!resp.ok)fail(`Character Tavern 返回 HTTP ${resp.status}`,502);
+      const buf=Buffer.from(await resp.arrayBuffer());
+      if(buf.length<64||buf.length>12*1024*1024)fail('角色卡文件大小异常',400);
+      const {card}=parseCharacterPng(buf);
+      return{
+        ok:true,
+        source:'character-tavern',
+        node:{
+          name:card.name||'',
+          creator:card.creator||safeDecodeSeg(ref.fullPath.split('/')[0]),
+          tagline:String(card.creator_notes||'').replace(/\s+/g,' ').trim().slice(0,220),
+          description:card.description||'',
+          topics:Array.isArray(card.tags)?card.tags.slice(0,16):[],
+          max_res_url:`${pngUrl}?width=800&quality=85&format=auto`,
+          spec:card.spec||'chara_card_v2',
+          bookCount:Array.isArray(card.character_book?.entries)?card.character_book.entries.length:0,
+          definition:{
+            first_message:card.first_mes||'',
+            alternate_greetings:Array.isArray(card.alternate_greetings)?card.alternate_greetings:[],
+          },
+        },
+      };
+    }
+    let resp;
+    try{
+      resp=await fetchImpl(`https://gateway.chub.ai/api/characters/${ref.fullPath}?full=true`,{
+        headers:{accept:'application/json','user-agent':'AgentChat/3.0'},
+        redirect:'error',
+        signal:AbortSignal.timeout(15000),
+      });
+    }catch(err){
+      if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('读取 Chub.ai 角色详情超时',504);
+      fail('无法读取 Chub.ai 角色详情',502);
+    }
+    if(!resp.ok)fail(`Chub.ai 详情接口返回 HTTP ${resp.status}`,502);
+    const data=await resp.json().catch(()=>null);
+    return{ok:true,source:'chub',node:data?.node||{}};
+  }
+
+  async function searchCommunity(input={}){
+    if(input?.mode==='detail')return getCommunityDetail(input);
+    const source=input?.source==='character-tavern'?'character-tavern':'chub';
+    const langMode=['zh_only','zh_prefer','all'].includes(input?.langMode)?input.langMode:'zh_prefer';
+    const q=String(input?.query||'').trim().slice(0,120);
+    const pg=Math.max(1,Math.min(50,Math.round(Number(input?.page)||1)));
+    const first=Math.max(1,Math.min(24,Math.round(Number(input?.limit)||18)));
+    const safeSort=['download_count','star_count','rating','created_at','last_activity_at'].includes(input?.sort)?input.sort:'download_count';
+    const nsfw=Boolean(input?.nsfw);
+    if(source==='character-tavern'){
+      if(!q&&langMode==='zh_prefer'){
+        const [zhRes,animeRes]=await Promise.all([
+          fetchCharacterTavernPage({query:'的',page:pg,sort:safeSort}),
+          fetchCharacterTavernPage({tags:'anime',page:pg,sort:safeSort}).catch(()=>({total:0,items:[]})),
+        ]);
+        const items=mergeAndRankCommunity([zhRes.items.filter(isChineseCommunityCard),animeRes.items,zhRes.items],langMode,24);
+        return{ok:true,source,langMode,page:pg,total:Math.max(zhRes.total,items.length),hasMore:Boolean(zhRes.hasMore||animeRes.hasMore),items};
+      }
+      const effectiveQ=(!q&&langMode==='zh_only')?'的':q;
+      const res=await fetchCharacterTavernPage({query:effectiveQ,page:pg,sort:safeSort});
+      const items=mergeAndRankCommunity([res.items],langMode,langMode==='zh_only'?30:24);
+      return{ok:true,source,langMode,page:pg,total:langMode==='zh_only'?items.length:res.total,hasMore:Boolean(res.hasMore),items};
+    }
+    if(!q&&langMode==='zh_prefer'){
+      const splitLimit=Math.max(6,Math.min(12,Math.ceil(first*0.67)));
+      const [zhRes,animeRes]=await Promise.all([
+        fetchChubPage({query:'的',page:pg,sort:safeSort,nsfw,first:splitLimit}),
+        fetchChubPage({topics:'Anime',page:pg,sort:safeSort,nsfw,first:splitLimit}).catch(()=>({total:0,items:[]})),
+      ]);
+      const items=mergeAndRankCommunity([zhRes.items.filter(isChineseCommunityCard),animeRes.items,zhRes.items],langMode,first);
+      return{ok:true,source:'chub.ai',langMode,page:pg,total:zhRes.total+animeRes.total,hasMore:zhRes.items.length>=splitLimit||animeRes.items.length>=splitLimit,items};
+    }
+    const effectiveQ=(!q&&langMode==='zh_only')?'的':q;
+    const res=await fetchChubPage({query:effectiveQ,page:pg,sort:safeSort,nsfw,first});
+    const items=mergeAndRankCommunity([res.items],langMode,first);
+    return{ok:true,source:'chub.ai',langMode,page:pg,total:langMode==='zh_only'&&res.items.length>items.length?items.length:res.total,hasMore:res.items.length>=first,items};
+  }
+
+  async function importFromChub(owner,{chubPath='',ctPath='',communityUrl='',fullPath='',source='',pngUrl:rawPngUrl='',importLore=true,view='settings'}={},allowed=()=>true){
+    const ref=parseCommunityCardRef({chubPath,ctPath,communityUrl,fullPath,source},source);
+    const pngUrl=ref.source==='character-tavern'
+      ? (normalizeCtPngUrl(rawPngUrl)||`https://ct-cards.storage.character-tavern.com/${ref.fullPath}.png`)
+      : `https://avatars.charhub.io/avatars/${ref.fullPath}/chara_card_v2.png`;
+    const siteLabel=ref.source==='character-tavern'?'Character Tavern':'Chub.ai';
+    let resp;
+    try{
+      resp=await fetchImpl(pngUrl,{
+        headers:{accept:'image/png,*/*','user-agent':'AgentChat/3.0'},
+        redirect:'error',
+        signal:AbortSignal.timeout(30000),
+      });
+    }catch(err){
+      if(err?.name==='TimeoutError'||err?.name==='AbortError')fail(`下载 ${siteLabel} 角色卡超时，请稍后重试`,504);
+      fail(`无法下载 ${siteLabel} 角色卡原图，请检查网络或代理`,502);
+    }
+    if(!resp.ok)fail(`该角色卡暂不支持直接下载（HTTP ${resp.status}），可点原站链接手动下载 PNG 后拖入`,502);
+    const buf=Buffer.from(await resp.arrayBuffer());
+    if(buf.length<64||buf.length>12*1024*1024)fail('下载到的角色卡文件大小异常（需在 12 MB 内）',400);
+    return importPng(owner,{png:buf.toString('base64'),importLore,view},allowed);
   }
 
   async function translate(owner, input = {}) {
