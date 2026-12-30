@@ -633,8 +633,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const userLabel=bot.userName||'你';
       const wantZh=bot.forceZh===true||input.forceZh===true||hadZhPrefix;
       const wantGuide=input.storyGuide!==undefined?Boolean(input.storyGuide):(hadGuidePrefix||bot.storyGuide!==false);
-      const cardPromptsText=`${bot.description||''}\n${bot.scenario||''}\n${bot.personality||''}\n${bot.system_prompt||''}\n${bot.post_history_instructions||''}\n${bot.depth_prompt?.prompt||''}`;
-      const cardRequiresStatus=/<[a-z0-9_]*status[a-z0-9_]*>|StatusBlock|状态栏/i.test(cardPromptsText);
+      const cardPromptsText=`${bot.description||''}\n${bot.scenario||''}\n${bot.personality||''}\n${bot.first_mes||''}\n${bot.system_prompt||''}\n${bot.post_history_instructions||''}\n${bot.depth_prompt?.prompt||''}`;
+      const statusTagMatches=[...cardPromptsText.matchAll(/<([a-z0-9_]*status[a-z0-9_]*)>/gi)].map(m=>m[1]);
+      const uniqueStatusTags=[...new Set(statusTagMatches.map(t=>t.trim()).filter(Boolean))].slice(0,4);
+      const cardRequiresStatus=uniqueStatusTags.length>0||/StatusBlock|状态栏/i.test(cardPromptsText);
+      const statusTagHint=uniqueStatusTags.length?uniqueStatusTags.map(t=>`<${t}>...</${t}>`).join('、'):'<StatusBlock>...</StatusBlock>';
       const recalledMemories=recallCharacterMemories(fileKey,`${text}\n${priorHistory.slice(-4).map(m=>m?.content||'').join('\n')}`);
       const memoryBlock=formatCharacterMemoryBlock(recalledMemories);
       const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${substitute(bot.system_prompt,bot.name,userLabel)}`:'';
@@ -643,7 +646,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         +cardSystemPrompt
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
         +'\n【剧情一致性】严格贴合角色卡既有世界观、人物设定与当前场景自然推进，严禁无故编造超自然、修仙、玄幻、突发灾难或无关第三方闯入等突兀事件。'
-        +(cardRequiresStatus?'\n【状态栏保持】角色卡设定包含状态栏格式要求，请在每次回复正文结束后完整输出闭合的状态栏标签（如 <StatusBlock>...</StatusBlock>），不要遗漏。':'')
+        +(cardRequiresStatus?`\n【状态栏保持】角色卡设定包含状态栏格式要求，请在每次回复正文结束后完整输出闭合的状态栏标签（${statusTagHint}），不要遗漏。`:'')
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
         +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用完整闭合的 <options>...</options> 标签给出 3 条简短的下一步行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，不要在句尾附带“（推进互动）”等括号分类标签）。':'')
         +cardPhiPrompt;
@@ -664,7 +667,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const promptTurnText=cardRegexes.length
         ? applyRegexScripts(text,cardRegexes,{placement:1,mode:'prompt',depth:0,userName:userLabel,charName:bot.name})
         : text;
-      const promptTurnMsg={role:'user',content:promptTurnText};
+      const statusReminder=cardRequiresStatus
+        ? `\n【输出格式提醒】回复正文结束后，务必完整输出闭合的状态栏标签（${statusTagHint}）${wantGuide?'，然后再输出 <options> 剧情引导':''}。`
+        : '';
+      const promptTurnMsg={role:'user',content:promptTurnText+statusReminder};
       const messages=[{role:'system',content:systemWithUser},...formattedHistory,promptTurnMsg];
       if(bot.depth_prompt?.prompt){
         const dpContent=substitute(bot.depth_prompt.prompt,bot.name,userLabel);
@@ -685,7 +691,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if(hitCount)ragBlock='\n'+kb.formatRagInjectionBlock(matches.hits);
         }
         if(ragBlock||memoryBlock){
-          promptTurnMsg.content=promptTurnText+memoryBlock+ragBlock;
+          promptTurnMsg.content=promptTurnText+memoryBlock+ragBlock+statusReminder;
         }
       };
       if (model === 'cloud:custom' || model.startsWith('vault:')) {

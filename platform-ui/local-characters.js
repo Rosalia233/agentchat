@@ -706,7 +706,7 @@ setTimeout(reportHeight,60);
       wrap.append(iframe);
       return wrap;
     }
-    function renderNativeMessageBody(el,text){
+    function renderNativeMessageBody(el,text,ctx){
       const blockRe=/<([a-z0-9_]*status[a-z0-9_]*)>([\s\S]*?)<\/\1>/gi;
       let last=0,hit=false;
       for(const m of text.matchAll(blockRe)){
@@ -717,7 +717,8 @@ setTimeout(reportHeight,60);
         const inner=String(m[2]||'').replace(/^\s*```[a-z0-9_-]*\s*\r?\n?/i,'').replace(/\r?\n?\s*```\s*$/,'').trim();
         const box=document.createElement('details');
         box.className='ac-status-block';
-        box.open=innerWidth>=720;
+        // 手机端默认展开最新一条回复的状态栏（历史旧消息保持折叠省屏），桌面端全部展开
+        box.open=innerWidth>=720 || Boolean(ctx?.isLast);
         const sum=document.createElement('summary');
         sum.textContent=/mind|hypno|control/i.test(tag)?'🌀 特殊状态栏':'📊 角色状态栏';
         box.append(sum);
@@ -760,13 +761,13 @@ setTimeout(reportHeight,60);
                 rawText:String(s||''),
               }));
             }else if(seg.content.trim()){
-              renderNativeMessageBody(el,seg.content.trim());
+              renderNativeMessageBody(el,seg.content.trim(),ctx);
             }
           }
           return;
         }
       }
-      renderNativeMessageBody(el,text);
+      renderNativeMessageBody(el,text,ctx);
     }
     function extractChoiceOptions(s){
       const cleaned=String(s||'')
@@ -1008,7 +1009,7 @@ setTimeout(reportHeight,60);
         bodyWrap.className='ac-msg-body';
         const trKey=`${bot?.id||''}:${m.content.length}:${m.content.slice(0,96)}`;
         let showingZh=!m.pending&&zhTranslations.has(trKey);
-        const msgCtx={role:m.role,depth:messages.length-1-idx,messageId:idx,lastMessageId:messages.length-1,pending:Boolean(m.pending)};
+        const msgCtx={role:m.role,depth:messages.length-1-idx,messageId:idx,lastMessageId:messages.length-1,isLast:idx===messages.length-1,pending:Boolean(m.pending)};
         renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content,msgCtx);
         el.append(bodyWrap);
         const photo=m.role==='assistant'&&!m.pending&&bot.gallery?.[m.image-1];
