@@ -362,11 +362,14 @@ html[data-theme=light] #ac-characters select.lkb-input option,html[data-theme=li
 #ac-characters [data-role=user]{align-self:flex-end;border-radius:14px 4px 14px 14px;background:color-mix(in srgb,var(--accent,#9c82f5) 20%,transparent)}
 #ac-characters output{overflow-wrap:anywhere}
 html[data-theme=light] #ac-characters{background:#fff;color:#242936}
-@media(max-width:720px){
+ @media(max-width:720px){
  #workspace-apibots .workspace-head:has([data-open-characters]){flex-wrap:wrap;height:auto;gap:6px}
  #workspace-apibots .workspace-head [data-open-characters]{padding-inline:7px;white-space:nowrap}
  #workspace-memory .mh-actions .mh-btn{padding:0 6px;flex:1 0 29%;justify-content:center}
  #ac-characters{padding:10px}
+ #ac-characters > header.ac-card-bar{gap:5px;padding-bottom:4px}
+ #ac-characters > header.ac-card-bar h2{font-size:15px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ #ac-characters > header.ac-card-bar .lkb-btn{padding:5px 8px;font-size:12px;white-space:nowrap}
  #ac-characters.has-bot .ac-card-body{grid-template-columns:minmax(0,1fr)}
  #ac-characters.has-bot .ac-card-drop{min-height:58px}
  #ac-characters .ac-card-library{gap:6px}
@@ -395,7 +398,7 @@ html[data-theme=light] #ac-characters{background:#fff;color:#242936}
 #ac-characters .ac-stat-v{display:inline-flex;align-items:center;gap:6px;text-align:right;word-break:break-word;min-width:0}
 #ac-characters .ac-stat-bar{display:inline-block;width:64px;height:6px;border-radius:99px;background:color-mix(in srgb,currentColor 14%,transparent);overflow:hidden;vertical-align:middle}
 #ac-characters .ac-stat-bar > i{display:block;height:100%;border-radius:99px;background:var(--accent,#9c82f5)}
-body.chat-open #feedback-fab,body.chat-open .feedback-fab,body.chat-open #feedback-trigger,body.chat-open #feedback-open,body.chat-open .feedback-open-btn{display:none!important}
+body.chat-open #feedback-fab,body.chat-open .feedback-fab,body.chat-open #feedback-trigger,body.chat-open #feedback-open,body.chat-open .feedback-open-btn,body.chat-open .feedback-admin-entry,body:has(#ac-characters.card-private[open]) #feedback-fab,body:has(#ac-characters.card-private[open]) .feedback-fab,body:has(#ac-characters.card-private[open]) #feedback-trigger,body:has(#ac-characters.card-private[open]) #feedback-open,body:has(#ac-characters.card-private[open]) .feedback-open-btn,body:has(#ac-characters.card-private[open]) .feedback-admin-entry{display:none!important}
 #ac-characters .ac-msg-actions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding-top:6px;border-top:1px solid color-mix(in srgb,currentColor 10%,transparent)}
 #ac-characters .ac-act-btn{padding:3px 9px;border-radius:7px;border:1px solid color-mix(in srgb,currentColor 18%,transparent);background:color-mix(in srgb,currentColor 6%,transparent);color:inherit;font-size:12px;line-height:1.4;cursor:pointer}
 #ac-characters .ac-act-btn:hover:not(:disabled){border-color:var(--accent,#9c82f5);background:color-mix(in srgb,var(--accent,#9c82f5) 16%,transparent)}

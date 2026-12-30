@@ -34,6 +34,12 @@ function tokenize(text) {
   return [...tokens];
 }
 
+function clampAutoEvery(n) {
+  const v = Math.round(Number(n));
+  if (!Number.isFinite(v) || v <= 0) return 10;
+  return Math.max(4, Math.min(50, v));
+}
+
 export function loadCharacterMemories(basePath) {
   const file = `${basePath}.memory.json`;
   try {
@@ -42,11 +48,14 @@ export function loadCharacterMemories(basePath) {
     return {
       version: 1,
       enabled: raw?.enabled !== false,
+      autoExtract: Boolean(raw?.autoExtract),
+      autoExtractEvery: clampAutoEvery(raw?.autoExtractEvery),
       lastExtractedCount: Number(raw?.lastExtractedCount || 0),
+      lastExtractedAt: Number(raw?.lastExtractedAt || 0),
       items,
     };
   } catch {
-    return { version: 1, enabled: true, lastExtractedCount: 0, items: [] };
+    return { version: 1, enabled: true, autoExtract: false, autoExtractEvery: 10, lastExtractedCount: 0, lastExtractedAt: 0, items: [] };
   }
 }
 
@@ -55,7 +64,10 @@ export function saveCharacterMemories(basePath, store) {
   const clean = {
     version: 1,
     enabled: store.enabled !== false,
+    autoExtract: Boolean(store.autoExtract),
+    autoExtractEvery: clampAutoEvery(store.autoExtractEvery),
     lastExtractedCount: Number(store.lastExtractedCount || 0),
+    lastExtractedAt: Number(store.lastExtractedAt || 0),
     items: (Array.isArray(store.items) ? store.items : []).slice(0, 120),
   };
   atomicWrite(file, JSON.stringify(clean, null, 2));
@@ -143,6 +155,20 @@ export function setCharacterMemoryEnabled(basePath, enabled) {
   store.enabled = Boolean(enabled);
   saveCharacterMemories(basePath, store);
   return store;
+}
+
+export function setCharacterMemoryAutoExtract(basePath, { autoExtract, autoExtractEvery } = {}) {
+  const store = loadCharacterMemories(basePath);
+  if (autoExtract !== undefined) store.autoExtract = Boolean(autoExtract);
+  if (autoExtractEvery !== undefined) store.autoExtractEvery = clampAutoEvery(autoExtractEvery);
+  return saveCharacterMemories(basePath, store);
+}
+
+export function markCharacterMemoryExtracted(basePath, turnCount) {
+  const store = loadCharacterMemories(basePath);
+  store.lastExtractedCount = Math.max(0, Math.round(Number(turnCount) || 0));
+  store.lastExtractedAt = Date.now();
+  return saveCharacterMemories(basePath, store);
 }
 
 export function recallCharacterMemories(basePath, queryText, { maxPinned = 4, maxRecalled = 5 } = {}) {

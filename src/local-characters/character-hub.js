@@ -13,8 +13,10 @@ import {
   deleteCharacterMemory,
   formatCharacterMemoryBlock,
   loadCharacterMemories,
+  markCharacterMemoryExtracted,
   parseExtractedMemories,
   recallCharacterMemories,
+  setCharacterMemoryAutoExtract,
   setCharacterMemoryEnabled,
   updateCharacterMemory,
 } from './character-memory.js';
@@ -357,6 +359,7 @@ export function characterHistoryStart(history) {
 export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,modelVault=null,comfyOutputs=null,fetchImpl=globalThis.fetch}) {
   const active=new Map();
   const pendingTurns=new Map();
+  const autoExtractInFlight=new Set();
   const folder=owner=>{
     if(!owner || typeof owner!=='string')fail('请先登录',401);
     return path.join(dataDir,'local-characters',hash(owner));
@@ -1115,6 +1118,20 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       bot.messages.push(turn,answer);
       while(bot.messages.length>64)bot.messages.splice(0,4);
       save(owner,bot);
+      // 定期自动提炼长期记忆：非阻塞后台执行，绝不拖慢正常聊天回复
+      try{
+        const memStore=loadCharacterMemories(fileKey);
+        const assistantTurns=bot.messages.filter(m=>m.role==='assistant').length;
+        const delta=assistantTurns-Number(memStore.lastExtractedCount||0);
+        if(memStore.enabled&&memStore.autoExtract&&assistantTurns>=2&&(delta<0||delta>=memStore.autoExtractEvery)&&!autoExtractInFlight.has(fileKey)){
+          autoExtractInFlight.add(fileKey);
+          setTimeout(()=>{
+            memoryOp(owner,{id:bot.id,op:'extract',auto:true})
+              .catch(()=>{})
+              .finally(()=>autoExtractInFlight.delete(fileKey));
+          },1200);
+        }
+      }catch{}
       return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(nextVars?{variables:nextVars}:{})};
       } finally {
         pendingTurns.delete(fileKey);
@@ -1495,29 +1512,47 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     const bot = load(owner, input.id);
     const base = location(owner, bot.id);
     const op = String(input.op || 'list').trim();
+    const pack = (store, extra = {}) => ({
+      ok: true,
+      enabled: store.enabled,
+      autoExtract: Boolean(store.autoExtract),
+      autoExtractEvery: Number(store.autoExtractEvery || 10),
+      lastExtractedCount: Number(store.lastExtractedCount || 0),
+      lastExtractedAt: Number(store.lastExtractedAt || 0),
+      items: store.items,
+      ...extra,
+    });
     if (op === 'list') {
       const store = loadCharacterMemories(base);
-      return { ok: true, enabled: store.enabled, items: store.items };
+      return pack(store);
     }
     if (op === 'toggle') {
       const store = setCharacterMemoryEnabled(base, input.enabled !== false);
-      return { ok: true, enabled: store.enabled, items: store.items };
+      return pack(store);
+    }
+    if (op === 'autoConfig') {
+      const store = setCharacterMemoryAutoExtract(base, {
+        autoExtract: input.autoExtract,
+        autoExtractEvery: input.autoExtractEvery,
+      });
+      return pack(store);
     }
     if (op === 'add') {
       const { item, store, deduplicated } = addCharacterMemory(base, input);
-      return { ok: true, item, deduplicated, enabled: store.enabled, items: store.items };
+      return pack(store, { item, deduplicated });
     }
     if (op === 'update') {
       const { item, store } = updateCharacterMemory(base, input.memoryId, input);
-      return { ok: true, item, enabled: store.enabled, items: store.items };
+      return pack(store, { item });
     }
     if (op === 'delete') {
       const { store } = deleteCharacterMemory(base, input.memoryId);
-      return { ok: true, enabled: store.enabled, items: store.items };
+      return pack(store);
     }
     if (op === 'extract') {
       const recent = (bot.messages || []).slice(-12);
       if (recent.length < 2) fail('对话轮次太少，先和角色多聊几句再提炼长期记忆');
+      const assistantTurns = (bot.messages || []).filter((m) => m.role === 'assistant').length;
       const userLabel = bot.userName || '你';
       const transcript = recent
         .map((m) => `${m.role === 'user' ? userLabel : bot.name}：${String(m.content || '').replace(/<([a-z0-9_]*status[a-z0-9_]*)>[\s\S]*?<\/\1>/gi, '').replace(/<options>[\s\S]*?(?:<\/options>|$)/gi, '').trim().slice(0, 420)}`)
@@ -1564,17 +1599,22 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         rawReply = r.reply;
       }
       const extracted = parseExtractedMemories(rawReply);
-      if (!extracted.length) fail('本轮对话暂未提炼出新的关键记忆，可手动添加');
+      if (!extracted.length) {
+        if (input.auto) {
+          const latestStore = markCharacterMemoryExtracted(base, assistantTurns);
+          return pack(latestStore, { addedCount: 0, extractedCount: 0 });
+        }
+        fail('本轮对话暂未提炼出新的关键记忆，可手动添加');
+      }
       let addedCount = 0;
-      let latestStore = loadCharacterMemories(base);
       for (const item of extracted) {
         try {
           const res = addCharacterMemory(base, item);
           if (!res.deduplicated) addedCount++;
-          latestStore = res.store;
         } catch {}
       }
-      return { ok: true, addedCount, extractedCount: extracted.length, enabled: latestStore.enabled, items: latestStore.items };
+      const latestStore = markCharacterMemoryExtracted(base, assistantTurns);
+      return pack(latestStore, { addedCount, extractedCount: extracted.length });
     }
     fail('未知记忆操作');
   }

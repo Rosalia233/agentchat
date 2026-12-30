@@ -183,7 +183,7 @@
       try{st?.destroy();}catch{}
       stashedDialogs.delete(friend);
     }
-    const latestKbCss='/local-kb.css?v=hc8efeeb7';
+    const latestKbCss='/local-kb.css?v=hc8f24b77';
     const existingKbCss=document.querySelector('link[data-local-kb-css]');
     if(!existingKbCss){
       const css=document.createElement('link');
@@ -505,11 +505,24 @@
     let sandboxSeq=0;
     let lastSandboxSendAt=0;
     let gameFs=null;
+    const statusHtmlCache=new Map();
     function onSandboxMessage(ev){
       const data=ev?.data;
       if(!data||data.__acCard!==1||typeof data.token!=='string')return;
       const entry=sandboxFrames.get(data.token);
       if(!entry||entry.botId!==bot?.id||!entry.iframe?.isConnected||ev.source!==entry.iframe.contentWindow)return;
+      if(data.type==='cacheStatusHtml'){
+        const u=String(data.url||'');
+        const h=String(data.html||'');
+        if(/^https:\/\//i.test(u)&&h.trim()&&h.length<=2097152){
+          if(statusHtmlCache.size>=8&&!statusHtmlCache.has(u)){
+            const firstKey=statusHtmlCache.keys().next().value;
+            if(firstKey)statusHtmlCache.delete(firstKey);
+          }
+          statusHtmlCache.set(u,h);
+        }
+        return;
+      }
       if(data.type==='resize'){
         if(entry.fullscreen)return;
         const h=Number(data.height);
@@ -753,7 +766,7 @@
         variables:(ctx?.variables&&typeof ctx.variables==='object'&&!Array.isArray(ctx.variables))?ctx.variables:{},
         cardStorage:(ctx?.cardStorage&&typeof ctx.cardStorage==='object'&&!Array.isArray(ctx.cardStorage))?ctx.cardStorage:{},
       });
-      const cdnHosts='https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com';
+      const cdnHosts='https://cdn.jsdelivr.net https://fastly.jsdelivr.net https://gcore.jsdelivr.net https://testingcf.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com';
       const csp=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' ${cdnHosts}; style-src 'unsafe-inline' https:; img-src data: https: blob:; font-src data: https:; media-src data: https: blob:; connect-src ${cdnHosts}; form-action 'none';`;
       const baseCss=isLight
         ? ':root{color-scheme:light;--ac-bg:transparent;--ac-surface:rgba(255,255,255,0.88);--ac-text:#202430;--ac-muted:#5a6275;--ac-border:rgba(32,36,48,0.14);--ac-accent:#6c5ce7;}'
@@ -1033,9 +1046,12 @@ function attachHeightObserver(){
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bind,{once:true});
     else bind();
   }
-  window.addEventListener('load',()=>{scheduleReport();setTimeout(reportHeight,150);setTimeout(reportHeight,600);});
+  window.addEventListener('load',()=>{scheduleReport();setTimeout(reportHeight,150);setTimeout(reportHeight,600);setTimeout(reportHeight,1500);});
+  window.addEventListener('resize',scheduleReport);
   setTimeout(reportHeight,80);
   setTimeout(reportHeight,400);
+  setTimeout(reportHeight,1200);
+  setTimeout(reportHeight,2500);
 }
 // document.open clears listeners even on window. Reconnect after a card
 // replaces its loader with a full application, without exposing the host DOM.
@@ -1084,27 +1100,48 @@ attachHeightObserver();
         let url;
         try{url=new URL(statusUrl);}catch{}
         if(!url||!cdnHosts.split(' ').includes(url.origin))return '<p>该状态栏资源地址不受支持。</p>';
-        htmlFragment=`<p role="status">正在载入状态栏…</p><script>
-        (async function loadStatus(){
-          const control=new AbortController(),timer=setTimeout(()=>control.abort(),12000);
-          try{
-            const response=await fetch(${safeJson(url.href)},{signal:control.signal,credentials:'omit',redirect:'error'});
-            if(!response.ok)throw Error();
-            const page=await response.text();
-            if(!page.trim()||page.length>2097152)throw Error();
-            document.open();document.write(page);document.close();
-          }catch{
-            const status=document.querySelector('[role=status]');
-            if(status){
-              status.textContent='状态栏加载失败，请检查网络。';
-              const retry=document.createElement('button');
-              retry.textContent='重试';
-              retry.onclick=()=>{status.textContent='正在载入状态栏…';loadStatus();};
-              status.append(retry);
+        const cachedPage=statusHtmlCache.get(url.href);
+        if(cachedPage){
+          htmlFragment=bindCardAdapters(cachedPage);
+        }else{
+          const mirrors=[url.href];
+          if(/\.jsdelivr\.net$/i.test(url.hostname)){
+            for(const host of ['fastly.jsdelivr.net','gcore.jsdelivr.net','testingcf.jsdelivr.net','cdn.jsdelivr.net']){
+              const alt=`https://${host}${url.pathname}${url.search}`;
+              if(!mirrors.includes(alt))mirrors.push(alt);
             }
-          }finally{clearTimeout(timer);}
+          }
+          htmlFragment=`<p role="status" style="margin:10px 12px;font-size:12.5px;opacity:.85;display:flex;align-items:center;gap:8px;flex-wrap:wrap">正在载入状态栏…</p><script>
+        (async function loadStatus(){
+          const urls=${safeJson(mirrors)};
+          const status=document.querySelector('[role=status]');
+          let lastErr=null;
+          for(let i=0;i<urls.length;i++){
+            if(status&&i>0)status.textContent='主线路超时，正在切换备用线路 ('+(i+1)+'/'+urls.length+')…';
+            const control=new AbortController(),timer=setTimeout(()=>control.abort(),12000);
+            try{
+              const response=await fetch(urls[i],{signal:control.signal,credentials:'omit',redirect:'follow'});
+              if(!response.ok)throw Error('HTTP '+response.status);
+              const page=await response.text();
+              if(!page.trim()||page.length>2097152)throw Error('empty');
+              try{window.parent.postMessage({__acCard:1,token:${safeJson(token)},type:'cacheStatusHtml',url:${safeJson(url.href)},html:page},'*');}catch{}
+              document.open();document.write(page);document.close();
+              return;
+            }catch(err){
+              lastErr=err;
+            }finally{clearTimeout(timer);}
+          }
+          if(status){
+            status.textContent='状态栏加载失败（已自动尝试 '+urls.length+' 条线路），请检查网络。';
+            const retry=document.createElement('button');
+            retry.textContent='重试';
+            retry.style.cssText='padding:3px 10px;border-radius:6px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.1);color:inherit;cursor:pointer';
+            retry.onclick=()=>{status.textContent='正在重新载入状态栏…';loadStatus();};
+            status.append(retry);
+          }
         })();
         </script>`;
+        }
       }
       const hasFullDoc=/<!doctype\s+html|<html\b/i.test(htmlFragment);
       const injectHead=`<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}html,body{margin:0;padding:0;background:transparent;color:var(--ac-text);font:13.5px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden;word-break:break-word}*{box-sizing:border-box}img,svg,video,canvas{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}button{cursor:pointer}</style>${shim}`;

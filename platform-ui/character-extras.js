@@ -118,6 +118,18 @@
             </label>
             <button type="button" class="ce-btn primary" data-mem-extract>✨ 从最近对话一键提炼记忆</button>
           </div>
+          <div class="ce-bar" style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);gap:10px;">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" data-mem-auto> 🕒 定期自动提炼长期记忆
+            </label>
+            <select class="ce-select" data-mem-auto-every style="padding:4px 8px;font-size:12px;">
+              <option value="6">每 6 轮对话</option>
+              <option value="10" selected>每 10 轮对话</option>
+              <option value="15">每 15 轮对话</option>
+              <option value="20">每 20 轮对话</option>
+            </select>
+            <small data-mem-auto-hint style="font-size:11.5px;opacity:.72;margin-left:auto;">开启后在后台无感提炼，不阻塞聊天</small>
+          </div>
           <form class="ce-form" data-mem-form>
             <select class="ce-select" data-mem-kind>
               <option value="event">重要剧情</option>
@@ -144,6 +156,25 @@
 
     function render(data) {
       q('[data-mem-enabled]').checked = data.enabled !== false;
+      const autoCb = q('[data-mem-auto]');
+      const autoSel = q('[data-mem-auto-every]');
+      const autoHint = q('[data-mem-auto-hint]');
+      if (autoCb) autoCb.checked = Boolean(data.autoExtract);
+      if (autoSel) {
+        const v = String(data.autoExtractEvery || 10);
+        if ([...autoSel.options].some((o) => o.value === v)) autoSel.value = v;
+        autoSel.disabled = !data.autoExtract;
+      }
+      if (autoHint) {
+        if (data.lastExtractedAt) {
+          const d = new Date(data.lastExtractedAt);
+          const hh = String(d.getHours()).padStart(2, '0');
+          const mm = String(d.getMinutes()).padStart(2, '0');
+          autoHint.textContent = `上次提炼：${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
+        } else {
+          autoHint.textContent = data.autoExtract ? `已开启（每 ${data.autoExtractEvery || 10} 轮后台自动提炼）` : '开启后在后台无感提炼，不阻塞聊天';
+        }
+      }
       const list = q('[data-mem-list]');
       list.replaceChildren();
       const items = data.items || [];
@@ -194,6 +225,17 @@
         setStatus(res.enabled ? '已开启本角色长期记忆自动注入' : '已暂停本角色长期记忆注入', 'ok');
       } catch (e) { setStatus(e.message, 'err'); }
     };
+    const saveAutoExtractConfig = async () => {
+      try {
+        const autoExtract = q('[data-mem-auto]').checked;
+        const autoExtractEvery = Number(q('[data-mem-auto-every]').value) || 10;
+        const res = await callCharApi('memory', { id: botId, op: 'autoConfig', autoExtract, autoExtractEvery });
+        render(res);
+        setStatus(res.autoExtract ? `✅ 已开启定期自动提炼（每 ${res.autoExtractEvery} 轮对话后台自动提炼）` : '已关闭定期自动提炼，仍可随时手动一键提炼', 'ok');
+      } catch (e) { setStatus(e.message, 'err'); }
+    };
+    q('[data-mem-auto]').onchange = saveAutoExtractConfig;
+    q('[data-mem-auto-every]').onchange = saveAutoExtractConfig;
     q('[data-mem-form]').onsubmit = async (e) => {
       e.preventDefault();
       const summary = q('[data-mem-text]').value.trim();
