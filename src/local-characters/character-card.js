@@ -174,9 +174,8 @@ export function applyRegexScripts(text, scripts, opts = {}) {
           .replace(/\{\{match\}\}/gi, () => matched)
           .replace(/\{\{user\}\}/gi, () => userName)
           .replace(/\{\{char\}\}/gi, () => charName)
-          .replace(/\$(?:\$|&|(\d{1,2}))/g, (tok, idx) => {
+          .replace(/\$(?:\$|(\d{1,2}))/g, (tok, idx) => {
             if (tok === '$$') return '$';
-            if (tok === '$&') return matched;
             const n = Number(idx) - 1;
             return n >= 0 && n < groups.length ? String(groups[n] ?? '') : '';
           });

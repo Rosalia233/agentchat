@@ -668,9 +668,8 @@
               .replace(/\{\{match\}\}/gi,()=>matched)
               .replace(/\{\{user\}\}/gi,()=>userName)
               .replace(/\{\{char\}\}/gi,()=>charName)
-              .replace(/\$(?:\$|&|(\d{1,2}))/g,(tok,idx)=>{
+              .replace(/\$(?:\$|(\d{1,2}))/g,(tok,idx)=>{
                 if(tok==='$$')return '$';
-                if(tok==='$&')return matched;
                 const n=Number(idx)-1;
                 return n>=0&&n<groups.length?String(groups[n]??''):'';
               });
@@ -716,7 +715,9 @@
         const htmlPart=t.slice(startM.index,lastEnd).trim();
         const after=t.slice(lastEnd).trim();
         if(before)out.push({type:'text',content:before});
-        if(htmlPart)out.push({type:'html',content:htmlPart});
+        // 跳过卡片末尾用于透传槽位的 0px 空壳 div（如 <div data-bbi-relay="" style="...height:0..."></div>），避免渲染成一整块空黑框
+        const isEmptyZeroDiv=/^<div\b[^>]*style=["'][^"']*height\s*:\s*0(?:px)?\b[^"']*["'][^>]*>(?:\s*<div\b[^>]*>\s*<\/div>)*\s*<\/div>$/i.test(htmlPart);
+        if(htmlPart&&!isEmptyZeroDiv)out.push({type:'html',content:htmlPart});
         if(after)out.push({type:'text',content:after});
       }
       return out.length?out:[{type:'text',content:raw}];
