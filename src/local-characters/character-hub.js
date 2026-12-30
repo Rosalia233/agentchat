@@ -916,7 +916,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     const params=new URLSearchParams({page:String(page)});
     if(query)params.set('query',query);
     if(tags)params.set('tags',tags);
-    if(['download_count','star_count','rating'].includes(sort))params.set('sort','popular');
+    // Character Tavern's sort=popular ignores query search on SSR; apply it only for tag/browse feeds without query
+    if(!query&&['download_count','star_count','rating'].includes(sort))params.set('sort','popular');
     let resp;
     try{
       resp=await fetchImpl(`https://character-tavern.com/search/cards?${params.toString()}`,{

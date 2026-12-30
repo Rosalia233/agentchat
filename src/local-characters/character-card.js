@@ -1,5 +1,6 @@
 // SillyTavern PNG cards. Only inert text fields cross this boundary. Never
 // execute extensions, load external assets or copy the metadata into avatars.
+import { inflateSync } from 'node:zlib';
 const signature=Buffer.from([137,80,78,71,13,10,26,10]);
 const MAX_PNG=8*1024*1024;
 const MAX_JSON=2*1024*1024;
@@ -82,9 +83,59 @@ function normalize(json) {
   const greetings=Array.isArray(data.alternate_greetings)?data.alternate_greetings:[];
   if(greetings.length>256)invalid('备用开场白超过 256 条，请精简后重试');
   const alternate_greetings=[...new Set(greetings.map(v=>field(v)).filter(Boolean))];
+  const tags=Array.isArray(data.tags)?data.tags.slice(0,32).map(t=>field(typeof t==='string'?t:'',48)).filter(Boolean):[];
   return {alternate_greetings,spec:json.spec,name:field(data.name,96),description:field(data.description),personality:field(data.personality),
     scenario:field(data.scenario),first_mes:field(data.first_mes),mes_example:field(data.mes_example,65000),
+    tags,creator:field(data.creator,96),creator_notes:field(data.creator_notes,2000),
     character_book:{name:field(data.character_book?.name,180),entries}};
+}
+
+function decodePngTextChunk(type,payload){
+  const sep=payload.indexOf(0);
+  if(sep<=0||sep>=80)return null;
+  const key=payload.subarray(0,sep).toString('latin1').toLowerCase();
+  const isCardKey=key==='chara'||key==='ccv3';
+  const maxOut=MAX_JSON+2*1024*1024;
+  if(type==='tEXt'){
+    return{key,text:payload.subarray(sep+1).toString('latin1')};
+  }
+  if(type==='zTXt'){
+    if(sep+2>payload.length||payload[sep+1]!==0){
+      if(isCardKey)invalid('角色卡压缩格式不支持');
+      return null;
+    }
+    try{
+      const out=inflateSync(payload.subarray(sep+2),{maxOutputLength:maxOut});
+      return{key,text:out.toString('latin1')};
+    }catch{
+      if(isCardKey)invalid('角色卡压缩数据损坏或过大');
+      return null;
+    }
+  }
+  if(type==='iTXt'){
+    if(sep+3>payload.length)return null;
+    const compFlag=payload[sep+1];
+    const compMethod=payload[sep+2];
+    const nul2=payload.indexOf(0,sep+3);
+    if(nul2<0)return null;
+    const nul3=payload.indexOf(0,nul2+1);
+    if(nul3<0)return null;
+    const raw=payload.subarray(nul3+1);
+    if(compFlag===1){
+      if(compMethod!==0){
+        if(isCardKey)invalid('角色卡压缩格式不支持');
+        return null;
+      }
+      try{
+        return{key,text:inflateSync(raw,{maxOutputLength:maxOut}).toString('utf8')};
+      }catch{
+        if(isCardKey)invalid('角色卡压缩数据损坏或过大');
+        return null;
+      }
+    }
+    return{key,text:raw.toString('utf8')};
+  }
+  return null;
 }
 
 export function parseCharacterPng(input) {
@@ -104,13 +155,15 @@ export function parseCharacterPng(input) {
       if(!w||!h||w>8192||h>8192||w*h>20000000)invalid('角色头像尺寸超出限制');
     }
     if(type==='IDAT' && len)image=true;
-    if(type==='tEXt'){
-      const sep=payload.indexOf(0);
-      const key=sep>0 && sep<80 ? payload.toString('latin1',0,sep).toLowerCase() : '';
-      if(key==='chara'||key==='ccv3') {
-        if(records.has(key))invalid('角色卡包含重复字段');
-        records.set(key,payload.toString('latin1',sep+1));
-      }else if(key && !records.has(key)) records.set(key,payload.toString('latin1',sep+1));
+    if(type==='tEXt'||type==='zTXt'||type==='iTXt'){
+      const decoded=decodePngTextChunk(type,payload);
+      if(decoded){
+        const {key,text}=decoded;
+        if(key==='chara'||key==='ccv3'){
+          if(records.has(key))invalid('角色卡包含重复字段');
+          records.set(key,text);
+        }else if(key&&!records.has(key))records.set(key,text);
+      }
     }
     if(['IHDR','PLTE','tRNS','IDAT','IEND'].includes(type))avatar.push(png.subarray(pos,end+4));
     pos=end+4;

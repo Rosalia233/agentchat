@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { cardPng } from '../../scripts/fixtures/character-png.mjs';
 import { parseCharacterPng, CharacterError } from './character-card.js';
 import { createCharacterHub } from './character-hub.js';
@@ -218,6 +219,7 @@ test('community search supports Chinese filters, Character Tavern SSR without /a
     ]}});
    }
    if(u.hostname==='character-tavern.com'&&u.pathname==='/search/cards'){
+    if(u.searchParams.get('query'))assert.equal(u.searchParams.get('sort'),null,'CT sort=popular must not override SSR query');
     if(u.searchParams.get('tags')==='anime'){
      return new Response(ctHtml([{path:'ak/sakura',name:'&quot;樱&quot;',tag:'Anime &amp; Slice of Life',author:'ak',tok:'1,200'}]),{status:200});
     }
@@ -271,4 +273,36 @@ test('community search supports Chinese filters, Character Tavern SSR without /a
  assert.equal(impChub.bot.name,'ChubImported');
  await assert.rejects(()=>hub.importFromChub('one',{communityUrl:'https://realm.risuai.net/character/abc'}),CharacterError);
  await assert.rejects(()=>hub.importFromChub('one',{communityUrl:'https://evil.example.com/a/b.png'}),CharacterError);
+});
+
+test('PNG supports zTXt and iTXt character chunks and rejects corrupted compressed card chunks',()=>{
+  const basePng=cardPng({version:3,key:'ccv3',data:{name:'压缩卡',tags:['二次元','中文'],creator:'测试作者'}});
+  const {avatar,card:origCard}=parseCharacterPng(basePng);
+  assert.deepEqual(origCard.tags,['二次元','中文']);
+  assert.equal(origCard.creator,'测试作者');
+  const rawJson=Buffer.from(JSON.stringify({
+    spec:'chara_card_v3',spec_version:'3.0',
+    data:{name:'压缩卡',description:'desc',personality:'p',scenario:'s',first_mes:'hi',mes_example:'ex',tags:['国风']},
+  }),'utf8').toString('base64');
+  const crc32=(buf)=>{let c=0xffffffff;for(const b of buf){c^=b;for(let j=0;j<8;j++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);}return (c^0xffffffff)>>>0;};
+  const makeChunk=(type,data)=>{
+    const t=Buffer.from(type,'latin1');
+    const len=Buffer.alloc(4);len.writeUInt32BE(data.length,0);
+    const crc=Buffer.alloc(4);crc.writeUInt32BE(crc32(Buffer.concat([t,data])),0);
+    return Buffer.concat([len,t,data,crc]);
+  };
+  const iendStart=avatar.length-12;
+  const zPayload=Buffer.concat([Buffer.from('ccv3\0','latin1'),Buffer.from([0]),zlib.deflateSync(Buffer.from(rawJson,'latin1'))]);
+  const zPng=Buffer.concat([avatar.subarray(0,iendStart),makeChunk('zTXt',zPayload),avatar.subarray(iendStart)]);
+  const zParsed=parseCharacterPng(zPng);
+  assert.equal(zParsed.card.name,'压缩卡');
+  assert.deepEqual(zParsed.card.tags,['国风']);
+  assert.ok(!zParsed.avatar.includes('zTXt'));
+
+  const iPayload=Buffer.concat([Buffer.from('chara\0','latin1'),Buffer.from([1,0,0,0]),zlib.deflateSync(Buffer.from(rawJson,'utf8'))]);
+  const iPng=Buffer.concat([avatar.subarray(0,iendStart),makeChunk('iTXt',iPayload),avatar.subarray(iendStart)]);
+  assert.equal(parseCharacterPng(iPng).card.name,'压缩卡');
+
+  const badZ=Buffer.concat([avatar.subarray(0,iendStart),makeChunk('zTXt',Buffer.from('chara\0\0badbytes','latin1')),avatar.subarray(iendStart)]);
+  assert.throws(()=>parseCharacterPng(badZ),CharacterError);
 });

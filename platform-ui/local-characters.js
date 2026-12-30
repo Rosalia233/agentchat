@@ -1157,7 +1157,7 @@
         if(end>bytes.length)return bytes;
         const type=String.fromCharCode(bytes[pos+4],bytes[pos+5],bytes[pos+6],bytes[pos+7]);
         let key='';
-        if(type==='tEXt'&&len>1){
+        if((type==='tEXt'||type==='zTXt'||type==='iTXt')&&len>1){
           let sep=-1;
           const maxSep=Math.min(len,80);
           for(let i=0;i<maxSep;i++){if(bytes[pos+8+i]===0){sep=i;break;}}
