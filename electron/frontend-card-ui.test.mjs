@@ -195,7 +195,7 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
       if (!fsBtn) return { hasBtn: false };
       fsBtn.click();
       await nap(180);
-      const ov = document.querySelector('#ac-characters [data-game-fs-overlay]');
+      const ov = document.querySelector('[data-game-fs-overlay]');
       const fsFrame = ov?.querySelector('iframe.ac-card-sandbox');
       const beforeToken = ov?.querySelector('.ac-card-sandbox-wrap.is-fullscreen')?.dataset?.sandboxToken || '';
       const beforeChats = window.cardApiCalls.filter(c => c.action === 'chat').length;
@@ -220,7 +220,7 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
         swapped: Boolean(beforeToken && afterToken && afterToken !== beforeToken),
         sentText: window.cardApiCalls.filter(c => c.action === 'chat').at(-1)?.body?.text || '',
         fsOverflow,
-        closedAfterExit: !document.querySelector('#ac-characters [data-game-fs-overlay]'),
+        closedAfterExit: !document.querySelector('[data-game-fs-overlay]'),
       };
     `);
     assert.equal(fsResult.hasBtn, true, 'frontend card should have fullscreen button');

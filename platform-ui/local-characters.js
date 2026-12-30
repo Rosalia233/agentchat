@@ -168,7 +168,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=hf8cac62d';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h7cb9abf1';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -1028,7 +1028,8 @@ attachHeightObserver();
         syncGameFullscreenHud();
       };
       gameFs={overlay,stage,hudTitle,hudStatus,hudStop,hudForm,hudInput,hudSend,activeToken:'',activeBotId:bot.id,lastRenderedKey:'',onKey};
-      dialog.append(overlay);
+      // 私聊嵌入模式（.card-private）位于 main.conversation 的独立 stacking context 内，挂到 document.body 才能彻底盖住左侧栏；弹窗模式（showModal）挂在 dialog 内以留在 Top Layer
+      (dialog.classList.contains('card-private')?document.body:dialog).append(overlay);
       syncGameFullscreenHud();
       if(initialHtml){
         mountGameFullscreenFrame({kind:'html',key:'init:'+initialHtml.length+':'+initialHtml.slice(0,60),html:initialHtml,ctx:initialCtx||{}});
