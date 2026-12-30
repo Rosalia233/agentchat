@@ -523,6 +523,12 @@
           history(bot.messages);
           return `已切换到场景 ${swipeId+1}`;
         });
+        return;
+      }
+      if(data.type==='setVars'){
+        if(!bot||!data.data||typeof data.data!=='object'||Array.isArray(data.data))return;
+        bot.variables=data.data;
+        call('chat',{id:bot.id,setVariables:data.data}).catch(()=>{});
       }
     }
     window.addEventListener('message',onSandboxMessage);
@@ -591,7 +597,7 @@
     function splitFrontendHtmlSegments(text){
       const raw=String(text||'');
       if(!raw)return [{type:'text',content:''}];
-      const fenceRe=/```(?:html|htm)\s*\r?\n([\s\S]*?)```/gi;
+      const fenceRe=/```(?:html|htm|text|txt)?\s*\r?\n([\s\S]*?)```/gi;
       const chunks=[];
       let last=0;
       for(const m of raw.matchAll(fenceRe)){
@@ -634,6 +640,7 @@
         messageText:String(ctx?.rawText||'').slice(0,32000),
         swipes:Array.isArray(ctx?.swipes)?ctx.swipes.slice(0,64).map(x=>String(x||'').slice(0,32000)):[String(ctx?.rawText||'').slice(0,32000)],
         swipeId:Number.isInteger(ctx?.swipeId)?ctx.swipeId:0,
+        variables:(ctx?.variables&&typeof ctx.variables==='object'&&!Array.isArray(ctx.variables))?ctx.variables:{},
       });
       const cdnHosts='https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com';
       const csp=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' ${cdnHosts}; style-src 'unsafe-inline' https:; img-src data: https: blob:; font-src data: https:; media-src data: https: blob:; connect-src ${cdnHosts}; form-action 'none';`;
@@ -643,18 +650,58 @@
       const shim=`<script>(function(){
 const C=${snap};
 const post=(type,extra)=>{try{window.parent.postMessage(Object.assign({__acCard:1,token:C.token,type},extra||{}),'*');}catch{}};
-let lastH=0,raf=0;
-function reportHeight(){
-  raf=0;
-  try{
-    const root=document.getElementById('ac-sandbox-root')||document.body;
-    const h=Math.max(root?root.scrollHeight:0,document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);
-    if(h>0&&Math.abs(h-lastH)>=2){lastH=h;post('resize',{height:h+6});}
-  }catch{}
-}
-function scheduleReport(){if(!raf)raf=requestAnimationFrame(reportHeight);}
-const memVars={};
+// Opaque-origin sandbox throws SecurityError on window.localStorage/sessionStorage; polyfill in-memory Storage so Vue/RPG cards never crash while remaining 100% isolated from host storage.
+(function ensureMemStorage(){
+  const makeMem=()=>{
+    const store=new Map();
+    return {
+      get length(){return store.size;},
+      key:(i)=>Array.from(store.keys())[i]??null,
+      getItem:(k)=>store.has(String(k))?store.get(String(k)):null,
+      setItem:(k,v)=>{store.set(String(k),String(v));},
+      removeItem:(k)=>{store.delete(String(k));},
+      clear:()=>{store.clear();},
+    };
+  };
+  for(const name of ['localStorage','sessionStorage']){
+    try{void window[name];}
+    catch{try{Object.defineProperty(window,name,{value:makeMem(),configurable:true,writable:true});}catch{}}
+  }
+})();
+const clone=(v)=>{try{return JSON.parse(JSON.stringify(v??{}));}catch{return {};}};
+let statData=clone(C.variables);
 const evMap={};
+function deepMerge(dst,src){
+  if(!src||typeof src!=='object'||Array.isArray(src))return dst;
+  for(const k of Object.keys(src)){
+    if(k==='__proto__'||k==='constructor'||k==='prototype')continue;
+    const sv=src[k];
+    if(sv&&typeof sv==='object'&&!Array.isArray(sv)&&dst[k]&&typeof dst[k]==='object'&&!Array.isArray(dst[k])){
+      deepMerge(dst[k],sv);
+    }else{dst[k]=clone(sv);}
+  }
+  return dst;
+}
+function getPath(obj,p,def){
+  const parts=String(p||'').split('.').filter(Boolean);
+  let cur=obj;
+  for(const k of parts){if(cur==null||typeof cur!=='object')return def;cur=cur[k];}
+  return cur===undefined?def:cur;
+}
+function setPath(obj,p,val){
+  const parts=String(p||'').split('.').filter(Boolean);
+  if(!parts.length)return obj;
+  let cur=obj;
+  for(let i=0;i<parts.length-1;i++){
+    const k=parts[i];
+    if(k==='__proto__'||k==='constructor'||k==='prototype')return obj;
+    if(!cur[k]||typeof cur[k]!=='object')cur[k]={};
+    cur=cur[k];
+  }
+  const last=parts[parts.length-1];
+  if(last!=='__proto__'&&last!=='constructor'&&last!=='prototype')cur[last]=val;
+  return obj;
+}
 function parseSlash(raw){
   const parts=String(raw||'').split(/\\s*\\|\\s*/).map(s=>s.trim()).filter(Boolean);
   let pendingInput='';
@@ -675,8 +722,11 @@ function parseSlash(raw){
   }
 }
 window.triggerSlash=async function(cmd){parseSlash(cmd);return '';};
+window.getCurrentMessageId=()=>C.messageId;
+window.getLastMessageId=()=>C.lastMessageId;
+window.substitudeMacros=(s)=>String(s||'').replace(/\\{\\{user\\}\\}/gi,()=>C.userName).replace(/\\{\\{char\\}\\}/gi,()=>C.charName);
 window.getChatMessages=async function(range,opts){
-  const item={message_id:C.messageId,name:C.charName,is_user:false,message:C.messageText,swipe_id:C.swipeId};
+  const item={message_id:C.messageId,name:C.charName,is_user:false,message:C.messageText,swipe_id:C.swipeId,data:{stat_data:clone(statData)}};
   if(opts&&opts.include_swipe)item.swipes=C.swipes.slice();
   return [item];
 };
@@ -692,44 +742,115 @@ window.setChatMessage=async function(content,id,opts){
 window.setChatMessages=async function(arr,opts){
   if(Array.isArray(arr)&&arr[0]){
     const m=arr[0];
+    if(m.data&&m.data.stat_data){statData=clone(m.data.stat_data);post('setVars',{data:statData});}
     if(Number.isInteger(Number(m.swipe_id)))post('swipe',{swipeId:Number(m.swipe_id)});
   }
   return true;
 };
+window.getVariables=()=>({stat_data:clone(statData)});
+window.replaceVariables=(v)=>{
+  const next=v&&typeof v==='object'?(v.stat_data&&typeof v.stat_data==='object'?v.stat_data:v):{};
+  statData=clone(next);
+  post('setVars',{data:statData});
+  return {stat_data:clone(statData)};
+};
+window.insertOrAssignVariables=(v)=>{
+  const patch=v&&typeof v==='object'?(v.stat_data&&typeof v.stat_data==='object'?v.stat_data:v):{};
+  deepMerge(statData,patch);
+  post('setVars',{data:statData});
+  return {stat_data:clone(statData)};
+};
+window.Mvu={
+  getMvuData:()=>({stat_data:clone(statData),initialized_lorebooks:{}}),
+  replaceMvuData:async(data)=>{
+    const next=data&&typeof data==='object'?(data.stat_data&&typeof data.stat_data==='object'?data.stat_data:data):{};
+    statData=clone(next);
+    post('setVars',{data:statData});
+    return {stat_data:clone(statData)};
+  },
+  getRecordFromMvuData:(d,p,def)=>getPath(d?.stat_data||d||statData,p,def),
+  setRecordInMvuData:(d,p,v)=>{setPath(d?.stat_data||d||statData,p,v);return d;},
+  events:{VARIABLE_UPDATE_ENDED:'mvu_variable_update_ended'},
+};
+window.waitGlobalInitialized=async function(name){
+  if(name&&window[name])return window[name];
+  return window.Mvu;
+};
+window.eventOn=(k,fn)=>{if(typeof fn==='function')(evMap[k]=evMap[k]||[]).push(fn);};
+window.eventOnce=(k,fn)=>{if(typeof fn==='function'){const w=(...a)=>{evMap[k]=(evMap[k]||[]).filter(x=>x!==w);fn(...a);};(evMap[k]=evMap[k]||[]).push(w);}};
+window.eventEmit=(k,...a)=>{(evMap[k]||[]).forEach(fn=>{try{fn(...a);}catch{}});};
+window.eventRemoveListener=(k,fn)=>{evMap[k]=(evMap[k]||[]).filter(x=>x!==fn);};
 window.toastr={
   success:(s)=>post('echo',{text:String(s||'')}),
   info:(s)=>post('echo',{text:String(s||'')}),
   warning:(s)=>post('echo',{text:String(s||'')}),
   error:(s)=>post('echo',{text:String(s||'')}),
 };
+if(typeof window._==='undefined'){
+  window._={get:getPath,set:setPath,cloneDeep:clone,merge:deepMerge};
+}
 window.TavernHelper={
   triggerSlash:window.triggerSlash,
-  getCurrentMessageId:()=>C.messageId,
-  getLastMessageId:()=>C.lastMessageId,
+  getCurrentMessageId:window.getCurrentMessageId,
+  getLastMessageId:window.getLastMessageId,
   getChatMessages:window.getChatMessages,
   setChatMessage:window.setChatMessage,
   setChatMessages:window.setChatMessages,
-  substitudeMacros:(s)=>String(s||'').replace(/\\{\\{user\\}\\}/gi,()=>C.userName).replace(/\\{\\{char\\}\\}/gi,()=>C.charName),
-  getVariables:()=>Object.assign({},memVars),
-  replaceVariables:(v)=>{if(v&&typeof v==='object')Object.assign(memVars,v);return Object.assign({},memVars);},
-  eventOn:(k,fn)=>{if(typeof fn==='function')(evMap[k]=evMap[k]||[]).push(fn);},
-  eventEmit:(k,...a)=>{(evMap[k]||[]).forEach(fn=>{try{fn(...a);}catch{}});},
+  substitudeMacros:window.substitudeMacros,
+  getVariables:window.getVariables,
+  replaceVariables:window.replaceVariables,
+  insertOrAssignVariables:window.insertOrAssignVariables,
+  eventOn:window.eventOn,
+  eventOnce:window.eventOnce,
+  eventEmit:window.eventEmit,
+  eventRemoveListener:window.eventRemoveListener,
 };
 window.ST=window.SillyTavern={
   triggerSlash:window.triggerSlash,
-  getContext:()=>({name1:C.userName,name2:C.charName,chat:[{mes:C.messageText,swipes:C.swipes.slice(),swipe_id:C.swipeId}]}),
+  getContext:()=>({
+    name1:C.userName,
+    name2:C.charName,
+    chat:[{mes:C.messageText,swipes:C.swipes.slice(),swipe_id:C.swipeId,variables:[{stat_data:clone(statData)}]}],
+    extensionSettings:{EjsTemplate:{enabled:true}},
+  }),
 };
-if(typeof ResizeObserver!=='undefined'){
-  const ro=new ResizeObserver(scheduleReport);
-  document.addEventListener('DOMContentLoaded',()=>{
-    if(document.body)ro.observe(document.body);
-    const root=document.getElementById('ac-sandbox-root');
-    if(root)ro.observe(root);
-    scheduleReport();
-  });
+function attachHeightObserver(){
+  let lastH=0,raf=0;
+  function reportHeight(){
+    raf=0;
+    try{
+      const root=document.getElementById('app')||document.getElementById('ac-sandbox-root')||document.body;
+      const h=Math.max(root?root.scrollHeight:0,document.body?document.body.scrollHeight:0,document.documentElement?document.documentElement.scrollHeight:0);
+      if(h>0&&Math.abs(h-lastH)>=2){lastH=h;post('resize',{height:h+8});}
+    }catch{}
+  }
+  function scheduleReport(){if(!raf)raf=requestAnimationFrame(reportHeight);}
+  if(typeof ResizeObserver!=='undefined'){
+    const ro=new ResizeObserver(scheduleReport);
+    const bind=()=>{
+      if(document.body)ro.observe(document.body);
+      const appEl=document.getElementById('app')||document.getElementById('ac-sandbox-root');
+      if(appEl)ro.observe(appEl);
+      scheduleReport();
+    };
+    if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bind,{once:true});
+    else bind();
+  }
+  window.addEventListener('load',()=>{scheduleReport();setTimeout(reportHeight,150);setTimeout(reportHeight,600);});
+  setTimeout(reportHeight,80);
+  setTimeout(reportHeight,400);
 }
-window.addEventListener('load',()=>{scheduleReport();setTimeout(reportHeight,150);});
-setTimeout(reportHeight,60);
+window.__acAttachHeightObserver=attachHeightObserver;
+// Preserve height observer when a card uses document.open() + document.write(fullHtml) + document.close()
+const origWrite=document.write.bind(document);
+document.write=function(...args){
+  const joined=args.join('');
+  if(/<\\/body>/i.test(joined)){
+    return origWrite(joined.replace(/<\\/body>/i,'<script>try{window.__acAttachHeightObserver&&window.__acAttachHeightObserver();}catch{}<\\/script></body>'));
+  }
+  return origWrite(...args);
+};
+attachHeightObserver();
 })();</script>`;
       const hasFullDoc=/<!doctype\s+html|<html\b/i.test(htmlFragment);
       const injectHead=`<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}html,body{margin:0;padding:0;background:transparent;color:var(--ac-text);font:13.5px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden;word-break:break-word}*{box-sizing:border-box}img,svg,video,canvas{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}button{cursor:pointer}</style>${shim}`;
@@ -815,6 +936,7 @@ setTimeout(reportHeight,60);
                 rawText:String(s||''),
                 swipes:msgSwipes,
                 swipeId:msgSwipeId,
+                variables:bot?.variables||{},
               }));
             }else if(seg.content.trim()){
               renderNativeMessageBody(el,seg.content.trim(),ctx);

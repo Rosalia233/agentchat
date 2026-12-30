@@ -410,4 +410,25 @@ test('frontend card parses regex_scripts, prompts, depth_prompt, preserves card 
   const prevAi=seenMessages.find(m=>m.role==='assistant'&&m.content.includes('第一轮回复'));
   assert.ok(prevAi,'previous assistant turn should be in prompt history');
   assert.equal(prevAi.content.includes('<st>HP:95</st>'),false,'promptOnly regex must strip old <st> block before sending to LLM');
+
+  // Verify MVU setVariables persistence, prompt injection, <UpdateVariable> parsing & prototype pollution guard
+  const setRes=await api('chat',{id:first.id,setVariables:{hero:{hp:100,gold:10}}});
+  assert.equal(setRes.status,200);
+  assert.deepEqual(setRes.payload.variables,{hero:{hp:100,gold:10}});
+
+  let seenVarsPrompt='';
+  const mvuModel=http.createServer(async(req,res)=>{
+    let body='';for await(const b of req)body+=b;
+    seenVarsPrompt=JSON.parse(body).messages.at(-1)?.content||'';
+    res.end(JSON.stringify({choices:[{message:{role:'assistant',content:"战斗结束。<UpdateVariable>\n_.set('hero.hp', 85)\n_.add('hero.gold', 50)\n_.set('__proto__.polluted', true)\n</UpdateVariable>"}}]}));
+  });
+  await new Promise(resolve=>mvuModel.listen(0,'127.0.0.1',resolve));
+  t.after(()=>mvuModel.close());
+  const mvuTurn=await api('chat',{id:first.id,text:'发起攻击',model:'mock',endpoint:'http://127.0.0.1:'+mvuModel.address().port+'/v1'});
+  assert.equal(mvuTurn.status,200);
+  assert.match(seenVarsPrompt,/当前 MVU 变量状态/);
+  assert.match(seenVarsPrompt,/"hp":100/);
+  const afterVars=(await api('detail',{id:first.id,view:'chat'})).payload.bot.variables;
+  assert.deepEqual(afterVars,{hero:{hp:85,gold:60}});
+  assert.equal(({}).polluted,undefined,'prototype pollution must be blocked');
 });

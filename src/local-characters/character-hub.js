@@ -31,6 +31,96 @@ const hash=value=>createHash('sha256').update(value).digest('hex');
 const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
   ? {endpoint:bot.cloud.endpoint,model:bot.cloud.model,hasApiKey:Boolean(bot.cloud.apiKey)}
   : null;
+const UNSAFE_VAR_KEYS=new Set(['__proto__','constructor','prototype']);
+function sanitizeVarObject(val,depth=0){
+  if(depth>12||val==null)return val??null;
+  if(typeof val==='string')return val.slice(0,16000);
+  if(typeof val==='number')return Number.isFinite(val)?val:0;
+  if(typeof val==='boolean')return val;
+  if(Array.isArray(val))return val.slice(0,256).map(x=>sanitizeVarObject(x,depth+1));
+  if(typeof val==='object'){
+    const out={};
+    let n=0;
+    for(const [k,v] of Object.entries(val)){
+      if(++n>256)break;
+      if(!k||UNSAFE_VAR_KEYS.has(k))continue;
+      out[k]=sanitizeVarObject(v,depth+1);
+    }
+    return out;
+  }
+  return null;
+}
+function setVarByPath(root,rawPath,value){
+  const parts=String(rawPath||'').split('.').map(s=>s.trim()).filter(Boolean);
+  if(!parts.length||parts.length>12||parts.some(p=>UNSAFE_VAR_KEYS.has(p)))return;
+  let cur=root;
+  for(let i=0;i<parts.length-1;i++){
+    const k=parts[i];
+    if(!cur[k]||typeof cur[k]!=='object'||Array.isArray(cur[k]))cur[k]={};
+    cur=cur[k];
+  }
+  cur[parts[parts.length-1]]=sanitizeVarObject(value);
+}
+function getVarByPath(root,rawPath){
+  const parts=String(rawPath||'').split('.').map(s=>s.trim()).filter(Boolean);
+  if(!parts.length||parts.some(p=>UNSAFE_VAR_KEYS.has(p)))return undefined;
+  let cur=root;
+  for(const k of parts){
+    if(cur==null||typeof cur!=='object')return undefined;
+    cur=cur[k];
+  }
+  return cur;
+}
+function unsetVarByPath(root,rawPath){
+  const parts=String(rawPath||'').split('.').map(s=>s.trim()).filter(Boolean);
+  if(!parts.length||parts.some(p=>UNSAFE_VAR_KEYS.has(p)))return;
+  let cur=root;
+  for(let i=0;i<parts.length-1;i++){
+    if(!cur[parts[i]]||typeof cur[parts[i]]!=='object')return;
+    cur=cur[parts[i]];
+  }
+  delete cur[parts[parts.length-1]];
+}
+function parseMvuValue(raw){
+  const s=String(raw||'').trim();
+  if(!s)return '';
+  try{return JSON.parse(s);}catch{}
+  if((s.startsWith("'")&&s.endsWith("'"))||(s.startsWith('"')&&s.endsWith('"')))return s.slice(1,-1);
+  if(s==='true')return true;
+  if(s==='false')return false;
+  if(s==='null')return null;
+  if(/^-?\d+(?:\.\d+)?$/.test(s))return Number(s);
+  return s;
+}
+function applyMvuVariableUpdates(baseVars,replyText){
+  const text=String(replyText||'');
+  const blocks=[...text.matchAll(/<(?:UpdateVariable(?:variable)?|update)>([\s\S]*?)<\/(?:UpdateVariable(?:variable)?|update)>/gi)];
+  if(!blocks.length)return null;
+  const next=sanitizeVarObject(baseVars&&typeof baseVars==='object'&&!Array.isArray(baseVars)?baseVars:{})||{};
+  let changed=false;
+  for(const m of blocks){
+    const body=String(m[1]||'');
+    for(const line of body.split(/\r?\n/)){
+      const s=line.trim();
+      if(!s||s.startsWith('//'))continue;
+      let op;
+      if((op=/^_\.set\(\s*['"]([^'"]+)['"]\s*,\s*([\s\S]+?)\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
+        setVarByPath(next,op[1],parseMvuValue(op[2]));
+        changed=true;
+      }else if((op=/^_\.add\(\s*['"]([^'"]+)['"]\s*,\s*(-?\d+(?:\.\d+)?)\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
+        const cur=Number(getVarByPath(next,op[1]))||0;
+        setVarByPath(next,op[1],cur+Number(op[2]));
+        changed=true;
+      }else if((op=/^_\.unset\(\s*['"]([^'"]+)['"]\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
+        unsetVarByPath(next,op[1]);
+        changed=true;
+      }
+    }
+  }
+  if(!changed)return null;
+  if(JSON.stringify(next).length>256*1024)return null;
+  return next;
+}
 const displayRegexScripts=bot=>Array.isArray(bot?.regex_scripts)
   ? bot.regex_scripts.filter(s=>s&&!s.disabled&&!s.promptOnly)
   : [];
@@ -390,6 +480,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     if(opts.view==='chat'){
       const p=pendingTurns.get(location(owner,id));
       return {ok:true,models:models(),bot:{...summary(b),custom:b.custom,regexScripts,
+        variables:b.variables&&typeof b.variables==='object'?b.variables:{},
         greetings:regexScripts.length?greetList:undefined,
         greetingsCount:greetList.length,greetingIndex,activeSessionId,sessions,
         ...(p?{pending:{userText:p.userText,partial:p.partial,startedAt:p.startedAt}}:{}),
@@ -397,7 +488,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     }
     const compact=opts.view==='settings';
 
-    return {ok:true,bot:{...summary(b),custom:b.custom,regexScripts,messages:b.messages,description:b.description,personality:b.personality,
+    return {ok:true,bot:{...summary(b),custom:b.custom,regexScripts,
+      variables:b.variables&&typeof b.variables==='object'?b.variables:{},
+      messages:b.messages,description:b.description,personality:b.personality,
       scenario:b.scenario,example:b.mes_example,greetings:greetList,greetingsCount:greetList.length,greetingIndex,activeSessionId,sessions,
       bookName:b.kbId?b.bookName:'',bookPreview:b.kbId?b.bookPreview:[],availableEntries:b.availableEntries,
       gallery:compact?names.map(name=>({name})):b.galleryNames?.length?JSON.parse(fs.readFileSync(location(owner,id)+'.gallery','utf8')):[],
@@ -550,6 +643,16 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         }
         fail('未知会话操作');
       }
+      // 0b) MVU 变量状态持久化（前端卡 Mvu.replaceMvuData / replaceVariables 写入）
+      if(input.setVariables&&typeof input.setVariables==='object'&&!Array.isArray(input.setVariables)){
+        const cleanVars=sanitizeVarObject(input.setVariables)||{};
+        if(JSON.stringify(cleanVars).length>256*1024)fail('变量状态超过 256 KB 上限',400);
+        bot.variables=cleanVars;
+        bot.updatedAt=Date.now();
+        if(!allowed())fail('授权已失效',403);
+        save(owner,bot);
+        return {ok:true,variables:bot.variables};
+      }
       // 1) 左右切换开场白或切换重刷出来的多版回复
       if(input.swipe!=null){
         const idx=Number(input.swipe);
@@ -691,8 +794,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           hitCount=matches.hits.length;
           if(hitCount)ragBlock='\n'+kb.formatRagInjectionBlock(matches.hits);
         }
-        if(ragBlock||memoryBlock){
-          promptTurnMsg.content=promptTurnText+memoryBlock+ragBlock+statusReminder;
+        const varsBlock=(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length)
+          ? `\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(bot.variables).slice(0,6000)}`
+          : '';
+        if(ragBlock||memoryBlock||varsBlock){
+          promptTurnMsg.content=promptTurnText+varsBlock+memoryBlock+ragBlock+statusReminder;
         }
       };
       if (model === 'cloud:custom' || model.startsWith('vault:')) {
@@ -861,6 +967,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         answer.image=Number(tag[1]);
         answer.content=answer.content.slice(0,tag.index).trim()||bot.galleryNames[answer.image-1];
       }
+      const nextVars=applyMvuVariableUpdates(bot.variables,answer.content);
+      if(nextVars)bot.variables=nextVars;
       bot.updatedAt=Date.now();
       if(isRegen&&prevAssistant){
         const existingSwipes=Array.isArray(prevAssistant.swipes)&&prevAssistant.swipes.length

@@ -25451,6 +25451,35 @@ export function createCollabRoutes({
       return true;
     }
 
+    if (action === 'rebind-member' && req.method === 'POST') {
+      if (!requireOwner()) return true;
+      const input = await body(req);
+      const memberId = String(input?.memberId || '');
+      const member = (room.members || []).find((m) => m.id === memberId);
+      if (!member) {
+        json(res, 404, { ok: false, error: '未找到该成员' });
+        return true;
+      }
+      try { stopPersonalAssistantTurn(room, ownerId); } catch {}
+      invalidateMemberSession(room, member.id, { reason: 'manual_cli_rebind' });
+      const assistantSlot = buildAssistantSessionKey({
+        roomId: room.id,
+        userId: ownerId,
+        memberId: member.id,
+        role: 'assistant',
+      });
+      invalidateMemberSession(room, assistantSlot, { reason: 'manual_cli_rebind' });
+      saveRooms();
+      const harnesses = await discoverHarnesses(ownerId, true);
+      json(res, 200, {
+        ok: true,
+        memberId: member.id,
+        harnesses,
+        message: '已重置 CLI 会话并重新扫描绑定，可立即发消息或点「测试」验证',
+      });
+      return true;
+    }
+
     if (action === 'test-member' && req.method === 'POST') {
       await discoverHarnesses(ownerId);
       const input = await body(req);

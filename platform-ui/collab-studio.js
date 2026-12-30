@@ -14077,6 +14077,7 @@
               <div class="cm-summary-sub">${esc(resolveMemberModelLabel(m))} · ${toolBadge}</div>
             </div>
             ${canReorder ? `<span class="cm-order-controls"><button type="button" class="cm-order-btn cm-move-up" title="上移" aria-label="上移" ${idx === 0 ? 'disabled' : ''}>↑</button><button type="button" class="cm-order-btn cm-move-down" title="下移" aria-label="下移" ${idx === draftMembers.length - 1 ? 'disabled' : ''}>↓</button></span>` : ''}
+            <button type="button" class="collab-btn sm cm-rebind" title="重置 CLI 会话并重新绑定（换账号或卡住不输出时点此恢复）">↻ 重连</button>
             <button type="button" class="collab-btn sm cm-test" title="测试这个成员能否正常回复">测试</button>
             <span class="cm-chevron">▾</span>
           </div>
@@ -14119,7 +14120,7 @@
         `;
 
         $('.cm-summary-row', card).onclick = (e) => {
-          if (e.target.closest('.cm-test, .cm-order-btn, .cm-drag-handle')) return;
+          if (e.target.closest('.cm-test, .cm-rebind, .cm-order-btn, .cm-drag-handle')) return;
           const next = studio.expandedMemberId === m.id ? '' : m.id;
           studio.expandedMemberId = next;
           listEl.querySelectorAll('.collab-member-card').forEach((el) => {
@@ -14614,6 +14615,27 @@
           const el = $('.cm-probe-result', card);
           if (el) el.textContent = text;
         };
+        const rebindBtn = $('.cm-rebind', card);
+        if (rebindBtn) {
+          rebindBtn.onclick = async () => {
+            rebindBtn.disabled = true;
+            rebindBtn.textContent = '重连中…';
+            try {
+              const res = await apiJson(`/api/collab/rooms/${encodeURIComponent(r.id)}/rebind-member`, {
+                method: 'POST',
+                body: JSON.stringify({ memberId: m.id }),
+                signal: AbortSignal.timeout(45000),
+              });
+              if (res?.harnesses) studio.harnesses = res.harnesses;
+              showToast(`「${m.name}」✅ 已刷新 CLI 并重新绑定会话`, 'ok', 4000);
+            } catch (err) {
+              showToast(`「${m.name}」重连失败：${err?.message || '请稍后重试'}`, 'error', 4500);
+            } finally {
+              rebindBtn.disabled = false;
+              rebindBtn.textContent = '↻ 重连';
+            }
+          };
+        }
         $('.cm-test', card).onclick = async () => {
           status('正在验证连接与工具回传…');
           syncCard();
