@@ -185,7 +185,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h18b8dfe3';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=he03c2e8a';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const dialog=document.createElement('dialog');
@@ -241,19 +241,15 @@
           <label class="ac-zh-toggle"><input type="checkbox" data-force-zh> 强制角色用简体中文回复（英文卡也能直接中文聊）</label>
           <label class="ac-zh-toggle"><input type="checkbox" data-story-guide checked> 开启剧情引导（状态栏下方提示 3 个下一步剧情方向）</label>
           <label class="ac-zh-toggle"><input type="checkbox" data-frontend-ui checked> 启用前端卡美化 / 交互面板（关闭后按纯文本显示）</label>
-          <details data-config><summary>模型接口设置（本机 / 云端 API）</summary>
-            <div class="ac-cfg-tabs" data-cfg-tabs>
-              <button type="button" class="ac-act-btn" data-cfg-tab="direct">本机 OpenAI 接口</button>
-              <button type="button" class="ac-act-btn" data-cfg-tab="cloud">☁ 云端 API 模型</button>
-            </div>
-            <p class="ac-cfg-remote-hint" data-cfg-remote-hint hidden></p>
-            <div data-direct><label>本机 OpenAI 接口<input class="lkb-input" data-endpoint placeholder="http://127.0.0.1:18088/v1"></label>
-              <label>模型名<input class="lkb-input" data-name maxlength="160"></label><button type="button" class="lkb-btn primary" data-save-model>保存本机模型</button></div>
-            <div data-cloud hidden>
-              <label>云端 API 地址（Base URL）<input class="lkb-input" data-cloud-endpoint placeholder="https://api.deepseek.com/v1"></label>
-              <label>API Key（仅保存在本机）<input class="lkb-input" type="password" data-cloud-key autocomplete="off" placeholder="sk-..."></label>
-              <label>云端模型名<input class="lkb-input" data-cloud-model maxlength="160" placeholder="deepseek-chat / gpt-4o-mini"></label>
-              <button type="button" class="lkb-btn primary" data-save-cloud>保存并使用云端模型</button>
+          <details data-config><summary>模型接口设置（OpenAI 兼容 / 本机 / 云端 API）</summary>
+            <div class="ac-cfg-body">
+              <p class="ac-cfg-remote-hint" data-cfg-remote-hint hidden></p>
+              <div data-api-form>
+                <label>API 地址（Base URL）<input class="lkb-input" data-cloud-endpoint placeholder="https://api.deepseek.com/v1 或 http://127.0.0.1:18088/v1"></label>
+                <label>API Key（仅存本机，本机接口可留空）<input class="lkb-input" type="password" data-cloud-key autocomplete="off" placeholder="sk-...（本机接口可留空）"></label>
+                <label>模型名<input class="lkb-input" data-cloud-model maxlength="160" placeholder="deepseek-chat / gpt-4o-mini / local"></label>
+                <button type="button" class="lkb-btn primary" data-save-cloud>保存并使用此接口</button>
+              </div>
             </div>
           </details>
           <details data-card-profile><summary>角色设定原文</summary><p data-profile></p></details>
@@ -490,6 +486,15 @@
       box.append(wrap);
     }
     const sandboxFrames=new Map();
+    const variableWrites=new Map();
+    function syncCardVariables(next,source){
+      if(!bot||!next||JSON.stringify(bot.variables)===JSON.stringify(next))return;
+      bot.variables=next;
+      for(const entry of sandboxFrames.values()){
+        if(entry===source||entry.botId!==bot.id||!entry.iframe.isConnected)continue;
+        entry.iframe.contentWindow?.postMessage({__acVars:1,data:next},'*');
+      }
+    }
     let sandboxSeq=0;
     let lastSandboxSendAt=0;
     let gameFs=null;
@@ -497,7 +502,7 @@
       const data=ev?.data;
       if(!data||data.__acCard!==1||typeof data.token!=='string')return;
       const entry=sandboxFrames.get(data.token);
-      if(!entry||!entry.iframe?.isConnected||ev.source!==entry.iframe.contentWindow)return;
+      if(!entry||entry.botId!==bot?.id||!entry.iframe?.isConnected||ev.source!==entry.iframe.contentWindow)return;
       if(data.type==='resize'){
         if(entry.fullscreen)return;
         const h=Number(data.height);
@@ -557,8 +562,12 @@
       }
       if(data.type==='setVars'){
         if(!bot||!data.data||typeof data.data!=='object'||Array.isArray(data.data))return;
-        bot.variables=data.data;
-        call('chat',{id:bot.id,setVariables:data.data}).catch(()=>{});
+        const id=bot.id;
+        syncCardVariables(data.data,entry);
+        const pending=(variableWrites.get(id)||Promise.resolve()).catch(()=>{}).then(()=>call('chat',{id,setVariables:data.data}));
+        variableWrites.set(id,pending);
+        pending.catch(()=>{if(bot?.id===id)status.textContent='角色进度未保存，请检查连接后重新保存。';})
+          .finally(()=>{if(variableWrites.get(id)===pending)variableWrites.delete(id);});
         return;
       }
       if(data.type==='cardStorage'){
@@ -710,7 +719,13 @@
       }
       return out.length?out:[{type:'text',content:raw}];
     }
+    // Some Tavern pages explicitly read parent.Mvu or parent.document for
+    // input. Only map these adapter lookups to the opaque frame's own APIs.
+    function bindCardAdapters(html){
+      return html.replace(/\bconst\s+win\s*=\s*window\.parent\s*\|\|\s*window\s*;(?=\s*(?:if\s*\(\s*typeof\s+win\.Mvu\b|const\s+targetDocument\s*=\s*\(win\s*&&\s*win\.document\)))/g,'const win = window;');
+    }
     function buildSandboxSrcdoc(htmlFragment,token,ctx){
+      htmlFragment=bindCardAdapters(htmlFragment);
       const isLight=document.documentElement.dataset.theme==='light'||document.body.classList.contains('light');
       const safeJson=(v)=>JSON.stringify(v).replace(/<\//g,'<\\/');
       const snap=safeJson({
@@ -759,6 +774,11 @@ let rawSeq=0;
 function onRawResponse(ev){
   if(ev.source!==window.parent)return;
   const d=ev&&ev.data;
+  if(d?.__acVars===1&&d.data&&typeof d.data==='object'){
+    statData=clone(d.data);
+    window.eventEmit?.('mvu_variable_update_ended',{stat_data:clone(statData)});
+    return;
+  }
   if(!d||d.__acCardResp!==1||!pendingRaw.has(d.reqId))return;
   const p=pendingRaw.get(d.reqId);
   pendingRaw.delete(d.reqId);
@@ -1014,11 +1034,11 @@ document.open=function(...args){
 // Preserve height observer when a card uses document.open() + document.write(fullHtml) + document.close()
 const origWrite=document.write.bind(document);
 document.write=function(...args){
-  const joined=args.join('');
+  const joined=(${bindCardAdapters.toString()})(args.join(''));
   if(/<\\/body>/i.test(joined)){
     return origWrite(joined.replace(/<\\/body>/i,'<script>try{window.__acAttachHeightObserver&&window.__acAttachHeightObserver();}catch{}<\\/script></body>'));
   }
-  return origWrite(...args);
+  return origWrite(joined);
 };
 attachHeightObserver();
 })();</script>`;
@@ -1071,7 +1091,7 @@ attachHeightObserver();
       iframe.setAttribute('referrerpolicy','no-referrer');
       iframe.setAttribute('title',isFs?'角色卡全屏游戏画面':'角色卡交互面板');
       iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,{...ctx,cardStorage:readCardStorage(bot?.id)});
-      sandboxFrames.set(token,{iframe,fullscreen:isFs});
+      sandboxFrames.set(token,{iframe,fullscreen:isFs,botId:bot?.id});
       if(!isFs){
         const fsBtn=document.createElement('button');
         fsBtn.type='button';
@@ -1367,7 +1387,7 @@ attachHeightObserver();
           if(pollingPartial||entry.aborted||!inFlightChats.has(targetBotId)||document.hidden)return;
           pollingPartial=true;
           try{
-            const snap=await request('detail',{id:targetBotId,view:'chat'});
+            const snap=await request('detail',{id:targetBotId,view:'chat',syncOnly:true,partialOnly:true});
             if(entry.aborted||!inFlightChats.has(targetBotId))return;
             const part=String(snap?.bot?.pending?.partial||'');
             if(part&&part!==entry.partial){
@@ -1385,6 +1405,9 @@ attachHeightObserver();
         },1200);
       }
       const runSend=async()=>{
+        const saving=variableWrites.get(targetBotId);
+        if(saving)await saving;
+        ctrl.signal.throwIfAborted();
         if(customChanged&&!remote())await saveModel('');
         const useStream=!remote();
         let lastPaint=0;
@@ -1416,10 +1439,11 @@ attachHeightObserver();
           contact.preview=finalMessages.at(-1)?.content.slice(0,70);
           redraw();
         }
-        rememberChat({...targetBot,messages:finalMessages});
+        rememberChat({...targetBot,messages:finalMessages,...(result.variables?{variables:result.variables}:{})});
         if(isViewing()){
           const activeBot=current.getBot();
           if(activeBot){
+            if(result.variables)current.syncCardVariables(result.variables);
             activeBot.messages=finalMessages;
             if(result.delta&&activeBot.more)current.dialog.querySelector('[data-earlier]').hidden=false;
           }
@@ -1660,26 +1684,17 @@ attachHeightObserver();
     }
     const managed=id=>/^(group|pipe|slot|engine|cli|vault):/.test(id);
     const isCloud=id=>id==='cloud:custom';
-    let activeCfgTab='direct';
-    function applyCfgTab(tab){
-      activeCfgTab=tab==='cloud'?'cloud':'direct';
+    function syncApiCfgView(){
       const isRem=remote();
-      q('[data-cfg-tabs]').hidden=isRem;
-      q('[data-cfg-remote-hint]').hidden=!isRem;
-      if(isRem){
-        q('[data-direct]').hidden=true;
-        q('[data-cloud]').hidden=true;
+      const hint=q('[data-cfg-remote-hint]');
+      const form=q('[data-api-form]');
+      if(hint)hint.hidden=!isRem;
+      if(form)form.hidden=isRem;
+      if(isRem&&hint){
         const curLabel=model.selectedOptions[0]?.textContent||bot?.model||'电脑默认模型';
-        q('[data-cfg-remote-hint]').textContent=`当前使用：${curLabel}。本机接口地址与云端 API Key 仅保存在电脑本机；在电脑端配置保存后，手机端可直接在上方「模型」下拉框切换使用。`;
-      }else{
-        q('[data-direct]').hidden=activeCfgTab!=='direct';
-        q('[data-cloud]').hidden=activeCfgTab!=='cloud';
-        q('[data-cfg-tab="direct"]')?.classList.toggle('is-active',activeCfgTab==='direct');
-        q('[data-cfg-tab="cloud"]')?.classList.toggle('is-active',activeCfgTab==='cloud');
+        hint.textContent=`当前使用：${curLabel}。本机接口地址与云端 API Key 仅保存在电脑本机；在电脑端配置保存后，手机端可直接在上方「模型」下拉框切换使用。`;
       }
     }
-    q('[data-cfg-tab="direct"]').onclick=()=>applyCfgTab('direct');
-    q('[data-cfg-tab="cloud"]').onclick=()=>applyCfgTab('cloud');
     function renderSessionMenu(){
       const sel=q('[data-sessions]');
       const delBtn=q('[data-del-session]');
@@ -1754,25 +1769,22 @@ attachHeightObserver();
       const label=custom?.model&&custom.model!=='local'?custom.model:'电脑默认模型';
       model.replaceChildren(...choices.map(m=>new Option(m.name||m.id,m.id)));
       if(bot.cloud?.model)model.add(new Option('☁ 云端 · '+bot.cloud.model,'cloud:custom'));
-      if(!remote())model.add(new Option(bot.cloud?.model?'编辑云端模型 (OpenAI API)…':'☁ 配置云端模型 (OpenAI API)…','@cloud'));
+      if(!remote())model.add(new Option('⚙ 配置自定义 / 云端 OpenAI 接口…','@cloud'));
       if((!selected&&!usingCloud)||custom)model.add(new Option(label,(selected||usingCloud)?'@custom':''));
-      if(!remote())model.add(new Option('自定义本机模型…','@edit'));
       if(selected&&!choices.some(m=>m.id===bot.model))model.add(new Option('原模型已移除，请切换',bot.model));
       model.value=usingCloud?'cloud:custom':(selected?bot.model:'');
       model.title=model.selectedOptions[0]?.textContent||'';
-      q('[data-name]').value=custom?.model||'local';
-      q('[data-endpoint]').value=custom?.endpoint||'';
-      q('[data-cloud-endpoint]').value=bot.cloud?.endpoint||'';
-      q('[data-cloud-model]').value=bot.cloud?.model||'';
+      q('[data-cloud-endpoint]').value=(usingCloud?bot.cloud?.endpoint:(custom?.endpoint||bot.cloud?.endpoint))||'';
+      q('[data-cloud-model]').value=(usingCloud?bot.cloud?.model:(custom?.model||bot.cloud?.model))||'';
       q('[data-cloud-key]').value='';
-      q('[data-cloud-key]').placeholder=bot.cloud?.hasApiKey?'已保存密钥，留空则沿用':'sk-...';
+      q('[data-cloud-key]').placeholder=bot.cloud?.hasApiKey?'已保存密钥，留空则沿用':'sk-...（本机接口可留空）';
       q('[data-config]').hidden=false;
-      q('[data-config] summary').textContent='模型接口设置（本机 / 云端 API）';
-      applyCfgTab(usingCloud?'cloud':'direct');
+      q('[data-config] summary').textContent='模型接口设置（OpenAI 兼容 / 本机 / 云端 API）';
+      syncApiCfgView();
       customChanged=false;
     }
     async function saveModel(key){
-      const payload=key?{model:key}:{model:q('[data-name]').value.trim()||'local',endpoint:q('[data-endpoint]').value.trim()};
+      const payload=key?{model:key}:{model:q('[data-cloud-model]').value.trim()||'local',endpoint:q('[data-cloud-endpoint]').value.trim()};
       const saved=await call('model',{id:bot.id,...payload});
       Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom,cloud:saved.cloud});
       modelMenu();
@@ -1782,10 +1794,14 @@ attachHeightObserver();
       const endpoint=q('[data-cloud-endpoint]').value.trim();
       const cloudModel=q('[data-cloud-model]').value.trim();
       const apiKey=q('[data-cloud-key]').value.trim();
+      const isLoopback=!endpoint||/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(endpoint);
+      if(isLoopback&&!apiKey){
+        return await saveModel('');
+      }
       const saved=await call('model',{id:bot.id,cloud:true,endpoint,cloudModel,apiKey});
       Object.assign(bot,{model:saved.model,endpoint:saved.endpoint,custom:saved.custom,cloud:saved.cloud});
       modelMenu();
-      return '已保存云端模型 · '+cloudModel+'，下条消息生效';
+      return '已保存接口模型 · '+cloudModel+'，下条消息生效';
     }
     function show(item){
       bot=item;
@@ -1983,11 +1999,11 @@ attachHeightObserver();
       await refresh(data.bot);
       return data.reused?'已打开已有角色':'已添加到好友。在顶部选择模型即可聊天。';
     });
-    current={dialog,load,friend,close,getBot:()=>bot,renderHistory:history,syncStop:syncStopButton};
+    current={dialog,load,friend,close,getBot:()=>bot,syncCardVariables,renderHistory:history,syncStop:syncStopButton};
     q('[data-delete]').hidden=remote()||!!friend;
     if(q('[data-chub-entry]'))q('[data-chub-entry]').hidden=remote();
     if(remote()){
-      q('[data-direct]').hidden=true;
+      if(q('[data-api-form]'))q('[data-api-form]').hidden=true;
       q('.ac-card-library small:last-child').textContent='通过同账号连接电脑。请使用原始 PNG，角色和对话保存在电脑。';
     }
     if(q('[data-game-fs]'))q('[data-game-fs]').onclick=()=>enterGameFullscreen();
@@ -1998,21 +2014,16 @@ attachHeightObserver();
     pick.onchange=()=>{const f=pick.files[0];pick.value='';if(f)load(f);};
     bots.onchange=()=>run(async()=>show((await call('detail',{id:bots.value,view:'settings'})).bot));
     model.onchange=()=>{
-      if(model.value==='@edit'){
+      if(model.value==='@edit'||model.value==='@cloud'){
         model.value=isCloud(bot.model)?'cloud:custom':(managed(bot.model)?bot.model:'');
-        applyCfgTab('direct');q('[data-config]').open=true;q('[data-name]').focus();return;
-      }
-      if(model.value==='@cloud'){
-        model.value=isCloud(bot.model)?'cloud:custom':(managed(bot.model)?bot.model:'');
-        applyCfgTab('cloud');q('[data-config]').open=true;q('[data-cloud-endpoint]').focus();return;
+        syncApiCfgView();q('[data-config]').open=true;q('[data-cloud-endpoint]').focus();return;
       }
       run(async()=>{
         try{return await saveModel(model.value)}
         catch(e){modelMenu();throw e}
       });
     };
-    q('[data-direct]').oninput=()=>{customChanged=true};
-    q('[data-save-model]').onclick=()=>run(()=>saveModel(''));
+    if(q('[data-api-form]'))q('[data-api-form]').oninput=()=>{customChanged=true};
     q('[data-save-cloud]').onclick=()=>run(()=>saveCloudModel());
     const saveUserName=()=>run(async()=>{
       if(!bot)return;
@@ -2705,10 +2716,12 @@ attachHeightObserver();
       syncingBg=true;
       const targetId=bot.id;
       try{
-        const res=await request('detail',{id:targetId,view:'chat'});
+        const beforeVars=bot.variables;
+        const res=await request('detail',{id:targetId,view:'chat',syncOnly:true});
         if(isStashed||!alive()||!bot||bot.id!==targetId||inFlightChats.has(targetId))return;
         const nextMsgs=Array.isArray(res?.bot?.messages)?res.bot.messages:null;
         if(!nextMsgs)return;
+        if(res.bot.variables&&bot.variables===beforeVars&&!variableWrites.has(targetId))syncCardVariables(res.bot.variables);
         const remotePending=res?.bot?.pending||null;
         bot.pending=remotePending;
         syncStopButton();
@@ -2787,7 +2800,7 @@ attachHeightObserver();
       dialog.id='ac-characters';
       dialog.hidden=false;
       dialog.removeAttribute('data-stashed-card');
-      current={dialog,load,friend,close,getBot:()=>bot,renderHistory:history,syncStop:syncStopButton};
+      current={dialog,load,friend,close,getBot:()=>bot,syncCardVariables,renderHistory:history,syncStop:syncStopButton};
       if(innerWidth<760){
         document.body.classList.add('chat-open');
         if(!window.history.state?.chatOpen)window.history.pushState({chatOpen:true},'');
