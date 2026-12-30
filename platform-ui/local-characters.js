@@ -183,10 +183,14 @@
       try{st?.destroy();}catch{}
       stashedDialogs.delete(friend);
     }
-    if(!document.querySelector('link[data-local-kb-css]')){
+    const latestKbCss='/local-kb.css?v=hc8efeeb7';
+    const existingKbCss=document.querySelector('link[data-local-kb-css]');
+    if(!existingKbCss){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=hf5453bb5';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href=latestKbCss;css.dataset.localKbCss='true';
       document.head.append(css);
+    }else if(existingKbCss.getAttribute('href')!==latestKbCss){
+      existingKbCss.href=latestKbCss;
     }
     const dialog=document.createElement('dialog');
     dialog.id='ac-characters';
@@ -2313,11 +2317,11 @@ attachHeightObserver();
           <button type="button" class="lkb-btn" data-saves-close>关闭</button>
         </header>
         <div class="ac-saves-bar">
-          <input class="lkb-input" data-save-note maxlength="48" placeholder="可选备注（如：进入第二章前 / 捏完人后）…" autocomplete="off">
+          <input class="lkb-input" data-save-note maxlength="48" placeholder="输入存档备注（如：进入第二章前 / 捏完人后）…" autocomplete="off">
           <button type="button" class="lkb-btn primary" data-save-now>💾 手动存档</button>
         </div>
         <div class="ac-saves-hint">
-          <span>${bot.autoSave===false?'自动存档：已关闭（可在角色设置开启）':'🕒 每 5 分钟自动存档：已开启（独立槽位）'}</span>
+          <span class="ac-saves-auto-dot${bot.autoSave===false?' is-off':''}">${bot.autoSave===false?'自动存档已关闭':'每 5 分钟自动存档（独立槽位）'}</span>
           <span data-saves-status>正在读取存档列表…</span>
         </div>
         <div class="ac-saves-list" data-saves-list></div>`;
@@ -2338,18 +2342,26 @@ attachHeightObserver();
           item.className='ac-save-item'+(s.kind==='auto'?' is-auto':'');
           const info=document.createElement('div');
           info.className='ac-save-info';
-          const title=document.createElement('b');
+          const titleRow=document.createElement('div');
+          titleRow.className='ac-save-head';
           const badge=document.createElement('span');
-          badge.className='ac-save-badge';
-          badge.textContent=s.kind==='auto'?'🕒 自动存档':'📌 手动存档';
-          title.append(badge,document.createTextNode(s.name||'存档'));
+          badge.className='ac-save-badge'+(s.kind==='auto'?' is-auto':'');
+          badge.textContent=s.kind==='auto'?'🕒 自动':'📌 手动';
+          const cleanName=String(s.name||'').replace(/^(?:每\s*5\s*分钟)?自动存档\s*[·:：-]?\s*/,'').replace(/^手动存档\s*[·:：-]?\s*/,'').trim()
+            || (s.kind==='auto'?'自动备份槽位':`第 ${s.messageCount||0} 条进度`);
+          const nameEl=document.createElement('strong');
+          nameEl.textContent=cleanName;
+          const timeEl=document.createElement('time');
+          timeEl.className='ac-save-time';
+          timeEl.textContent=fmtSaveTime(s.savedAt);
+          titleRow.append(badge,nameEl,timeEl);
           const meta=document.createElement('div');
           meta.className='ac-save-meta';
-          meta.textContent=`${fmtSaveTime(s.savedAt)} · ${s.messageCount||0} 条消息${s.varCount?` · ${s.varCount} 项变量`:''}${s.storageCount?` · ${s.storageCount} 项本地数据`:''}`;
+          meta.textContent=`${s.messageCount||0} 条消息${s.varCount?` · ${s.varCount} 项变量`:''}${s.storageCount?` · ${s.storageCount} 项本地数据`:''}`;
           const prev=document.createElement('div');
           prev.className='ac-save-preview';
-          prev.textContent=s.preview||'无预览';
-          info.append(title,meta,prev);
+          prev.textContent=s.preview||'无剧情预览';
+          info.append(titleRow,meta,prev);
           const acts=document.createElement('div');
           acts.className='ac-save-acts';
           const loadBtn=document.createElement('button');
