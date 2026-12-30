@@ -185,7 +185,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h0b861010';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h18b8dfe3';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const dialog=document.createElement('dialog');
@@ -507,7 +507,7 @@
         return;
       }
       if(data.type==='setInput'){
-        const val=String(data.text||'').slice(0,2000);
+        const val=String(data.text||'').slice(0,4000);
         if(gameFs?.hudForm?.isConnected&&gameFs.hudInput){
           gameFs.hudForm.hidden=false;
           if(gameFs.wrap)gameFs.wrap.classList.remove('no-bottom-dock');
@@ -525,7 +525,11 @@
         return;
       }
       if(data.type==='send'){
-        const val=String(data.text||'').trim().slice(0,2000);
+        const val=String(data.text||'').trim();
+        if(val.length>4000){
+          status.textContent='这条开局消息超过 4000 字，请精简后再发送，未自动截断。';
+          return;
+        }
         const now=Date.now();
         if(!val||now-lastSandboxSendAt<800)return;
         lastSandboxSendAt=now;
@@ -639,14 +643,17 @@
         if(!re)continue;
         const trims=Array.isArray(script.trimStrings)?script.trimStrings:[];
         const tpl=String(script.replaceString??'');
-        let hits=0;
+        // One imported template can be 512k. Bound cumulative expansion before
+        // allocating the result, including repeated matches and captures.
+        const limit=1024*1024;
+        let hits=0,size=out.length;
         try{
           const next=out.replace(re,(...args)=>{
             if(++hits>500)return args[0];
             let matched=String(args[0]??'');
             for(const t of trims){if(t)matched=matched.split(t).join('');}
             const groups=args.slice(1,-2);
-            return tpl
+            const rendered=tpl
               .replace(/\{\{match\}\}/gi,()=>matched)
               .replace(/\{\{user\}\}/gi,()=>userName)
               .replace(/\{\{char\}\}/gi,()=>charName)
@@ -656,8 +663,11 @@
                 const n=Number(idx)-1;
                 return n>=0&&n<groups.length?String(groups[n]??''):'';
               });
+            size+=rendered.length-matched.length;
+            if(size>limit)throw new RangeError('card display budget');
+            return rendered;
           });
-          if(next.length<=260000)out=next;
+          if(next.length<=limit)out=next;
         }catch{}
       }
       return out;
@@ -667,7 +677,9 @@
     function splitFrontendHtmlSegments(text){
       const raw=String(text||'');
       if(!raw)return [{type:'text',content:''}];
-      const fenceRe=/```(?:html|htm|text|txt)?\s*\r?\n([\s\S]*?)```/gi;
+      // JavaScript can contain literal Markdown fences. Only a standalone
+      // closing line ends a fenced HTML document.
+      const fenceRe=/```(?:html|htm|text|txt)?[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*\r?$/gim;
       const chunks=[];
       let last=0;
       for(const m of raw.matchAll(fenceRe)){
@@ -744,14 +756,17 @@ const post=(type,extra)=>{try{window.parent.postMessage(Object.assign({__acCard:
 })();
 const pendingRaw=new Map();
 let rawSeq=0;
-window.addEventListener('message',(ev)=>{
+function onRawResponse(ev){
+  if(ev.source!==window.parent)return;
   const d=ev&&ev.data;
   if(!d||d.__acCardResp!==1||!pendingRaw.has(d.reqId))return;
   const p=pendingRaw.get(d.reqId);
   pendingRaw.delete(d.reqId);
+  clearTimeout(p.timer);
   if(d.ok)p.resolve(String(d.text||''));
   else p.reject(new Error(String(d.error||'generateRaw 调用失败')));
-});
+}
+window.addEventListener('message',onRawResponse);
 function normalizeRawMessages(opts){
   if(typeof opts==='string')return [{role:'user',content:opts}];
   const o=opts&&typeof opts==='object'?opts:{};
@@ -785,11 +800,11 @@ window.generateRaw=function(opts){
   if(!messages.length)return Promise.reject(new Error('generateRaw 缺少提示词'));
   const reqId='raw_'+(++rawSeq)+'_'+Math.random().toString(36).slice(2,8);
   return new Promise((resolve,reject)=>{
-    pendingRaw.set(reqId,{resolve,reject});
-    post('generateRaw',{reqId,messages});
-    setTimeout(()=>{
+    const timer=setTimeout(()=>{
       if(pendingRaw.has(reqId)){pendingRaw.delete(reqId);reject(new Error('generateRaw 响应超时'));}
     },320000);
+    pendingRaw.set(reqId,{resolve,reject,timer});
+    post('generateRaw',{reqId,messages});
   });
 };
 window.generate=window.generateRaw;
@@ -967,7 +982,35 @@ function attachHeightObserver(){
   setTimeout(reportHeight,80);
   setTimeout(reportHeight,400);
 }
-window.__acAttachHeightObserver=attachHeightObserver;
+// document.open clears listeners even on window. Reconnect after a card
+// replaces its loader with a full application, without exposing the host DOM.
+function attachCardBridge(){
+  window.addEventListener('message',onRawResponse);
+  if(!document.body)return;
+  if(!document.getElementById('send_textarea')&&!document.getElementById('send_but')){
+    const dock=document.createElement('div');
+    dock.hidden=true;
+    const input=document.createElement('textarea'),btn=document.createElement('button');
+    input.id='send_textarea';
+    btn.type='button';
+    btn.id='send_but';
+    btn.onclick=()=>{if(input.value.trim())post('send',{text:input.value});};
+    dock.append(input,btn);
+    document.body.append(dock);
+  }
+}
+window.__acAttachHeightObserver=()=>{attachCardBridge();attachHeightObserver();};
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',attachCardBridge,{once:true});
+else attachCardBridge();
+const origOpen=document.open.bind(document);
+document.open=function(...args){
+  const result=origOpen(...args);
+  if(result===document){
+    window.addEventListener('message',onRawResponse);
+    document.addEventListener('DOMContentLoaded',attachCardBridge,{once:true});
+  }
+  return result;
+};
 // Preserve height observer when a card uses document.open() + document.write(fullHtml) + document.close()
 const origWrite=document.write.bind(document);
 document.write=function(...args){
@@ -979,6 +1022,35 @@ document.write=function(...args){
 };
 attachHeightObserver();
 })();</script>`;
+      // Recognize only a literal jQuery body loader, inside the existing sandbox.
+      const loader=/^\s*(?:<body>\s*)?<script>\s*\$\s*\(\s*(['"])body\1\s*\)\.load\(\s*(['"])(https:\/\/[^'"\s<>]+)\2\s*\)\s*;?\s*<\/script>\s*(?:<\/body>)?\s*$/i;
+      const statusUrl=loader.exec(htmlFragment)?.[3];
+      if(statusUrl){
+        let url;
+        try{url=new URL(statusUrl);}catch{}
+        if(!url||!cdnHosts.split(' ').includes(url.origin))return '<p>该状态栏资源地址不受支持。</p>';
+        htmlFragment=`<p role="status">正在载入状态栏…</p><script>
+        (async function loadStatus(){
+          const control=new AbortController(),timer=setTimeout(()=>control.abort(),12000);
+          try{
+            const response=await fetch(${safeJson(url.href)},{signal:control.signal,credentials:'omit',redirect:'error'});
+            if(!response.ok)throw Error();
+            const page=await response.text();
+            if(!page.trim()||page.length>2097152)throw Error();
+            document.open();document.write(page);document.close();
+          }catch{
+            const status=document.querySelector('[role=status]');
+            if(status){
+              status.textContent='状态栏加载失败，请检查网络。';
+              const retry=document.createElement('button');
+              retry.textContent='重试';
+              retry.onclick=()=>{status.textContent='正在载入状态栏…';loadStatus();};
+              status.append(retry);
+            }
+          }finally{clearTimeout(timer);}
+        })();
+        </script>`;
+      }
       const hasFullDoc=/<!doctype\s+html|<html\b/i.test(htmlFragment);
       const injectHead=`<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}"><style>${baseCss}html,body{margin:0;padding:0;background:transparent;color:var(--ac-text);font:13.5px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden;word-break:break-word}*{box-sizing:border-box}img,svg,video,canvas{max-width:100%;height:auto}table{max-width:100%;border-collapse:collapse}button{cursor:pointer}</style>${shim}`;
       if(hasFullDoc){
