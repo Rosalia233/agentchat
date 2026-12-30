@@ -538,6 +538,8 @@ html[data-theme=light] #ac-chub-modal{background:#fff;color:#242936}
  #ac-chub-modal .ac-chub-detail-cover{width:100%;max-width:240px;margin:0 auto}
 }
 #ac-saves-modal{box-sizing:border-box;display:flex;flex-direction:column;gap:10px;width:min(560px,95vw);max-height:86dvh;padding:16px;border-radius:16px;border:1px solid var(--line,#454552);background:var(--panel-bg,#212228);color:var(--text,#ececf0);overflow:hidden}
+#ac-saves-modal .ac-card-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none}
+#ac-saves-modal .ac-card-bar h3{margin:0;font-size:16px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #ac-saves-modal:not([open]){display:none!important}
 #ac-saves-modal::backdrop{background:rgba(7,9,18,.6)}
 html[data-theme=light] #ac-saves-modal{background:#fff;color:#242936}
