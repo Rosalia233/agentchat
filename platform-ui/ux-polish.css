@@ -140,6 +140,7 @@ html[data-theme=light] #cli-bot-dialog .cbm-badge.err{color:#9f2335;background:#
 #home #ac-characters.card-private details{flex-shrink:0}
 #home #ac-characters.card-private output:empty{display:none}
 #home #ac-characters.card-private [data-role]{max-width:min(85%,640px);font-size:15px;line-height:1.65}
+#home #ac-characters.card-private [data-role]:has(.ac-card-sandbox-wrap){width:100%;max-width:min(96%,980px)}
 #ac-characters .card-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:6px}
 #ac-characters .card-gallery img,#ac-characters [data-role] img{display:block;width:100%;height:auto;max-width:min(230px,58vw);cursor:zoom-in}
 #ac-characters .card-gallery img{aspect-ratio:1;object-fit:cover}

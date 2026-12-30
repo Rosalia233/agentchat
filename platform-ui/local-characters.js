@@ -168,7 +168,7 @@
     }
     if(!document.querySelector('link[data-local-kb-css]')){
       const css=document.createElement('link');
-      css.rel='stylesheet';css.href='/local-kb.css?v=h7f705e60';css.dataset.localKbCss='true';
+      css.rel='stylesheet';css.href='/local-kb.css?v=h64a02431';css.dataset.localKbCss='true';
       document.head.append(css);
     }
     const owner=user();
@@ -509,6 +509,20 @@
       if(data.type==='echo'){
         const val=String(data.text||'').trim().slice(0,200);
         if(val)status.textContent=val;
+        return;
+      }
+      if(data.type==='swipe'){
+        const swipeId=Number(data.swipeId);
+        if(!bot||!Number.isInteger(swipeId)||swipeId<0||swipeId>256)return;
+        run(async()=>{
+          const res=await call('chat',{id:bot.id,swipe:swipeId});
+          if(Array.isArray(res.messages))bot.messages=res.messages;
+          if(res.greetingsCount!=null)bot.greetingsCount=res.greetingsCount;
+          if(res.greetingIndex!=null)bot.greetingIndex=res.greetingIndex;
+          rememberChat({...bot,messages:bot.messages});
+          history(bot.messages);
+          return `已切换到场景 ${swipeId+1}`;
+        });
       }
     }
     window.addEventListener('message',onSandboxMessage);
@@ -618,8 +632,11 @@
         userName:String(ctx?.userName||'你'),
         charName:String(ctx?.charName||'角色'),
         messageText:String(ctx?.rawText||'').slice(0,32000),
+        swipes:Array.isArray(ctx?.swipes)?ctx.swipes.slice(0,64).map(x=>String(x||'').slice(0,32000)):[String(ctx?.rawText||'').slice(0,32000)],
+        swipeId:Number.isInteger(ctx?.swipeId)?ctx.swipeId:0,
       });
-      const csp="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https: blob:; font-src data: https:; media-src data: https: blob:; connect-src 'none'; form-action 'none';";
+      const cdnHosts='https://cdn.jsdelivr.net https://testingcf.jsdelivr.net https://unpkg.com https://cdnjs.cloudflare.com';
+      const csp=`default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' ${cdnHosts}; style-src 'unsafe-inline' https:; img-src data: https: blob:; font-src data: https:; media-src data: https: blob:; connect-src ${cdnHosts}; form-action 'none';`;
       const baseCss=isLight
         ? ':root{color-scheme:light;--ac-bg:transparent;--ac-surface:rgba(255,255,255,0.88);--ac-text:#202430;--ac-muted:#5a6275;--ac-border:rgba(32,36,48,0.14);--ac-accent:#6c5ce7;}'
         : ':root{color-scheme:dark;--ac-bg:transparent;--ac-surface:rgba(28,30,38,0.86);--ac-text:#ececf2;--ac-muted:#a4aab8;--ac-border:rgba(255,255,255,0.14);--ac-accent:#9c82f5;}';
@@ -652,15 +669,46 @@ function parseSlash(raw){
       if(pendingInput){post('send',{text:pendingInput});pendingInput='';}
     }else if((m=/^\\/echo(?:\\s+\\S+=\\S+)*\\s+([\\s\\S]+)$/i.exec(p))){
       post('echo',{text:m[1].trim()});
+    }else if((m=/^\\/(?:setswipe|swipes-go)\\s+(\\d+)/i.exec(p))){
+      post('swipe',{swipeId:Number(m[1])});
     }
   }
 }
 window.triggerSlash=async function(cmd){parseSlash(cmd);return '';};
+window.getChatMessages=async function(range,opts){
+  const item={message_id:C.messageId,name:C.charName,is_user:false,message:C.messageText,swipe_id:C.swipeId};
+  if(opts&&opts.include_swipe)item.swipes=C.swipes.slice();
+  return [item];
+};
+window.setChatMessage=async function(content,id,opts){
+  if(opts&&Number.isInteger(Number(opts.swipe_id))){
+    post('swipe',{swipeId:Number(opts.swipe_id)});
+  }else if(typeof content==='string'&&content.trim()){
+    const idx=C.swipes.indexOf(content);
+    if(idx>=0)post('swipe',{swipeId:idx});
+  }
+  return true;
+};
+window.setChatMessages=async function(arr,opts){
+  if(Array.isArray(arr)&&arr[0]){
+    const m=arr[0];
+    if(Number.isInteger(Number(m.swipe_id)))post('swipe',{swipeId:Number(m.swipe_id)});
+  }
+  return true;
+};
+window.toastr={
+  success:(s)=>post('echo',{text:String(s||'')}),
+  info:(s)=>post('echo',{text:String(s||'')}),
+  warning:(s)=>post('echo',{text:String(s||'')}),
+  error:(s)=>post('echo',{text:String(s||'')}),
+};
 window.TavernHelper={
   triggerSlash:window.triggerSlash,
   getCurrentMessageId:()=>C.messageId,
   getLastMessageId:()=>C.lastMessageId,
-  getChatMessages:()=>[{message_id:C.messageId,name:C.charName,is_user:false,message:C.messageText}],
+  getChatMessages:window.getChatMessages,
+  setChatMessage:window.setChatMessage,
+  setChatMessages:window.setChatMessages,
   substitudeMacros:(s)=>String(s||'').replace(/\\{\\{user\\}\\}/gi,()=>C.userName).replace(/\\{\\{char\\}\\}/gi,()=>C.charName),
   getVariables:()=>Object.assign({},memVars),
   replaceVariables:(v)=>{if(v&&typeof v==='object')Object.assign(memVars,v);return Object.assign({},memVars);},
@@ -669,7 +717,7 @@ window.TavernHelper={
 };
 window.ST=window.SillyTavern={
   triggerSlash:window.triggerSlash,
-  getContext:()=>({name1:C.userName,name2:C.charName,chat:[{mes:C.messageText}]}),
+  getContext:()=>({name1:C.userName,name2:C.charName,chat:[{mes:C.messageText,swipes:C.swipes.slice(),swipe_id:C.swipeId}]}),
 };
 if(typeof ResizeObserver!=='undefined'){
   const ro=new ResizeObserver(scheduleReport);
@@ -753,12 +801,20 @@ setTimeout(reportHeight,60);
         if(segs.some(seg=>seg.type==='html')){
           for(const seg of segs){
             if(seg.type==='html'){
+              const msgSwipes=(ctx?.messageId===0&&Array.isArray(bot?.greetings)&&bot.greetings.length)
+                ? bot.greetings
+                : (Array.isArray(ctx?.swipes)&&ctx.swipes.length?ctx.swipes:[String(s||'')]);
+              const msgSwipeId=ctx?.messageId===0
+                ? Math.max(0,msgSwipes.indexOf(String(s||'')))
+                : (Number.isInteger(ctx?.swipeId)?ctx.swipeId:0);
               el.append(createFrontendSandbox(seg.content,{
                 messageId:ctx?.messageId??0,
                 lastMessageId:ctx?.lastMessageId??0,
                 userName:userLabel,
                 charName:bot?.name||'角色',
                 rawText:String(s||''),
+                swipes:msgSwipes,
+                swipeId:msgSwipeId,
               }));
             }else if(seg.content.trim()){
               renderNativeMessageBody(el,seg.content.trim(),ctx);

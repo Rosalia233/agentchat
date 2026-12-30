@@ -390,6 +390,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     if(opts.view==='chat'){
       const p=pendingTurns.get(location(owner,id));
       return {ok:true,models:models(),bot:{...summary(b),custom:b.custom,regexScripts,
+        greetings:regexScripts.length?greetList:undefined,
         greetingsCount:greetList.length,greetingIndex,activeSessionId,sessions,
         ...(p?{pending:{userText:p.userText,partial:p.partial,startedAt:p.startedAt}}:{}),
         messages:b.messages.slice(-16),more:b.messages.length>16,gallery:names.map(name=>({name})),compact:true}};
