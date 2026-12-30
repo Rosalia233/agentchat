@@ -6581,11 +6581,47 @@ export function createCollabRoutes({
         const tailInstr = isTranslate
           ? '请直接输出简体中文译文，不要调用任何工具，不要添加任何多余解释：'
           : '请严格以角色身份直接回复最后一条用户输入，不要调用任何工具、不要读写任何文件、不要输出额外解释或系统提示：';
-        const promptText = messages.map((m) => {
+        const isWinArgMode = process.platform === 'win32' && (info.promptMode === 'arg' || String(info.argsTemplate || '').includes('{prompt}'));
+        const formatMsg = (m) => {
           if (m.role === 'system') return `【系统与角色设定】\n${m.content}`;
           if (m.role === 'assistant') return `【角色回复】\n${m.content}`;
           return `【用户输入】\n${m.content}`;
-        }).join('\n\n') + `\n\n${tailInstr}`;
+        };
+        let promptText = messages.map(formatMsg).join('\n\n') + `\n\n${tailInstr}`;
+        // Windows CreateProcess 命令行上限 32767 字符；当角色卡+大型预设+历史超过 22000 字符时智能压缩，彻底杜绝 spawn ENAMETOOLONG
+        if (isWinArgMode && promptText.length > 22000) {
+          const MAX_ARG_CHARS = 22000;
+          const sysMsgs = messages.filter((m) => m.role === 'system');
+          const convMsgs = messages.filter((m) => m.role !== 'system');
+          const lastMsg = convMsgs.length ? convMsgs[convMsgs.length - 1] : null;
+          const priorMsgs = convMsgs.length > 1 ? convMsgs.slice(0, -1) : [];
+
+          const lastBlock = lastMsg ? formatMsg({ role: lastMsg.role, content: String(lastMsg.content || '').slice(0, 7500) }) : '';
+          const rawSys = sysMsgs.map((m) => String(m.content || '')).join('\n\n');
+          const sysBudget = 9500;
+          const compactSys = rawSys.length > sysBudget
+            ? `${rawSys.slice(0, 5200)}\n\n…（中间过长设定已按 Windows CLI 命令行上限智能精简）…\n\n${rawSys.slice(-(sysBudget - 5300))}`
+            : rawSys;
+          const sysBlock = compactSys ? `【系统与角色设定】\n${compactSys}` : '';
+
+          const used = sysBlock.length + lastBlock.length + tailInstr.length + 120;
+          let histBudget = Math.max(1200, MAX_ARG_CHARS - used);
+          const keptPrior = [];
+          for (let i = priorMsgs.length - 1; i >= 0 && histBudget > 200; i--) {
+            const pm = priorMsgs[i];
+            const piece = formatMsg({ role: pm.role, content: String(pm.content || '').slice(0, 1600) });
+            if (piece.length + 2 > histBudget) {
+              if (!keptPrior.length) keptPrior.unshift(piece.slice(0, histBudget));
+              break;
+            }
+            keptPrior.unshift(piece);
+            histBudget -= (piece.length + 2);
+          }
+          promptText = [sysBlock, ...keptPrior, lastBlock, tailInstr].filter(Boolean).join('\n\n');
+          if (promptText.length > MAX_ARG_CHARS) {
+            promptText = promptText.slice(0, 11000) + '\n…\n' + promptText.slice(-(MAX_ARG_CHARS - 11010));
+          }
+        }
         const res = await runCliProcess(
           {
             id: `char-${kind}`,
@@ -9003,8 +9039,11 @@ export function createCollabRoutes({
       }
     }
 
+    const safeArgPrompt = (process.platform === 'win32' && (promptMode === 'arg' || String(member.argsTemplate || '').includes('{prompt}')) && String(promptText || '').length > 24000)
+      ? (String(promptText).slice(0, 12000) + '\n…（超长部分已截断以防 Windows 命令行溢出）…\n' + String(promptText).slice(-11500))
+      : promptText;
     const { args, promptUsedInArgs, modelUsedInArgs } = splitArgTokensWithPrompt(member.argsTemplate || '', {
-      prompt: promptText,
+      prompt: safeArgPrompt,
       promptFile: tempPromptFile,
       cwd: workDir,
       model: chosenModel,
