@@ -544,6 +544,7 @@
           const nextH=Math.max(44,Math.min(18000,Math.ceil(h)))+'px';
           entry.lastInlineHeight=nextH;
           entry.iframe.style.height=nextH;
+          if(entry.iframe.style.opacity==='0')entry.iframe.style.opacity='1';
         }
         return;
       }
@@ -1222,7 +1223,13 @@ attachHeightObserver();
       // 严禁添加 allow-same-origin：确保卡片脚本运行在独立 opaque origin，无法触碰宿主 Cookie/Token/localStorage/DOM
       iframe.setAttribute('sandbox','allow-scripts');
       iframe.setAttribute('referrerpolicy','no-referrer');
-      if(!isFs)iframe.setAttribute('scrolling','no');
+      if(!isFs){
+        iframe.setAttribute('scrolling','no');
+        // 新建非全屏 iframe 先透明等待首次真实高度回传（最多 380ms 兜底显形），消除初始 360px 跳闪
+        iframe.style.opacity='0';
+        iframe.style.transition='opacity .14s ease';
+        setTimeout(()=>{if(iframe.isConnected&&iframe.style.opacity==='0')iframe.style.opacity='1';},380);
+      }
       iframe.setAttribute('title',isFs?'角色卡全屏游戏画面':'角色卡交互面板');
       iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,{...ctx,cardStorage:readCardStorage(bot?.id)});
       sandboxFrames.set(token,{iframe,fullscreen:isFs,botId:bot?.id});
@@ -1777,14 +1784,54 @@ attachHeightObserver();
       const log=q('[data-messages]');
       const preserveScroll=Boolean(opts?.preserveScroll);
       const prevScrollTop=preserveScroll?log.scrollTop:0;
-      for(const old of log.querySelectorAll('.pending-photo'))lazy.unobserve(old);
       const keepFsToken=gameFs?.activeToken||'';
-      for(const tok of [...sandboxFrames.keys()]){
-        if(tok!==keepFsToken)sandboxFrames.delete(tok);
+      const msgRenderKey=(m,idx)=>{
+        const c=String(m?.content||'');
+        const sw=Array.isArray(m?.swipes)?m.swipes.length:0;
+        const swi=Number.isInteger(m?.swipeIndex)?m.swipeIndex:-1;
+        const rxCnt=Array.isArray(bot?.regexScripts)?bot.regexScripts.length:0;
+        return `${bot?.id||''}|${idx}|${m?.role||''}|${m?.pending?1:0}|${c.length}|${c.slice(0,48)}|${c.slice(-48)}|${m?.image||0}|${sw}:${swi}|${bot?.frontendUi===false?0:1}|${rxCnt}`;
+      };
+      // 增量复用未变化的前缀消息节点，绝不销毁重建已有前端卡 iframe 和图片（彻底消除发消息/回复完成时连闪两三下）
+      const existingEls=Array.from(log.children);
+      let keepCount=0;
+      while(
+        keepCount<existingEls.length
+        && keepCount<messages.length
+        && existingEls[keepCount].dataset.msgKey===msgRenderKey(messages[keepCount],keepCount)
+      ){
+        // 若这条旧消息原本不是最后一条但现在退回成最后一条（如撤回/读档），则重建以恢复重刷/撤回按钮
+        const nowLast=keepCount===messages.length-1;
+        const wasLast=existingEls[keepCount].dataset.wasLast==='1';
+        if(nowLast&&!wasLast)break;
+        keepCount++;
       }
-      const nodes=messages.map((m,idx)=>{
+      // 仅清理被替换/移除的尾部节点及其 sandboxFrames 和图片监听
+      for(let i=keepCount;i<existingEls.length;i++){
+        const oldEl=existingEls[i];
+        for(const p of oldEl.querySelectorAll('.pending-photo'))lazy.unobserve(p);
+        for(const w of oldEl.querySelectorAll('.ac-card-sandbox-wrap')){
+          const tok=w.dataset.sandboxToken;
+          if(tok&&tok!==keepFsToken)sandboxFrames.delete(tok);
+        }
+        oldEl.remove();
+      }
+      // 对保留下来的非末尾节点，仅摘掉「仅末条显示」的重刷/撤回/剧情引导控件，不动其 iframe 和图片
+      for(let i=0;i<keepCount;i++){
+        const keptEl=existingEls[i];
+        const nowLast=i===messages.length-1;
+        if(!nowLast&&keptEl.dataset.wasLast==='1'){
+          keptEl.dataset.wasLast='0';
+          for(const lo of keptEl.querySelectorAll('[data-last-only]'))lo.remove();
+        }
+      }
+      const newNodes=[];
+      for(let idx=keepCount;idx<messages.length;idx++){
+        const m=messages[idx];
         const el=document.createElement('div');
         el.dataset.role=m.role;
+        el.dataset.msgKey=msgRenderKey(m,idx);
+        el.dataset.wasLast=idx===messages.length-1?'1':'0';
         if(m.pending)el.dataset.pending='true';
         const bodyWrap=document.createElement('div');
         bodyWrap.className='ac-msg-body';
@@ -1863,6 +1910,7 @@ attachHeightObserver();
           if(isLast&&!isOpeningOnly){
             const regenBtn=document.createElement('button');
             regenBtn.type='button';regenBtn.className='ac-act-btn';regenBtn.textContent='↻ 重刷';
+            regenBtn.dataset.lastOnly='1';
             regenBtn.title='不满意这条回复？重新生成一版（旧版可点左右箭头切回）';
             regenBtn.onclick=()=>run(async()=>{
               status.textContent='正在重新生成回复…';
@@ -1876,6 +1924,7 @@ attachHeightObserver();
             });
             const undoBtn=document.createElement('button');
             undoBtn.type='button';undoBtn.className='ac-act-btn';undoBtn.textContent='↩ 撤回本轮';
+            undoBtn.dataset.lastOnly='1';
             undoBtn.title='删除本轮你发的消息与角色回复';
             undoBtn.onclick=()=>run(async()=>{
               const res=await call('chat',{id:bot.id,undo:true});
@@ -1894,6 +1943,7 @@ attachHeightObserver();
           if(opts.length){
             const bar=document.createElement('div');
             bar.className='ac-choice-bar';
+            bar.dataset.lastOnly='1';
             const hd=document.createElement('div');
             hd.className='ac-choice-hd';
             hd.textContent='🧭 剧情引导（点击直接推进，点 ✎ 可微调）';
@@ -1920,9 +1970,9 @@ attachHeightObserver();
             el.append(bar);
           }
         }
-        return el;
-      });
-      log.replaceChildren(...nodes);
+        newNodes.push(el);
+      }
+      if(newNodes.length)log.append(...newNodes);
       if(preserveScroll){
         log.scrollTop=prevScrollTop;
       }else{
@@ -3499,8 +3549,12 @@ attachHeightObserver();
         const prevKey=bot._syncSig||'';
         const nextKey=`${nextMsgs.length}|${nextMsgs.at(-1)?.role||''}|${nextMsgs.at(-1)?.content?.slice(-64)||''}|${remotePending?remotePending.userText.slice(0,32)+':'+remotePending.partial.length:''}`;
         if(prevKey===nextKey)return;
-        // 若消息条数和末条内容完全一致且无远端流式输出，仅记录签名，不重建 DOM（避免打断前端卡 iframe 内的捏人/游戏进度）
-        if(!remotePending&&Array.isArray(bot.messages)&&bot.messages.length===nextMsgs.length&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content){
+        // 若消息条数和末条内容完全一致（含 delta 追加超过 16 条但末条与服务端一致）且无远端流式输出，仅记录签名，不重建 DOM
+        const sameTail=!remotePending&&Array.isArray(bot.messages)&&nextMsgs.length>0&&(
+          (bot.messages.length===nextMsgs.length&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content)
+          ||(bot.messages.length>=nextMsgs.length&&nextMsgs.length===16&&bot.messages.at(-1)?.role===nextMsgs.at(-1)?.role&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content)
+        );
+        if(sameTail){
           bot._syncSig=nextKey;
           return;
         }
