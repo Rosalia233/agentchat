@@ -1309,7 +1309,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const feParts=[];
       if(feTags.wrappers.length)feParts.push(`用 ${feTags.wrappers.map(t=>`<${t}>...</${t}>`).join('、')} 完整包裹正文内容`);
       if(feTags.placeholders.length)feParts.push(`在正文结束后独立输出 ${feTags.placeholders.map(t=>`<${t}/>`).join('、')} 以渲染状态面板`);
-      if(feTags.hasUpdateVar)feParts.push('如有属性/物品/状态变动，在末尾附带完整闭合的 <UpdateVariable>...</UpdateVariable>');
+      const hasMvuVars=Boolean(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length);
+      if(feTags.hasUpdateVar||hasMvuVars)feParts.push('每轮正文结束后务必检查并附带完整闭合的 <update><json_patch>...</json_patch></update>（或 <UpdateVariable>...</UpdateVariable>），实时同步时间/日期、地点、生命/经验/SP、装备/背包/货币、熟练度与任务变动');
       const feFormatBlock=feParts.length?`\n【前端卡渲染格式】本角色卡启用了前端美化面板，每次正式回复请严格遵循以下标签结构：${feParts.join('；')}。`:'';
       const ejsCtx={
         variables:bot.variables||{},
@@ -1367,9 +1368,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const promptTurnText=cardRegexes.length
         ? applyRegexScripts(text,cardRegexes,{placement:1,mode:'prompt',depth:0,userName:userLabel,charName:bot.name})
         : text;
-      const statusReminder=cardRequiresStatus
+      const mvuSyncReminder=(hasMvuVars||feTags.hasUpdateVar)
+        ? '\n【状态栏实时同步铁律】每轮回复末尾必须核对剧情与状态栏：凡剧情推进了时间（含几分钟流逝、入夜、深夜、通宵、跨日）、更换地点、或发生战斗/经验/血量/装备/道具/金币/熟练度/同伴变动，务必输出变量更新块实时刷新状态栏；若变量里的旧时间滞后于当前剧情，以最新剧情为准向前同步更新，严禁被旧时间戳拉回过去！'
+        : '';
+      const statusReminder=(cardRequiresStatus
         ? `\n【输出格式提醒】回复正文结束后，务必完整输出闭合的状态栏标签（${statusTagHint}）${wantGuide?'，然后再输出 <options> 剧情引导':''}。`
-        : (feParts.length?`\n【前端卡格式提醒】本轮回复务必${feParts.join('，')}。`:'');
+        : (feParts.length?`\n【前端卡格式提醒】本轮回复务必${feParts.join('，')}。`:''))+mvuSyncReminder;
       const promptTurnMsg={role:'user',content:promptTurnText+statusReminder};
       const messages=isRawGenerate?rawGenMessages:[{role:'system',content:systemWithUser},...formattedHistory,promptTurnMsg];
       if(!isRawGenerate&&bot.depth_prompt?.prompt){
