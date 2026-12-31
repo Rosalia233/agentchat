@@ -5813,7 +5813,7 @@ function sanitizeMemberInput(m, prevMember = null, minTimeoutMs = 15000) {
       botId: String(src.botId || '').slice(0, 120),
       command: String(src.command || '').slice(0, 400),
       argsTemplate: String(src.argsTemplate || '').slice(0, 800),
-      promptMode: ['stdin', 'arg', 'file'].includes(src.promptMode) ? src.promptMode : 'stdin',
+      promptMode: ['stdin', 'arg', 'file', 'agy-stream-json'].includes(src.promptMode) ? src.promptMode : 'stdin',
       apiType: String(src.apiType || 'openai').slice(0, 32),
       baseUrl: String(src.baseUrl || '').slice(0, 400),
       model: String(src.model || '').slice(0, 160),
@@ -6656,7 +6656,14 @@ export function createCollabRoutes({
     const selfId = String(excludeRoomId || '').trim();
     return rooms
       .filter((r) => r && r.comfyStudioEnabled === true && String(r.id || '').trim() && String(r.id).trim() !== selfId)
-      .map((r) => String(r.id).trim());
+      .map((r) => {
+        // Peer guard SIDs must already be in place before a restricted child starts.
+        if (process.platform === 'win32' && r.workspaceDir) {
+          try { winRoomSandbox.lockCreativeRoomWorkspace(r.id, r.workspaceDir, { checkOnly: true }); }
+          catch { throw new Error(`无法确认创作室「${r.name || r.id}」的目录隔离，请先检查该房间的工作区设置。`); }
+        }
+        return String(r.id).trim();
+      });
   };
   const inflightComfyActionIds = new Set();
 
@@ -7317,15 +7324,8 @@ export function createCollabRoutes({
     const preserved = records.filter(r => r.preserved).length;
     if (preserved) console.warn('[collab] 已保留尚未合并的恢复工作区数量', preserved);
   }).catch(() => {});
-  for (const r of rooms) {
-    if (r?.comfyStudioEnabled === true && r.workspaceDir) {
-      try {
-        winRoomSandbox.lockCreativeRoomWorkspace(r.id, r.workspaceDir, { force: true });
-      } catch (err) {
-        console.warn(`[collab] 启动初始化创作室沙箱跳过 (${r.id}):`, err?.message || err);
-      }
-    }
-  }
+  // Loading saved rooms must never mutate workspace ACLs or traverse a user's
+  // installation tree. Verify isolation on explicit binding and before CLI use.
   if (migratedLegacySecrets) {
     try {
       saveSecrets();
@@ -8400,9 +8400,9 @@ export function createCollabRoutes({
         command: agyPath,
         customPath: customCliPathOf('agy-cli'),
         argsTemplate: isAgyBin
-          ? '--output-format stream-json --dangerously-skip-permissions -p {prompt}'
+          ? '--input-format stream-json --output-format stream-json --dangerously-skip-permissions'
           : '--output-format stream-json -p',
-        promptMode: isAgyBin ? 'arg' : 'stdin',
+        promptMode: isAgyBin ? 'agy-stream-json' : 'stdin',
         models: agyModels,
         defaultModel: agyModels[0]?.id || '',
         hint: (() => {
@@ -9877,7 +9877,9 @@ export function createCollabRoutes({
       });
 
       try {
-        if (!promptUsedInArgs || promptMode === 'stdin') {
+        if (promptMode === 'agy-stream-json' || String(member.argsTemplate || '').includes('--input-format stream-json')) {
+          child.stdin.write(JSON.stringify({ event: 'user', message: { content: promptText } }) + '\n', 'utf8');
+        } else if (!promptUsedInArgs || promptMode === 'stdin') {
           child.stdin.write(promptText, 'utf8');
         }
         child.stdin.end();
@@ -19624,6 +19626,13 @@ export function createCollabRoutes({
         return { ok: false, status: 409, error: `工作流 ${bindWfId} 已绑定至其他协作室，禁止重复绑定同一工作流` };
       }
     }
+    if (nextComfyEnabledCheck && nextWsDirCheck && (!prevComfyEnabled || nextWsDirCheck !== prevWorkspaceDir)) {
+      try {
+        winRoomSandbox.lockCreativeRoomWorkspace(room.id, nextWsDirCheck, { force: true });
+      } catch (err) {
+        return { ok: false, status: 400, error: err?.message || '无法保护创作室目录，请选择新的空文件夹' };
+      }
+    }
     const nextMode = ['orchestrated', 'parallel-synth', 'pipeline'].includes(input?.mode) ? input.mode : room.mode;
     let cleanedMembers = null;
     if (Array.isArray(input?.members)) {
@@ -19760,15 +19769,6 @@ export function createCollabRoutes({
       }).catch(() => {});
     }
     if (room.comfyStudioEnabled === true) {
-      if (room.workspaceDir) {
-        try {
-          winRoomSandbox.lockCreativeRoomWorkspace(room.id, room.workspaceDir, {
-            force: nextWorkspaceDir !== prevWorkspaceDir || !prevComfyEnabled,
-          });
-        } catch (err) {
-          console.warn(`[collab] 创作室目录沙箱锁定异常 (${room.id}):`, err?.message || err);
-        }
-      }
       comfyStudio.syncWorkspaceMirror(String(room.hostUserId || room.ownerId || ''), {
         workflowId: room.comfyWorkflowId || '',
         roomId: room.id,
