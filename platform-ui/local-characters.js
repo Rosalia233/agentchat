@@ -1299,6 +1299,16 @@ window.rpg_status_bar_openTab=(tabIndex)=>{
   post('rpgPanel',{tab:Number(tabIndex)||0});
   return true;
 };
+document.addEventListener('click',(ev)=>{
+  const btn=ev.target&&ev.target.closest?ev.target.closest('.nav-btn[data-tab]'):null;
+  if(!btn)return;
+  const tab=Number(btn.dataset.tab);
+  if(Number.isInteger(tab)&&tab>=0&&tab<=4){
+    ev.stopImmediatePropagation();
+    ev.preventDefault();
+    post('rpgPanel',{tab});
+  }
+},true);
 function attachHeightObserver(){
   let lastH=0,raf=0,growStreak=0;
   function measureContentHeight(){
