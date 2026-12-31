@@ -34,6 +34,41 @@ const WIN_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
 const MAX_REDIRECTS = 5;
 const MAX_LORA_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB
 const API_TIMEOUT_MS = 15_000;
+const CIVITAI_PARALLEL_SEGMENTS = 8;
+const CIVITAI_MIN_PARALLEL_BYTES = 4 * 1024 * 1024; // 4 MiB
+const CIVITAI_SEGMENT_MIN_BYTES = 2 * 1024 * 1024; // 2 MiB
+const CIVITAI_SEGMENT_MAX_RETRIES = 6;
+const CIVITAI_TRANSIENT_HTTP = new Set([408, 429, 500, 502, 503, 504]);
+
+function parseContentRangeTotal(headerVal = '') {
+  const m = /^bytes\s+(\d+)-(\d+)\/(\d+)$/i.exec(String(headerVal || '').trim());
+  if (!m) return null;
+  const start = Number(m[1]);
+  const end = Number(m[2]);
+  const total = Number(m[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(total) || total <= 0) return null;
+  return { start, end, total };
+}
+
+function waitAbortable(ms, signal) {
+  if (signal?.aborted) return Promise.reject(new Error('ABORTED'));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => { clearTimeout(t); reject(new Error('ABORTED')); };
+    const t = setTimeout(() => { signal?.removeEventListener?.('abort', onAbort); resolve(); }, ms);
+    t.unref?.();
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
+
+async function computeFileSha256(filePath) {
+  return new Promise((resolve, reject) => {
+    const h = crypto.createHash('sha256');
+    const rs = fs.createReadStream(filePath);
+    rs.on('data', (c) => h.update(c));
+    rs.on('error', reject);
+    rs.on('end', () => resolve(h.digest('hex').toLowerCase()));
+  });
+}
 
 const ALLOWED_SORTS = new Set(['Relevance', 'Most Downloaded', 'Highest Rated', 'Newest']);
 const ALLOWED_BASE_MODELS = new Map([
@@ -532,7 +567,7 @@ export function createCivitaiClient({
     };
   }
 
-  async function openDownloadStreamWithRedirects(initialUrl, { signal, apiKey }) {
+  async function openDownloadStreamWithRedirects(initialUrl, { signal, apiKey, rangeHeader = '' } = {}) {
     let currentUrl = initialUrl;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
       const target = await resolvePublicHost(currentUrl, dnsLookupFn);
@@ -541,6 +576,11 @@ export function createCivitaiClient({
         'User-Agent': USER_AGENT,
         Accept: '*/*',
       };
+      if (rangeHeader && !isExactCivitai) {
+        reqHeaders.Range = rangeHeader;
+      } else if (rangeHeader && hop > 0) {
+        reqHeaders.Range = rangeHeader;
+      }
       // CRITICAL: ONLY send Authorization to exact `civitai.com`; NEVER forward to redirected CDN/R2/S3 hosts!
       if (isExactCivitai && apiKey) {
         reqHeaders.Authorization = `Bearer ${apiKey}`;
@@ -593,13 +633,13 @@ export function createCivitaiClient({
       if (status === 401 || status === 403) {
         res.resume();
         if (isExactCivitai) {
-          throw new Error('Civitai 要求登录/API Key 才能下载此模型，请先在设置中填写 Civitai API Key 后重试');
+          throw Object.assign(new Error('Civitai 要求登录/API Key 才能下载此模型，请先在设置中填写 Civitai API Key 后重试'), { statusCode: status, isCivitaiAuth: true });
         }
-        throw new Error('模型对象存储链接拒绝访问或已过期（403），请重新点击导入');
+        throw Object.assign(new Error('模型对象存储链接拒绝访问或已过期（403），请重新点击导入'), { statusCode: status, isExpiredSignedUrl: true });
       }
-      if (status !== 200) {
+      if (status !== 200 && status !== 206) {
         res.resume();
-        throw new Error(`模型下载失败（HTTP ${status}）`);
+        throw Object.assign(new Error(`模型下载失败（HTTP ${status}）`), { statusCode: status });
       }
 
       const ct = String(res.headers?.['content-type'] || '').toLowerCase();
@@ -607,6 +647,7 @@ export function createCivitaiClient({
         res.resume();
         throw new Error('上游返回了 HTML 网页而非模型文件（可能需要 Civitai API Key 或模型已下架）');
       }
+      res._finalResolvedUrl = currentUrl;
       return res;
     }
     throw new Error('下载重定向次数过多');
@@ -624,6 +665,8 @@ export function createCivitaiClient({
       status: job.status,
       bytesDownloaded: Number(job.bytesDownloaded || 0),
       totalBytes: Number(job.totalBytes || 0),
+      speedBytesPerSec: Number(job.speedBytesPerSec || 0),
+      segments: Number(job.segments || 1),
       percent: job.totalBytes > 0 ? Math.min(100, Math.round((Number(job.bytesDownloaded || 0) / Number(job.totalBytes)) * 100)) : 0,
       error: job.error || '',
       createdAt: job.createdAt,
@@ -756,66 +799,240 @@ export function createCivitaiClient({
 
     (async () => {
       let ws = null;
+      let fh = null;
       try {
-        const res = await openDownloadStreamWithRedirects(downloadUrl, { signal: ac.signal, apiKey });
-        const contentLen = Number(res.headers?.['content-length'] || 0);
-        if (contentLen > MAX_LORA_BYTES) {
-          res.resume();
-          throw new Error('模型文件超过 2 GB 上限');
-        }
-        if (contentLen > 0) job.totalBytes = contentLen;
+        let speedSampleAt = Date.now();
+        let speedSampleBytes = 0;
+        const recordProgress = (delta) => {
+          if (delta <= 0) return;
+          job.bytesDownloaded += delta;
+          const now = Date.now();
+          const dtMs = now - speedSampleAt;
+          if (dtMs >= 600) {
+            const inst = Math.round(((job.bytesDownloaded - speedSampleBytes) * 1000) / dtMs);
+            job.speedBytesPerSec = job.speedBytesPerSec > 0
+              ? Math.round(job.speedBytesPerSec * 0.45 + inst * 0.55)
+              : inst;
+            speedSampleAt = now;
+            speedSampleBytes = job.bytesDownloaded;
+          }
+        };
 
-        const hasher = crypto.createHash('sha256');
-        ws = fs.createWriteStream(partPath, { flags: 'wx', mode: 0o600 });
+        const isRetryableSegError = (err) => {
+          if (!err || err.message === 'ABORTED' || ac.signal.aborted) return false;
+          if (err.isCivitaiAuth) return false;
+          if (err.isExpiredSignedUrl) return true;
+          if (err.statusCode && CIVITAI_TRANSIENT_HTTP.has(Number(err.statusCode))) return true;
+          const msg = String(err.message || '');
+          const code = String(err.code || '').toUpperCase();
+          if (['ECONNRESET', 'ETIMEDOUT', 'EPIPE', 'EAI_AGAIN', 'ENOTFOUND', 'ECONNREFUSED', 'UND_ERR_SOCKET'].includes(code)) return true;
+          return /超时|中断|提前关闭|socket|reset|hang up|TLS|aborted|403/i.test(msg);
+        };
 
-        await new Promise((resolve, reject) => {
-          let settled = false;
-          let resEnded = false;
-          const cleanupListeners = () => {
-            ac.signal.removeEventListener('abort', onAbort);
-            try { res.setTimeout?.(0); } catch {}
-          };
-          const fail = (err) => {
-            if (settled) return;
-            settled = true;
-            cleanupListeners();
-            try { res.destroy(); } catch {}
-            try { ws.destroy(); } catch {}
-            reject(err);
-          };
-          const onAbort = () => fail(new Error('ABORTED'));
-          ac.signal.addEventListener('abort', onAbort, { once: true });
-          res.setTimeout?.(45_000, () => fail(new Error('下载数据流超时')));
-          res.once('end', () => { resEnded = true; });
-          res.once('aborted', () => fail(new Error('下载连接意外中断')));
-          res.once('close', () => {
-            if (!settled && !resEnded && res.complete !== true) fail(new Error('下载连接提前关闭'));
-          });
+        // Probe final CDN/R2 URL with `Range: bytes=0-0` (if upstream ignores Range and returns 200, stream it directly!)
+        const probeRes = await openDownloadStreamWithRedirects(downloadUrl, { signal: ac.signal, apiKey, rangeHeader: 'bytes=0-0' });
+        const probeStatus = Number(probeRes.statusCode || 0);
+        const rangeInfo = probeStatus === 206 ? parseContentRangeTotal(probeRes.headers?.['content-range']) : null;
+        let actualSha = '';
 
-          res.on('data', (chunk) => {
-            job.bytesDownloaded += chunk.length;
-            if (job.bytesDownloaded > MAX_LORA_BYTES) {
-              return fail(new Error('下载字节数超过 2 GB 上限'));
+        if (probeStatus === 206 && rangeInfo && rangeInfo.total > 0) {
+          probeRes.resume();
+          const totalBytes = rangeInfo.total;
+          if (totalBytes > MAX_LORA_BYTES) {
+            throw new Error('模型文件超过 2 GB 上限');
+          }
+          job.totalBytes = totalBytes;
+          let activeCdnUrl = probeRes._finalResolvedUrl || downloadUrl;
+
+          const segCount = totalBytes >= CIVITAI_MIN_PARALLEL_BYTES
+            ? Math.min(CIVITAI_PARALLEL_SEGMENTS, Math.max(2, Math.floor(totalBytes / CIVITAI_SEGMENT_MIN_BYTES)))
+            : 1;
+          job.segments = segCount;
+
+          fh = await fs.promises.open(partPath, 'wx', 0o600);
+          await fh.truncate(totalBytes);
+
+          const chunkSize = Math.ceil(totalBytes / segCount);
+          const segments = [];
+          for (let i = 0; i < segCount; i += 1) {
+            const start = i * chunkSize;
+            const end = Math.min(totalBytes - 1, (i + 1) * chunkSize - 1);
+            if (start <= end) segments.push({ idx: i, start, end });
+          }
+
+          let refreshPromise = null;
+          const refreshCdnUrl = async () => {
+            if (!refreshPromise) {
+              refreshPromise = (async () => {
+                const r = await openDownloadStreamWithRedirects(downloadUrl, { signal: ac.signal, apiKey, rangeHeader: 'bytes=0-0' });
+                r.resume();
+                if (r._finalResolvedUrl) activeCdnUrl = r._finalResolvedUrl;
+              })().finally(() => { refreshPromise = null; });
             }
-            hasher.update(chunk);
-          });
-          res.on('error', fail);
-          ws.on('error', fail);
-          ws.on('finish', () => {
-            if (!settled) {
+            return refreshPromise;
+          };
+
+          const downloadSegment = async (seg) => {
+            let pos = seg.start;
+            let attempt = 0;
+            while (pos <= seg.end) {
+              if (ac.signal.aborted) throw new Error('ABORTED');
+              try {
+                const segRes = await openDownloadStreamWithRedirects(activeCdnUrl, {
+                  signal: ac.signal,
+                  apiKey,
+                  rangeHeader: `bytes=${pos}-${seg.end}`,
+                });
+                const st = Number(segRes.statusCode || 0);
+                if (st !== 206) {
+                  segRes.resume();
+                  throw Object.assign(new Error(`分片下载未返回 206（HTTP ${st}）`), { statusCode: st });
+                }
+                const expectedLen = seg.end - pos + 1;
+                let receivedInReq = 0;
+                let queuedPos = pos;
+                await new Promise((resolve, reject) => {
+                  let settled = false;
+                  let resEnded = false;
+                  let writeChain = Promise.resolve();
+                  const cleanup = () => {
+                    ac.signal.removeEventListener('abort', onAbort);
+                    try { segRes.setTimeout?.(0); } catch {}
+                  };
+                  const fail = (err) => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    try { segRes.destroy(); } catch {}
+                    writeChain.finally(() => reject(err));
+                  };
+                  const onAbort = () => fail(new Error('ABORTED'));
+                  ac.signal.addEventListener('abort', onAbort, { once: true });
+                  segRes.setTimeout?.(30_000, () => fail(new Error('下载数据流超时')));
+                  segRes.once('aborted', () => fail(new Error('下载连接意外中断')));
+                  segRes.on('error', fail);
+                  segRes.on('data', (chunk) => {
+                    if (settled) return;
+                    const remaining = (seg.end - queuedPos + 1);
+                    const slice = chunk.length > remaining ? chunk.subarray(0, remaining) : chunk;
+                    if (!slice.length) return;
+                    const writeOffset = queuedPos;
+                    queuedPos += slice.length;
+                    segRes.pause();
+                    writeChain = writeChain.then(async () => {
+                      if (ac.signal.aborted) return;
+                      await fh.write(slice, 0, slice.length, writeOffset);
+                      pos = Math.max(pos, writeOffset + slice.length);
+                      receivedInReq += slice.length;
+                      recordProgress(slice.length);
+                      if (!settled && !resEnded) segRes.resume();
+                    }).catch(fail);
+                  });
+                  segRes.once('end', () => {
+                    resEnded = true;
+                    writeChain.then(() => {
+                      if (settled) return;
+                      if (receivedInReq < expectedLen && pos <= seg.end) {
+                        return fail(new Error('下载连接提前关闭'));
+                      }
+                      settled = true;
+                      cleanup();
+                      resolve();
+                    }).catch(fail);
+                  });
+                  segRes.once('close', () => {
+                    if (!settled && !resEnded && segRes.complete !== true) {
+                      fail(new Error('下载连接提前关闭'));
+                    }
+                  });
+                });
+                attempt = 0;
+              } catch (err) {
+                if (!isRetryableSegError(err) || attempt >= CIVITAI_SEGMENT_MAX_RETRIES) {
+                  throw err;
+                }
+                attempt += 1;
+                if (err.isExpiredSignedUrl) {
+                  await refreshCdnUrl().catch(() => {});
+                }
+                const delayMs = Math.min(6000, 800 * (2 ** Math.min(attempt - 1, 3)));
+                await waitAbortable(delayMs, ac.signal);
+              }
+            }
+          };
+
+          await Promise.all(segments.map((seg) => downloadSegment(seg)));
+          await fh.close();
+          fh = null;
+
+          job.status = 'verifying';
+          validateSafetensorsFile(partPath);
+          if (SHA256_HEX_RE.test(expectedSha256)) {
+            actualSha = await computeFileSha256(partPath);
+          }
+        } else {
+          // Single-stream fallback (when upstream/mock returns 200 without Range 206)
+          job.segments = 1;
+          const res = probeRes;
+          const contentLen = Number(res.headers?.['content-length'] || 0);
+          if (contentLen > MAX_LORA_BYTES) {
+            res.resume();
+            throw new Error('模型文件超过 2 GB 上限');
+          }
+          if (contentLen > 0) job.totalBytes = contentLen;
+
+          const hasher = crypto.createHash('sha256');
+          ws = fs.createWriteStream(partPath, { flags: 'wx', mode: 0o600 });
+
+          await new Promise((resolve, reject) => {
+            let settled = false;
+            let resEnded = false;
+            const cleanupListeners = () => {
+              ac.signal.removeEventListener('abort', onAbort);
+              try { res.setTimeout?.(0); } catch {}
+            };
+            const fail = (err) => {
+              if (settled) return;
               settled = true;
               cleanupListeners();
-              resolve();
-            }
-          });
-          res.pipe(ws);
-        });
+              try { res.destroy(); } catch {}
+              try { ws.destroy(); } catch {}
+              reject(err);
+            };
+            const onAbort = () => fail(new Error('ABORTED'));
+            ac.signal.addEventListener('abort', onAbort, { once: true });
+            res.setTimeout?.(45_000, () => fail(new Error('下载数据流超时')));
+            res.once('end', () => { resEnded = true; });
+            res.once('aborted', () => fail(new Error('下载连接意外中断')));
+            res.once('close', () => {
+              if (!settled && !resEnded && res.complete !== true) fail(new Error('下载连接提前关闭'));
+            });
 
-        job.status = 'verifying';
-        // 1. Validate SafeTensor 8-byte header & tensor table
-        validateSafetensorsFile(partPath);
-        // 2. Verify SHA-256 against Civitai authoritative hash when present
-        const actualSha = hasher.digest('hex').toLowerCase();
+            res.on('data', (chunk) => {
+              recordProgress(chunk.length);
+              if (job.bytesDownloaded > MAX_LORA_BYTES) {
+                return fail(new Error('下载字节数超过 2 GB 上限'));
+              }
+              hasher.update(chunk);
+            });
+            res.on('error', fail);
+            ws.on('error', fail);
+            ws.on('finish', () => {
+              if (!settled) {
+                settled = true;
+                cleanupListeners();
+                resolve();
+              }
+            });
+            res.pipe(ws);
+          });
+
+          job.status = 'verifying';
+          // 1. Validate SafeTensor 8-byte header & tensor table
+          validateSafetensorsFile(partPath);
+          // 2. Verify SHA-256 against Civitai authoritative hash when present
+          actualSha = hasher.digest('hex').toLowerCase();
+        }
         if (SHA256_HEX_RE.test(expectedSha256) && actualSha !== expectedSha256) {
           throw new Error('文件 SHA-256 校验不匹配，已自动删除损坏文件');
         }
@@ -911,6 +1128,10 @@ export function createCivitaiClient({
         } catch {}
         try { onImported?.(job); } catch {}
       } catch (err) {
+        if (fh) {
+          await fh.close().catch(() => {});
+          fh = null;
+        }
         if (ws && !ws.closed) {
           await new Promise((r) => {
             const t = setTimeout(r, 1500);

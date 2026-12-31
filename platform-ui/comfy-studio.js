@@ -14459,8 +14459,10 @@
         if (!visible.length) { jobsEl.innerHTML = ''; return; }
         jobsEl.innerHTML = visible.map((j) => {
           const isRunning = j.status === 'downloading' || j.status === 'verifying';
+          const speedTag = j.speedBytesPerSec > 0 ? ` · ${formatDlBytes(j.speedBytesPerSec)}/s` : '';
+          const segTag = Number(j.segments || 0) > 1 ? ` · ${j.segments}线程` : '';
           const statusTxt = j.status === 'downloading'
-            ? `下载中 ${j.percent}% (${fmtMb(j.bytesDownloaded)} / ${fmtMb(j.totalBytes)})`
+            ? `下载中 ${j.percent}% (${fmtMb(j.bytesDownloaded)} / ${fmtMb(j.totalBytes)}${speedTag}${segTag})`
             : j.status === 'verifying'
               ? '校验 SafeTensor 与 SHA-256…'
               : j.status === 'completed'
