@@ -2114,7 +2114,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         },
       ];
       const model = String(bot.model || 'local').trim();
-      const signal = AbortSignal.timeout(90000);
+      const signal = AbortSignal.timeout(180000);
       let rawReply = '';
       if (model === 'cloud:custom' || model.startsWith('vault:')) {
         const cfg = model.startsWith('vault:')
@@ -2122,30 +2122,57 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           : (bot.cloud?.endpoint && bot.cloud?.model ? { endpoint: bot.cloud.endpoint, model: bot.cloud.model, apiKey: bot.cloud.apiKey || '', isLocal: false } : null);
         if (!cfg) fail('当前角色未配置可用的模型，请先选择模型');
         if (cfg.isLocal) {
-          const r = await runLocalToolChat({ endpoint: cfg.endpoint, model: cfg.model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 2200, temperature: 0.2, signal });
+          const r = await runLocalToolChat({
+            endpoint: cfg.endpoint, model: cfg.model, apiKey: cfg.apiKey || '',
+            messages: promptMsgs, fetchImpl, hub: null, privateData: true,
+            maxTokens: 8192, timeoutMs: 180000, temperature: 0.2, signal,
+          }).catch((err) => {
+            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型整理记事本超时，请重试', 504);
+            if (err?.httpStatus) fail(`本机模型整理记事本失败（HTTP ${err.httpStatus}）`, 502);
+            fail('无法连接本机模型整理记事本，请确认本地模型服务已启动', 502);
+          });
           rawReply = r.reply;
         } else {
           if (cloudOnly) assertSafeCloudEndpoint(cfg.endpoint);
           const headers = { 'Content-Type': 'application/json' };
           if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
-          const resp = await fetchImpl(resolveCloudChatUrl(cfg.endpoint), {
+          const chatUrl = resolveCloudChatUrl(cfg.endpoint);
+          const postNotepad = (compatFallback = false) => fetchImpl(chatUrl, {
             method: 'POST', headers, redirect: 'error', signal,
-            body: JSON.stringify({ model: cfg.model, messages: promptMsgs, max_tokens: 2200, temperature: 0.2, stream: false }),
+            body: JSON.stringify(compatFallback
+              ? { model: cfg.model, messages: promptMsgs, temperature: 0.2, stream: false }
+              : { model: cfg.model, messages: promptMsgs, max_tokens: 8192, temperature: 0.2, stream: false, reasoning_effort: 'none', enable_thinking: false }),
           });
+          let resp;
+          try {
+            resp = await postNotepad(false);
+            if ([400, 422, 501].includes(resp.status) && !signal.aborted) {
+              try { await resp.body?.cancel(); } catch {}
+              resp = await postNotepad(true);
+            }
+          } catch (err) {
+            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型整理记事本超时，请稍后重试', 504);
+            fail('无法连接云端模型整理记事本，请检查 API 地址和网络', 502);
+          }
           if (!resp.ok) fail(`整理记事本失败（HTTP ${resp.status}）`, 502);
           const data = await resp.json().catch(() => null);
           rawReply = extractCloudReply(data?.choices?.[0]?.message);
         }
       } else if (model.startsWith('cli:')) {
         if (!cliBridge?.chat) fail('当前环境不支持 CLI 整理记事本', 503);
-        rawReply = await cliBridge.chat({ cliId: model, messages: promptMsgs, signal, isTranslate: true });
+        rawReply = await cliBridge.chat({ cliId: model, messages: promptMsgs, signal, isTranslate: true })
+          .catch((err) => fail(`CLI 整理记事本失败：${err?.message || '请检查 CLI 状态'}`, 502));
       } else {
         const compute = getCompute();
         const managed = /^(slot|engine):/.test(model);
         const slot = managed ? compute?.characterSlots?.().find((s) => s.id === model) : null;
         const endpoint = directUrl(slot?.endpoint || bot.endpoint);
-        const r = await runLocalToolChat({ endpoint: endpoint.href, model: slot?.model || model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 2200, temperature: 0.2, signal })
-          .catch(() => fail('本机模型整理记事本失败，请确认本地模型已启动', 502));
+        const r = await runLocalToolChat({ endpoint: endpoint.href, model: slot?.model || model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 8192, timeoutMs: 180000, temperature: 0.2, signal })
+          .catch((err) => {
+            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型整理记事本超时，请重试', 504);
+            if (err?.httpStatus) fail(`本机模型整理记事本失败（HTTP ${err.httpStatus}）`, 502);
+            fail('本机模型整理记事本失败，请确认本地模型已启动', 502);
+          });
         rawReply = r.reply;
       }
       const cleaned = String(rawReply || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 4000);
