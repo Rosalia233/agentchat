@@ -748,11 +748,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           for(const s of sections){
             const header=s.split('\n')[0]||'';
             if(/\[mvu_update\]/i.test(header)){
-              parts.push(s.trim().slice(0,20000));
+              parts.push(s.trim().slice(0,48000));
             }
           }
         }
-        extracted=parts.join('\n\n').slice(0,24000);
+        extracted=parts.join('\n\n').slice(0,64000);
       }
     }catch{}
     kbMvuRulesCache.set(cleanId,extracted);
@@ -1403,14 +1403,14 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         if(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length){
           const promptVars=compactVarsForPrompt(bot.variables);
           if(Object.keys(promptVars).length){
-            varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(promptVars).slice(0,24000)}`;
+            varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(promptVars).slice(0,48000)}`;
           }
           if(bot.kbId&&!/\[mvu_update\]/i.test(bot.constantRules||'')){
             const rawMvuRules=loadKbMvuRules(bot.kbId);
             if(rawMvuRules){
               const renderedMvu=evalEjs(rawMvuRules).trim();
               if(renderedMvu){
-                mvuRulesBlock=`\n【状态栏变量更新规范（请严格按此路径与格式输出 <update><json_patch> 或 <UpdateVariable>）】\n${renderedMvu.slice(0,18000)}`;
+                mvuRulesBlock=`\n【状态栏变量更新规范（请严格按此路径与格式输出 <update><json_patch> 或 <UpdateVariable>）】\n${renderedMvu.slice(0,40000)}`;
               }
             }
           }
