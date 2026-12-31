@@ -482,7 +482,11 @@
         resetForm();
         await reload();
         opts.onChanged?.(res.profile);
-        setStatus(`✅ 已保存「${res.profile.name}」到我的模型库，现在酒馆角色卡与协作室均可直接选用！`, 'ok');
+        if (payload.reasoningEffort && !res.profile?.reasoningEffort) {
+          setStatus(`⚠️ 已保存「${res.profile.name}」，但当前本机服务版本较旧未保存「思考强度」，请更新并重启桌面端后重试。`, 'err');
+        } else {
+          setStatus(`✅ 已保存「${res.profile.name}」到我的模型库，现在酒馆角色卡与协作室均可直接选用！`, 'ok');
+        }
       } catch (err) {
         setStatus(`保存失败：${err.message}`, 'err');
       } finally {

@@ -82,15 +82,17 @@ export function stabilizeCacheMacros(text,seed='default'){
 // Uniformly strip mechanical noise (<UpdateVariable>, <options>, <think>) from historical
 // assistant turns. Applied uniformly to every historical assistant message so once a turn
 // enters history its bytes never change (100% cloud prefix-cache friendly).
-const HISTORY_NOISE_HINT_RE=/<(?:UpdateVariable|VariableUpdate|JSONPatch|options|think|thinking|thought)\b/i;
+const HISTORY_NOISE_HINT_RE=/<(?:UpdateVariable|VariableUpdate|JSONPatch|json_patch|update|options|think|thinking|thought)\b|<!--/i;
 export function stripHistoryTurnNoise(content){
   if(!content||typeof content!=='string')return content||'';
   if(!HISTORY_NOISE_HINT_RE.test(content))return content;
   const cleaned=content
+    .replace(/<!--[\s\S]*?-->/g,'')
     .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi,'')
     .replace(/<UpdateVariable\b[^>]*>[\s\S]*$/gi,'')
     .replace(/<VariableUpdate\b[^>]*>[\s\S]*?<\/VariableUpdate>/gi,'')
-    .replace(/<JSONPatch\b[^>]*>[\s\S]*?<\/JSONPatch>/gi,'')
+    .replace(/<update\b[^>]*>[\s\S]*?<\/update>/gi,'')
+    .replace(/<(?:JSONPatch|json_patch)\b[^>]*>[\s\S]*?<\/(?:JSONPatch|json_patch)>/gi,'')
     .replace(/<options\b[^>]*>[\s\S]*?(?:<\/options>|$)/gi,'')
     .replace(/<(?:think|thinking|thought)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought)>/gi,'')
     .replace(/\n{3,}/g,'\n\n')
@@ -316,6 +318,59 @@ function tryApplyJsonObjectMerge(root,rawJson){
   if(!obj||typeof obj!=='object'||Array.isArray(obj))return false;
   return deepMergeVars(root,obj,0);
 }
+function reconcileMvuLevelUp(prevVars,nextVars){
+  const prevHero=prevVars?.['人物'];
+  const hero=nextVars?.['人物'];
+  if(!hero||typeof hero!=='object')return false;
+  const prevLevel=Math.max(1,Math.floor(Number(prevHero?.['等级'])||Number(hero['等级'])||1));
+  let curLevel=Math.max(1,Math.floor(Number(hero['等级'])||prevLevel));
+  let mutated=false;
+  // Auto level-up when 本级经验 crosses 升级阈值 (for cards whose external ST script normally does this)
+  if(typeof hero['本级经验']==='number'&&Number.isFinite(hero['本级经验'])){
+    let safety=0;
+    while(safety++<5){
+      const need=Math.floor(100*Math.pow(curLevel,1.5));
+      if(hero['本级经验']>=need){
+        hero['本级经验']-=need;
+        curLevel+=1;
+        hero['等级']=curLevel;
+        if('升级阈值' in hero)hero['升级阈值']=Math.floor(100*Math.pow(curLevel,1.5));
+        mutated=true;
+      }else{
+        break;
+      }
+    }
+  }
+  if(curLevel>prevLevel){
+    const gained=curLevel-prevLevel;
+    const con=Number(hero['属性']?.['体质'])||10;
+    const hpPerLevel=Math.max(4,5+Math.floor((con-10)/2));
+    const prevHpMax=Number(prevHero?.['生命值上限']);
+    const nextHpMax=Number(hero['生命值上限']);
+    if(Number.isFinite(prevHpMax)&&prevHpMax>0&&(!Number.isFinite(nextHpMax)||nextHpMax<=prevHpMax)){
+      const newMax=prevHpMax+gained*hpPerLevel;
+      hero['生命值上限']=newMax;
+      if(typeof hero['当前生命值']==='number'){
+        hero['当前生命值']=Math.min(newMax,Math.max(hero['当前生命值']+gained*hpPerLevel,newMax));
+      }
+      mutated=true;
+    }
+    const prevSp=Number(prevHero?.['SP']);
+    const nextSp=Number(hero['SP']);
+    if(Number.isFinite(prevSp)&&(!Number.isFinite(nextSp)||nextSp<=prevSp)){
+      hero['SP']=prevSp+gained*10;
+      mutated=true;
+    }
+    if('升级阈值' in hero){
+      const expectedNeed=Math.floor(100*Math.pow(curLevel,1.5));
+      if(hero['升级阈值']!==expectedNeed){
+        hero['升级阈值']=expectedNeed;
+        mutated=true;
+      }
+    }
+  }
+  return mutated;
+}
 export function applyMvuVariableUpdates(baseVars,replyText){
   const text=String(replyText||'');
   const blocks=[...text.matchAll(/<(?:UpdateVariable(?:variable)?|update)[^>]*>([\s\S]*?)(?:<\/(?:UpdateVariable(?:variable)?|update)>|$)/gi)];
@@ -324,17 +379,17 @@ export function applyMvuVariableUpdates(baseVars,replyText){
   let changed=false;
   for(const m of blocks){
     const rawBody=String(m[1]||'');
-    // 1) MVU v2 标准：<JSONPatch>[ ... ]</JSONPatch>（RFC 6902）
-    const patchBlocks=[...rawBody.matchAll(/<JSONPatch[^>]*>([\s\S]*?)<\/JSONPatch>/gi)];
+    // 1) MVU v2 标准：<JSONPatch> 或 <json_patch>（RFC 6902 + delta）
+    const patchBlocks=[...rawBody.matchAll(/<(?:JSONPatch|json_patch)[^>]*>([\s\S]*?)<\/(?:JSONPatch|json_patch)>/gi)];
     if(patchBlocks.length){
       for(const pb of patchBlocks){
         if(tryApplyJsonPatchArray(next,pb[1]))changed=true;
       }
       continue;
     }
-    // 去掉 <Analysis>...</Analysis> / <think>...</think> 思考段，避免误解析分析文字
+    // 去掉 <Analysis> / <update_analysis> / <think> 思考段，避免误解析分析文字
     const cleanedBody=rawBody
-      .replace(/<(?:Analysis|think|reason)[^>]*>[\s\S]*?<\/(?:Analysis|think|reason)>/gi,'')
+      .replace(/<(?:Analysis|update_analysis|think|reason)[^>]*>[\s\S]*?<\/(?:Analysis|update_analysis|think|reason)>/gi,'')
       .replace(/```(?:json|js|javascript)?\s*\r?\n?([\s\S]*?)```/gi,'$1')
       .trim();
     if(!cleanedBody)continue;
@@ -399,6 +454,7 @@ export function applyMvuVariableUpdates(baseVars,replyText){
     }
   }
   if(!changed)return null;
+  reconcileMvuLevelUp(baseVars,next);
   if(JSON.stringify(next).length>1024*1024)return null;
   return next;
 }
@@ -674,6 +730,34 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   const pendingTurns=new Map();
   const autoExtractInFlight=new Set();
   const notepadSyncInFlight=new Set();
+  const kbMvuRulesCache=new Map();
+  const loadKbMvuRules=(kbId)=>{
+    const cleanId=String(kbId||'').trim();
+    if(!cleanId||!/^[a-zA-Z0-9_-]{4,64}$/.test(cleanId))return '';
+    if(kbMvuRulesCache.has(cleanId))return kbMvuRulesCache.get(cleanId);
+    let extracted='';
+    try{
+      const notesDir=path.join(path.dirname(dataDir),'local-knowledge','notes',cleanId);
+      if(fs.existsSync(notesDir)){
+        const files=fs.readdirSync(notesDir).filter(f=>f.endsWith('.md')).slice(0,4);
+        const parts=[];
+        for(const f of files){
+          const txt=fs.readFileSync(path.join(notesDir,f),'utf8');
+          if(!/\[mvu_update\]/i.test(txt))continue;
+          const sections=txt.split(/\n(?=## )/);
+          for(const s of sections){
+            const header=s.split('\n')[0]||'';
+            if(/\[mvu_update\]/i.test(header)){
+              parts.push(s.trim().slice(0,8000));
+            }
+          }
+        }
+        extracted=parts.join('\n\n').slice(0,12000);
+      }
+    }catch{}
+    kbMvuRulesCache.set(cleanId,extracted);
+    return extracted;
+  };
   const folder=owner=>{
     if(!owner || typeof owner!=='string')fail('请先登录',401);
     return path.join(dataDir,'local-characters',hash(owner));
@@ -1311,15 +1395,25 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           }
         }
         let varsBlock='';
+        let mvuRulesBlock='';
         if(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length){
           const promptVars=compactVarsForPrompt(bot.variables);
           if(Object.keys(promptVars).length){
             varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(promptVars).slice(0,24000)}`;
           }
+          if(bot.kbId&&!/\[mvu_update\]/i.test(bot.constantRules||'')){
+            const rawMvuRules=loadKbMvuRules(bot.kbId);
+            if(rawMvuRules){
+              const renderedMvu=evalEjs(rawMvuRules).trim();
+              if(renderedMvu){
+                mvuRulesBlock=`\n【状态栏变量更新规范（请严格按此路径与格式输出 <update><json_patch> 或 <UpdateVariable>）】\n${renderedMvu.slice(0,10000)}`;
+              }
+            }
+          }
         }
         const notepadBlock=formatCharacterNotepadBlock(loadCharacterMemories(fileKey).notepad);
-        if(ragBlock||memoryBlock||varsBlock||notepadBlock||dynamicConstantLoreBlock){
-          promptTurnMsg.content=promptTurnText+notepadBlock+varsBlock+dynamicConstantLoreBlock+memoryBlock+ragBlock+statusReminder;
+        if(ragBlock||memoryBlock||varsBlock||mvuRulesBlock||notepadBlock||dynamicConstantLoreBlock){
+          promptTurnMsg.content=promptTurnText+notepadBlock+varsBlock+mvuRulesBlock+dynamicConstantLoreBlock+memoryBlock+ragBlock+statusReminder;
         }
       };
       if (model === 'cloud:custom' || model.startsWith('vault:')) {
@@ -1336,7 +1430,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if (cloudOnly) fail('电脑当前已关机/离线，请在「角色设置」中配置公网云端 API（如 DeepSeek / OpenRouter）即可继续聊天', 400);
           const result = await runLocalToolChat({
             endpoint: cfg.endpoint, model: cfg.model, apiKey: cfg.apiKey || '', messages, fetchImpl, hub: null, privateData: true,
-            maxTokens: activePreset?.maxTokens || 1600, temperature: effTemp, topP: effTopP, minP: effMinP, repeatPenalty: effRepeatPenalty, signal, onDelta: trackDelta,
+            maxTokens: isRawGenerate ? 16384 : (activePreset?.maxTokens || 2048), temperature: effTemp, topP: effTopP, minP: effMinP, repeatPenalty: effRepeatPenalty, signal, onDelta: trackDelta,
           }).catch((err) => {
             if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型响应超时（超过 120 秒），请重试', 504);
             if (err?.httpStatus) fail(`本机模型返回错误（HTTP ${err.httpStatus}），请检查模型库配置`, 502);
