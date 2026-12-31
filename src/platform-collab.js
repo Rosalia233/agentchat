@@ -10323,6 +10323,13 @@ export function createCollabRoutes({
     const curSel = String(st?.llamaConfig?.selectedModel || '').trim();
     if (wantModel && /\.gguf$/i.test(wantModel) && path.basename(curSel).toLowerCase() !== path.basename(wantModel).toLowerCase()) {
       override.selectedModel = wantModel;
+      // Never pass another model's mmproj (e.g. gemma-4 mmproj) to a different GGUF!
+      override.mmprojPath = '';
+      if (/30b.*a3b|qwen3[-_ ]?30b/i.test(wantModel)) {
+        override.nCpuMoe = Math.max(Number(st?.llamaConfig?.nCpuMoe) || 0, 34);
+        override.ctxSize = Math.min(Number(st?.llamaConfig?.ctxSize) || 32768, 32768);
+        override.parallel = 1;
+      }
     }
     try {
       await hub.startLlamaServer(override);
