@@ -1043,6 +1043,7 @@ function sanitizeConfigForViewer(cfg, isLocal) {
     workspaceConfirmed: Boolean(cfg.workspaceConfirmed),
     workspaceDir: isLocal ? (cfg.workspaceDir || '') : (cfg.workspaceDir ? '[HOST_WORKSPACE_DIR]' : ''),
     autoFreeVramBeforeRun: cfg.autoFreeVramBeforeRun === true,
+    autoReviewAfterGenerate: cfg.autoReviewAfterGenerate !== false,
     autoAdaptOnImport: cfg.autoAdaptOnImport !== false,
     autoStartComfy: cfg.autoStartComfy === true,
     idlePolicy: ['none', 'free_vram', 'stop_managed'].includes(cfg.idlePolicy) ? cfg.idlePolicy : 'none',
@@ -1210,6 +1211,7 @@ export function createComfyStudioManager({
       && typeof savedConfig?.workspaceDir === 'string'
       && Boolean(savedConfig.workspaceDir.trim()),
     autoFreeVramBeforeRun: savedConfig?.autoFreeVramBeforeRun === true,
+    autoReviewAfterGenerate: savedConfig?.autoReviewAfterGenerate !== false,
     autoAdaptOnImport: savedConfig?.autoAdaptOnImport !== false,
     autoStartComfy: savedConfig?.autoStartComfy === true,
     idlePolicy: ['none', 'free_vram', 'stop_managed'].includes(savedConfig?.idlePolicy) ? savedConfig.idlePolicy : 'none',
@@ -7273,6 +7275,7 @@ async function polishForStudio(ownerId,wf,input) {
           }
         }
         if (typeof input?.autoFreeVramBeforeRun === 'boolean') nextConfig.autoFreeVramBeforeRun = input.autoFreeVramBeforeRun;
+        if (typeof input?.autoReviewAfterGenerate === 'boolean') nextConfig.autoReviewAfterGenerate = input.autoReviewAfterGenerate;
         if (typeof input?.autoAdaptOnImport === 'boolean') nextConfig.autoAdaptOnImport = input.autoAdaptOnImport;
         if (typeof input?.comfyModelsDir === 'string') {
           const md = input.comfyModelsDir.trim();

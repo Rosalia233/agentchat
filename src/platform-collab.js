@@ -20403,6 +20403,7 @@ export function createCollabRoutes({
 
   // 2026-12-23 批量统一看图：等整批任务全部结束后，把所有成品一次性交给助手看，输出一条汇总结论（含每张的问题与修正卡）。
   function startBatchOutputReview(room, uidStr, sourceRecord, jobs, reviewRequest) {
+    if (comfyStudio?.getConfig?.()?.autoReviewAfterGenerate === false || room?.assistantAutoReview === false) return;
     const ids = (jobs || []).map((j) => j.id).filter(Boolean);
     if (!ids.length) return;
     for (const id of ids) comfyStudio.setJobReviewStatus(uidStr, id, { status: 'waiting_output', startedAt: Date.now() });
@@ -20457,6 +20458,7 @@ export function createCollabRoutes({
   }
 
   function startAssistantOutputReview(room, uidStr, sourceRecord, jobId, reviewRequest) {
+    if (comfyStudio?.getConfig?.()?.autoReviewAfterGenerate === false || room?.assistantAutoReview === false) return;
     const enabled = (room.members || []).filter((m) => m && m.enabled !== false);
     const lead = enabled.find((m) => m.role === 'lead') || enabled[0];
     const vision = String(room.assistantVision || 'auto');

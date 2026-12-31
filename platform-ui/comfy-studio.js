@@ -13428,6 +13428,7 @@
       </div>
       <label class="cs-check"><input type="checkbox" id="cs-cfg-autostart" ${cfg.autoStartComfy === true ? 'checked' : ''}> 离线点击「开始生成」时自动拉起本机 ComfyUI</label>
       <label class="cs-check"><input type="checkbox" id="cs-cfg-autofree" ${cfg.autoFreeVramBeforeRun === true ? 'checked' : ''}> 运行前显存紧张时自动释放空闲缓存（默认关闭，仅独占本机 ComfyUI 时勾选）</label>
+      <label class="cs-check"><input type="checkbox" id="cs-cfg-autoreview" ${cfg.autoReviewAfterGenerate !== false ? 'checked' : ''}> 每次出完图自动让模型审图点评（关闭可省额度，需要时手动点「让助手点评」）</label>
       <div class="cs-cfg-accel-box">
         ${(() => {
           const hw = state.bootstrap?.hardware || {};
@@ -13552,6 +13553,7 @@
               idleTimeoutSec: Number($('#cs-cfg-idle-sec', modal).value || 600),
               autoStartComfy: $('#cs-cfg-autostart', modal).checked,
               autoFreeVramBeforeRun: $('#cs-cfg-autofree', modal).checked,
+              autoReviewAfterGenerate: $('#cs-cfg-autoreview', modal).checked,
               comfyLaunchFastFp16: $('#cs-cfg-fast-fp16', modal).checked,
               comfyLaunchSageAttention: $('#cs-cfg-sage-attn', modal).checked,
               comfyLaunchFastFp8: $('#cs-cfg-fast-fp8', modal).checked,
@@ -16757,6 +16759,10 @@
                 const cls = r.status === 'running' || r.status === 'waiting_output' ? 'is-running' : (r.status === 'done' ? (r.verdict === 'pass' ? 'is-pass' : 'is-issue') : 'is-muted');
                 return `${queuedPill}<span class="cs-cp-review ${cls}" title="${esc(r.summary || '')}" data-cs-review-state="${esc(r.status)}">${label}</span>`;
               })()}
+              <label class="cs-check" style="margin:0;font-size:11.5px;gap:4px;cursor:pointer;opacity:.9" title="开启后每次出完图自动让模型审图点评；关闭可省额度">
+                <input type="checkbox" id="cs-cp-autoreview-chk" ${state.bootstrap?.config?.autoReviewAfterGenerate !== false ? 'checked' : ''}>
+                <span>自动审图</span>
+              </label>
               ${recentOuts.length ? `<button type="button" class="cs-btn sm" id="cs-cp-ask-out">让助手点评</button>` : ''}
             </div>
             ${recentOuts.length ? `
@@ -16830,6 +16836,24 @@
     });
     $('#cs-cp-ask-lora', container)?.addEventListener('click', () => {
       panelState.opts?.onFillPrompt?.('列出我本机里适合当前工作流的 LoRA，帮我选合适的挂上并把对应触发词写进提示词');
+    });
+    $('#cs-cp-autoreview-chk', container)?.addEventListener('change', async (e) => {
+      const chk = e.currentTarget;
+      const nextVal = Boolean(chk.checked);
+      chk.disabled = true;
+      try {
+        await comfyApi('/api/collab/comfy/config', {
+          method: 'POST',
+          body: JSON.stringify({ autoReviewAfterGenerate: nextVal }),
+        });
+        if (state.bootstrap?.config) state.bootstrap.config.autoReviewAfterGenerate = nextVal;
+        showToast(nextVal ? '✅ 已开启出图后自动审图' : '已关闭出图后自动审图（可随时点「让助手点评」）', 'ok', 2200);
+      } catch (err) {
+        chk.checked = !nextVal;
+        showToast(`保存失败：${err?.message || err}`, 'error');
+      } finally {
+        if (chk.isConnected) chk.disabled = false;
+      }
     });
     $('#cs-cp-ask-out', container)?.addEventListener('click', () => {
       panelState.opts?.onFillPrompt?.('根据我最近一次的出图记录和当前参数，帮我分析下一步该怎么调步数、CFG 或画幅？');
