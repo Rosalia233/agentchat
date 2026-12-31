@@ -1863,17 +1863,17 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     }
     if (op === 'syncNotepad') {
       const curStore = loadCharacterMemories(base);
-      const recent = (bot.messages || []).slice(-14);
+      const recent = (bot.messages || []).slice(-18);
       if (recent.length < 1) fail('还没有对话记录，先聊几句再整理记事本');
       const userLabel = bot.userName || '你';
       const transcript = recent
-        .map((m) => `${m.role === 'user' ? userLabel : bot.name}：${String(m.content || '').replace(/<([a-z0-9_]*status[a-z0-9_]*)>[\s\S]*?<\/\1>/gi, '').replace(/<options>[\s\S]*?(?:<\/options>|$)/gi, '').trim().slice(0, 480)}`)
+        .map((m) => `${m.role === 'user' ? userLabel : bot.name}：${String(m.content || '').replace(/<([a-z0-9_]*status[a-z0-9_]*)>[\s\S]*?<\/\1>/gi, '').replace(/<options>[\s\S]*?(?:<\/options>|$)/gi, '').trim().slice(0, 650)}`)
         .join('\n');
-      const varsSnap = bot.variables && typeof bot.variables === 'object' ? JSON.stringify(bot.variables).slice(0, 4000) : '';
+      const varsSnap = bot.variables && typeof bot.variables === 'object' ? JSON.stringify(bot.variables).slice(0, 6000) : '';
       const promptMsgs = [
         {
           role: 'system',
-          content: '你是 RPG 跑团与角色扮演的「随身装备与背包账本」整理员。请结合【旧记事本】、【变量快照】和【最近对话】，输出一份最新、准确、简明扼要的中文清单，分栏列出：\n【已装备武器/盾牌/防具】\n【背包道具与药剂】\n【掉落素材与战利品】\n【金币/货币】\n【当前任务与同伴状态】\n规则：1. 保留旧记事本中未被消耗/丢弃的物品；2. 准确加上新买/新获得/新掉落的装备（尤其是盾牌、武器、护甲等）与数量，扣减已消耗的药剂或金币；3. 不要编造没出现过的物品，不要输出多余寒暄或解释，总字数控制在 600 字以内。',
+          content: '你是 RPG 跑团与角色扮演的「随身装备与背包账本」整理员。请结合【旧记事本】、【变量快照】和【最近对话】，输出一份最新、准确、细节完整的中文清单，分栏列出：\n【已装备武器/盾牌/防具】\n【背包道具与药剂】\n【掉落素材与战利品】\n【金币/货币】\n【当前任务与同伴状态】\n核心规则：\n1. 务必详细保留每件装备/武器/盾牌/防具/道具的「品质、强化等级、改造材质、具体数值加成、特殊效果/被动技能与耐久/数量」（例如：`石甲加固铁木圆盾（精良，石甲片升级加固，防御+2，格挡检定+1）`），严禁把升级强化过的装备简写回普通白板名称！\n2. 保留旧记事本中未被消耗/丢弃的物品及其全部强化细节；准确加上新获得/新改造的装备与特效，扣减已消耗的药剂、素材或金币。\n3. 不要编造没出现过的物品，不要输出多余寒暄或解释，总字数控制在 1200 字以内。',
         },
         {
           role: 'user',
@@ -1889,7 +1889,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           : (bot.cloud?.endpoint && bot.cloud?.model ? { endpoint: bot.cloud.endpoint, model: bot.cloud.model, apiKey: bot.cloud.apiKey || '', isLocal: false } : null);
         if (!cfg) fail('当前角色未配置可用的模型，请先选择模型');
         if (cfg.isLocal) {
-          const r = await runLocalToolChat({ endpoint: cfg.endpoint, model: cfg.model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 900, temperature: 0.2, signal });
+          const r = await runLocalToolChat({ endpoint: cfg.endpoint, model: cfg.model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 1500, temperature: 0.2, signal });
           rawReply = r.reply;
         } else {
           if (cloudOnly) assertSafeCloudEndpoint(cfg.endpoint);
@@ -1897,7 +1897,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
           const resp = await fetchImpl(resolveCloudChatUrl(cfg.endpoint), {
             method: 'POST', headers, redirect: 'error', signal,
-            body: JSON.stringify({ model: cfg.model, messages: promptMsgs, max_tokens: 900, temperature: 0.2, stream: false }),
+            body: JSON.stringify({ model: cfg.model, messages: promptMsgs, max_tokens: 1500, temperature: 0.2, stream: false }),
           });
           if (!resp.ok) fail(`整理记事本失败（HTTP ${resp.status}）`, 502);
           const data = await resp.json().catch(() => null);
@@ -1911,7 +1911,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         const managed = /^(slot|engine):/.test(model);
         const slot = managed ? compute?.characterSlots?.().find((s) => s.id === model) : null;
         const endpoint = directUrl(slot?.endpoint || bot.endpoint);
-        const r = await runLocalToolChat({ endpoint: endpoint.href, model: slot?.model || model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 900, temperature: 0.2, signal })
+        const r = await runLocalToolChat({ endpoint: endpoint.href, model: slot?.model || model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 1500, temperature: 0.2, signal })
           .catch(() => fail('本机模型整理记事本失败，请确认本地模型已启动', 502));
         rawReply = r.reply;
       }
