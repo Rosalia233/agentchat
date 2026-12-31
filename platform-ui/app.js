@@ -4090,7 +4090,6 @@ function connect(replace = null) {
       refreshUpdate({ silent: true }).then((info) => {
         if (info?.available) {
           showUpdateHint(info);
-          showUpdateBanner(info);
         }
       }).catch(() => {});
     }
@@ -9528,7 +9527,6 @@ function showUpdateBanner(info, { force = false } = {}) {
   banner.classList.remove('hidden');
   const version = String(info.latest || '');
   if (version) renderUpdateInfo({ ...info, current: info.current || localAppVersion() });
-  showReleaseNotes(info);
 }
 
 let pendingWhatsNewInfo = null;
@@ -9654,32 +9652,10 @@ function openReleaseNotesDialog(info = null, { mode = 'auto' } = {}) {
 }
 
 function maybeShowWhatsNewAnnouncement(info) {
+  // 静默更新策略：升级后不再自动弹出居中大窗打断工作，用户可在「设置 → 查看更新日志」随时查阅。
   const version = String(info?.latest || '').trim();
-  if (!version || info?.available || !state?.token) return;
-  if (compareVersions(version, '3.0.0') < 0) return;
-  if (!String(info?.notes || '').trim()) return;
-  const seenKey = 'agent-chat-whats-new-seen-' + version;
-  try { if (localStorage.getItem(seenKey) === '1') return; } catch { /* 忽略 */ }
-  pendingWhatsNewInfo = info;
-  const tryOpen = () => {
-    if (!pendingWhatsNewInfo || !state?.token) return;
-    if (!window.__agentChatBootDone && (document.documentElement.classList.contains('boot-authed') || document.getElementById('app-boot-splash'))) return;
-    if (document.querySelector('dialog[open]')) return;
-    try { if (localStorage.getItem(seenKey) === '1') { pendingWhatsNewInfo = null; return; } } catch { /* 忽略 */ }
-    const target = pendingWhatsNewInfo;
-    pendingWhatsNewInfo = null;
-    try { localStorage.setItem(seenKey, '1'); } catch { /* 忽略 */ }
-    openReleaseNotesDialog(target, { mode: 'announcement' });
-  };
-  if (window.__agentChatBootDone || (!document.documentElement.classList.contains('boot-authed') && !document.getElementById('app-boot-splash'))) {
-    clearTimeout(whatsNewTimer);
-    whatsNewTimer = setTimeout(tryOpen, 420);
-  } else {
-    window.addEventListener('agentchat:boot-done', () => {
-      clearTimeout(whatsNewTimer);
-      whatsNewTimer = setTimeout(tryOpen, 420);
-    }, { once: true });
-  }
+  if (!version || info?.available) return;
+  try { localStorage.setItem('agent-chat-whats-new-seen-' + version, '1'); } catch { /* 忽略 */ }
 }
 
 function showReleaseNotes(info) {
@@ -9798,7 +9774,7 @@ if (settingsViewReleaseNotes) settingsViewReleaseNotes.onclick = async () => {
 const updateHint = $('update-hint');
 if (updateHint) updateHint.onclick = async () => {
   const info = state.updateInfo || await refreshUpdate({ silent: true });
-  if (info?.available) showUpdateBanner(info);
+  if (info?.available) showUpdateBanner(info, { force: true });
   else show('status', '已经是最新版本了');
 };
 
@@ -10072,10 +10048,10 @@ if (window.AgentChatDesktop?.onUpdateAvailable) {
   window.AgentChatDesktop.onUpdateAvailable((info) => {
     const local = localAppVersion();
     if (local && info?.latest && compareVersions(local, info.latest) >= 0) return;
-    showUpdateBanner(info);
+    showUpdateHint(info);
   });
 } else if (window.AgentChatDesktop?.checkUpdate) {
-  window.AgentChatDesktop.checkUpdate().then((info) => { if (info?.available) showUpdateBanner(info); }).catch(() => {});
+  window.AgentChatDesktop.checkUpdate().then((info) => { if (info?.available) showUpdateHint(info); }).catch(() => {});
 }
 // 网页版/安卓壳没有桌面进程帮忙盯版本，自己进来查一次。
 // 桌面版也查一次没关系：它顺便把设置页的"当前版本"填上，接口是本机的，成本为零。
