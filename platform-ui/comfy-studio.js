@@ -16843,7 +16843,7 @@
       chk.disabled = true;
       try {
         await comfyApi('/api/collab/comfy/config', {
-          method: 'POST',
+          method: 'PUT',
           body: JSON.stringify({ autoReviewAfterGenerate: nextVal }),
         });
         if (state.bootstrap?.config) state.bootstrap.config.autoReviewAfterGenerate = nextVal;
