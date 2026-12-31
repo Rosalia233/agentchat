@@ -177,6 +177,15 @@
                   <button type="button" class="mv-btn" data-mv-fetch-models title="从该接口自动拉取可用模型列表">🔍 拉取模型</button>
                 </div>
               </label>
+              <label class="mv-field" style="grid-column:1 / -1;">思考强度（Reasoning Effort · 调低或关闭可提速并避免长 JSON 截断）
+                <select data-mv-effort style="padding:8px 10px;border-radius:9px;border:1px solid rgba(148,163,184,.28);background:rgba(15,23,42,.55);color:#f1f5f9;font-size:13px;outline:none;">
+                  <option value="">默认（由模型自行决定）</option>
+                  <option value="off">关闭思考（off · 最快，适合角色卡 / 技能 JSON 生成）</option>
+                  <option value="low">低思考（low · 省额度、速度快）</option>
+                  <option value="medium">中等思考（medium）</option>
+                  <option value="high">高强度思考（high）</option>
+                </select>
+              </label>
             </div>
             <div class="mv-chips" data-mv-suggested></div>
             <div class="mv-row" style="justify-content:space-between;margin-top:4px;">
@@ -232,6 +241,7 @@
       q('[data-mv-key]').value = '';
       q('[data-mv-key]').placeholder = 'sk-...（本机接口可留空）';
       q('[data-mv-model]').value = '';
+      if (q('[data-mv-effort]')) q('[data-mv-effort]').value = '';
       q('[data-mv-reset]').hidden = true;
       q('[data-mv-save]').textContent = '💾 保存到模型库';
       q('[data-mv-presets]').querySelectorAll('.mv-preset-btn').forEach((b) => b.classList.remove('is-active'));
@@ -283,12 +293,15 @@
         data.profiles.forEach((p) => {
           const card = document.createElement('div');
           card.className = 'mv-card';
+          const effortMap = { off: '关闭思考', low: '思考:低', medium: '思考:中', high: '思考:高' };
+          const effortLabel = effortMap[p.reasoningEffort] || '';
           card.innerHTML = `
             <div class="mv-card-main">
               <div class="mv-card-title">
                 <span>${esc(p.name)}</span>
                 <span class="mv-tag ${p.isLocal ? 'local' : ''}">${p.isLocal ? '本机接口' : '云端 API'}</span>
                 <span class="mv-tag">${esc(p.model)}</span>
+                ${effortLabel ? `<span class="mv-tag">${esc(effortLabel)}</span>` : ''}
               </div>
               <div class="mv-card-sub">${esc(p.endpoint)} · ${p.hasApiKey ? '密钥已存本机 (' + esc(p.keyMask) + ')' : '无密钥'}</div>
             </div>
@@ -334,6 +347,7 @@
             q('[data-mv-name]').value = p.name;
             q('[data-mv-endpoint]').value = p.endpoint;
             q('[data-mv-model]').value = p.model;
+            if (q('[data-mv-effort]')) q('[data-mv-effort]').value = p.reasoningEffort || '';
             q('[data-mv-key]').value = '';
             q('[data-mv-key]').placeholder = p.hasApiKey ? `已保存 ${p.keyMask}（留空则沿用旧密钥）` : 'sk-...（可留空）';
             q('[data-mv-reset]').hidden = false;
@@ -461,6 +475,7 @@
           name: q('[data-mv-name]').value.trim(),
           endpoint: q('[data-mv-endpoint]').value.trim(),
           model: q('[data-mv-model]').value.trim(),
+          reasoningEffort: q('[data-mv-effort]') ? q('[data-mv-effort]').value.trim() : '',
           apiKey: q('[data-mv-key]').value.trim(),
         };
         const res = await api('save', payload);

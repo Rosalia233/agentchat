@@ -1250,19 +1250,42 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           const cloudMessages = normalizeStrictAlternatingMessages(messages);
           const headers = { 'Content-Type': 'application/json', Accept: 'text/event-stream, application/json' };
           if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
-          const postCloud = (wantStream) => fetchImpl(chatUrl, {
+          const buildCloudPayload = (wantStream, compatFallback = false) => {
+            const payload = {
+              model: cfg.model,
+              messages: cloudMessages,
+              max_tokens: compatFallback ? 8192 : (isRawGenerate ? 32768 : (activePreset?.maxTokens || 4096)),
+              temperature: effTemp,
+              top_p: effTopP,
+              stream: wantStream,
+            };
+            if (!compatFallback && cfg.reasoningEffort) {
+              if (cfg.reasoningEffort === 'off') {
+                payload.reasoning_effort = 'none';
+                payload.enable_thinking = false;
+              } else if (['low', 'medium', 'high'].includes(cfg.reasoningEffort)) {
+                payload.reasoning_effort = cfg.reasoningEffort;
+              }
+            }
+            return payload;
+          };
+          const postCloud = (wantStream, compatFallback = false) => fetchImpl(chatUrl, {
             method: 'POST',
             headers,
             redirect: 'error',
             signal: AbortSignal.any([signal, AbortSignal.timeout(isRawGenerate ? 290000 : 120000)]),
-            body: JSON.stringify({ model: cfg.model, messages: cloudMessages, max_tokens: isRawGenerate ? 16384 : (activePreset?.maxTokens || 4096), temperature: effTemp, top_p: effTopP, stream: wantStream }),
+            body: JSON.stringify(buildCloudPayload(wantStream, compatFallback)),
           });
           let resp;
           try {
-            resp = await postCloud(true);
+            resp = await postCloud(true, false);
             if ([400, 422, 501].includes(resp.status) && !signal.aborted) {
               try { await resp.body?.cancel(); } catch {}
-              resp = await postCloud(false);
+              resp = await postCloud(true, true);
+              if ([400, 422, 501].includes(resp.status) && !signal.aborted) {
+                try { await resp.body?.cancel(); } catch {}
+                resp = await postCloud(false, true);
+              }
             }
           } catch (err) {
             if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('云端模型响应超时，请稍后重试', 504);

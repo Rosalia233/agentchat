@@ -135,6 +135,12 @@ export function maskApiKey(key) {
   return `${s.slice(0, 4)}****${s.slice(-4)}`;
 }
 
+const VALID_EFFORTS = new Set(['', 'off', 'low', 'medium', 'high']);
+function normalizeEffort(v) {
+  const s = String(v || '').trim().toLowerCase();
+  return VALID_EFFORTS.has(s) ? s : '';
+}
+
 function publicProfile(p) {
   return {
     id: p.id,
@@ -142,6 +148,7 @@ function publicProfile(p) {
     provider: p.provider || 'custom',
     endpoint: p.endpoint,
     model: p.model,
+    reasoningEffort: normalizeEffort(p.reasoningEffort),
     hasApiKey: Boolean(p.apiKey),
     keyMask: maskApiKey(p.apiKey),
     isLocal: isLoopbackEndpoint(p.endpoint),
@@ -230,12 +237,17 @@ export function createModelVault({ dataDir, getCompute = null, cliBridge = null,
       apiKey = input.apiKey.trim().slice(0, 600);
     }
 
+    const reasoningEffort = input.reasoningEffort !== undefined
+      ? normalizeEffort(input.reasoningEffort)
+      : normalizeEffort(existing?.reasoningEffort);
+
     const record = {
       id: existing ? existing.id : `vault_${randomBytes(6).toString('hex')}`,
       name,
       provider,
       endpoint,
       model,
+      reasoningEffort,
       apiKey,
       updatedAt: Date.now(),
     };
