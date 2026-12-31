@@ -380,7 +380,13 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
   }
 
   const p = payload && typeof payload === 'object' ? { ...payload } : {};
-  if(p.params && typeof p.params==='object' && !Array.isArray(p.params)) p.params={...p.params};
+  if (p.params && typeof p.params === 'object' && !Array.isArray(p.params)) {
+    p.params = { ...p.params };
+    if (p.params.runWorkflow !== undefined) {
+      if (p.runWorkflow === undefined) p.runWorkflow = p.params.runWorkflow;
+      delete p.params.runWorkflow;
+    }
+  }
   const metaByName = new Map();
   for (const m of (Array.isArray(loraMetaList) ? loraMetaList : [])) {
     if (m?.name) metaByName.set(String(m.name).toLowerCase(), m);
