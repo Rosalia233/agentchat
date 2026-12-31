@@ -775,12 +775,23 @@
       }
       return out.length?out:[{type:'text',content:raw}];
     }
-    // Some Tavern pages explicitly read parent.Mvu or parent.document for
-    // input. Only map these adapter lookups to the opaque frame's own APIs.
+    // Some Tavern pages explicitly read parent.TavernHelper / top.Mvu / parent.document for
+    // APIs or input. Map these adapter lookups to the opaque frame's own shimmed APIs without weakening sandbox.
     function bindCardAdapters(html){
-      return html
-        .replace(/\bconst\s+win\s*=\s*window\.parent\s*\|\|\s*window\s*;(?=\s*(?:if\s*\(\s*typeof\s+win\.Mvu\b|const\s+targetDocument\s*=\s*\(win\s*&&\s*win\.document\)))/g,'const win = window;')
-        .replace(/\bwindow\.parent\.(SillyTavern|TavernHelper|Mvu|toastr)\b/g,'window.$1');
+      const apis='SillyTavern|ST|TavernHelper|Mvu|toastr|triggerSlash|getVariables|replaceVariables|insertOrAssignVariables|getChatMessages|setChatMessages|setChatMessage|getCurrentMessageId|getLastMessageId|generateRaw|generate|eventOn|eventOnce|eventEmit|eventRemoveListener|waitGlobalInitialized|substitudeMacros|substituteParams|getvar|setvar';
+      const reDot=new RegExp('(?:window\\.(?:parent|top)|(?<![.\\w$])(?:parent|top))\\s*\\??\\.\\s*('+apis+')\\b','g');
+      const reBracket=new RegExp('(?:window\\.(?:parent|top)|(?<![.\\w$])(?:parent|top))\\s*\\[\\s*([\'"])('+apis+')\\1\\s*\\]','g');
+      const reIn=new RegExp('([\'"])('+apis+')\\1\\s+in\\s+(?:window\\.)?(?:parent|top)\\b','g');
+      return String(html||'')
+        .replace(reDot,'window.$1')
+        .replace(reBracket,'window[$1$2$1]')
+        .replace(reIn,'$1$2$1 in window')
+        .replace(/\b(const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:window\.)?(?:parent|top)(?:\s*\|\|\s*window)?\s*;/g,(m,kw,name)=>{
+          if(new RegExp('\\b'+name+'\\s*\\.\\s*postMessage\\b').test(html))return m;
+          return `${kw} ${name} = window;`;
+        })
+        .replace(/(?:window\.(?:parent|top)|(?<![.\w$])(?:parent|top))\s*\?\?\s*window\b/g,'window')
+        .replace(/(?:window\.(?:parent|top)|(?<![.\w$])(?:parent|top))\s*\|\|\s*window\b/g,'window');
     }
     function buildSandboxSrcdoc(htmlFragment,token,ctx){
       htmlFragment=bindCardAdapters(htmlFragment);
