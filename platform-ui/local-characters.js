@@ -631,6 +631,11 @@
         writeCardStorage(bot.id,data.op,data.key,data.value);
         return;
       }
+      if(data.type==='rpgPanel'){
+        if(!bot)return;
+        openRpgStatusDialog(Number(data.tab)||0);
+        return;
+      }
       if(data.type==='generateRaw'){
         const reqId=String(data.reqId||'');
         if(!bot?.id||!reqId)return;
@@ -673,6 +678,217 @@
         const serialized=JSON.stringify(cur);
         if(serialized.length<=1024*1024)localStorage.setItem(storeKey,serialized);
       }catch{}
+    }
+    function openRpgStatusDialog(initialTab=0){
+      if(!bot)return;
+      const existing=document.getElementById('ac-rpg-status-dialog');
+      if(existing)existing.remove();
+      const esc=(s)=>String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+      const dlg=document.createElement('dialog');
+      dlg.id='ac-rpg-status-dialog';
+      dlg.style.cssText='width:min(760px,calc(100vw - 20px));max-height:min(86vh,760px);padding:0;border:1px solid rgba(148,163,184,.28);border-radius:16px;background:var(--bg-panel,#161923);color:var(--text-primary,#f1f5f9);box-shadow:0 24px 64px rgba(0,0,0,.55);overflow:hidden;';
+      let curTab=Math.max(0,Math.min(4,Number(initialTab)||0));
+      const tabs=[
+        {id:0,label:'👤 人物详情'},
+        {id:1,label:'✨ 特质与状态'},
+        {id:2,label:'👕 装备与背包'},
+        {id:3,label:'🌳 技能树'},
+        {id:4,label:'📜 任务与羁绊'},
+      ];
+      const tierCfg={
+        '基础':{unlock:1,max:15,sp:10},
+        '转职':{unlock:10,max:15,sp:20},
+        '进阶':{unlock:20,max:10,sp:30},
+        '必杀':{unlock:30,max:7,sp:50},
+        '奥义':{unlock:40,max:5,sp:80},
+        '觉醒一':{unlock:50,max:3,sp:0},
+        '觉醒二':{unlock:85,max:2,sp:0},
+        '觉醒三':{unlock:100,max:1,sp:0},
+      };
+      const persistVars=(nextVars,msg)=>{
+        const id=bot.id;
+        syncCardVariables(nextVars,null);
+        const pending=(variableWrites.get(id)||Promise.resolve()).catch(()=>{}).then(()=>call('chat',{id,setVariables:nextVars}));
+        variableWrites.set(id,pending);
+        pending.then(()=>{if(msg)status.textContent=msg;})
+          .catch(()=>{status.textContent='保存状态变更失败，请重试';});
+      };
+      const render=()=>{
+        const vars=(bot.variables&&typeof bot.variables==='object')?bot.variables:{};
+        const hero=(vars['人物']&&typeof vars['人物']==='object')?vars['人物']:{};
+        const world=(vars['世界信息']&&typeof vars['世界信息']==='object')?vars['世界信息']:{};
+        const attrs=(hero['属性']&&typeof hero['属性']==='object')?hero['属性']:{};
+        const combat=(hero['战斗属性']&&typeof hero['战斗属性']==='object')?hero['战斗属性']:{};
+        const lv=Math.max(1,Math.floor(Number(hero['等级'])||1));
+        const sp=Number(hero['SP'])||0;
+        const hp=Number(hero['当前生命值'])||0;
+        const hpMax=Number(hero['生命值上限'])||1;
+        const exp=Number(hero['本级经验'])||0;
+        const expNeed=Number(hero['升级阈值'])||Math.floor(100*Math.pow(lv,1.5));
+        const ac=Number(hero['AC'])||10;
+        const loc=typeof world['位置']==='object'
+          ? [world['位置']['大陆'],world['位置']['区域'],world['位置']['场所']].filter(Boolean).join(' · ')
+          : String(world['位置']||'');
+        const timeStr=[world['年历'],world['时间']].filter(Boolean).join(' ');
+        let bodyHtml='';
+        if(curTab===0){
+          const attrKeys=['力量','敏捷','体质','智力','感知','魅力'];
+          const attrCards=attrKeys.map(k=>{
+            const v=Number(attrs[k])||10;
+            const mod=Math.floor((v-10)/2);
+            return `<div style="padding:10px;border-radius:10px;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.15);text-align:center;"><div style="font-size:12px;color:#94a3b8;">${esc(k)}</div><div style="font-size:20px;font-weight:700;margin-top:2px;">${v}</div><div style="font-size:11px;color:${mod>=0?'#34d399':'#f87171'};">${mod>=0?'+':''}${mod}</div></div>`;
+          }).join('');
+          bodyHtml=`
+            <div style="display:grid;gap:12px;">
+              <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;padding:12px 14px;border-radius:12px;background:rgba(99,102,241,.10);border:1px solid rgba(99,102,241,.25);">
+                <div><b style="font-size:16px;">${esc(hero['名称']||bot.name)}</b> <span style="font-size:12px;color:#a5b4fc;margin-left:6px;">Lv.${lv} ${esc(hero['职业']||'')} · ${esc(hero['种族']||'')}</span></div>
+                <div style="font-size:12px;color:#94a3b8;">${esc(timeStr)}${loc?' · '+esc(loc):''}</div>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;">
+                <div style="padding:10px 12px;border-radius:10px;background:rgba(239,68,68,.10);border:1px solid rgba(239,68,68,.22);"><div style="font-size:11px;color:#fca5a5;">生命值 HP</div><b style="font-size:17px;">${hp} / ${hpMax}</b></div>
+                <div style="padding:10px 12px;border-radius:10px;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.22);"><div style="font-size:11px;color:#fcd34d;">可用技能点 SP</div><b style="font-size:17px;">${sp}</b></div>
+                <div style="padding:10px 12px;border-radius:10px;background:rgba(59,130,246,.10);border:1px solid rgba(59,130,246,.22);"><div style="font-size:11px;color:#93c5fd;">护甲等级 AC</div><b style="font-size:17px;">${ac}</b></div>
+                <div style="padding:10px 12px;border-radius:10px;background:rgba(16,185,129,.10);border:1px solid rgba(16,185,129,.22);"><div style="font-size:11px;color:#6ee7b7;">经验 EXP</div><b style="font-size:17px;">${exp} / ${expNeed}</b></div>
+              </div>
+              <div style="font-size:12px;font-weight:700;color:#94a3b8;margin-top:2px;">六维基础属性</div>
+              <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;">${attrCards}</div>
+              <div style="font-size:12px;color:#94a3b8;padding:10px 12px;border-radius:10px;background:rgba(148,163,184,.06);">
+                暴击率：<b>${Number(combat['暴击率'])||0}%</b> · 暴击伤害：<b>${Number(combat['暴击伤害'])||1.5}x</b> · 物理减伤：<b>${Number(combat['物理减伤'])||0}%</b> · 魔法减伤：<b>${Number(combat['魔法减伤'])||0}%</b> · RP：<b>${Number(hero['RP'])||0}</b>
+              </div>
+            </div>`;
+        }else if(curTab===1){
+          const traits=Object.entries(hero['特质']||{});
+          const statuses=Object.entries(hero['状态效果']||{});
+          const disasters=Object.entries(hero['灾厄']||{});
+          const renderList=(items,empty,color)=>items.length?items.map(([k,v])=>{
+            const tags=Array.isArray(v?.['标签'])?v['标签'].join(' · '):(v?.['类型']||'');
+            const dur=v?.['持续时间']?`（${v['持续时间']}）`:'';
+            const desc=v?.['描述']||v?.['特殊影响']||(typeof v==='string'?v:'');
+            return `<div style="padding:10px 12px;border-radius:10px;background:rgba(148,163,184,.08);border-left:3px solid ${color};"><div style="font-weight:700;font-size:13px;">${esc(k)} <span style="font-weight:400;font-size:11px;color:#94a3b8;">${esc(tags)}${esc(dur)}</span></div>${desc?`<div style="font-size:12px;color:#cbd5e1;margin-top:4px;line-height:1.5;">${esc(desc)}</div>`:''}</div>`;
+          }).join(''):`<div style="font-size:12px;color:#64748b;">${empty}</div>`;
+          bodyHtml=`<div style="display:grid;gap:12px;">
+            <div style="font-size:12px;font-weight:700;color:#94a3b8;">核心特质（${traits.length}）</div>${renderList(traits,'暂无特质','#818cf8')}
+            <div style="font-size:12px;font-weight:700;color:#94a3b8;margin-top:4px;">状态效果（${statuses.length}）</div>${renderList(statuses,'暂无状态效果','#34d399')}
+            ${disasters.length?`<div style="font-size:12px;font-weight:700;color:#f87171;margin-top:4px;">灾厄（${disasters.length}）</div>${renderList(disasters,'','#f87171')}`:''}
+          </div>`;
+        }else if(curTab===2){
+          const equips=Object.entries(hero['装备列表']||{});
+          const bag=(hero['背包']&&typeof hero['背包']==='object')?hero['背包']:{};
+          const coins=Number(bag['通用币']??vars['背包']?.['金钱'])||0;
+          const items=Object.entries(bag['道具']||{});
+          const equipHtml=equips.length?equips.map(([k,v])=>`
+            <div style="padding:10px 12px;border-radius:10px;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.16);">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+                <b style="font-size:13px;">${esc(v?.['名称']||k)}</b>
+                <span style="font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(99,102,241,.2);color:#c7d2fe;">${esc(v?.['品质']||'普通')} · ${esc(v?.['部位']||v?.['类型']||'装备')}${v?.['装备箱']?'（箱中）':'（已穿戴）'}</span>
+              </div>
+              ${v?.['效果']?`<div style="font-size:12px;color:#fcd34d;margin-top:4px;">效果：${esc(v['效果'])}</div>`:''}
+              ${v?.['描述']?`<div style="font-size:12px;color:#94a3b8;margin-top:3px;line-height:1.45;">${esc(v['描述'])}</div>`:''}
+            </div>`).join(''):'<div style="font-size:12px;color:#64748b;">暂无已登记装备</div>';
+          const itemHtml=items.length?items.map(([k,v])=>`
+            <div style="padding:8px 11px;border-radius:9px;background:rgba(148,163,184,.06);border:1px solid rgba(148,163,184,.12);display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+              <div><b style="font-size:13px;">${esc(k)}</b> <span style="font-size:11px;color:#94a3b8;">×${Number(v?.['数量'])||1} · ${esc(v?.['类型']||'物品')}</span>${v?.['效果']?`<div style="font-size:11px;color:#cbd5e1;margin-top:2px;">${esc(v['效果'])}</div>`:''}</div>
+              <span style="font-size:11px;color:#94a3b8;flex:none;">${esc(v?.['品质']||'普通')}</span>
+            </div>`).join(''):'<div style="font-size:12px;color:#64748b;">背包暂无物品</div>';
+          bodyHtml=`<div style="display:grid;gap:12px;">
+            <div style="padding:10px 12px;border-radius:10px;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.25);font-size:13px;">💰 当前持有货币：<b>${coins}</b></div>
+            <div style="font-size:12px;font-weight:700;color:#94a3b8;">已装备 / 装备箱（${equips.length}）</div>${equipHtml}
+            <div style="font-size:12px;font-weight:700;color:#94a3b8;margin-top:4px;">背包道具与战利品（${items.length}）</div>${itemHtml}
+          </div>`;
+        }else if(curTab===3){
+          const skillMap=(hero['技能树']&&typeof hero['技能树']==='object'&&hero['技能树']['技能列表'])?hero['技能树']['技能列表']:{};
+          const activeSlots=(hero['主动技能槽']&&typeof hero['主动技能槽']==='object')?hero['主动技能槽']:{};
+          const entries=Object.entries(skillMap);
+          const cards=entries.length?entries.map(([name,sk])=>{
+            const tier=String(sk?.['阶位']||'基础');
+            const cfg=tierCfg[tier]||{unlock:1,max:15,sp:10};
+            const unlockLv=Math.min(Number(sk?.['习得等级'])||cfg.unlock,cfg.unlock);
+            const curLv=Number(sk?.['当前等级']??activeSlots[name]?.['技能等级']??(lv>=unlockLv&&tier==='基础'?1:0))||0;
+            const unlocked=lv>=unlockLv;
+            const spCost=cfg.sp;
+            const canUp=unlocked&&curLv<cfg.max&&sp>=spCost;
+            const fxObj=(sk?.['特殊效果']&&typeof sk['特殊效果']==='object')?sk['特殊效果']:{};
+            const curFx=fxObj[String(Math.max(1,curLv))]||'';
+            const nextFx=curLv<cfg.max?(fxObj[String(curLv+1)]||''):'';
+            return `<div style="padding:11px 13px;border-radius:11px;background:rgba(148,163,184,.08);border:1px solid ${unlocked?'rgba(99,102,241,.28)':'rgba(148,163,184,.12)'};opacity:${unlocked?1:0.65};">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap;">
+                <div><b style="font-size:14px;">${esc(name)}</b> <span style="font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(99,102,241,.18);color:#c7d2fe;">${esc(tier)} · ${esc(sk?.['类型']||'技能')}</span> <span style="font-size:12px;color:#fcd34d;margin-left:4px;">Lv.${curLv}/${cfg.max}</span></div>
+                <div>${canUp
+                  ? `<button type="button" data-rpg-upgrade="${esc(name)}" data-rpg-cost="${spCost}" data-rpg-next="${curLv+1}" style="padding:5px 11px;border-radius:8px;border:0;background:#6366f1;color:#fff;font-size:12px;font-weight:600;cursor:pointer;">⬆️ 升级${spCost?` (-${spCost} SP)`:''}</button>`
+                  : `<span style="font-size:11px;color:#94a3b8;">${!unlocked?`Lv.${unlockLv} 解锁`:(curLv>=cfg.max?'已满级':`需 ${spCost} SP`)}</span>`}</div>
+              </div>
+              ${sk?.['描述']?`<div style="font-size:12px;color:#cbd5e1;margin-top:5px;">${esc(sk['描述'])}</div>`:''}
+              ${curFx?`<div style="font-size:11.5px;color:#6ee7b7;margin-top:4px;">当前效果：${esc(curFx)}</div>`:''}
+              ${nextFx&&curLv>0?`<div style="font-size:11.5px;color:#93c5fd;margin-top:2px;">下一级 (Lv.${curLv+1})：${esc(nextFx)}</div>`:''}
+            </div>`;
+          }).join(''):'<div style="font-size:12px;color:#64748b;">当前角色卡暂无技能树数据</div>';
+          bodyHtml=`<div style="display:grid;gap:10px;">
+            <div style="padding:10px 12px;border-radius:10px;background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.25);font-size:13px;display:flex;justify-content:space-between;align-items:center;">
+              <span>⭐ 当前可用技能点：<b>${sp} SP</b>（角色等级 Lv.${lv}）</span>
+              <span style="font-size:11px;color:#fcd34d;">点击「升级」将立即扣除 SP 并同步到状态栏</span>
+            </div>
+            ${cards}
+          </div>`;
+        }else{
+          const quests=Object.entries(vars['任务列表']||{});
+          const bonds=Object.entries(vars['羁绊列表']||{});
+          const qHtml=quests.length?quests.map(([k,v])=>`
+            <div style="padding:10px 12px;border-radius:10px;background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.16);">
+              <b style="font-size:13px;">${esc(v?.['标题']||k)}</b> ${v?.['委托方']?`<span style="font-size:11px;color:#94a3b8;">· 委托方：${esc(v['委托方'])}</span>`:''}
+              ${v?.['简介']?`<div style="font-size:12px;color:#cbd5e1;margin-top:4px;">${esc(v['简介'])}</div>`:''}
+              ${v?.['目标']?`<div style="font-size:12px;color:#93c5fd;margin-top:3px;">目标：${esc(v['目标'])}</div>`:''}
+              ${v?.['奖励']?`<div style="font-size:12px;color:#fcd34d;margin-top:2px;">奖励：${esc(v['奖励'])}</div>`:''}
+            </div>`).join(''):'<div style="font-size:12px;color:#64748b;">当前暂无进行中的任务</div>';
+          const bHtml=bonds.length?bonds.map(([k,v])=>`
+            <div style="padding:9px 12px;border-radius:10px;background:rgba(148,163,184,.06);border:1px solid rgba(148,163,184,.12);">
+              <b style="font-size:13px;">${esc(v?.['名称']||k)}</b> <span style="font-size:11px;color:#f9a8d4;">好感度：${Number(v?.['好感度'])||0}</span> <span style="font-size:11px;color:#94a3b8;">· Lv.${Number(v?.['等级'])||1} ${esc(v?.['种族']||'')}</span>
+            </div>`).join(''):'<div style="font-size:12px;color:#64748b;">暂无同伴/羁绊记录</div>';
+          bodyHtml=`<div style="display:grid;gap:12px;">
+            <div style="font-size:12px;font-weight:700;color:#94a3b8;">进行中的任务（${quests.length}）</div>${qHtml}
+            <div style="font-size:12px;font-weight:700;color:#94a3b8;margin-top:4px;">同伴与羁绊（${bonds.length}）</div>${bHtml}
+          </div>`;
+        }
+        dlg.innerHTML=`
+          <div style="display:flex;flex-direction:column;max-height:min(86vh,760px);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px;border-bottom:1px solid rgba(148,163,184,.16);">
+              <b style="font-size:15px;">🎮 ${esc(bot.name)} · 角色面板</b>
+              <button type="button" data-rpg-close style="padding:5px 12px;border-radius:8px;border:1px solid rgba(148,163,184,.28);background:transparent;color:inherit;cursor:pointer;font-size:12px;">关闭</button>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px;border-bottom:1px solid rgba(148,163,184,.12);">
+              ${tabs.map(t=>`<button type="button" data-rpg-tab="${t.id}" style="padding:6px 11px;border-radius:999px;font-size:12px;cursor:pointer;border:1px solid ${curTab===t.id?'#6366f1':'rgba(148,163,184,.22)'};background:${curTab===t.id?'rgba(99,102,241,.22)':'transparent'};color:${curTab===t.id?'#e0e7ff':'#94a3b8'};font-weight:${curTab===t.id?700:500};">${t.label}</button>`).join('')}
+            </div>
+            <div style="padding:14px 16px;overflow-y:auto;flex:1;">${bodyHtml}</div>
+          </div>`;
+        dlg.querySelector('[data-rpg-close]').onclick=()=>dlg.close();
+        dlg.querySelectorAll('[data-rpg-tab]').forEach(b=>{
+          b.onclick=()=>{curTab=Number(b.dataset.rpgTab)||0;render();};
+        });
+        dlg.querySelectorAll('[data-rpg-upgrade]').forEach(b=>{
+          b.onclick=()=>{
+            const skName=b.dataset.rpgUpgrade;
+            const cost=Number(b.dataset.rpgCost)||0;
+            const nextLv=Number(b.dataset.rpgNext)||1;
+            const nextVars=JSON.parse(JSON.stringify(bot.variables||{}));
+            const h=nextVars['人物'];
+            if(!h||((Number(h['SP'])||0)<cost))return;
+            h['SP']=(Number(h['SP'])||0)-cost;
+            if(h['技能树']?.['技能列表']?.[skName]){
+              h['技能树']['技能列表'][skName]['当前等级']=nextLv;
+              const fx=h['技能树']['技能列表'][skName]['特殊效果']?.[String(nextLv)];
+              if(h['主动技能槽']?.[skName]){
+                h['主动技能槽'][skName]['技能等级']=nextLv;
+                if(fx)h['主动技能槽'][skName]['特殊效果']={[String(nextLv)]:fx};
+              }
+            }
+            persistVars(nextVars,`✅ 「${skName}」已升至 Lv.${nextLv}（剩余 ${h['SP']} SP）`);
+            render();
+          };
+        });
+      };
+      dlg.onclose=()=>dlg.remove();
+      document.body.appendChild(dlg);
+      render();
+      dlg.showModal();
     }
     window.addEventListener('message',onSandboxMessage);
     function escapeCardRegex(s){
@@ -783,7 +999,7 @@
     // Some Tavern pages explicitly read parent.TavernHelper / top.Mvu / parent.document for
     // APIs or input. Map these adapter lookups to the opaque frame's own shimmed APIs without weakening sandbox.
     function bindCardAdapters(html){
-      const apis='SillyTavern|ST|TavernHelper|Mvu|toastr|triggerSlash|getVariables|replaceVariables|insertOrAssignVariables|getChatMessages|setChatMessages|setChatMessage|getCurrentMessageId|getLastMessageId|generateRaw|generate|eventOn|eventOnce|eventEmit|eventRemoveListener|waitGlobalInitialized|substitudeMacros|substituteParams|getvar|setvar|innerWidth|innerHeight|addEventListener|removeEventListener|document|localStorage|sessionStorage';
+      const apis='SillyTavern|ST|TavernHelper|Mvu|toastr|triggerSlash|getVariables|replaceVariables|insertOrAssignVariables|getChatMessages|setChatMessages|setChatMessage|getCurrentMessageId|getLastMessageId|generateRaw|generate|eventOn|eventOnce|eventEmit|eventRemoveListener|waitGlobalInitialized|substitudeMacros|substituteParams|getvar|setvar|innerWidth|innerHeight|addEventListener|removeEventListener|document|localStorage|sessionStorage|rpg_status_bar_openTab|rpg_status_bar_setState|rpg_status_bar_setTheme|rpg_status_bar_setAppearance';
       const reDot=new RegExp('(?:window\\.(?:parent|top)|(?<![.\\w$])(?:parent|top))\\s*\\??\\.\\s*('+apis+')\\b','g');
       const reBracket=new RegExp('(?:window\\.(?:parent|top)|(?<![.\\w$])(?:parent|top))\\s*\\[\\s*([\'"])('+apis+')\\1\\s*\\]','g');
       const reIn=new RegExp('([\'"])('+apis+')\\1\\s+in\\s+(?:window\\.)?(?:parent|top)\\b','g');
@@ -1075,6 +1291,13 @@ window.ST=window.SillyTavern={
       variables:{global:clone(statData)},
     },
   }),
+};
+window.rpg_status_bar_setTheme=()=>{};
+window.rpg_status_bar_setAppearance=()=>{};
+window.rpg_status_bar_setState=()=>{};
+window.rpg_status_bar_openTab=(tabIndex)=>{
+  post('rpgPanel',{tab:Number(tabIndex)||0});
+  return true;
 };
 function attachHeightObserver(){
   let lastH=0,raf=0,growStreak=0;
