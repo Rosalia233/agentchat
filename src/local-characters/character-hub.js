@@ -1430,8 +1430,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if (cloudOnly) fail('电脑当前已关机/离线，请在「角色设置」中配置公网云端 API（如 DeepSeek / OpenRouter）即可继续聊天', 400);
           const result = await runLocalToolChat({
             endpoint: cfg.endpoint, model: cfg.model, apiKey: cfg.apiKey || '', messages, fetchImpl, hub: null, privateData: true,
-            maxTokens: isRawGenerate ? 32768 : Math.max(activePreset?.maxTokens || 16384, 8192),
-            timeoutMs: isRawGenerate ? 300000 : 180000,
+            maxTokens: isRawGenerate ? 65536 : Math.max(activePreset?.maxTokens || 32768, 16384),
+            timeoutMs: isRawGenerate ? 360000 : 240000,
             temperature: effTemp, topP: effTopP, minP: effMinP, repeatPenalty: effRepeatPenalty, signal, onDelta: trackDelta,
           }).catch((err) => {
             if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型响应超时，请重试', 504);
@@ -1454,7 +1454,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
               stream: wantStream,
             };
             if (!compatFallback) {
-              payload.max_tokens = isRawGenerate ? 32768 : Math.max(activePreset?.maxTokens || 16384, 8192);
+              payload.max_tokens = isRawGenerate ? 65536 : Math.max(activePreset?.maxTokens || 32768, 16384);
               if (cfg.reasoningEffort) {
                 if (cfg.reasoningEffort === 'off') {
                   payload.reasoning_effort = 'none';
@@ -1470,7 +1470,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             method: 'POST',
             headers,
             redirect: 'error',
-            signal: AbortSignal.any([signal, AbortSignal.timeout(isRawGenerate ? 290000 : 180000)]),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(isRawGenerate ? 360000 : 240000)]),
             body: JSON.stringify(buildCloudPayload(wantStream, compatFallback)),
           });
           let resp;
@@ -1594,8 +1594,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         // 同时将采样参数锁定在稳重生动的 RP 区间（避免 llama-server 默认 temperature=1.0 导致幻觉/串戏）
         const result=await runLocalToolChat({
           endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,
-          maxTokens:isRawGenerate?32768:Math.max(activePreset?.maxTokens||16384,8192),
-          timeoutMs:isRawGenerate?300000:180000,
+          maxTokens:isRawGenerate?65536:Math.max(activePreset?.maxTokens||32768,16384),
+          timeoutMs:isRawGenerate?360000:240000,
           temperature:effTemp,topP:effTopP,minP:effMinP,repeatPenalty:effRepeatPenalty,signal,onDelta:trackDelta
         })
           .catch((err)=>{
