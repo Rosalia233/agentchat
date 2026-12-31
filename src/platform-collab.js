@@ -9876,6 +9876,9 @@ export function createCollabRoutes({
         finalizeChild(code, { forcedPipeClose: false });
       });
 
+      child.stdin?.on('error', () => {});
+      child.stdout?.on('error', () => {});
+      child.stderr?.on('error', () => {});
       try {
         if (promptMode === 'agy-stream-json' || String(member.argsTemplate || '').includes('--input-format stream-json')) {
           child.stdin.write(JSON.stringify({ event: 'user', message: { content: promptText } }) + '\n', 'utf8');

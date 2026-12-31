@@ -16,6 +16,20 @@ const DEFAULT_BRIDGE_DATA_DIR = fs.existsSync(LEGACY_SIBLING_DATA_DIR)
   ? LEGACY_SIBLING_DATA_DIR
   : path.join(os.homedir(), '.agentchat-bridge', 'data');
 const DATA_DIR = String(process.env.QQA_PLATFORM_DATA_DIR || DEFAULT_BRIDGE_DATA_DIR).trim();
+const CRASH_LOG = path.join(DATA_DIR, 'collab-crash.log');
+function logFatal(tag, err) {
+  const msg = `[${new Date().toISOString()}] [${tag}] ${err?.stack || err?.message || String(err)}\n`;
+  try { fs.appendFileSync(CRASH_LOG, msg, 'utf8'); } catch {}
+  try { console.error(msg.trim()); } catch {}
+}
+process.on('uncaughtException', (err) => {
+  logFatal('uncaughtException', err);
+  if (['EPIPE', 'ECONNRESET', 'ERR_STREAM_DESTROYED', 'ERR_IPC_CHANNEL_CLOSED'].includes(err?.code)) return;
+  process.exit(1);
+});
+process.on('unhandledRejection', (err) => {
+  logFatal('unhandledRejection', err);
+});
 const HOST = String(process.env.QQA_COLLAB_HOST || '127.0.0.1').trim();
 const PORT = Math.max(1, Number(process.env.QQA_COLLAB_PORT || 3323));
 
