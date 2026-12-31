@@ -8894,9 +8894,10 @@
     }
 
     const curRoom = studio.currentRoom;
-    const showQuickRefs = isLocalOwnerView(curRoom)
+    const isAssistantCh = curRoom ? getRoomChannel(curRoom) === 'assistant' : false;
+    const showQuickRefs = !isAssistantCh && (isLocalOwnerView(curRoom)
       || isRemoteOwnerView(curRoom)
-      || (isCoCommanderView(curRoom) && !isCoCommanderPaused(curRoom) && (getEffectiveViewerPermission(curRoom) !== 'readonly' || canViewerReadWorkspace(curRoom)));
+      || (isCoCommanderView(curRoom) && !isCoCommanderPaused(curRoom) && (getEffectiveViewerPermission(curRoom) !== 'readonly' || canViewerReadWorkspace(curRoom))));
     if (showQuickRefs) {
       const insertToken = (token) => {
         const ta = $('#collab-prompt');
@@ -10186,7 +10187,8 @@
     const aModeBar = $('#collab-assistant-modebar');
     if (wfSupBar) wfSupBar.classList.toggle('is-assistant-hidden', isAssistant);
     if (wfPhaseBar) wfPhaseBar.classList.toggle('is-assistant-hidden', isAssistant);
-    if (wfMentionBar) wfMentionBar.hidden = isAssistant;
+    if (wfMentionBar) wfMentionBar.hidden = false;
+    renderMentionBar();
     if (wfModeBar) wfModeBar.hidden = isAssistant;
     const creative = isCreativeRoom(room);
     if (aModeBar) {
