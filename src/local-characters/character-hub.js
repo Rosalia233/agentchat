@@ -748,11 +748,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           for(const s of sections){
             const header=s.split('\n')[0]||'';
             if(/\[mvu_update\]/i.test(header)){
-              parts.push(s.trim().slice(0,8000));
+              parts.push(s.trim().slice(0,20000));
             }
           }
         }
-        extracted=parts.join('\n\n').slice(0,12000);
+        extracted=parts.join('\n\n').slice(0,24000);
       }
     }catch{}
     kbMvuRulesCache.set(cleanId,extracted);
@@ -1410,7 +1410,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             if(rawMvuRules){
               const renderedMvu=evalEjs(rawMvuRules).trim();
               if(renderedMvu){
-                mvuRulesBlock=`\n【状态栏变量更新规范（请严格按此路径与格式输出 <update><json_patch> 或 <UpdateVariable>）】\n${renderedMvu.slice(0,10000)}`;
+                mvuRulesBlock=`\n【状态栏变量更新规范（请严格按此路径与格式输出 <update><json_patch> 或 <UpdateVariable>）】\n${renderedMvu.slice(0,18000)}`;
               }
             }
           }
