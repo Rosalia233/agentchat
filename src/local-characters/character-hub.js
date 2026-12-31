@@ -45,6 +45,104 @@ function persist(file,value) {
   } finally {try {fs.unlinkSync(tmp);} catch {}}
 }
 const hash=value=>createHash('sha256').update(value).digest('hex');
+function stableHash32(input){
+  let h=2166136261;
+  const s=String(input||'');
+  for(let i=0;i<s.length;i++){
+    h^=s.charCodeAt(i);
+    h=Math.imul(h,16777619);
+  }
+  return h>>>0;
+}
+// Deterministically resolve {{random:...}} / {{roll:...}} in system/preset blocks so
+// cloud Prompt Caching (prefix cache) is not busted by random macros on every turn.
+export function stabilizeCacheMacros(text,seed='default'){
+  if(!text||typeof text!=='string')return text||'';
+  if(!/\{\{\s*(?:random|roll):/i.test(text))return text;
+  let matchIdx=0;
+  return text
+    .replace(/\{\{\s*random:(?::)?([^}]+)\}\}/gi,(full,body)=>{
+      const raw=String(body||'');
+      const parts=(raw.includes('::')?raw.split('::'):raw.split(',')).map(s=>s.trim()).filter(Boolean);
+      if(!parts.length)return full;
+      const pick=stableHash32(`${seed}:rand:${matchIdx++}:${raw}`)%parts.length;
+      return parts[pick];
+    })
+    .replace(/\{\{\s*roll:(\d*)d(\d+)([+-]\d+)?\s*\}\}/gi,(full,cntStr,sidesStr,modStr)=>{
+      const cnt=Math.max(1,Math.min(20,Number(cntStr)||1));
+      const sides=Math.max(2,Math.min(1000,Number(sidesStr)||6));
+      const mod=Number(modStr)||0;
+      let total=0;
+      for(let i=0;i<cnt;i++){
+        total+=(stableHash32(`${seed}:roll:${matchIdx++}:${i}:${full}`)%sides)+1;
+      }
+      return String(total+mod);
+    });
+}
+// Uniformly strip mechanical noise (<UpdateVariable>, <options>, <think>) from historical
+// assistant turns. Applied uniformly to every historical assistant message so once a turn
+// enters history its bytes never change (100% cloud prefix-cache friendly).
+const HISTORY_NOISE_HINT_RE=/<(?:UpdateVariable|VariableUpdate|JSONPatch|options|think|thinking|thought)\b/i;
+export function stripHistoryTurnNoise(content){
+  if(!content||typeof content!=='string')return content||'';
+  if(!HISTORY_NOISE_HINT_RE.test(content))return content;
+  const cleaned=content
+    .replace(/<UpdateVariable\b[^>]*>[\s\S]*?<\/UpdateVariable>/gi,'')
+    .replace(/<UpdateVariable\b[^>]*>[\s\S]*$/gi,'')
+    .replace(/<VariableUpdate\b[^>]*>[\s\S]*?<\/VariableUpdate>/gi,'')
+    .replace(/<JSONPatch\b[^>]*>[\s\S]*?<\/JSONPatch>/gi,'')
+    .replace(/<options\b[^>]*>[\s\S]*?(?:<\/options>|$)/gi,'')
+    .replace(/<(?:think|thinking|thought)\b[^>]*>[\s\S]*?<\/(?:think|thinking|thought)>/gi,'')
+    .replace(/\n{3,}/g,'\n\n')
+    .trim();
+  return cleaned||content;
+}
+// Compact MVU stat_data for prompt injection without mutating persisted bot.variables:
+// drop empty nulls/strings/containers, skip static preset blobs, and trim verbose flavor
+// descriptions while keeping all gameplay stats, items, skills, and effects intact.
+const COMPACT_SKIP_TOP_KEYS=new Set(['start_presets','系统配置','preset_storage']);
+const COMPACT_VERBOSE_DESC_RE=/(?:desc|description|说明|介绍|备注|背景|传记|外貌描述|详细说明)$/i;
+export function compactVarsForPrompt(vars){
+  if(!vars||typeof vars!=='object'||Array.isArray(vars))return {};
+  const walk=(val,depth=0,keyName='')=>{
+    if(depth>10||val===null||val===undefined)return undefined;
+    if(typeof val==='string'){
+      const trimmed=val.trim();
+      if(!trimmed)return undefined;
+      if(trimmed.length>160&&COMPACT_VERBOSE_DESC_RE.test(keyName)){
+        return trimmed.slice(0,120)+'…';
+      }
+      return trimmed;
+    }
+    if(typeof val==='number')return Number.isFinite(val)?val:undefined;
+    if(typeof val==='boolean')return val;
+    if(Array.isArray(val)){
+      const arr=[];
+      for(const item of val){
+        const next=walk(item,depth+1,'');
+        if(next!==undefined)arr.push(next);
+      }
+      return arr.length?arr:undefined;
+    }
+    if(typeof val==='object'){
+      if(val.__type==='encoded_preset_storage')return undefined;
+      const out={};
+      let count=0;
+      for(const [k,v] of Object.entries(val)){
+        if(!k||k==='$meta'||k.startsWith('__'))continue;
+        if(depth===0&&COMPACT_SKIP_TOP_KEYS.has(k))continue;
+        const next=walk(v,depth+1,k);
+        if(next!==undefined){
+          out[k]=next;
+          count++;
+        }
+      }
+      return count?out:undefined;
+    }
+    return undefined;
+  };
+  return walk(vars,0,'')||{};
+}
 const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
   ? {endpoint:bot.cloud.endpoint,model:bot.cloud.model,hasApiKey:Boolean(bot.cloud.apiKey)}
   : null;
@@ -1138,22 +1236,26 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         messageCount:priorHistory.length,
       };
       const evalEjs=(s)=>s?renderCardEjs(substitute(s,bot.name,userLabel),ejsCtx):'';
-      const constantLoreBlock=bot.constantRules?`\n【世界书常驻规则】\n${evalEjs(bot.constantRules)}`:'';
+      const evalStaticEjs=(s)=>s?renderCardEjs(substitute(stabilizeCacheMacros(s,bot.id),bot.name,userLabel),ejsCtx):'';
+      const constantHasDynamicEjs=Boolean(bot.constantRules&&/<%/.test(bot.constantRules));
+      const constantLoreBlock=bot.constantRules?`\n【世界书常驻规则】\n${constantHasDynamicEjs?evalEjs(bot.constantRules):evalStaticEjs(bot.constantRules)}`:'';
+      const staticConstantLoreBlock=constantHasDynamicEjs?'':constantLoreBlock;
+      const dynamicConstantLoreBlock=constantHasDynamicEjs?constantLoreBlock:'';
       const recalledMemories=isRawGenerate?[]:recallCharacterMemories(fileKey,`${text}\n${priorHistory.slice(-4).map(m=>m?.content||'').join('\n')}`);
       const memoryBlock=formatCharacterMemoryBlock(recalledMemories);
       const activePreset=bot.presetId?getEffectivePreset(folder(owner),bot.presetId):null;
-      const presetSysBlock=activePreset?.systemPrompt?`\n【酒馆写作预设：${activePreset.name}】\n${evalEjs(activePreset.systemPrompt)}`:'';
-      const presetPostBlock=activePreset?.postHistoryPrompt?`\n【预设补充指令】\n${evalEjs(activePreset.postHistoryPrompt)}`:'';
+      const presetSysBlock=activePreset?.systemPrompt?`\n【酒馆写作预设：${activePreset.name}】\n${evalStaticEjs(activePreset.systemPrompt)}`:'';
+      const presetPostBlock=activePreset?.postHistoryPrompt?`\n【预设补充指令】\n${evalStaticEjs(activePreset.postHistoryPrompt)}`:'';
       const effTemp=activePreset?.temperature!=null?activePreset.temperature:0.72;
       const effTopP=activePreset?.topP!=null?activePreset.topP:0.9;
       const effMinP=activePreset?.minP!=null?activePreset.minP:0.05;
       const effRepeatPenalty=activePreset?.repeatPenalty!=null?activePreset.repeatPenalty:1.08;
-      const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${evalEjs(bot.system_prompt)}`:'';
-      const cardPhiPrompt=bot.post_history_instructions?`\n【角色卡输出格式要求】\n${evalEjs(bot.post_history_instructions)}`:'';
+      const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${evalStaticEjs(bot.system_prompt)}`:'';
+      const cardPhiPrompt=bot.post_history_instructions?`\n【角色卡输出格式要求】\n${evalStaticEjs(bot.post_history_instructions)}`:'';
       const systemWithUser=substitute(system,bot.name,userLabel)
         +presetSysBlock
         +cardSystemPrompt
-        +constantLoreBlock
+        +staticConstantLoreBlock
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
         +'\n【剧情一致性】严格贴合角色卡既有世界观、人物设定与当前场景自然推进，严禁无故编造超自然、修仙、玄幻、突发灾难或无关第三方闯入等突兀事件。'
         +(cardRequiresStatus?`\n【状态栏保持】角色卡设定包含状态栏格式要求，请在每次回复正文结束后完整输出闭合的状态栏标签（${statusTagHint}），不要遗漏。`:'')
@@ -1173,7 +1275,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         const cleaned=cardRegexes.length
           ? applyRegexScripts(base,cardRegexes,{placement:role==='user'?1:2,mode:'prompt',depth,userName:userLabel,charName:bot.name})
           : base;
-        return {role,content:cleaned};
+        const finalContent=role==='assistant'?stripHistoryTurnNoise(cleaned):cleaned;
+        return {role,content:finalContent};
       });
       // Regex substitutions and name expansion can make the formatted turns much larger.
       if(formattedHistory.length>10)formattedHistory=formattedHistory.slice(characterHistoryStart(formattedHistory));
@@ -1209,18 +1312,14 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         }
         let varsBlock='';
         if(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length){
-          const promptVars={};
-          for(const [vk,vv] of Object.entries(bot.variables)){
-            if(vk==='start_presets'||vk==='系统配置'||(vv&&typeof vv==='object'&&vv.__type==='encoded_preset_storage'))continue;
-            promptVars[vk]=vv;
-          }
+          const promptVars=compactVarsForPrompt(bot.variables);
           if(Object.keys(promptVars).length){
             varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(promptVars).slice(0,24000)}`;
           }
         }
         const notepadBlock=formatCharacterNotepadBlock(loadCharacterMemories(fileKey).notepad);
-        if(ragBlock||memoryBlock||varsBlock||notepadBlock){
-          promptTurnMsg.content=promptTurnText+notepadBlock+varsBlock+memoryBlock+ragBlock+statusReminder;
+        if(ragBlock||memoryBlock||varsBlock||notepadBlock||dynamicConstantLoreBlock){
+          promptTurnMsg.content=promptTurnText+notepadBlock+varsBlock+dynamicConstantLoreBlock+memoryBlock+ragBlock+statusReminder;
         }
       };
       if (model === 'cloud:custom' || model.startsWith('vault:')) {
