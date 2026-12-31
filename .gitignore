@@ -16,6 +16,7 @@ docs/HANDOFF-*.md
 platform-ui/fish/fish-v72-*/
 platform-ui/fish/*.png
 platform-ui/fish/**/*.png
+platform-ui/site/media/*.mp4
 
 # Local runtime data, databases, uploads & evidence
 data/

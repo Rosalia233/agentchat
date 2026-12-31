@@ -7,12 +7,19 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-46bf72.svg)](./LICENSE)
 [![Runtime: Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 [![Desktop: Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](https://www.electronjs.org/)
+[![Website](https://img.shields.io/badge/Website-agent--chat.top-6ea8fe.svg)](https://agent-chat.top)
+
+### 🎬 100s Full Feature Walkthrough (1080p)
+
+[![Watch Agent Chat 3.0 100s Walkthrough Video](./platform-ui/site/img/v3-video-poster-github.jpg)](https://agent-chat.top/#video)
+
+> Click the cover to watch online with chapter jump controls on [agent-chat.top/#video](https://agent-chat.top/#video), or [open / download the 1080p MP4 directly (11.7 MB)](https://agent-chat.top/site/media/agentchat-3.0-overview.mp4).
 
 ---
 
 ## Highlights
 
-- **Unified AI Chat & Memory Starnet**: Connect OpenAI-compatible API Bots, local CLI Agents (Claude Code, Codex, OpenCode, DeepSeek Harness, etc.), and external WebSocket Agents. Inspect, search, and edit long-term memories visually in **Memory Starnet** or live from the chat header via **Memory Peek** & **Live Memory Toast**.
+- **Unified AI Chat, 29+ CLI Agents & Memory Starnet**: Connect OpenAI-compatible API Bots, 29+ local CLI Agents (Claude Code, Codex, Gemini, DeepSeek, Doubao CLI, Trae, Volcengine Ark, OpenCode, Copilot, Qwen, Kimi, etc.), and external WebSocket Agents. Inspect, search, and edit long-term memories visually in **Memory Starnet** or live from the chat header via **Memory Peek** & **Live Memory Toast**.
 - **Multi-Agent Collaboration Studio**: Process-isolated local engine (`:3323`) with workspace sandboxing, cross-model review gates, and real-time multi-GPU hardware monitoring right in the top bar.
 - **Local-First ComfyUI Creative Studio**:
   - Bidirectional sync between Agent Chat's node graph and native ComfyUI, external model directory mounting (`extra_model_paths.yaml`), and multi-instance switching.

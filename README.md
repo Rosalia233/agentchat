@@ -7,6 +7,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-46bf72.svg)](./LICENSE)
 [![Runtime: Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-339933.svg)](https://nodejs.org/)
 [![Desktop: Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](https://www.electronjs.org/)
+[![Website](https://img.shields.io/badge/官网-agent--chat.top-6ea8fe.svg)](https://agent-chat.top)
+
+### 🎬 100 秒全玩法导览视频（1080p · 有声）
+
+[![观看 Agent Chat 3.0 100 秒全玩法介绍视频](./platform-ui/site/img/v3-video-poster-github.jpg)](https://agent-chat.top/#video)
+
+> 点击封面前往官网在线播放（支持章节跳转），或[直接播放 / 下载 1080p 原片 (MP4 · 11.7 MB)](https://agent-chat.top/site/media/agentchat-3.0-overview.mp4)。
 
 | 多 Agent 协作开发室 | Bot 长期记忆星网 |
 | :---: | :---: |
@@ -17,7 +24,7 @@
 ## 核心特性
 
 ### 1. AI 聊天与「记忆星网」
-- **多形态 Bot 统一接入**：同时支持 OpenAI 兼容 API Bot、本机 CLI Agent（Claude Code / Codex / OpenCode / DeepSeek Harness 等）以及外部 WebSocket Agent。
+- **多形态 Bot 与 29+ CLI 统一接入**：同时支持 OpenAI 兼容 API Bot、29+ 本机 CLI Agent（Claude Code / Codex / Gemini / DeepSeek / 豆包 CLI / Trae / 火山方舟 Ark / OpenCode / Copilot / Qwen / Kimi 等）以及外部 WebSocket Agent。
 - **长期记忆星网（Memory Starnet）**：可视化浏览、检索与编辑每个 Bot 的人设与长期记忆；聊天顶栏内置**「记忆透视」小窗**，随时秒查当前 Bot 记住了什么。
 - **效率增强套件**：`Alt+1` 全局命令面板、聊天划词浮条（引用追问 / 送进创作台 / 复制）、会话上下文 Token 与回复速率仪表、全局连接延迟与服务状态小窗。
 

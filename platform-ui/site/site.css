@@ -1394,3 +1394,64 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.62); backdrop-filter: blur(4px); 
   .dev-aside { position: static; }
   .market-stats { grid-template-columns: 1fr 1fr; }
 }
+
+/* 100s 全玩法介绍视频区 */
+.video-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 18px;
+}
+.video-head h2 { margin-bottom: 6px; }
+.video-head .sub { margin: 0; }
+.video-frame {
+  margin-top: 0;
+  overflow: hidden;
+}
+.video-stage {
+  position: relative;
+  background: #0e0e10;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+}
+.video-player {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #0e0e10;
+}
+.video-chapters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  align-items: center;
+}
+.video-ch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--fg2);
+  font: 500 12.5px var(--font);
+  cursor: pointer;
+  transition: border-color 0.16s ease, color 0.16s ease, background 0.16s ease;
+}
+.video-ch-btn code {
+  color: var(--sky);
+  font-size: 11.5px;
+}
+.video-ch-btn:hover,
+.video-ch-btn.is-on {
+  border-color: var(--sky);
+  color: var(--fg);
+  background: color-mix(in srgb, var(--sky) 12%, var(--card));
+}

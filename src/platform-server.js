@@ -8266,13 +8266,25 @@ async function handle(req, res) {
 
     try {
 
-      const data = await fs.promises.readFile(full);
-
       const ext = path.extname(full).toLowerCase();
+
+      const mime = ({ '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.ps1': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' })[ext] || 'application/octet-stream';
+
+      if (ext === '.mp4' || ext === '.webm' || ext === '.mov') {
+
+        const stat = await fs.promises.stat(full);
+
+        sendFileRanged(req, res, full, stat, { 'content-type': mime, 'cache-control': 'public, max-age=86400' });
+
+        return;
+
+      }
+
+      const data = await fs.promises.readFile(full);
 
       res.writeHead(200, {
 
-        'content-type': ({ '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.ps1': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp' })[ext] || 'application/octet-stream',
+        'content-type': mime,
 
         'cache-control': 'public, max-age=3600'
 

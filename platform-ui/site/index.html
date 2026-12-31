@@ -10,7 +10,7 @@
 <meta property="og:description" content="把本机 Codex、Claude Code、DeepSeek、Gemini 编成一支队伍，分头干活、跨模型互审、用量可记账。">
 <meta property="og:type" content="website">
 <link rel="icon" href="/favicon.svg?v=k2-20261207" type="image/svg+xml">
-<link rel="stylesheet" href="/site/site.css?v=v306-20261212">
+<link rel="stylesheet" href="/site/site.css?v=v308-20261231">
 </head>
 <body>
 
@@ -21,6 +21,7 @@
       <span>Agent Chat</span>
     </a>
     <nav aria-label="主导航">
+      <a href="#video">视频</a>
       <a href="#chat">聊天</a>
       <a href="#features">功能</a>
       <a href="#studio">创作台</a>
@@ -144,6 +145,57 @@
       </ul>
       <div class="pt-detail" id="pt-detail" hidden></div>
     </div>
+  </section>
+
+  <section class="block" id="video">
+    <div class="wrap">
+      <div class="video-head">
+        <div>
+          <div class="kicker">100 秒全玩法导览 · 1080p 有声</div>
+          <h2>一条片子，看懂 Agent Chat 3.0 全部核心玩法。</h2>
+          <p class="sub">协作室多模型分工、跨模型互审、酒馆 RPG 前端卡、记忆星网、本地 ComfyUI 创作台、模型库与 29+ CLI，一镜到底。</p>
+        </div>
+        <a class="btn" href="/site/media/agentchat-3.0-overview.mp4" target="_blank" rel="noopener" download="AgentChat-3.0-Overview-1080p.mp4">下载原片 (11.7 MB)</a>
+      </div>
+      <div class="frame video-frame">
+        <div class="bar">
+          <i></i><i></i><i></i>
+          <span class="bar-label">Agent Chat 3.0 · 官方全玩法长视频（01:40 · 1080p）</span>
+        </div>
+        <div class="video-stage">
+          <video id="overview-video" class="video-player" controls playsinline preload="metadata" poster="/site/img/v3-video-poster.jpg">
+            <source src="/site/media/agentchat-3.0-overview.mp4" type="video/mp4">
+            你的浏览器暂不支持 HTML5 视频播放，可<a href="/site/media/agentchat-3.0-overview.mp4">点击下载原片</a>。
+          </video>
+        </div>
+        <div class="video-chapters" role="group" aria-label="点击跳转视频章节">
+          <button type="button" class="video-ch-btn is-on" data-seek="0"><code>00:00</code>全能工作台</button>
+          <button type="button" class="video-ch-btn" data-seek="12"><code>00:12</code>多模型协作室</button>
+          <button type="button" class="video-ch-btn" data-seek="26"><code>00:26</code>互审与记忆星网</button>
+          <button type="button" class="video-ch-btn" data-seek="39"><code>00:39</code>酒馆 RPG 角色卡</button>
+          <button type="button" class="video-ch-btn" data-seek="53"><code>00:53</code>ComfyUI 创作台</button>
+          <button type="button" class="video-ch-btn" data-seek="67"><code>01:07</code>模型库与 29+ CLI</button>
+          <button type="button" class="video-ch-btn" data-seek="79"><code>01:19</code>知识库与跨端联动</button>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var v = document.getElementById("overview-video");
+        if (!v) return;
+        var btns = document.querySelectorAll(".video-ch-btn[data-seek]");
+        btns.forEach(function (btn) {
+          btn.addEventListener("click", function () {
+            var t = Number(btn.getAttribute("data-seek") || "0");
+            if (Number.isFinite(t)) {
+              try { v.currentTime = t; } catch (_) {}
+              v.play().catch(function () {});
+            }
+            btns.forEach(function (b) { b.classList.toggle("is-on", b === btn); });
+          });
+        });
+      })();
+    </script>
   </section>
 
   <section class="block" id="chat">
