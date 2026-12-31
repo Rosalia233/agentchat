@@ -6639,7 +6639,7 @@ export function createCollabRoutes({
             permissionMode: 'readonly',
             strictSandbox: false,
             ownerApprovedAgy: true,
-            cliStreamMode: 'off',
+            cliStreamMode: info.promptMode === 'agy-stream-json' ? 'full' : 'off',
           }
         );
         return String(res?.output || res?.text || '').trim();
@@ -9297,7 +9297,8 @@ export function createCollabRoutes({
       else args.push('--permission-mode', dshPermissionPreset);
     }
 
-    const effectiveStreamMode = cliStreamMode || (skipClaudeStreamJson ? 'off' : 'full');
+    const requiresStreamJsonOut = promptMode === 'agy-stream-json' || String(member.argsTemplate || '').includes('--input-format stream-json');
+    const effectiveStreamMode = requiresStreamJsonOut ? 'full' : (cliStreamMode || (skipClaudeStreamJson ? 'off' : 'full'));
     const streamSpec = configureCliStreamArgs({
       kind: member.kind,
       cmd,
