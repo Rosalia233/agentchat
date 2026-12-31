@@ -1659,6 +1659,10 @@
     const orch = ov?.orchestrator || { ollamaModels: [], llamaWasRunning: false, yieldedAt: 0 };
     const logs = Array.isArray(ov?.logs) ? ov.logs : [];
     return `
+      <div class="ch-card ch-switch-row">
+        <div class="ch-switch-text"><b>视觉副模型按需启动</b><span>开启后，模型组仅在有图片时启动视觉副模型。手动常驻的模型不受影响。</span></div>
+        <button type="button" class="ch-toggle ${ov?.visionHelperOnDemand !== false ? 'on' : ''}" id="ch-vision-demand" aria-label="视觉副模型按需启动" aria-pressed="${ov?.visionHelperOnDemand !== false}"></button>
+      </div>
       <details class="ch-card ch-collapse-card" data-ux-pref="compute.guards">
         <summary class="ch-collapse-sum">
           <span class="ch-sec-title">高温保护与显存调度</span>
@@ -2790,6 +2794,12 @@
         method: 'POST',
         body: JSON.stringify({ extraEngines: { ttsUrl, whisperUrl } }),
       }), '本地语音引擎端点已保存');
+    });
+    state.root.querySelector('#ch-vision-demand')?.addEventListener('click', () => {
+      const visionHelperOnDemand = state.overview?.visionHelperOnDemand === false;
+      runAction(() => computeApi('/api/collab/comfy/compute/config', {
+        method: 'POST', body: JSON.stringify({ visionHelperOnDemand }),
+      }), visionHelperOnDemand ? '有图片时才启动视觉副模型' : '已恢复整组启动');
     });
     state.root.querySelector('#ch-quick-stop-strata')?.addEventListener('click', () => {
       runAction(() => computeApi('/api/collab/comfy/compute/strata/stop', { method: 'POST', body: '{}' }), '已停止 Strata 引擎');

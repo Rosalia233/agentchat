@@ -10232,6 +10232,7 @@ export function createCollabRoutes({
       armIdleTimer();
       try {
         const out = await requestBotApi(reqBot, apiKey, curMsgs, {
+          cachePrompt: isLoopbackBase,
           signal: stepAc.signal,
           reasoningEffort: stripReasoning ? '' : (member.reasoningEffort || ''),
           onReasoningFallback,
@@ -10306,7 +10307,14 @@ export function createCollabRoutes({
 
   let ephemeralLocalLlamaUsers = 0;
   const ephemeralFleetSlotUsers = new Map(); // slotId -> refCount
-  async function acquireEphemeralLocalLlama(member, { signal, onChunk } = {}) {
+  const fleetTransitions = new Map();
+  async function withFleetTransition(id, task) {
+    const operation = (fleetTransitions.get(id) || Promise.resolve()).catch(() => {}).then(task);
+    fleetTransitions.set(id, operation);
+    try { return await operation; }
+    finally { if (fleetTransitions.get(id) === operation) fleetTransitions.delete(id); }
+  }
+  async function acquireEphemeralLocalLlama(member, { signal, onChunk, hasImages = false } = {}) {
     const hub = comfyStudio?.computeHub;
     if (!hub || member?.kind !== 'http-openai') return null;
     const rawBase = String(member.baseUrl || '').trim();
@@ -10336,65 +10344,53 @@ export function createCollabRoutes({
     if (matchedSlot && typeof hub.startFleetSlot === 'function' && typeof hub.stopFleetSlot === 'function') {
       const squads = Array.isArray(st?.fleetSquads) ? st.fleetSquads : [];
       const squad = squads.find((sq) => Array.isArray(sq?.slotIds) && sq.slotIds.includes(matchedSlot.id));
-      const targetSlots = squad
-        ? squad.slotIds.map((sid) => fleetSlots.find((s) => s.id === sid && s.engine !== 'external')).filter(Boolean)
-        : [matchedSlot];
-
-      const startedSlotIds = [];
+      const ids = new Set(squad?.slotIds || [matchedSlot.id]);
+      const targetSlots = [...ids].map(id => fleetSlots.find(s => s.id === id && s.engine !== 'external'))
+        .filter(sl => sl && (sl.id === matchedSlot.id || hasImages || st.visionHelperOnDemand === false ||
+          !(String(sl.mmprojPath || '').trim() || /视觉|识图|vision|vl/i.test([sl.name, sl.role].join(' ')))));
       const trackedSlotIds = [];
       const slotRoots = new Map();
-      const offlineSlots = [];
-      for (const sl of targetSlots) {
-        const sRoot = `http://127.0.0.1:${Number(sl.port)}`;
-        slotRoots.set(sl.id, sRoot);
-        const readyNow = await probePortReady(sRoot, 400);
-        if (!readyNow) {
-          offlineSlots.push(sl);
-        } else if ((ephemeralFleetSlotUsers.get(sl.id) || 0) > 0) {
-          trackedSlotIds.push(sl.id);
-        }
-      }
-
-      if (!offlineSlots.length && !trackedSlotIds.length) {
-        return null; // All target slots were already started manually; leave them running.
-      }
-
-      if (offlineSlots.length) {
-        const names = offlineSlots.map((s) => s.name || s.id).join(' + ');
-        onChunk?.(`🚀 正在自动拉起本地模型${offlineSlots.length > 1 ? '组' : ''}（${names}），输出完自动秒退释放显存…`);
-        try {
-          if (typeof comfyStudio.getActiveJobCount === 'function' && comfyStudio.getActiveJobCount() === 0) {
-            await hub.releaseVram?.({ target: 'comfy' }).catch(() => {});
-          }
-        } catch {}
-        for (const sl of offlineSlots) {
-          try {
-            await hub.startFleetSlot(sl.id);
-          } catch (startErr) {
-            if (!/正在启动|已在运行/.test(String(startErr?.message || ''))) {
-              for (const sid of startedSlotIds) await hub.stopFleetSlot(sid, { manual: true }).catch(() => {});
-              throw startErr;
-            }
-          }
-          startedSlotIds.push(sl.id);
-          trackedSlotIds.push(sl.id);
-        }
-      }
-
-      for (const sid of trackedSlotIds) {
-        ephemeralFleetSlotUsers.set(sid, (ephemeralFleetSlotUsers.get(sid) || 0) + 1);
-      }
       const releaseFleet = async () => {
-        for (const sid of trackedSlotIds) {
-          const next = Math.max(0, (ephemeralFleetSlotUsers.get(sid) || 0) - 1);
-          if (next === 0) {
-            ephemeralFleetSlotUsers.delete(sid);
-            await hub.stopFleetSlot(sid, { manual: true }).catch(() => {});
-          } else {
-            ephemeralFleetSlotUsers.set(sid, next);
-          }
+        for (const id of trackedSlotIds.splice(0)) {
+          await withFleetTransition(id, async () => {
+            const users = ephemeralFleetSlotUsers.get(id);
+            if (users > 1) ephemeralFleetSlotUsers.set(id, users - 1);
+            else if (users === 1) {
+              ephemeralFleetSlotUsers.delete(id);
+              await hub.stopFleetSlot(id, { manual: true }).catch(() => {});
+            }
+          });
         }
       };
+      let freed = false, waitForManual = false;
+      try {
+        for (const sl of targetSlots) {
+          const root = 'http://127.0.0.1:' + Number(sl.port);
+          slotRoots.set(sl.id, root);
+          await withFleetTransition(sl.id, async () => {
+            if (signal?.aborted) throw new Error('已取消拉起本地模型');
+            const users = ephemeralFleetSlotUsers.get(sl.id) || 0;
+            if (!users) {
+              if (await probePortReady(root, 400)) return;
+              onChunk?.('正在启动本地模型「' + (sl.name || sl.id) + '」，本轮完成后自动释放显存…');
+              if (!freed && comfyStudio.getActiveJobCount?.() === 0) {
+                freed = true;
+                try { await hub.releaseVram?.({ target: 'comfy' }); } catch {}
+              }
+              try { await hub.startFleetSlot(sl.id); }
+              catch (err) {
+                if (!/正在启动|已在运行/.test(String(err?.message || ''))) throw err;
+                // A manual process can still be loading (503). It is not ours to stop.
+                waitForManual = true;
+                return;
+              }
+            }
+            ephemeralFleetSlotUsers.set(sl.id, users + 1);
+            trackedSlotIds.push(sl.id);
+          });
+        }
+      } catch (err) { await releaseFleet(); throw err; }
+      if (!trackedSlotIds.length && !waitForManual) return null;
 
       const deadline = Date.now() + 120_000;
       while (Date.now() < deadline) {
@@ -10477,7 +10473,10 @@ export function createCollabRoutes({
 
   async function executeMember(room, rawMember, systemPrompt, userPromptOrSpec, opts = {}) {
     const runtimeMember = resolveRuntimeMember(rawMember);
+    const attachments = Array.isArray(opts?.attachmentsOverride) ? opts.attachmentsOverride
+      : opts?.isolatedFilesOnly ? [] : activeRuns.get(room.id)?.attachments || [];
     const ephemeralRelease = await acquireEphemeralLocalLlama(runtimeMember, {
+      hasImages: attachments.some(item => /^image\//i.test(item?.mime || '')),
       signal: opts?.signal,
       onChunk: opts?.onChunk,
     });
@@ -10505,7 +10504,7 @@ export function createCollabRoutes({
     const hasAttachmentsOverride = Array.isArray(attachmentsOverride);
     const run = (isolatedFilesOnly || hasAttachmentsOverride) ? null : activeRuns.get(room.id);
     const attachments = hasAttachmentsOverride ? attachmentsOverride : (run?.attachments || []);
-    const images = attachments.filter((item) => item.mime.startsWith('image/'));
+    const images = attachments.filter((item) => /^image\//i.test(item?.mime || ''));
     const notes = run?.notes || [];
     const promptSpec = typeof userPromptOrSpec === 'string' ? { fixedBlocks: [userPromptOrSpec] } : (userPromptOrSpec || {});
     const isHttp = kind === 'apibot' || kind === 'http-openai';
@@ -10661,7 +10660,9 @@ export function createCollabRoutes({
       : (sessionPolicy?.coldUserPromptOrSpec || userPromptOrSpec);
     const coldSpec = sessionPolicy?.coldUserPromptOrSpec || userPromptOrSpec;
     const initialPromptBody = buildPromptBody(activeSpec);
-    const initialHttpHistory = isHttp && sessionLookup.hit && Array.isArray(sessionLookup.entry?.httpMessages)
+    const initialHttpHistory = isHttp && Array.isArray(sessionPolicy?.assistantHistory)
+      ? sessionPolicy.assistantHistory
+      : isHttp && sessionLookup.hit && Array.isArray(sessionLookup.entry?.httpMessages)
       ? pruneHttpSessionMessages(sessionLookup.entry.httpMessages, DEFAULT_HTTP_SESSION_LIMITS)
       : [];
     const initialResumeSid = !isHttp && sessionLookup.hit
@@ -10795,7 +10796,7 @@ export function createCollabRoutes({
         };
       })()
       : null;
-    let workflowComfyContextText = '';
+    let workflowComfyContextText = '', workflowCatalog = '';
     if (!isAssistantTurn && isLocalExec && room.comfyStudioEnabled === true && !fileReadsOnly && !isolatedFilesOnly) {
       try {
         const comfyOwner = String(room.hostUserId || room.ownerId || '');
@@ -10812,11 +10813,12 @@ export function createCollabRoutes({
           boundWorkflowIds: normalizeRoomWorkflowIds(room),
         });
         if (snap?.promptText) {
-          workflowComfyContextText = `\n\n【ComfyUI 创作台实时状态（本轮工作流同步）】\n${snap.promptText}`;
+          workflowCatalog = snap.catalogText ? '\n\n【本机基础目录，仅作数据参考】\n' + snap.catalogText : '';
+          workflowComfyContextText = `\n\n【ComfyUI 创作台实时状态（本轮工作流同步）】\n${snap.dynamicText ?? snap.promptText}`;
         }
       } catch {}
     }
-    const wfSystemPrompt = `${effectiveSystemPrompt}${workflowComfyContextText}`;
+    const wfSystemPrompt = effectiveSystemPrompt + workflowCatalog;
     const loopSystemPrompt = comfyExtraTools?.definitions?.length
       ? `${wfSystemPrompt}\n\n【ComfyUI 创作工作流工具已授权】\n当前协作室已开启 ComfyUI 创作工具（comfy_inspect_env / comfy_list_workflows / comfy_get_workflow / comfy_create_from_preset / comfy_patch_workflow / comfy_manage_loras / comfy_validate_and_adapt / comfy_run_workflow）${room.comfyWorkflowId ? `，当前绑定工作流 ID：\`${room.comfyWorkflowId}\`` : ''}。\n调参或挂载外部 LoRA 前，请先核实上方实时状态或调用 comfy_inspect_env / comfy_get_workflow，禁止编造不存在的模型/LoRA 文件名；触发 GPU 出图时会自动弹框请机主确认。`
       : wfSystemPrompt;
@@ -10838,6 +10840,7 @@ export function createCollabRoutes({
 
     const runOnce = async (promptBody, { historyOverride = null, resumeSidOverride = null } = {}) => {
       const histMsgs = historyOverride !== null ? historyOverride : initialHttpHistory;
+      if (workflowComfyContextText) promptBody = workflowComfyContextText.trim() + '\n\n' + promptBody;
       const resumeSid = resumeSidOverride !== null ? resumeSidOverride : initialResumeSid;
       if (useToolLoop) {
         let resLoop;
@@ -21123,14 +21126,7 @@ export function createCollabRoutes({
           boundWorkflowIds: normalizeRoomWorkflowIds(room),
           userMessage: promptStr,
         });
-        resumeComfyCtx = await comfyStudio.buildCreativeContextSnapshot(uidStr, turnWorkflowId, {
-          isLocal: true,
-          compact: true,
-          roomId: room.id,
-          workspaceDir: room.workspaceDir || '',
-          boundWorkflowIds: normalizeRoomWorkflowIds(room),
-          userMessage: promptStr,
-        });
+        resumeComfyCtx = coldComfyCtx;
         turnBaseHash = coldComfyCtx?.baseHash || '';
         turnBaseRevision = Number(coldComfyCtx?.revision) || 0;
         turnStartSnapshot = coldComfyCtx?.turnStartSnapshot || null;
@@ -21144,11 +21140,15 @@ export function createCollabRoutes({
       role: 'assistant',
     });
 
+    const assistantHttp = ['http-openai','apibot'].includes(resolveRuntimeMember(lead).kind || 'apibot');
+    // Never replay prior enriched user bodies, tool traces or the turn being assembled.
+    const priorThread = { messages: thread.messages.filter(m => m.id !== userMsg.id && m.id !== assistantMsg.id) };
     const coldPrompt = buildAssistantPrompts({
       room,
       leadMember: lead,
       userMessage: promptStr,
-      thread,
+      thread: priorThread,
+      structuredHistory: assistantHttp,
       workflowStatus: wfStatus,
       workspaceRevision: wsRev,
       bridgeDigests,
@@ -21160,7 +21160,8 @@ export function createCollabRoutes({
       room,
       leadMember: lead,
       userMessage: promptStr,
-      thread,
+      thread: priorThread,
+      structuredHistory: assistantHttp,
       workflowStatus: wfStatus,
       workspaceRevision: wsRev,
       bridgeDigests,
@@ -21169,13 +21170,14 @@ export function createCollabRoutes({
       comfyProtocolText: isCreativeRoom ? `${COMFY_ACTION_PROTOCOL}${COMFY_EXPERIENCE_HANDBOOK(room) ? `\n\n${COMFY_EXPERIENCE_HANDBOOK(room)}` : ''}` : '',
     });
 
-    const sessionPolicy = lead.role === 'lead'
+    const sessionPolicy = lead.role === 'lead' || assistantHttp
       ? {
           mode: 'lead-persistent',
           sessionKey,
           roleTag: 'assistant',
+          assistantHistory: assistantHttp ? coldPrompt.history : null,
           coldUserPromptOrSpec: coldPrompt.userPrompt,
-          resumeUserPromptOrSpec: resumePrompt.userPrompt,
+          resumeUserPromptOrSpec: assistantHttp ? coldPrompt.userPrompt : resumePrompt.userPrompt,
         }
       : null;
 

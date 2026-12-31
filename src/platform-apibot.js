@@ -4003,6 +4003,7 @@ export class ApiBotStore {
     };
     try {
       const res = await requestBotApi(overriddenBot, key || 'local', messages, {
+        cachePrompt: isLoopbackApiUrl(overriddenBot.baseUrl),
         signal: mergedSignal,
         onDelta,
         reasoningEffort,

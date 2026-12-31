@@ -693,6 +693,7 @@ export function createComputeHub({
     customModelDirs: [],
     modelFleet: [],
     fleetSquads: [],
+    visionHelperOnDemand: true,
     fleetPipelines: [],
   };
 
@@ -1032,6 +1033,7 @@ export function createComputeHub({
           .slice(0, 12)
           .map((x, i) => sanitizeFleetSlot(x, `slot_${i}`));
       }
+      state.visionHelperOnDemand = raw.visionHelperOnDemand !== false;
       if (Array.isArray(raw.fleetSquads)) {
         state.fleetSquads = raw.fleetSquads
           .filter((x) => x && typeof x === 'object' && String(x.name || '').trim())
@@ -1308,6 +1310,7 @@ export function createComputeHub({
     for (const raw of [patch?.ollamaUrl, patch?.llamaUrl, patch?.extraEngines?.ttsUrl, patch?.extraEngines?.whisperUrl, patch?.extraEngines?.strataUrl]) {
       if (raw && !validateLoopbackUrl(raw, '')) throw new Error('引擎地址仅允许本机回环地址');
     }
+    if (typeof patch.visionHelperOnDemand === 'boolean') state.visionHelperOnDemand = patch.visionHelperOnDemand;
     if (patch.ollamaUrl !== undefined) {
       state.ollamaUrl = validateLoopbackUrl(patch.ollamaUrl, state.ollamaUrl);
     }
@@ -4406,6 +4409,7 @@ export function createComputeHub({
       strataCmdPreview,
       modelFleet: fleetProbe.slots,
       fleetDiscovered: fleetProbe.discovered,
+      visionHelperOnDemand: state.visionHelperOnDemand,
       fleetSquads: state.fleetSquads.map((g) => ({
         ...g,
         vramEstimate: estimateGroupVram(g, {

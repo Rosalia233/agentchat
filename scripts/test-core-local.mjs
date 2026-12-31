@@ -8,6 +8,7 @@ const root = path.resolve(import.meta.dirname, '..');
 const extended = process.argv.includes('--deep');
 const tests = [
   "src/comfy-studio/core-regression.test.mjs",
+  "src/collab/fleet-cache.test.mjs",
   "src/comfy-studio/comfy-studio.test.mjs",
   "src/comfy-studio/creative-collab.test.mjs",
   "src/comfy-studio/device-hub.test.mjs",

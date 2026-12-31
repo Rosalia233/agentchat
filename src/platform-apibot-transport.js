@@ -461,7 +461,7 @@ function messagesContainImages(messages) {
   );
 }
 
-async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},tools=null,toolChoice='auto',reasoningEffort='',onReasoningFallback,collectStreamTools=false,strictToolProtocol=false,responseFormat=null}={}) {
+async function executeBotApi(bot,key,messages,{signal,cachePrompt=false,onDelta,activity=()=>{},tools=null,toolChoice='auto',reasoningEffort='',onReasoningFallback,collectStreamTools=false,strictToolProtocol=false,responseFormat=null}={}) {
   const endpoint=apiEndpoint(bot),anthropic=bot.apiType==='anthropic',stream=typeof onDelta==='function';
   const classifyFailure = (message,code,detail) => collectStreamTools ? Object.assign(new Error(message), {code,...detail}) : new Error(message);
   const bufferToolDraft = collectStreamTools && Array.isArray(tools) && tools.length > 0;
@@ -511,6 +511,7 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
       payload.response_format = responseFormat;
     }
   }
+  if (cachePrompt && !anthropic && isLoopbackApiUrl(endpoint)) payload.cache_prompt = true;
   if(anthropic)payload.system=system;else if(stream&&bot.apiType==='openai')payload.stream_options={include_usage:true};
   const send = async () => {
     activity('headers');
@@ -549,6 +550,11 @@ async function executeBotApi(bot,key,messages,{signal,onDelta,activity=()=>{},to
         new Error('当前模型或接口不支持直接看图，请在「编辑 Bot」中更换支持视觉的多模态模型（如 gpt-4o / claude / gemini / qwen-vl）。原始提示：' + message.slice(0, 140)),
         { status: response.status, providerStatus: response.status, code: 'QQA_IMAGE_UNSUPPORTED' },
       );
+    }
+    if (payload.cache_prompt && [400,422].includes(response.status) && /cache_prompt|unknown (?:field|parameter)|extra inputs/i.test(rawBody)) {
+      delete payload.cache_prompt;
+      response = await send();
+      continue;
     }
     // Some compatible gateways reject the optional usage extension before generation.
     if ([400,422].includes(response.status) && payload.stream_options && /stream_options|include_usage/i.test(message)) {

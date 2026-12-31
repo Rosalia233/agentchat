@@ -26,6 +26,8 @@ function exercise() {
     if (url.includes('force=1')) forced++;
     if (url.endsWith('/fleet/upsert') && JSON.parse(options.body).selectedModel==='测试.gguf') created++;
     if (calls === 1) return Response.json({}, { status: 401 });
+    if (url.endsWith('/compute/config') && options.method==='POST')
+      overview.visionHelperOnDemand=JSON.parse(options.body).visionHelperOnDemand;
     if (url.endsWith('/power-limit')) {
       const data = JSON.parse(options.body);
       if (data.confirmed === true && data.gpuIndex === 1 && data.watts === 125) saves++;
@@ -78,6 +80,15 @@ function exercise() {
     const rules=root.querySelector('details[data-ux-pref="compute.guards"]');
     checks.fleet=rules && !rules.open && !!rules.querySelector('#ch-vp-minfree') && !root.querySelector('[data-ch-fl-quick-add]');
     checks.fixed=root.querySelector('.ch-shell').clientWidth===width && root.scrollTop===0;
+    const demand=()=>root.querySelector('#ch-vision-demand');
+    checks.demandDefault=demand()?.getAttribute('aria-pressed')==='true';
+    rules.open=true;
+    demand().click();
+    await wait();
+    checks.demandOff=overview.visionHelperOnDemand===false && demand()?.getAttribute('aria-pressed')==='false';
+    demand().click();
+    await wait();
+    checks.demandOn=overview.visionHelperOnDemand===true && demand()?.getAttribute('aria-pressed')==='true';
     root.querySelector('[data-ch-tab="engines"]').click();
     await wait();
     const pool=()=>root.querySelector('.ch-fleet-pool');

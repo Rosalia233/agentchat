@@ -1133,7 +1133,7 @@ export function listLoras({
   const q = String(query || '').trim().toLowerCase();
   const fam = String(family || '').trim().toLowerCase();
   const catFilter = normalizeLoraCategory(category);
-  const maxItems = Math.max(1, Math.min(500, Number(limit) || 200));
+  const maxItems = limit === Infinity ? names.length : Math.max(1, Math.min(500, Number(limit) || 200));
 
   const items = [];
   for (const rawName of names) {

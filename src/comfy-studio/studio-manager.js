@@ -4088,15 +4088,23 @@ async function polishForStudio(ownerId,wf,input) {
       ? findOwnerWorkflow(ownerId, workflowId)
       : null;
     const mirrorCtx = resolveMirrorContext(ownerId, { workflowId: wf?.id || workflowId, roomId, workspaceDir });
-    const family = wf?.loaderFamily && wf.loaderFamily !== 'custom' ? wf.loaderFamily : 'all';
-    const wantsLoraCatalog = /(?:lora|挂载|卸下|卸载|换卡|找卡|有哪些卡|权重|添加.*卡|角色库)/i.test(String(userMessage || ''));
-    const allLoras = wantsLoraCatalog ? listLoras({ inventory: env.inventory, dataDir, limit: compact ? 14 : 24 }) : { items: [] };
-    const sortedLoras = [...(allLoras.items || [])].sort((a, b) => {
-      const aMatch = family !== 'all' && a.family === family ? 0 : 1;
-      const bMatch = family !== 'all' && b.family === family ? 0 : 1;
-      if (aMatch !== bMatch) return aMatch - bMatch;
-      return String(a.name).localeCompare(String(b.name));
-    }).slice(0, compact ? 12 : 20);
+    // Sort before presentation, independently of selected workflow, query, import time and compact mode.
+    const sortedLoras = listLoras({ inventory: env.inventory, dataDir, limit: Infinity }).items
+      .sort((a,b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    const catalog = [];
+    catalog.push('最近出图记录仅供参考，可能由用户自行生成。只有带 clientRequestId 且来自协作室卡片的任务才算助手按要求出图。');
+    for (const key of ['checkpoints','diffusionModels','unets','clips','vaes']) {
+      const names = [...new Set(env.inventory?.[key] || [])].sort();
+      if (names.length) catalog.push(key + ': ' + names.join('、'));
+    }
+    if (sortedLoras.length) {
+      catalog.push('【本机可用 LoRA 清单】禁止编造文件名。每行依次为文件、推荐权重、家族、触发词、别名、外观、固定正向、固定负向，空尾省略。');
+      for (const l of sortedLoras) {
+        const values = [l.name,l.recommendedStrength ?? 0.75,l.family,l.triggerWords,l.aliases,l.appearance,l.fixedPrompt,l.fixedNegative];
+        while (values.length > 1 && !values.at(-1)) values.pop();
+        catalog.push(JSON.stringify(values));
+      }
+    } else catalog.push('【本机可用 LoRA 清单】暂无。');
 
     const ownerJobs = jobs
       .filter((j) => j && String(j.ownerId) === String(ownerId) && (!wf || j.workflowId === wf.id))
@@ -4109,7 +4117,8 @@ async function polishForStudio(ownerId,wf,input) {
     const rev = wf ? getWorkflowRevision(wf) : 0;
 
     const lines = [];
-    lines.push(`- 显卡与显存：${env.hardware?.gpuName || '未检测到 GPU'}（总显存 ${env.hardware?.vramTotalGB || 0} GB，当前可用 ${env.hardware?.vramFreeGB || 0} GB，档位 ${env.hardware?.vramTierLabel || env.hardware?.vramTier || '-'}）`);
+    const gpuTemp = env.hardware?.temperatureC ?? env.hardware?.gpuTempC;
+    lines.push(`- 显卡与显存：${env.hardware?.gpuName || '未检测到 GPU'}（总显存 ${env.hardware?.vramTotalGB || 0} GB，当前可用 ${env.hardware?.vramFreeGB || 0} GB${Number.isFinite(gpuTemp) ? `，温度 ${gpuTemp}℃` : ''}，档位 ${env.hardware?.vramTierLabel || env.hardware?.vramTier || '-'}）`);
     lines.push(`- ComfyUI 状态：${env.health?.online ? `在线 (${isLocal ? config.comfyUrl : '[HOST_COMFY_URL]'})` : '当前离线（可先改工作流与 LoRA，待启动 ComfyUI 后出图）'}`);
     if (mirrorCtx.wsDir) {
       lines.push(`- 工作区只读镜像位置：\`${mirrorCtx.relWorkflowDir}/active-workflow.json\`（成品目录 \`${mirrorCtx.relOutputDir}/\`，只读参考，勿把镜像文件当修改后回写源）`);
@@ -4150,16 +4159,15 @@ async function polishForStudio(ownerId,wf,input) {
             const mentioned = msgLow && tokens.some((t) => msgLow.includes(t));
             if (mentioned) {
               focusedChars.push(`\`${l.name}\`（别名=${aliases || shortName}｜触发词=${trig || '-'}｜外观=${look.slice(0, 120) || '-'}${fixed ? `｜用户微调固定词=${fixed.slice(0, 120)}` : ''}${fixedNeg ? `｜用户微调负向=${fixedNeg.slice(0, 100)}` : ''}）`);
-            } else {
-              otherChars.push(`${aliases.split(/[,，、]/)[0] || shortName}(${trig || shortName})`);
             }
+            otherChars.push(`${aliases.split(/[,，、]/)[0] || shortName}(${trig || shortName})`);
           } else {
             styles.push(`${shortName}${trig ? `(${trig})` : ''}`);
           }
         }
         if (focusedChars.length) lines.push(`- 【本次点名角色卡（务必以触发词开头并贴合外观）】：${focusedChars.join('；')}`);
-        if (otherChars.length) lines.push(`- 其他已挂载角色卡（未点名勿混入）：${otherChars.join('、')}`);
-        if (styles.length) lines.push(`- 常驻画风/质感 LoRA（不要当角色）：${styles.join('、')}`);
+        if (otherChars.length) catalog.push(`- 工作流已挂载角色卡（仅使用本轮点名角色）：${otherChars.sort().join('、')}`);
+        if (styles.length) catalog.push(`- 常驻画风/质感 LoRA（不要当角色）：${styles.sort().join('、')}`);
         if (!focusedChars.length && !otherChars.length && !styles.length) lines.push('- 当前已挂载 LoRA：暂无');
       } catch {}
       const val = safeWf.lastValidation;
@@ -4191,19 +4199,6 @@ async function polishForStudio(ownerId,wf,input) {
       }
     }
 
-    if (wantsLoraCatalog) {
-      if (sortedLoras.length) {
-        lines.push(`- 【本机可用 LoRA 清单】（共扫到 ${(env.inventory?.loras || []).length} 个，禁止编造未列出的文件名）：`);
-        for (const l of sortedLoras) {
-          const trig = l.triggerWords ? `｜触发词: ${l.triggerWords}` : '';
-          const fam = l.family ? `｜家族: ${l.family}` : '';
-          lines.push(`  * \`${l.name}\`（推荐权重 ${l.recommendedStrength ?? 0.75}${fam}${trig}）`);
-        }
-      } else {
-        lines.push('- 【本机可用 LoRA 清单】：当前 ComfyUI models/loras 目录暂未扫到 .safetensors LoRA 文件。');
-      }
-    }
-
     if (ownerJobs.length) {
       lines.push('- 最近出图记录：');
       for (const j of ownerJobs.slice(0, compact ? 2 : 5)) {
@@ -4215,7 +4210,6 @@ async function polishForStudio(ownerId,wf,input) {
         const size = o0.width && o0.height ? `，尺寸=${o0.width}×${o0.height}` : '';
         lines.push(`  * ${j.id}：${j.status}${outs ? `（输出：${outs}）` : (j.error ? `（原因：${j.error}）` : '')}${size}${matched.length ? `，实际激活的卡=${matched.join(' / ')}` : ''}${promptHead}${review}`);
       }
-      lines.push('  （提示：这些记录是用户实际出过的图，不代表是你出的；判断「是否已按用户要求出过图」时，只认带 clientRequestId 且来源是协作室卡片的任务。）');
     }
 
     return {
@@ -4230,7 +4224,9 @@ async function polishForStudio(ownerId,wf,input) {
       inventoryLorasCount: (env.inventory?.loras || []).length,
       recentJobs: ownerJobs,
       mirrorRelDir: mirrorCtx.wsDir ? mirrorCtx.relWorkflowDir : '',
-      promptText: lines.join('\n'),
+      catalogText: catalog.join('\n'),
+      dynamicText: lines.join('\n'),
+      promptText: [...catalog, ...lines].join('\n'),
     };
   }
 
