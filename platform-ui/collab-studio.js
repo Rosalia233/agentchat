@@ -8894,7 +8894,7 @@
     }
 
     const curRoom = studio.currentRoom;
-    const isAssistantCh = curRoom ? getRoomChannel(curRoom) === 'assistant' : false;
+    const isAssistantCh = curRoom ? (isAssistantChannelAvailable(curRoom) && getActiveRoomChannel(curRoom) === 'assistant') : false;
     const showQuickRefs = !isAssistantCh && (isLocalOwnerView(curRoom)
       || isRemoteOwnerView(curRoom)
       || (isCoCommanderView(curRoom) && !isCoCommanderPaused(curRoom) && (getEffectiveViewerPermission(curRoom) !== 'readonly' || canViewerReadWorkspace(curRoom))));
