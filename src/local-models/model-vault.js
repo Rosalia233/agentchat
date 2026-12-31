@@ -166,12 +166,16 @@ export function createModelVault({ dataDir, getCompute = null, cliBridge = null,
     atomicWriteJson(file, { version: 1, profiles: store.profiles });
   }
 
-  function list() {
+  function listProfiles() {
     const store = readStore();
-    const profiles = store.profiles
+    return store.profiles
       .slice()
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
       .map(publicProfile);
+  }
+
+  function list() {
+    const profiles = listProfiles();
     const localSlots = (getCompute?.()?.characterSlots?.() || []).map((s) => ({
       id: s.id,
       label: s.name || s.label || s.id,
@@ -369,6 +373,7 @@ export function createModelVault({ dataDir, getCompute = null, cliBridge = null,
 
   return {
     list,
+    listProfiles,
     resolve,
     upsert,
     remove,

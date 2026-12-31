@@ -29,9 +29,9 @@ test('PNG rejects malformed CRC, base64, oversize, unknown formats and ambiguous
   }
 });
 
-function fixture(t) {
+function fixture(t,options={}) {
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-characters-'));
-  let app=createComfyStudioManager({dataDir});
+  let app=createComfyStudioManager({dataDir,...options});
   const restart=()=>{app.dispose();app=createComfyStudioManager({dataDir});};
   t.after(()=>{app.dispose();fs.rmSync(dataDir,{recursive:true,force:true,maxRetries:5});});
   const api=async(action,input,owner='one',headers={})=>{
@@ -508,4 +508,94 @@ test('history budget retains recent turns for large cards and caps short histori
     assert.ok(start%4===0 && n-start<=32 && n-start>=Math.min(n,7));
     assert.equal(characterHistoryStart(long),n<=10?0:Math.floor((n-7)/4)*4);
   }
+});
+
+test('valid PNG imports without model discovery, failed optional CLI does not break friends',async t=>{
+  let calls=0;
+  const {api}=fixture(t,{cliBridge:{list(){calls++;throw Error('private diagnostic')}}});
+  const png=cardPng().toString('base64');
+  const first=await api('import',{png,view:'settings'});
+  assert.equal(first.status,200);
+  assert.equal(calls,0);
+  const ov=await api('overview');
+  assert.equal(ov.status,200);
+  assert.equal(ov.payload.bots[0].id,first.payload.bot.id);
+  assert.equal(calls,1);
+  assert.equal((await api('detail',{id:first.payload.bot.id,view:'chat'})).status,200);
+  assert.equal((await api('import',{png,view:'settings'})).payload.reused,true);
+});
+function isolatedImport(t,opts={}){
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-card-import-'));
+  const hub=createCharacterHub({dataDir,getKb:()=>null,getCompute:()=>null,...opts});
+  t.after(()=>{hub.dispose();fs.rmSync(dataDir,{recursive:true,force:true})});
+  return {hub,dataDir};
+}
+test('malformed optional model profiles cannot block import or leak credentials',async t=>{
+  const {hub}=isolatedImport(t,{getCompute:()=>({characterSlots:()=>[null,{id:'slot:a',model:42}],listFleetGatewayModels(){throw Error('unavailable')}}),
+    cliBridge:{list:()=>({})},modelVault:{list:()=>({profiles:[null,{id:'b',model:'m',apiKey:'hidden-test'}]})}});
+  await hub.importPng('one',{png:cardPng(),importLore:false});
+  const ov=hub.overview('one');
+  assert.deepEqual(ov.models.map(m=>m.id),['slot:a','vault:b']);
+  assert.ok(!JSON.stringify(ov).includes('hidden-test'));
+});
+test('full knowledge storage offers an explicit card-only retry and preserves later lore import',async t=>{
+  const {api}=fixture(t);
+  const png=cardPng().toString('base64');
+  for(let i=0;i<24;i++)assert.equal((await api('kb/create',{name:'test'+i})).status,200);
+  const denied=await api('import',{png});
+  assert.match(denied.payload.error,/24.*取消勾选/);
+  assert.equal((await api('overview')).payload.bots.length,0);
+  const first=await api('import',{png,importLore:false});
+  assert.equal(first.status,200);
+  const [kb]=(await api('kb/overview')).payload.kbs;
+  assert.equal((await api('kb/delete',{id:kb.id})).status,200);
+  const second=await api('import',{png});
+  assert.equal(second.payload.bot.id,first.payload.bot.id);
+  assert.ok(second.payload.bot.kbId);
+});
+test('damaged existing record is preserved, no raw path in diagnostics',async t=>{
+  const {hub,dataDir}=isolatedImport(t);
+  const input={png:cardPng(),importLore:false};
+  const {bot}=await hub.importPng('one',input);
+  const root=path.join(dataDir,'local-characters');
+  const file=path.join(root,fs.readdirSync(root)[0],bot.id+'.json');
+  fs.writeFileSync(file,'{bad');
+  await assert.rejects(hub.importPng('one',input),e=>e instanceof CharacterError&&e.message.includes('原对话未覆盖')&&!e.message.includes(root));
+  assert.equal(fs.readFileSync(file,'utf8'),'{bad');
+});
+test('community failed streaming response and oversized PNG return useful public errors',async t=>{
+  let large=false;
+  const {hub}=isolatedImport(t,{fetchImpl:async()=>large?new Response('x',{headers:{'content-length':String(33*1024*1024)}}):
+    new Response(new ReadableStream({start(c){c.error(Error('private diagnostic'))}}))});
+  const run=()=>hub.importFromChub('one',{communityUrl:'https://chub.ai/characters/test/card',importLore:false});
+  await assert.rejects(run(),e=>e.status===502&&/下载中断/.test(e.message)&&!e.message.includes('private'));
+  large=true;
+  await assert.rejects(run(),/超过 32 MB/);
+  assert.equal(hub.overview('one').bots.length,0);
+});
+
+test('ccv3-only card keeps author comments locally but excludes them from outgoing dialogue',async t=>{
+  const {api}=fixture(t);
+  const model=http.createServer(async(req,res)=>{
+    let body='';for await(const chunk of req)body+=chunk;
+    received=JSON.parse(body).messages;
+    res.end(JSON.stringify({choices:[{message:{content:'ok'}}]}));
+  });
+  let received;
+  await new Promise(ok=>model.listen(0,'127.0.0.1',ok));
+  t.after(()=>model.close());
+  const example='before {{// PRIVATE_NOTE {{user}} hidden\nmore }} after {{char}} {{ //SECOND_NOTE}}';
+  const bytes=cardPng({version:3,key:'ccv3',data:{mes_example:example}});
+  assert.ok(bytes.includes('ccv3\0')&&!bytes.includes('chara\0'));
+  const input={png:bytes.toString('base64'),view:'settings'};
+  const {bot}=(await api('import',input)).payload;
+  assert.equal(bot.example,example);
+  const reply=await api('chat',{id:bot.id,text:'hello',endpoint:'http://127.0.0.1:'+model.address().port+'/v1',model:'mock'});
+  assert.equal(reply.status,200);
+  assert.match(received[0].content,/before  after 星河/);
+  assert.doesNotMatch(JSON.stringify(received),/PRIVATE_NOTE|SECOND_NOTE|hidden|more }}/);
+  const again=(await api('import',input)).payload;
+  assert.equal(again.reused,true);
+  assert.equal(again.bot.id,bot.id);
+  assert.equal(again.bot.example,example);
 });

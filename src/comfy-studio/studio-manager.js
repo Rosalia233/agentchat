@@ -2522,8 +2522,11 @@ async function polishForStudio(ownerId,wf,input) {
           if (err?.status === 413 || err?.code === 'REQUEST_BODY_TOO_LARGE') {
             return json(413, { ok: false, error: action === 'import' ? '角色卡文件超过当前电脑端上传上限，请更新电脑端客户端或换较小的 PNG 原图' : '请求内容过大，请精简后重试' });
           }
-          const safe=[400,401,404,409,502,503,504].includes(err?.status) && err instanceof CharacterError;
-          json(safe?err.status:400,{ok:false,error:safe?err.message:'本机角色操作失败，请检查文件、模型或存储空间'});
+          const safe=[400,401,403,404,409,502,503,504].includes(err?.status) && err instanceof CharacterError;
+          const fallback=action==='import'?'导入请求未完成，请重新选择 PNG 原图。若已出现在好友列表，请直接打开角色':
+            action==='overview'?'角色列表读取失败，请检查 AC 数据目录的读取权限后刷新':
+            '本机角色操作失败，请检查文件、模型或存储空间';
+          json(safe?err.status:400,{ok:false,error:safe?err.message:fallback});
         }
       },
     })),
