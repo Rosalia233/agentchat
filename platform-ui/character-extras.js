@@ -669,8 +669,8 @@
       <div class="ce-shell">
         <header class="ce-hd">
           <div>
-            <h3>📒 ${esc(botName)} · 随身记事本（装备 / 背包 / 金币账本）</h3>
-            <small>每轮对话都会以最高优先级常驻喂给模型，彻底防止模型忘记你买的盾牌、武器、药剂、掉落物与金币</small>
+            <h3>📒 ${esc(botName)} · 随身记事本（天赋 / 祝福诅咒 / 装备背包账本）</h3>
+            <small>每轮对话都会以最高优先级常驻喂给模型，牢牢记住你的天赋、祝福、诅咒、强化装备、药剂、掉落物与金币</small>
           </div>
           <button type="button" class="ce-btn" data-ce-close>关闭</button>
         </header>
@@ -684,7 +684,7 @@
               <button type="button" class="ce-btn primary" data-np-sync title="用当前角色模型从最近对话自动整理最新装备、背包和金币">✨ AI 自动整理最新装备与背包</button>
             </div>
           </div>
-          <textarea class="ce-input" data-np-text rows="13" maxlength="4000" style="width:100%;min-height:240px;resize:vertical;line-height:1.6;font-family:inherit;box-sizing:border-box;" placeholder="例如：&#10;【已装备武器/盾牌/防具】&#10;- 右手：制式铁剑&#10;- 左手：圆木盾（已装备）&#10;【背包道具与药剂】&#10;- 恢复药剂 ×2&#10;【掉落素材与战利品】&#10;- 石甲碎片 ×9、暗紫矿核 ×1&#10;【金币/货币】&#10;- 520 珂尔"></textarea>
+          <textarea class="ce-input" data-np-text rows="13" maxlength="4000" style="width:100%;min-height:240px;resize:vertical;line-height:1.6;font-family:inherit;box-sizing:border-box;" placeholder="例如：&#10;【天赋 / 技能 / 祝福 / 诅咒与特殊体质】&#10;- 天赋：防反精通（格挡成功时下次反击必中且伤害+2）&#10;- 祝福/诅咒：风灵轻羽（闪避+1）/ 鲜血印记（夜间回血减半）&#10;【已装备武器/盾牌/防具】&#10;- 左手：石甲加固铁木圆盾（精良，防御+2，格挡检定+1）&#10;【背包道具与药剂】&#10;- 恢复药剂 ×2&#10;【掉落素材与战利品】&#10;- 石甲碎片 ×9、暗紫矿核 ×1&#10;【金币/货币】&#10;- 520 珂尔"></textarea>
           <div class="ce-bar">
             <div class="ce-status" data-ce-status>正在读取记事本…</div>
             <button type="button" class="ce-btn primary" data-np-save>💾 保存记事本</button>
@@ -708,7 +708,7 @@
     q('[data-ce-close]').onclick = () => dlg.close();
     q('[data-np-tpl]').onclick = () => {
       const ta = q('[data-np-text]');
-      const tpl = '【已装备武器/盾牌/防具】\n- \n\n【背包道具与药剂】\n- \n\n【掉落素材与战利品】\n- \n\n【金币/货币】\n- \n\n【当前任务与同伴状态】\n- ';
+      const tpl = '【天赋 / 技能 / 祝福 / 诅咒与特殊体质】\n- \n\n【已装备武器/盾牌/防具】\n- \n\n【背包道具与药剂】\n- \n\n【掉落素材与战利品】\n- \n\n【金币/货币】\n- \n\n【当前任务与同伴状态】\n- ';
       if (!ta.value.trim() || confirm('当前记事本已有内容，要在末尾追加标准模板吗？')) {
         ta.value = ta.value.trim() ? `${ta.value.trim()}\n\n${tpl}` : tpl;
         ta.focus();

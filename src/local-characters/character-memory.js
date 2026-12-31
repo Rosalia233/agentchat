@@ -192,7 +192,7 @@ export function saveCharacterNotepad(basePath, { notepad, autoSyncNotepad } = {}
 export function formatCharacterNotepadBlock(notepad) {
   const text = String(notepad || '').trim();
   if (!text) return '';
-  return `\n【📒 角色随身记事本 · 当前真实装备/背包/物品清单（最高优先级事实）】\n${text}\n（请严格以以上清单为准：已列出的武器、盾牌、防具、药剂、道具、掉落物与金币均真实持有，严禁遗忘或编造「没有/忘买该装备」等违背清单的剧情！）`;
+  return `\n【📒 角色随身记事本 · 当前真实天赋/状态/装备/背包清单（最高优先级事实）】\n${text}\n（请严格以以上清单为准：已列出的天赋、技能、祝福、诅咒、特殊体质、武器、盾牌、防具、药剂、道具、掉落物与金币均真实生效/持有，严禁遗忘、忽略强化效果或编造「没有/忘买该装备」等违背清单的剧情！）`;
 }
 
 export function recallCharacterMemories(basePath, queryText, { maxPinned = 4, maxRecalled = 5 } = {}) {
