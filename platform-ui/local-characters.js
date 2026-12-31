@@ -2671,7 +2671,12 @@ attachHeightObserver();
     const load=f=>busy?(queuedFile=f):run(async()=>{
       if(!f || (!/\.png$/i.test(f.name)&&f.type!=='image/png') || f.size>32*1024*1024)throw new Error('请选择 32 MB 内的 PNG 角色卡');
       status.textContent='正在读取并解析 PNG 角色卡，请稍候…';
-      await new Promise(ok=>requestAnimationFrame(()=>ok()));
+      // A minimized window or a throttled WebView may stop producing frames.
+      await new Promise(resolve=>{
+        const frame=requestAnimationFrame(()=>{clearTimeout(timer);resolve()});
+        const timer=setTimeout(()=>{cancelAnimationFrame(frame);resolve()},64);
+      });
+      check();
       const buf=await f.arrayBuffer();
       const png=await bytesToBase64(dedupePngCardChunks(new Uint8Array(buf)));
       status.textContent='正在写入本机角色与世界书索引…';

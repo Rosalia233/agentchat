@@ -9156,8 +9156,25 @@ process.on('beforeExit', flushStoresForShutdown);
 
 
 
+let pendingPlatformListen = null;
 export function startPlatformServer(opts = {}) {
   const listenPort = Number(opts?.port) || PORT;
+  if (pendingPlatformListen || server.listening) {
+    const port = pendingPlatformListen?.port ?? server.address()?.port;
+    if (port !== listenPort) {
+      return Promise.reject(Object.assign(new Error('本机服务已在其他端口启动'), { code: 'ERR_SERVER_ALREADY_LISTEN' }));
+    }
+    return pendingPlatformListen?.promise ?? Promise.resolve(server);
+  }
+  // Reserve the singleton before listen(). A failed bind must release it so
+  // the desktop launcher can retry another port without duplicate callbacks.
+  const promise = Promise.resolve().then(() => listenPlatformOnce(listenPort))
+    .finally(() => { pendingPlatformListen = null; });
+  pendingPlatformListen = { port: listenPort, promise };
+  return promise;
+}
+
+function listenPlatformOnce(listenPort) {
   return new Promise((resolve, reject) => {
 
     const onListenError = (err) => {
@@ -9274,7 +9291,7 @@ export function startPlatformServer(opts = {}) {
 
       // 隧道进程偶尔会被网络抖动/系统更新弄死，这里每 30 秒看一眼，断了就重连。
 
-      setInterval(() => {
+      const tunnelMonitor = setInterval(() => {
 
         // 先核对进程是不是真的还在（detached 进程被杀时不一定有 exit 事件）
 
@@ -9299,6 +9316,7 @@ export function startPlatformServer(opts = {}) {
         });
 
       }, 30_000).unref();
+      server.once('close', () => clearInterval(tunnelMonitor));
 
       resolve(server);
     };

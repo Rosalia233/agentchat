@@ -172,54 +172,23 @@ class AgentChatWinRoomSandbox {
     }
   }
 
-  static void ClearExplicitChildAces(DirectorySecurity ds) {
-    foreach (FileSystemAccessRule r in ds.GetAccessRules(true, false, typeof(SecurityIdentifier))) {
-      ds.RemoveAccessRuleSpecific(r);
-    }
-    ds.SetAccessRuleProtection(false, false);
-  }
-
-  static void ClearExplicitFileAces(FileSecurity fs) {
-    foreach (FileSystemAccessRule r in fs.GetAccessRules(true, false, typeof(SecurityIdentifier))) {
-      fs.RemoveAccessRuleSpecific(r);
-    }
-    fs.SetAccessRuleProtection(false, false);
-  }
-
-  static void WalkResetInheritance(DirectoryInfo root) {
-    FileSystemInfo[] entries;
-    try {
-      entries = root.GetFileSystemInfos("*", SearchOption.TopDirectoryOnly);
-    } catch {
-      return;
-    }
-    foreach (FileSystemInfo entry in entries) {
-      if ((entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-      DirectoryInfo sub = entry as DirectoryInfo;
-      if (sub != null) {
-        try {
-          DirectorySecurity subSec = sub.GetAccessControl(AccessControlSections.Access);
-          ClearExplicitChildAces(subSec);
-          sub.SetAccessControl(subSec);
-        } catch {}
-        WalkResetInheritance(sub);
-      } else {
-        FileInfo fi = entry as FileInfo;
-        if (fi != null) {
-          try {
-            FileSecurity fSec = fi.GetAccessControl(AccessControlSections.Access);
-            ClearExplicitFileAces(fSec);
-            fi.SetAccessControl(fSec);
-          } catch {}
-        }
-      }
-    }
-  }
-
-  static void LockRoomDir(string dirPath, string guardSidStr) {
+  static void LockRoomDir(string dirPath, string guardSidStr, bool checkOnly) {
     var di = new DirectoryInfo(dirPath);
-    if (!di.Exists) di.Create();
+    if (!di.Exists || (di.Attributes & FileAttributes.ReparsePoint) != 0)
+      throw new IOException("ERR_WORKSPACE_INVALID");
     DirectorySecurity initSec = di.GetAccessControl(AccessControlSections.Access);
+    // An existing room keeps its inherited and explicit permissions untouched.
+    var both = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+    foreach (FileSystemAccessRule rule in initSec.GetAccessRules(true, false, typeof(SecurityIdentifier))) {
+      if (rule.IdentityReference.Value == guardSidStr && rule.AccessControlType == AccessControlType.Deny
+          && (rule.FileSystemRights & FileSystemRights.FullControl) == FileSystemRights.FullControl
+          && (rule.InheritanceFlags & both) == both && rule.PropagationFlags == PropagationFlags.None) return;
+    }
+    if (checkOnly) throw new IOException("ERR_GUARD_MISSING");
+    // Only initialize a dedicated empty directory. Never re-ACL an existing tree.
+    using (var entries = di.EnumerateFileSystemInfos().GetEnumerator()) {
+      if (entries.MoveNext()) throw new IOException("ERR_WORKSPACE_NOT_EMPTY");
+    }
     if (!initSec.AreAccessRulesProtected) {
       initSec.SetAccessRuleProtection(true, true);
       di.SetAccessControl(initSec);
@@ -252,7 +221,6 @@ class AgentChatWinRoomSandbox {
     sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier("S-1-5-32-544"), FileSystemRights.FullControl, inheritFlags, PropagationFlags.None, AccessControlType.Allow));
     sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(guardSidStr), FileSystemRights.FullControl, inheritFlags, PropagationFlags.None, AccessControlType.Deny));
     di.SetAccessControl(sec);
-    WalkResetInheritance(di);
   }
 
   static string QuoteWin32Arg(string a) {
@@ -465,9 +433,9 @@ class AgentChatWinRoomSandbox {
 
   static int Main(string[] args) {
     try {
-      if (args.Length >= 3 && args[0] == "--lock") {
+      if (args.Length >= 3 && (args[0] == "--lock" || args[0] == "--check")) {
         string guardSid = DeriveRoomGuardSidString(args[1]);
-        LockRoomDir(args[2], guardSid);
+        LockRoomDir(args[2], guardSid, args[0] == "--check");
         Console.WriteLine(guardSid);
         return 0;
       }

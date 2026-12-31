@@ -137,11 +137,12 @@ export function createWinRoomSandbox({
     return tmpDir;
   }
 
-  function lockCreativeRoomWorkspace(roomId, workspaceDir, { force = false } = {}) {
+  function lockCreativeRoomWorkspace(roomId, workspaceDir, { force = false, checkOnly = false } = {}) {
     const cleanRoomId = String(roomId || '').trim();
     if (!cleanRoomId) throw new Error('roomId 不能为空');
     const wsResolved = validateLockTarget(workspaceDir);
     if (!fs.existsSync(wsResolved)) {
+      if (checkOnly) throw new Error('其他创作室的工作区无法访问，请先检查该房间的目录设置。');
       fs.mkdirSync(wsResolved, { recursive: true, mode: 0o700 });
     }
     const st = fs.lstatSync(wsResolved);
@@ -149,9 +150,9 @@ export function createWinRoomSandbox({
       throw new Error(`安全限制：创作室工作区不能是符号链接或文件：${wsResolved}`);
     }
     const realWs = fs.realpathSync(wsResolved);
-    const tmpDir = ensureRoomTmpDir(realWs);
-
+    if (isProtectedNonLockableDir(realWs)) throw new Error('不能将系统目录或用户主目录设为创作室工作区');
     if (!isWin) {
+      const tmpDir = ensureRoomTmpDir(realWs);
       try { fs.chmodSync(realWs, 0o700); } catch {}
       try { fs.chmodSync(tmpDir, 0o700); } catch {}
       return { ok: true, sid: deriveRoomSidString(cleanRoomId), workspaceDir: realWs, tmpDir, platform: process.platform };
@@ -159,28 +160,27 @@ export function createWinRoomSandbox({
 
     const cacheKey = realWs.toLowerCase();
     const cached = lockedCache.get(cacheKey);
-    if (!force && cached && cached.roomId === cleanRoomId) {
-      return { ok: true, sid: cached.sid, workspaceDir: realWs, tmpDir, cached: true, ...(cached.degraded ? { degraded: true } : {}) };
+    if (!force && cached && cached.roomId === cleanRoomId && cached.ino === st.ino && cached.dev === st.dev) {
+      return { ok: true, sid: cached.sid, workspaceDir: realWs, tmpDir: checkOnly ? null : ensureRoomTmpDir(realWs), cached: true };
     }
-
+    lockedCache.delete(cacheKey);
+    const sid = deriveRoomSidString(cleanRoomId);
     try {
       const exe = ensureHelperExe();
-      const stdout = execFileSync(exe, ['--lock', cleanRoomId, realWs], {
-        windowsHide: true,
-        encoding: 'utf8',
-        timeout: 30_000,
+      const stdout = execFileSync(exe, [checkOnly ? '--check' : '--lock', cleanRoomId, realWs], {
+        windowsHide: true, encoding: 'utf8', timeout: 5000,
       });
-      const sid = String(stdout || '').trim() || deriveRoomSidString(cleanRoomId);
-      lockedCache.set(cacheKey, { roomId: cleanRoomId, sid, lockedAt: Date.now(), degraded: false });
-      return { ok: true, sid, workspaceDir: realWs, tmpDir, cached: false };
+      if (String(stdout || '').trim() !== sid) throw new Error('无效的创作室标识');
     } catch (err) {
-      // 杀毒软件/Windows Defender 拦截未签名编译的沙箱 exe 或缺少 .NET 时，优雅降级为工作区目录隔离，不阻断打开创作室
-      const sid = deriveRoomSidString(cleanRoomId);
-      const reason = String(err?.message || err || 'sandbox_unavailable').slice(0, 200);
-      lockedCache.set(cacheKey, { roomId: cleanRoomId, sid, lockedAt: Date.now(), degraded: true, reason });
-      try { console.warn('[win-room-sandbox] NTFS ACL helper unavailable, degrading gracefully:', reason); } catch {}
-      return { ok: true, sid, workspaceDir: realWs, tmpDir, cached: false, degraded: true, degradedReason: reason };
+      if (checkOnly) throw new Error('其他创作室的目录隔离未就绪，请先为该房间绑定独立空文件夹。');
+      if (String(err?.stderr || '').includes('ERR_WORKSPACE_NOT_EMPTY')) {
+        throw new Error('此目录已有文件，未修改权限。请在协作室设置中选择新的空文件夹，不要选择 ComfyUI 安装目录。');
+      }
+      throw new Error('无法确认创作室目录隔离，请检查文件夹权限及 Windows 沙箱工具后重试。');
     }
+    const tmpDir = checkOnly ? null : ensureRoomTmpDir(realWs);
+    lockedCache.set(cacheKey, { roomId: cleanRoomId, sid, ino: st.ino, dev: st.dev });
+    return { ok: true, sid, workspaceDir: realWs, tmpDir, cached: false };
   }
 
   function wrapSpawnForCreativeRoom({
@@ -200,7 +200,7 @@ export function createWinRoomSandbox({
       nextEnv.TMP = lockInfo.tmpDir;
       nextEnv.TMPDIR = lockInfo.tmpDir;
     }
-    if (!isWin || lockInfo.degraded) {
+    if (!isWin) {
       return {
         bin,
         args: Array.isArray(args) ? [...args] : [],
@@ -208,7 +208,6 @@ export function createWinRoomSandbox({
         cwd: lockInfo.workspaceDir,
         verbatim: Boolean(verbatim),
         sid: lockInfo.sid,
-        ...(lockInfo.degraded ? { degraded: true } : {}),
       };
     }
 

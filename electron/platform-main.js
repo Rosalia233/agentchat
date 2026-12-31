@@ -1818,19 +1818,8 @@ ipcMain.handle('agentchat:collab-bridge', async () => {
   try {
     const standalone = await probeStandaloneCollabBridge();
     if (standalone) return standalone;
-    if (!(await probePort(PORT))) {
-      console.warn(`[collab-bridge] 检测到桌面内置 :${PORT} 已离线，正在自动拉起守护进程…`);
-      const revived = await startDaemon().catch(() => ({ ok: false }));
-      if (revived?.pending) return revived;
-      if (!revived?.ok && !(await probePort(PORT))) {
-        try {
-          const { startPlatformServer } = await import('../src/platform-server.js');
-          platformServer = await startPlatformServer({ port: PORT });
-        } catch (reviveErr) {
-          console.warn(`[collab-bridge] 本进程兜底拉起 :${PORT} 失败：`, reviveErr?.message || reviveErr);
-        }
-      }
-    }
+    const service = await ensureDesktopPlatform();
+    if (!service.ok) return service;
     fs.mkdirSync(dataDir, { recursive: true });
     const file = path.join(dataDir, '.collab-local-token');
     if (!fs.existsSync(file)) {
@@ -2462,7 +2451,7 @@ async function ensureServiceIdleForUpdate() {
   if (status?.busy || status?.pending) throw new Error('本机服务正在处理任务，请等协作、创作或助手回复结束后再安装更新。');
 }
 
-const startDaemon = shareServiceStart(async ({ timeoutMs = 12000, intervalMs = 150 } = {}) => {
+const startDaemon = shareServiceStart(async ({ timeoutMs = 30000, intervalMs = 150 } = {}) => {
   let status = await platformStatus(PORT);
   if (status?.pending) status = await platformStatus(PORT, 4500);
   if (status?.ready) return { ok: true, existing: true };
@@ -2513,6 +2502,38 @@ const startDaemon = shareServiceStart(async ({ timeoutMs = 12000, intervalMs = 1
 });
 
 // 复用已接入目录，避免应用重启后还要手动打开 Bot 页面来启动守护进程。
+// Startup, second-window requests and bridge recovery must share the fallback
+// too. Otherwise two callers can import the same http.Server and both listen.
+const ensureDesktopPlatform = shareServiceStart(async () => {
+  if (platformServer?.listening) return { ok: true, existing: true };
+  const daemon = await startDaemon();
+  if (quitting) return { ok: false, pending: true, error: '应用正在退出' };
+  if (daemon.ok || daemon.pending) return daemon;
+  if (await probePort(PORT)) return { ok: true, existing: true };
+  console.warn('[daemon] 守护进程未就绪，回落到本机服务：', daemon.error);
+  const { startPlatformServer } = await import('../src/platform-server.js');
+  const initial = PORT;
+  for (let port = initial; port <= Math.min(initial + 5, 65535); port++) {
+    try {
+      platformServer = await startPlatformServer({ port });
+      if (port !== initial) {
+        PORT = port;
+        process.env.QQA_PLATFORM_PORT = String(port);
+        console.warn(`[boot] 主端口被占用，已自动切换至备用端口 ${port}`);
+      }
+      return { ok: true };
+    } catch (err) {
+      if (err?.code !== 'EADDRINUSE') throw err;
+      if (port === initial) {
+        await delay(700);
+        if (await probePort(initial)) return { ok: true, existing: true };
+      }
+      if (port === Math.min(initial + 5, 65535)) throw err;
+    }
+  }
+  throw new Error('本机服务端口配置无效');
+});
+
 async function restoreLocalBotServicesOnBoot() {
   const origin = localServices.origin();
   const dirs = new Set([dataDir]);
@@ -2592,48 +2613,17 @@ async function start() {
   //
   // 优先交给独立守护进程（活得比 GUI 久）；它起不来时才退回「在本进程里起」，
   // 保证任何情况下界面都能打开。
-  const daemon = await startDaemon();
-  if (daemon.ok || daemon.pending) {
-    console.log('[daemon] 后台服务已就绪', daemon.existing ? '（已有服务）' : `pid = ${daemon.pid}`);
-  } else {
-    if (await probePort(PORT)) {
-      console.warn('[daemon] 启动检查返回失败但服务已就绪，禁止重复回落：', daemon.error);
-    } else {
-      console.warn('[daemon] 守护进程起不来，退回本进程启动：', daemon.error, daemon.log || '');
-      const { startPlatformServer } = await import('../src/platform-server.js');
-      try {
-        platformServer = await startPlatformServer({ port: PORT });
-      } catch (listenErr) {
-        if (listenErr?.code !== 'EADDRINUSE') throw listenErr;
-        await new Promise((r) => setTimeout(r, 700));
-        if (await probePort(PORT)) {
-          console.warn(`[boot] 端口 ${PORT} 已由后台守护进程接管，直接复用`);
-        } else {
-          let bound = false;
-          for (let offset = 1; offset <= 5 && PORT + offset <= 65535; offset += 1) {
-            const tryPort = PORT + offset;
-            try {
-              platformServer = await startPlatformServer({ port: tryPort });
-              PORT = tryPort;
-              process.env.QQA_PLATFORM_PORT = String(tryPort);
-              bound = true;
-              console.warn(`[boot] 主端口被占用，已自动切换至备用端口 ${tryPort}`);
-              break;
-            } catch (retryErr) {
-              if (retryErr?.code !== 'EADDRINUSE') throw retryErr;
-            }
-          }
-          if (!bound) {
-            if (remote) {
-              console.warn('[boot] 本机备用端口均被占用，将以纯远程模式继续启动');
-            } else {
-              throw listenErr;
-            }
-          }
-        }
-      }
-    }
+  // A cloud window can load while the detached local helper is warming up.
+  // Local-only windows must wait for the final (possibly alternate) port.
+  if (remote && !isLoopbackUrl(remote) && userRequestedShow && !window && !quitting) createWindow();
+  try {
+    const service = await ensureDesktopPlatform();
+    if (service.pending) console.warn('[boot] 本机服务正在响应，暂不重复启动');
+  } catch (error) {
+    if (!remote || error?.code !== 'EADDRINUSE') throw error;
+    console.warn('[boot] 本机备用端口均被占用，将以纯远程模式继续启动');
   }
+  if (quitting) return;
   if (app.isPackaged) confirmPatchStartup(root, loadedPackageVersion, process.env);
   if (userRequestedShow && !window) createWindow();
   notifyPendingPatchFailure(process.env);

@@ -170,3 +170,134 @@ test('remote desktop routes local model creation, model list, SSE, cancellation 
   assert.equal((await window.fetch('/api/apibots',creation)).status,409);
   assert.deepEqual(cloud,['/api/apibots']);
 });
+
+test('boot and bridge share the entire fallback including occupied-port retry and late requests',async()=>{
+  const main=fs.readFileSync('electron/platform-main.js','utf8');
+  assert.equal(main.match(/await ensureDesktopPlatform\(\)/g)?.length,2);
+  assert.equal(main.match(/await startPlatformServer\(/g)?.length,1);
+  const source=main.slice(main.indexOf('const ensureDesktopPlatform ='),main.indexOf('async function restoreLocalBotServicesOnBoot'))
+    .replace("await import('../src/platform-server.js')","await loadServer()");
+  let starts=0,imports=0,release;
+  const bound=[],env={};
+  const ensure=Function('shareServiceStart','startDaemon','probePort','loadServer','delay','process','console',
+    'let PORT=45678,platformServer=null,quitting=false;'+source+';return ensureDesktopPlatform;')(
+    shareServiceStart,async()=>{starts++;return {ok:false}},async()=>false,async()=>{
+      imports++;
+      return {startPlatformServer:async({port})=>{
+        bound.push(port);
+        if(bound.length===1)throw Object.assign(Error('occupied'),{code:'EADDRINUSE'});
+        await new Promise(ok=>{release=ok});
+        return {listening:true};
+      }};
+    },async()=>{},{env},{warn(){}});
+  const running=ensure();
+  await new Promise(ok=>setImmediate(ok));
+  assert.equal(typeof release,'function');
+  const late=Array.from({length:40},()=>ensure());
+  assert.ok(late.every(p=>p===running));
+  release();
+  assert.ok((await Promise.all([running,...late])).every(r=>r.ok));
+  assert.ok((await ensure()).existing);
+  assert.equal(starts,1);assert.equal(imports,1);
+  assert.deepEqual(bound,[45678,45679]);
+  assert.equal(env.QQA_PLATFORM_PORT,'45679');
+});
+
+test('actual platform server coalesces startup, survives failed bind and reuses one listener',async t=>{
+  const dir=temporary(t);
+  const child=spawn(process.execPath,['--import','./scripts/core-local-only.mjs','--input-type=module','-e',`
+    import net from 'node:net';
+    import {once} from 'node:events';
+    import assert from 'node:assert/strict';
+    const owner=net.createServer();
+    owner.listen(0,'127.0.0.1');await once(owner,'listening');
+    const port=owner.address().port;
+    assert.ok(port>10240&&port!==18088);
+    process.env.QQA_PLATFORM_PORT=String(port);
+    const {startPlatformServer:start}=await import('./src/platform-server.js');
+    const attempt=start({port});
+    assert.equal(start({port}),attempt);
+    await assert.rejects(attempt,{code:'EADDRINUSE'});
+    await new Promise(ok=>owner.close(ok));
+    const pending=start({port});
+    const all=await Promise.all([pending,...Array.from({length:40},()=>start({port}))]);
+    const server=all[0];
+    assert.ok(all.every(s=>s===server));
+    const count=server.listenerCount('close');
+    assert.equal(await start({port}),server);
+    assert.equal(server.listenerCount('close'),count);
+    await assert.rejects(start({port:port-1}),{code:'ERR_SERVER_ALREADY_LISTEN'});
+    assert.equal(server.address().port,port);
+    const status=await fetch('http://127.0.0.1:'+port+'/api/ui/version');
+    assert.equal((await status.json()).ok,true);
+    await new Promise(ok=>server.close(ok));
+    process.exit(0);
+  `],{windowsHide:true,timeout:30000,stdio:['ignore','ignore','pipe'],env:{...process.env,
+    QQA_PLATFORM_HOST:'127.0.0.1',QQA_PLATFORM_DATA_DIR:dir,QQA_LOCAL_WEB_OWNER:'fixture',
+    QQA_AUTO_TUNNEL:'0',QQA_PLATFORM_AUTO_TUNNEL:'0',QQA_CLOUD_GROUP_BRIDGE:'0',QQA_PUBLIC_URL:'',QQA_PLATFORM_ORIGIN:''}});
+  let codes=[];
+  child.stderr.on('data',b=>{codes.push(...(String(b).match(/ERR_[A-Z_]+|EADDRINUSE|\[eval1\]:\d+|TypeError|ReferenceError/g)||[]))});
+  const [code]=await once(child,'close');
+  assert.equal(code,0,codes.join(' '));
+});
+
+test('startup does not traverse or reset saved creative workspace ACLs',()=>{
+  const source=fs.readFileSync('src/platform-collab.js','utf8');
+  const i=source.indexOf('const migratedLegacySecrets = loadStore()');
+  const j=source.indexOf('if (migratedLegacySecrets)',i);
+  assert.ok(i>=0&&j>i);
+  let resets=0;
+  Function('rooms','loadStore','recoverAttempts','collabDir','winRoomSandbox',source.slice(i,j))(
+    [{id:'stored',comfyStudioEnabled:true,workspaceDir:'fixture-only'}],
+    ()=>false,async()=>[],null,{lockCreativeRoomWorkspace(){resets++}});
+  assert.equal(resets,0);
+  assert.doesNotMatch(fs.readFileSync('src/collab/win-room-sandbox.cs','utf8'),/WalkResetInheritance|ClearExplicitChildAces/);
+});
+
+test('Windows sandbox refuses populated folders, reuses existing guard and only checks peers',async t=>{
+  const dir=temporary(t);
+  const {createWinRoomSandbox}=await import('./collab/win-room-sandbox.js');
+  const sandbox=createWinRoomSandbox({dataDir:dir});
+  assert.throws(()=>sandbox.lockCreativeRoomWorkspace('a',path.parse(dir).root));
+  if(process.platform!=='win32')return;
+  const assigned=path.join(dir,'创作 工作区'),existing=path.join(dir,'library');
+  fs.mkdirSync(assigned);
+  fs.mkdirSync(existing);
+  fs.writeFileSync(path.join(existing,'model.txt'),'untouched');
+  sandbox.ensureHelperExe();
+  assert.throws(()=>sandbox.lockCreativeRoomWorkspace('b',existing),/已有文件/);
+  assert.deepEqual(fs.readdirSync(existing),['model.txt']);
+  assert.throws(()=>sandbox.lockCreativeRoomWorkspace('b',assigned,{checkOnly:true}),/隔离/);
+  assert.deepEqual(fs.readdirSync(assigned),[]);
+  const first=sandbox.lockCreativeRoomWorkspace('a',assigned);
+  assert.ok(first.ok&&!first.degraded);
+  fs.writeFileSync(path.join(assigned,'result.txt'),'saved');
+  const restarted=createWinRoomSandbox({dataDir:dir});
+  const check=restarted.lockCreativeRoomWorkspace('a',assigned,{checkOnly:true});
+  assert.equal(check.sid,first.sid);
+  assert.equal(check.tmpDir,null);
+  assert.equal(restarted.lockCreativeRoomWorkspace('a',assigned,{force:true}).sid,first.sid);
+  assert.throws(()=>restarted.lockCreativeRoomWorkspace('b',assigned,{force:true}),/已有文件/);
+  assert.equal(fs.readFileSync(path.join(assigned,'result.txt'),'utf8'),'saved');
+});
+
+test('slow daemon gets past the old 12s boundary once, with no GUI fallback or duplicate child',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const main=fs.readFileSync('electron/platform-main.js','utf8');
+  const source=main.slice(main.indexOf('const startDaemon ='),main.indexOf('async function restoreLocalBotServicesOnBoot'))
+    .replace("await import('../src/platform-server.js')","await loadServer()");
+  let ready=false,children=0,killed=0,fallback=0;
+  const ensure=Function('shareServiceStart','platformStatus','probePort','loadServer','spawn','path','fs','process',
+    'let PORT=45678,platformServer=null,quitting=false,root="fixture",dataDir="fixture";'+source+';return ensureDesktopPlatform;')(
+    shareServiceStart,async()=>null,async()=>ready,async()=>{fallback++;throw Error('unexpected fallback')},
+    ()=>{children++;return {once(){},unref(){},kill(){killed++},pid:123}},path,{existsSync:()=>true},{env:{}});
+  const first=ensure();
+  await new Promise(ok=>setImmediate(ok));
+  t.mock.timers.tick(12500);
+  await new Promise(ok=>setImmediate(ok));
+  assert.equal(ensure(),first);
+  assert.equal(children,1);
+  ready=true;t.mock.timers.tick(200);
+  assert.equal((await first).ok,true);
+  assert.equal(killed,0);assert.equal(fallback,0);
+});
