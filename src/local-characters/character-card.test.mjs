@@ -599,3 +599,84 @@ test('ccv3-only card keeps author comments locally but excludes them from outgoi
   assert.equal(again.bot.id,bot.id);
   assert.equal(again.bot.example,example);
 });
+
+// Real PNG -> hub -> captured OpenAI request; no external model or persistent account.
+async function cacheFixture(t,{dynamic=false,rules=''}={}){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-prefix-'));
+  const calls=[];
+  const kb={
+    resolveAuthorizedKbIds:()=>['book_test'],createKb:()=>({kb:{id:'book_test'}}),
+    addSource(){},reindexKb:async()=>({stats:{chunkCount:1}}),
+    searchHybrid:async({query})=>({hits:[query]}),formatRagInjectionBlock:([query])=>'召回'+query
+  };
+  const hub=createCharacterHub({dataDir:path.join(root,'studio'),getKb:()=>kb,getCompute:()=>null,
+    modelVault:{resolve:()=>({endpoint:'https://example.invalid/v1',model:'fixture'})},
+    fetchImpl:async(_,opts)=>{
+      calls.push(JSON.parse(opts.body));
+      const content='回合'+calls.length+'。'+'叙事'.repeat(100);
+      if(calls.length===1)return new Response('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\ndata: {"choices":[],"usage":{"prompt_cache_hit_tokens":512,"prompt_cache_miss_tokens":128}}\n\ndata: [DONE]\n',{headers:{'content-type':'text/event-stream'}});
+      return Response.json({choices:[{message:{content}}],usage:{prompt_tokens:900,prompt_tokens_details:{cached_tokens:768}}});
+    }});
+  t.after(()=>{hub.dispose();fs.rmSync(root,{recursive:true,force:true,maxRetries:4})});
+  const dir=path.join(root,'local-knowledge','notes','book_test');
+  fs.mkdirSync(dir,{recursive:true});
+  if(rules)fs.writeFileSync(path.join(dir,'rules.md'),'## [mvu_update]\n'+rules);
+  const png=cardPng({data:{system_prompt:dynamic?'实时=<%= lastUserMessage %>':'稳定设定',
+    post_history_instructions:'格式约束'+'条款'.repeat(850)}});
+  const {bot}=await hub.importPng('owner',{png,importLore:true});
+  const chat=input=>hub.chat('owner',{id:bot.id,model:'vault:test',...input});
+  return {chat,calls};
+}
+test('cloud card retains live EJS, stable rules, and cache usage from SSE and JSON',async t=>{
+  const {chat,calls}=await cacheFixture(t,{dynamic:true});
+  const a=await chat({text:'甲'}),b=await chat({text:'乙'});
+  const [x,y]=calls.map(c=>c.messages[0].content);
+  assert.match(x,/实时=甲/);assert.match(y,/实时=乙/);
+  assert.equal(x.replace('实时=甲',''),y.replace('实时=乙',''));
+  assert.ok(x.indexOf('格式约束')<x.indexOf('实时=甲'));
+  assert.deepEqual(a.cacheUsage,{input:640,cached:512,uncached:128});
+  assert.deepEqual(b.cacheUsage,{input:900,cached:768,uncached:132});
+  const {characterCacheUsage}=await import('./character-hub.js');
+  for(const usage of [null,{}, {prompt_tokens:30},{prompt_tokens:1,prompt_cache_hit_tokens:2}])assert.equal(characterCacheUsage(usage),null);
+});
+test('static MVU reference stays user-level and stable through rollover without polluting history',async t=>{
+  const rules='固定规则'+'字段'.repeat(2400);
+  const {chat,calls}=await cacheFixture(t,{rules});
+  for(let i=1;i<=36;i++){
+    await chat({setVariables:{hp:i}});
+    const result=await chat({text:'第'+i+'轮'});
+    const {messages,max_tokens,temperature}=calls.at(-1);
+    assert.equal(max_tokens,32768);assert.equal(temperature,0.72);
+    assert.equal(messages[1].role,'user');
+    assert.ok(messages[1].content.startsWith('【状态栏变量更新规范'));
+    assert.equal(JSON.stringify(messages).split('固定规则').length,2);
+    assert.ok(messages.at(-1).content.includes('"hp":'+i));
+    assert.ok(messages.at(-1).content.includes('召回第'+i+'轮'));
+    assert.ok(!JSON.stringify(result.messages).includes('固定规则'));
+    assert.ok(messages.every((m,k)=>!k||m.role!==messages[k-1].role));
+  }
+  assert.equal(calls.length,36);
+  const raw=[{role:'user',content:'原样'}];
+  await chat({rawGenerate:true,messages:raw});
+  assert.deepEqual(calls.at(-1).messages,raw);
+});
+test('dynamic MVU rules stay beside current state',async t=>{
+  const {chat,calls}=await cacheFixture(t,{rules:'实时字段'.repeat(350)+'<%= lastUserMessage %>'});
+  await chat({setVariables:{hp:9}});
+  for(const text of ['甲','乙']){
+    await chat({text});
+    assert.ok(calls.at(-1).messages.at(-1).content.includes('实时字段'+text));
+  }
+});
+
+test('ordinary card keeps turns in order with no synthetic rules, including regeneration',async t=>{
+  const {chat,calls}=await cacheFixture(t);
+  await chat({text:'第一问'});
+  await chat({text:'第二问'});
+  const result=await chat({regenerate:true});
+  assert.deepEqual(calls[1],calls[2]);
+  assert.deepEqual(calls[1].messages.map(m=>m.role),['system','user','assistant','user','assistant','user']);
+  assert.equal(calls[1].messages[3].content,'第一问');
+  assert.equal(calls[1].messages[5].content,'第二问\n召回第二问');
+  assert.equal(result.cacheUsage.cached,768);
+});

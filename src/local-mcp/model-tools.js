@@ -143,7 +143,7 @@ export function createThinkTagFilter(onEmit) {
   };
 }
 
-export async function readOpenAISseStream(resp, { onDelta = null } = {}) {
+export async function readOpenAISseStream(resp, { onDelta = null, onUsage = null } = {}) {
   const reader = resp.body.getReader();
   const dec = new TextDecoder('utf-8');
   const filter = createThinkTagFilter(onDelta);
@@ -159,6 +159,7 @@ export async function readOpenAISseStream(resp, { onDelta = null } = {}) {
       if (chunk?.error) {
         throw Object.assign(new Error(chunk.error.message || '上游流式返回错误'), { sseError: true });
       }
+      if (chunk?.usage && onUsage) onUsage(chunk.usage);
       if (chunk?.usage?.completion_tokens) tokens = Number(chunk.usage.completion_tokens) || tokens;
       const delta = chunk?.choices?.[0]?.delta;
       if (!delta) continue;

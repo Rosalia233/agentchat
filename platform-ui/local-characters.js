@@ -29,7 +29,7 @@
     const callRemote = async (canRetry) => {
       const token=state.token;
       if(!token)throw Error('请先登录 AC');
-      const timeoutMs=(action==='chat'&&body?.rawGenerate===true)?320000:(action==='chat'?135000:action==='import'?90000:20000);
+      const timeoutMs=(action==='chat'&&body?.rawGenerate===true)?360000:(action==='chat'?250000:action==='import'?90000:20000);
       const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),timeoutMs);
       const onExtAbort=()=>ctrl.abort();
       if(extSignal){if(extSignal.aborted)ctrl.abort();else extSignal.addEventListener('abort',onExtAbort,{once:true});}
@@ -40,8 +40,8 @@
         if(token!==state.token)throw Object.assign(Error('请重新登录'),{status:401});
         if(res.ok&&result?.ok)return result;
         // A gateway registration can be briefly absent after reconnect. Never replay a write.
-        if(canRetry&&['overview','detail','avatar'].includes(action)&&res.status===403&&result?.error==='当前账号未连接到已授权的电脑'){
-          await new Promise(ok=>setTimeout(ok,650));
+        if(canRetry&&['overview','detail','avatar'].includes(action)&&((res.status===403&&result?.error==='当前账号未连接到已授权的电脑')||res.status===503)){
+          await new Promise(ok=>setTimeout(ok,900));
           if(token===state.token&&!document.hidden)return callRemote(false);
         }
         const hint={401:'请重新登录 AC',403:'请用同一账号登录电脑，并在创作台打开同账号访问',404:'请先更新电脑端角色功能，或重新打开角色列表',413:action==='import'?'图片太大，请选择较小的 PNG 原图':'请求内容过长，请精简后重试',503:'请确认电脑已联网且 AC 正在运行'};

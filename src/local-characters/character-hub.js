@@ -691,6 +691,17 @@ function openings(bot){
   return [...new Set([bot.first_mes,...(bot.alternate_greetings||[])].filter(Boolean).map(s=>substitute(s,bot.name,u)))];
 }
 
+// Missing telemetry does not mean a cache miss.
+export function characterCacheUsage(usage) {
+  const hit=usage?.prompt_cache_hit_tokens ?? usage?.prompt_tokens_details?.cached_tokens;
+  const miss=usage?.prompt_cache_miss_tokens;
+  const valid=n=>Number.isSafeInteger(n)&&n>=0;
+  if(!valid(hit))return null;
+  const total=usage.prompt_tokens ?? (valid(miss)?hit+miss:null);
+  if(!valid(total)||total<hit||total===0)return null;
+  return {input:total,cached:hit,uncached:total-hit};
+}
+
 export function characterHistoryStart(history) {
   const n=history.length;
   if(n<=10)return 0;
@@ -1337,18 +1348,30 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const effRepeatPenalty=activePreset?.repeatPenalty!=null?activePreset.repeatPenalty:1.08;
       const cardSystemPrompt=bot.system_prompt?`\n【角色卡系统提示】\n${evalStaticEjs(bot.system_prompt)}`:'';
       const cardPhiPrompt=bot.post_history_instructions?`\n【角色卡输出格式要求】\n${evalStaticEjs(bot.post_history_instructions)}`:'';
-      const systemWithUser=substitute(system,bot.name,userLabel)
-        +presetSysBlock
-        +cardSystemPrompt
-        +staticConstantLoreBlock
+      const persona=substitute(system,bot.name,userLabel);
+      const sharedRules=staticConstantLoreBlock
         +(bot.userName?`\n请称呼用户为「${bot.userName}」。`:'')
         +'\n【剧情一致性】严格贴合角色卡既有世界观、人物设定与当前场景自然推进，严禁无故编造超自然、修仙、玄幻、突发灾难或无关第三方闯入等突兀事件。'
         +(cardRequiresStatus?`\n【状态栏保持】角色卡设定包含状态栏格式要求，请在每次回复正文结束后完整输出闭合的状态栏标签（${statusTagHint}），不要遗漏。`:'')
         +feFormatBlock
         +(wantZh?'\n【语言要求】无论角色卡设定或开场白是什么语言，你必须全程使用自然流畅的简体中文进行角色扮演、动作描写和对话回复。':'')
-        +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用完整闭合的 <options>...</options> 标签给出 3 条简短的下一步行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，不要在句尾附带“（推进互动）”等括号分类标签）。':'')
-        +cardPhiPrompt
-        +presetPostBlock;
+        +(wantGuide?'\n【剧情引导】每次回复的最末尾（如有状态栏则紧跟在状态栏之后），请用完整闭合的 <options>...</options> 标签给出 3 条简短的下一步行动/对话建议（每条一行，以 1. 2. 3. 开头，每条不超过 28 字，不要在句尾附带“（推进互动）”等括号分类标签）。':'');
+      const systemWithUser=persona+presetSysBlock+cardSystemPrompt+sharedRules+cardPhiPrompt+presetPostBlock;
+      // Keep live templates in the system role and evaluate them only once.
+      const hasLiveSystem=[activePreset?.systemPrompt,bot.system_prompt,bot.post_history_instructions,activePreset?.postHistoryPrompt]
+        .some(source=>typeof source==='string'&&source.includes('<%'));
+      const cloudSystem=()=>{
+        const blocks=[
+          [activePreset?.systemPrompt,presetSysBlock],[bot.system_prompt,cardSystemPrompt],
+          ['',sharedRules],[bot.post_history_instructions,cardPhiPrompt],[activePreset?.postHistoryPrompt,presetPostBlock]
+        ];
+        let fixed=persona,live='';
+        for(const [source,rendered] of blocks){
+          if(source?.includes('<%'))live+=rendered;
+          else fixed+=rendered;
+        }
+        return fixed+live;
+      };
       // Keep the old 7–10 message minimum for long cards. Short turns can share
       // a longer prefix; trim only whole blocks and never persist retrieved text.
       const winStart=isRawGenerate?priorHistory.length:characterHistoryStart(priorHistory);
@@ -1386,8 +1409,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         '。当用户请你发图片或剧情合适时，可在回答末尾写 [图片:1]，数字换成所选图片编号。一次最多一张，不要编造链接。';
       const compute=getCompute();
       let reply='',hitCount=0;
-      const injectRagAndMemory = async () => {
+      let cacheUsage=null;
+      const recordUsage=usage=>{cacheUsage=characterCacheUsage(usage)??cacheUsage;};
+      const injectRagAndMemory = async (cloud=false) => {
         if(isRawGenerate)return;
+        if(cloud&&hasLiveSystem)messages[0].content=cloudSystem()+messages[0].content.slice(systemWithUser.length);
         const kb=getKb();
         let ragBlock='';
         if(bot.kbId && kb) {
@@ -1411,6 +1437,14 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
               const renderedMvu=evalEjs(rawMvuRules).trim();
               if(renderedMvu){
                 mvuRulesBlock=`\n【状态栏变量更新规范（请严格按此路径与格式输出 <update><json_patch> 或 <UpdateVariable>）】\n${renderedMvu.slice(0,40000)}`;
+                // Preserve user privilege; hoist stable & worldview/combat-mode MVU rules into messages[1]
+                // while keeping per-turn volatile templates (lastUserMessage/messageCount/random) beside current state.
+                const hasPerTurnMvuEjs=/<%[\s\S]*?(?:lastUserMessage|lastCharMessage|messageCount)[\s\S]*?%>|\{\{\s*(?:random|roll):/i.test(substitute(rawMvuRules,bot.name,userLabel));
+                if(cloud && !hasLiveSystem && formattedHistory.length && renderedMvu.length>=1024 && !hasPerTurnMvuEjs){
+                  const opening=messages[1]?.role==='assistant'?'\n\n（开始角色扮演）':'';
+                  messages.splice(1,0,{role:'user',content:mvuRulesBlock.trimStart()+opening});
+                  mvuRulesBlock='\n请按前文【状态栏变量更新规范】更新本轮状态。';
+                }
               }
             }
           }
@@ -1429,7 +1463,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if (!bot.cloud?.endpoint || !bot.cloud?.model) fail('请先在模型设置里填写云端 API 地址和模型名');
           cfg = { endpoint: bot.cloud.endpoint, model: bot.cloud.model, apiKey: bot.cloud.apiKey || '', isLocal: false };
         }
-        await injectRagAndMemory();
+        await injectRagAndMemory(!cfg.isLocal);
         if (cfg.isLocal) {
           if (cloudOnly) fail('电脑当前已关机/离线，请在「角色设置」中配置公网云端 API（如 DeepSeek / OpenRouter）即可继续聊天', 400);
           const result = await runLocalToolChat({
@@ -1459,6 +1493,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             };
             if (!compatFallback) {
               payload.max_tokens = isRawGenerate ? 65536 : Math.max(activePreset?.maxTokens || 32768, 16384);
+              if (wantStream) payload.stream_options = { include_usage: true };
               if (cfg.reasoningEffort) {
                 if (cfg.reasoningEffort === 'off') {
                   payload.reasoning_effort = 'none';
@@ -1505,6 +1540,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             let sseFailed = false;
             try {
               const sse = await readOpenAISseStream(resp, {
+                onUsage: recordUsage,
                 onDelta: (d) => {
                   if (d) { emittedAny = true; trackDelta(d); }
                 },
@@ -1523,6 +1559,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
               }
               if (!fallbackResp.ok) fail('云端模型返回错误（HTTP ' + fallbackResp.status + '）', 502);
               const data = await fallbackResp.json().catch(() => null);
+              recordUsage(data?.usage);
               const msg = data?.choices?.[0]?.message;
               if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
               reply = extractCloudReply(msg);
@@ -1533,6 +1570,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             }
           } else {
             const data = await resp.json().catch(() => null);
+            recordUsage(data?.usage);
             const msg = data?.choices?.[0]?.message;
             if (!msg) fail('云端模型响应格式异常，请确认接口兼容 OpenAI 格式', 502);
             reply = extractCloudReply(msg);
@@ -1541,7 +1579,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       } else if (model.startsWith('cli:')) {
         if (cloudOnly) fail('电脑当前已关机/离线，订阅 CLI 需要电脑开机；请在「角色设置」改用云端 API（如 DeepSeek / OpenRouter）即可直接聊天', 400);
         if (!cliBridge?.chat) fail('当前运行环境暂不支持订阅 CLI 模型，请更新桌面客户端', 503);
-        await injectRagAndMemory();
+        await injectRagAndMemory(true);
         try {
           reply = await cliBridge.chat({ cliId: model, messages, signal, isTranslate: false });
         } catch (err) {
@@ -1634,7 +1672,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         answer.swipeIndex=trimmedSwipes.length-1;
         bot.messages[bot.messages.length-1]=answer;
         save(owner,bot);
-        return {ok:true,messages:bot.messages.slice(-16),more:bot.messages.length>16,regenerated:true,hitCount};
+        return {ok:true,messages:bot.messages.slice(-16),more:bot.messages.length>16,regenerated:true,hitCount,...(cacheUsage?{cacheUsage}:{})};
       }
       bot.messages.push(turn,answer);
       while(bot.messages.length>64)bot.messages.splice(0,4);
@@ -1662,7 +1700,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           },1800);
         }
       }catch{}
-      return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(nextVars?{variables:nextVars}:{})};
+      return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(cacheUsage?{cacheUsage}:{}),...(nextVars?{variables:nextVars}:{})};
       } finally {
         if(!isRawGenerate)pendingTurns.delete(fileKey);
       }
