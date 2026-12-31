@@ -659,5 +659,112 @@
       .catch((e) => setStatus(e.message, 'err'));
   }
 
-  window.AgentChatCharacterExtras = { openMemory, openGallery, openPresets };
+  function openNotepad({ botId, botName = '角色' } = {}) {
+    ensureStyles();
+    document.getElementById('ac-char-notepad-dlg')?.remove();
+    const dlg = document.createElement('dialog');
+    dlg.id = 'ac-char-notepad-dlg';
+    dlg.className = 'ce-dlg';
+    dlg.innerHTML = `
+      <div class="ce-shell">
+        <header class="ce-hd">
+          <div>
+            <h3>📒 ${esc(botName)} · 随身记事本（装备 / 背包 / 金币账本）</h3>
+            <small>每轮对话都会以最高优先级常驻喂给模型，彻底防止模型忘记你买的盾牌、武器、药剂、掉落物与金币</small>
+          </div>
+          <button type="button" class="ce-btn" data-ce-close>关闭</button>
+        </header>
+        <div class="ce-body">
+          <div class="ce-bar">
+            <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;">
+              <input type="checkbox" data-np-auto> 🔄 聊天涉及装备/药剂/掉落/金币变动时，后台自动更新记事本
+            </label>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="ce-btn" data-np-tpl title="填入标准 RPG 装备/背包/金币分组模板">📋 填入模板</button>
+              <button type="button" class="ce-btn primary" data-np-sync title="用当前角色模型从最近对话自动整理最新装备、背包和金币">✨ AI 自动整理最新装备与背包</button>
+            </div>
+          </div>
+          <textarea class="ce-input" data-np-text rows="13" maxlength="4000" style="width:100%;min-height:240px;resize:vertical;line-height:1.6;font-family:inherit;box-sizing:border-box;" placeholder="例如：&#10;【已装备武器/盾牌/防具】&#10;- 右手：制式铁剑&#10;- 左手：圆木盾（已装备）&#10;【背包道具与药剂】&#10;- 恢复药剂 ×2&#10;【掉落素材与战利品】&#10;- 石甲碎片 ×9、暗紫矿核 ×1&#10;【金币/货币】&#10;- 520 珂尔"></textarea>
+          <div class="ce-bar">
+            <div class="ce-status" data-ce-status>正在读取记事本…</div>
+            <button type="button" class="ce-btn primary" data-np-save>💾 保存记事本</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(dlg);
+
+    const q = (s) => dlg.querySelector(s);
+    const setStatus = (msg, kind = '') => {
+      const el = q('[data-ce-status]');
+      el.textContent = msg;
+      el.className = 'ce-status' + (kind ? ' is-' + kind : '');
+    };
+    const render = (res) => {
+      q('[data-np-text]').value = String(res?.notepad || '');
+      q('[data-np-auto]').checked = Boolean(res?.autoSyncNotepad);
+    };
+
+    q('[data-ce-close]').onclick = () => dlg.close();
+    q('[data-np-tpl]').onclick = () => {
+      const ta = q('[data-np-text]');
+      const tpl = '【已装备武器/盾牌/防具】\n- \n\n【背包道具与药剂】\n- \n\n【掉落素材与战利品】\n- \n\n【金币/货币】\n- \n\n【当前任务与同伴状态】\n- ';
+      if (!ta.value.trim() || confirm('当前记事本已有内容，要在末尾追加标准模板吗？')) {
+        ta.value = ta.value.trim() ? `${ta.value.trim()}\n\n${tpl}` : tpl;
+        ta.focus();
+      }
+    };
+    q('[data-np-auto]').onchange = async () => {
+      try {
+        const autoSyncNotepad = q('[data-np-auto]').checked;
+        await callCharApi('memory', { id: botId, op: 'saveNotepad', autoSyncNotepad });
+        setStatus(autoSyncNotepad ? '✅ 已开启自动同步：装备/背包/金币变动时会在后台自动更新记事本' : '已关闭自动同步，可随时手动编辑或点「AI 自动整理」', 'ok');
+      } catch (e) { setStatus(e.message, 'err'); }
+    };
+    q('[data-np-save]').onclick = async () => {
+      const btn = q('[data-np-save]');
+      btn.disabled = true;
+      try {
+        const res = await callCharApi('memory', {
+          id: botId,
+          op: 'saveNotepad',
+          notepad: q('[data-np-text]').value,
+          autoSyncNotepad: q('[data-np-auto]').checked,
+        });
+        render(res);
+        setStatus('✅ 记事本已保存！下轮对话起模型将严格遵守这份清单', 'ok');
+      } catch (e) {
+        setStatus(e.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    };
+    q('[data-np-sync]').onclick = async () => {
+      const btn = q('[data-np-sync]');
+      btn.disabled = true;
+      btn.textContent = '整理中…';
+      setStatus('正在用当前角色模型从最近对话梳理武器、盾牌、药剂、掉落物与金币…');
+      try {
+        const res = await callCharApi('memory', { id: botId, op: 'syncNotepad' });
+        render(res);
+        setStatus('✅ 已自动整理最新装备与背包清单并保存！（可继续手动微调）', 'ok');
+      } catch (e) {
+        setStatus(`整理失败：${e.message}`, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '✨ AI 自动整理最新装备与背包';
+      }
+    };
+
+    dlg.onclose = () => dlg.remove();
+    dlg.showModal();
+    callCharApi('memory', { id: botId, op: 'list' })
+      .then((res) => {
+        render(res);
+        setStatus(res.notepad ? `已加载随身记事本（${res.notepad.length} 字，每轮对话自动置顶注入）。` : '记事本目前为空，可点「✨ AI 自动整理最新装备与背包」一键生成，或手动记下当前装备。');
+      })
+      .catch((e) => setStatus(e.message, 'err'));
+  }
+
+  window.AgentChatCharacterExtras = { openMemory, openGallery, openPresets, openNotepad };
 })();

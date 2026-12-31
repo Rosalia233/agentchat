@@ -12,11 +12,13 @@ import {
   addCharacterMemory,
   deleteCharacterMemory,
   formatCharacterMemoryBlock,
+  formatCharacterNotepadBlock,
   loadCharacterMemories,
   markCharacterMemoryExtracted,
   parseExtractedMemories,
   recallCharacterMemories,
   saveCharacterMemories,
+  saveCharacterNotepad,
   setCharacterMemoryAutoExtract,
   setCharacterMemoryEnabled,
   updateCharacterMemory,
@@ -573,6 +575,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   const active=new Map();
   const pendingTurns=new Map();
   const autoExtractInFlight=new Set();
+  const notepadSyncInFlight=new Set();
   const folder=owner=>{
     if(!owner || typeof owner!=='string')fail('请先登录',401);
     return path.join(dataDir,'local-characters',hash(owner));
@@ -1208,15 +1211,16 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         if(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length){
           const promptVars={};
           for(const [vk,vv] of Object.entries(bot.variables)){
-            if(vk==='start_presets'||(vv&&typeof vv==='object'&&vv.__type==='encoded_preset_storage'))continue;
+            if(vk==='start_presets'||vk==='系统配置'||(vv&&typeof vv==='object'&&vv.__type==='encoded_preset_storage'))continue;
             promptVars[vk]=vv;
           }
           if(Object.keys(promptVars).length){
-            varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(promptVars).slice(0,12000)}`;
+            varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(promptVars).slice(0,24000)}`;
           }
         }
-        if(ragBlock||memoryBlock||varsBlock){
-          promptTurnMsg.content=promptTurnText+varsBlock+memoryBlock+ragBlock+statusReminder;
+        const notepadBlock=formatCharacterNotepadBlock(loadCharacterMemories(fileKey).notepad);
+        if(ragBlock||memoryBlock||varsBlock||notepadBlock){
+          promptTurnMsg.content=promptTurnText+notepadBlock+varsBlock+memoryBlock+ragBlock+statusReminder;
         }
       };
       if (model === 'cloud:custom' || model.startsWith('vault:')) {
@@ -1409,7 +1413,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       bot.messages.push(turn,answer);
       while(bot.messages.length>64)bot.messages.splice(0,4);
       save(owner,bot);
-      // 定期自动提炼长期记忆：非阻塞后台执行，绝不拖慢正常聊天回复
+      // 定期自动提炼长期记忆 & 自动同步随身记事本：非阻塞后台执行，绝不拖慢正常聊天回复
       try{
         const memStore=loadCharacterMemories(fileKey);
         const assistantTurns=bot.messages.filter(m=>m.role==='assistant').length;
@@ -1421,6 +1425,15 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
               .catch(()=>{})
               .finally(()=>autoExtractInFlight.delete(fileKey));
           },1200);
+        }
+        const itemSignalRe=/装备|武器|盾|剑|弓|法杖|护甲|防具|药剂|药水|金币|银币|铜币|珂尔|钱|获得|掉落|拾取|购买|买下|卖出|消耗|使用|背包|物品|战利品|材料|碎片|矿|升级/i;
+        if(memStore.autoSyncNotepad&&!notepadSyncInFlight.has(fileKey)&&(itemSignalRe.test(turn.content)||itemSignalRe.test(answer.content))){
+          notepadSyncInFlight.add(fileKey);
+          setTimeout(()=>{
+            memoryOp(owner,{id:bot.id,op:'syncNotepad',auto:true})
+              .catch(()=>{})
+              .finally(()=>notepadSyncInFlight.delete(fileKey));
+          },1800);
         }
       }catch{}
       return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(nextVars?{variables:nextVars}:{})};
@@ -1828,12 +1841,81 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       autoExtractEvery: Number(store.autoExtractEvery || 10),
       lastExtractedCount: Number(store.lastExtractedCount || 0),
       lastExtractedAt: Number(store.lastExtractedAt || 0),
+      notepad: String(store.notepad || ''),
+      autoSyncNotepad: Boolean(store.autoSyncNotepad),
+      notepadUpdatedAt: Number(store.notepadUpdatedAt || 0),
       items: store.items,
       ...extra,
     });
     if (op === 'list') {
       const store = loadCharacterMemories(base);
       return pack(store);
+    }
+    if (op === 'saveNotepad') {
+      const store = saveCharacterNotepad(base, {
+        notepad: input.notepad,
+        autoSyncNotepad: input.autoSyncNotepad,
+      });
+      return pack(store);
+    }
+    if (op === 'syncNotepad') {
+      const curStore = loadCharacterMemories(base);
+      const recent = (bot.messages || []).slice(-14);
+      if (recent.length < 1) fail('还没有对话记录，先聊几句再整理记事本');
+      const userLabel = bot.userName || '你';
+      const transcript = recent
+        .map((m) => `${m.role === 'user' ? userLabel : bot.name}：${String(m.content || '').replace(/<([a-z0-9_]*status[a-z0-9_]*)>[\s\S]*?<\/\1>/gi, '').replace(/<options>[\s\S]*?(?:<\/options>|$)/gi, '').trim().slice(0, 480)}`)
+        .join('\n');
+      const varsSnap = bot.variables && typeof bot.variables === 'object' ? JSON.stringify(bot.variables).slice(0, 4000) : '';
+      const promptMsgs = [
+        {
+          role: 'system',
+          content: '你是 RPG 跑团与角色扮演的「随身装备与背包账本」整理员。请结合【旧记事本】、【变量快照】和【最近对话】，输出一份最新、准确、简明扼要的中文清单，分栏列出：\n【已装备武器/盾牌/防具】\n【背包道具与药剂】\n【掉落素材与战利品】\n【金币/货币】\n【当前任务与同伴状态】\n规则：1. 保留旧记事本中未被消耗/丢弃的物品；2. 准确加上新买/新获得/新掉落的装备（尤其是盾牌、武器、护甲等）与数量，扣减已消耗的药剂或金币；3. 不要编造没出现过的物品，不要输出多余寒暄或解释，总字数控制在 600 字以内。',
+        },
+        {
+          role: 'user',
+          content: `【旧记事本】\n${curStore.notepad || '（空）'}\n\n${varsSnap ? `【当前变量快照】\n${varsSnap}\n\n` : ''}【最近对话】\n${transcript}`,
+        },
+      ];
+      const model = String(bot.model || 'local').trim();
+      const signal = AbortSignal.timeout(90000);
+      let rawReply = '';
+      if (model === 'cloud:custom' || model.startsWith('vault:')) {
+        const cfg = model.startsWith('vault:')
+          ? modelVault?.resolve?.(model)
+          : (bot.cloud?.endpoint && bot.cloud?.model ? { endpoint: bot.cloud.endpoint, model: bot.cloud.model, apiKey: bot.cloud.apiKey || '', isLocal: false } : null);
+        if (!cfg) fail('当前角色未配置可用的模型，请先选择模型');
+        if (cfg.isLocal) {
+          const r = await runLocalToolChat({ endpoint: cfg.endpoint, model: cfg.model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 900, temperature: 0.2, signal });
+          rawReply = r.reply;
+        } else {
+          if (cloudOnly) assertSafeCloudEndpoint(cfg.endpoint);
+          const headers = { 'Content-Type': 'application/json' };
+          if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
+          const resp = await fetchImpl(resolveCloudChatUrl(cfg.endpoint), {
+            method: 'POST', headers, redirect: 'error', signal,
+            body: JSON.stringify({ model: cfg.model, messages: promptMsgs, max_tokens: 900, temperature: 0.2, stream: false }),
+          });
+          if (!resp.ok) fail(`整理记事本失败（HTTP ${resp.status}）`, 502);
+          const data = await resp.json().catch(() => null);
+          rawReply = extractCloudReply(data?.choices?.[0]?.message);
+        }
+      } else if (model.startsWith('cli:')) {
+        if (!cliBridge?.chat) fail('当前环境不支持 CLI 整理记事本', 503);
+        rawReply = await cliBridge.chat({ cliId: model, messages: promptMsgs, signal, isTranslate: true });
+      } else {
+        const compute = getCompute();
+        const managed = /^(slot|engine):/.test(model);
+        const slot = managed ? compute?.characterSlots?.().find((s) => s.id === model) : null;
+        const endpoint = directUrl(slot?.endpoint || bot.endpoint);
+        const r = await runLocalToolChat({ endpoint: endpoint.href, model: slot?.model || model, messages: promptMsgs, fetchImpl, hub: null, privateData: true, maxTokens: 900, temperature: 0.2, signal })
+          .catch(() => fail('本机模型整理记事本失败，请确认本地模型已启动', 502));
+        rawReply = r.reply;
+      }
+      const cleaned = String(rawReply || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 4000);
+      if (!cleaned) fail('模型未返回有效的记事本内容，请重试');
+      const nextStore = saveCharacterNotepad(base, { notepad: cleaned });
+      return pack(nextStore);
     }
     if (op === 'toggle') {
       const store = setCharacterMemoryEnabled(base, input.enabled !== false);

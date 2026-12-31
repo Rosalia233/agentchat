@@ -52,10 +52,13 @@ export function loadCharacterMemories(basePath) {
       autoExtractEvery: clampAutoEvery(raw?.autoExtractEvery),
       lastExtractedCount: Number(raw?.lastExtractedCount || 0),
       lastExtractedAt: Number(raw?.lastExtractedAt || 0),
+      notepad: typeof raw?.notepad === 'string' ? raw.notepad.slice(0, 4000) : '',
+      autoSyncNotepad: Boolean(raw?.autoSyncNotepad),
+      notepadUpdatedAt: Number(raw?.notepadUpdatedAt || 0),
       items,
     };
   } catch {
-    return { version: 1, enabled: true, autoExtract: false, autoExtractEvery: 10, lastExtractedCount: 0, lastExtractedAt: 0, items: [] };
+    return { version: 1, enabled: true, autoExtract: false, autoExtractEvery: 10, lastExtractedCount: 0, lastExtractedAt: 0, notepad: '', autoSyncNotepad: false, notepadUpdatedAt: 0, items: [] };
   }
 }
 
@@ -68,6 +71,9 @@ export function saveCharacterMemories(basePath, store) {
     autoExtractEvery: clampAutoEvery(store.autoExtractEvery),
     lastExtractedCount: Number(store.lastExtractedCount || 0),
     lastExtractedAt: Number(store.lastExtractedAt || 0),
+    notepad: typeof store.notepad === 'string' ? store.notepad.slice(0, 4000) : '',
+    autoSyncNotepad: Boolean(store.autoSyncNotepad),
+    notepadUpdatedAt: Number(store.notepadUpdatedAt || 0),
     items: (Array.isArray(store.items) ? store.items : []).slice(0, 120),
   };
   atomicWrite(file, JSON.stringify(clean, null, 2));
@@ -169,6 +175,24 @@ export function markCharacterMemoryExtracted(basePath, turnCount) {
   store.lastExtractedCount = Math.max(0, Math.round(Number(turnCount) || 0));
   store.lastExtractedAt = Date.now();
   return saveCharacterMemories(basePath, store);
+}
+
+export function saveCharacterNotepad(basePath, { notepad, autoSyncNotepad } = {}) {
+  const store = loadCharacterMemories(basePath);
+  if (notepad !== undefined) {
+    store.notepad = String(notepad || '').replace(/\r\n/g, '\n').trim().slice(0, 4000);
+    store.notepadUpdatedAt = Date.now();
+  }
+  if (autoSyncNotepad !== undefined) {
+    store.autoSyncNotepad = Boolean(autoSyncNotepad);
+  }
+  return saveCharacterMemories(basePath, store);
+}
+
+export function formatCharacterNotepadBlock(notepad) {
+  const text = String(notepad || '').trim();
+  if (!text) return '';
+  return `\n【📒 角色随身记事本 · 当前真实装备/背包/物品清单（最高优先级事实）】\n${text}\n（请严格以以上清单为准：已列出的武器、盾牌、防具、药剂、道具、掉落物与金币均真实持有，严禁遗忘或编造「没有/忘买该装备」等违背清单的剧情！）`;
 }
 
 export function recallCharacterMemories(basePath, queryText, { maxPinned = 4, maxRecalled = 5 } = {}) {

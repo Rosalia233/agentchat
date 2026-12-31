@@ -218,7 +218,7 @@
     dialog.className='lkb-root';
     dialog.setAttribute('aria-labelledby','ac-card-title');
     dialog.innerHTML=`
-      <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-open-saves hidden title="手动存档 / 读取进度 / 查看每 5 分钟自动存档">💾 存档</button><button type="button" class="lkb-btn" data-game-fs hidden title="进入全屏游戏模式，模型在后台无感刷新画面">🎮 全屏</button><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
+      <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-open-notepad hidden title="随身记事本：牢牢记住装备、盾牌、药剂、掉落物与金币，每轮强注入防遗忘">📒 记事本</button><button type="button" class="lkb-btn" data-open-saves hidden title="手动存档 / 读取进度 / 查看每 5 分钟自动存档">💾 存档</button><button type="button" class="lkb-btn" data-game-fs hidden title="进入全屏游戏模式，模型在后台无感刷新画面">🎮 全屏</button><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
       <div class="ac-card-body">
         <section class="ac-card-library">
           <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 32 MB</small>
@@ -2264,6 +2264,8 @@ attachHeightObserver();
       if(scrollTopIn)scrollTopIn.checked=scrollTopOn;
       const savesBtn=q('[data-open-saves]');
       if(savesBtn)savesBtn.hidden=false;
+      const npBtn=q('[data-open-notepad]');
+      if(npBtn)npBtn.hidden=false;
       renderSessionMenu();
       modelMenu();
       renderPresetMenu();
@@ -3478,6 +3480,12 @@ attachHeightObserver();
             });
           },
         });
+      };
+    }
+    if(q('[data-open-notepad]')){
+      q('[data-open-notepad]').onclick=()=>{
+        if(!bot)return;
+        window.AgentChatCharacterExtras?.openNotepad?.({botId:bot.id,botName:bot.name});
       };
     }
     if(q('[data-open-memory]')){
