@@ -240,7 +240,7 @@ export function parseSillyTavernJson(jsonText, fallbackName = '导入预设') {
   const topP = clampNum(parsed.topP ?? parsed.top_p, 0.05, 1);
   const minP = clampNum(parsed.minP ?? parsed.min_p, 0, 0.5);
   const repeatPenalty = clampNum(parsed.repeatPenalty ?? parsed.repetition_penalty ?? parsed.rep_pen, 1, 1.5);
-  const maxTokens = clampNum(parsed.maxTokens ?? parsed.openai_max_tokens ?? parsed.max_tokens, 256, 16384);
+  const maxTokens = clampNum(parsed.maxTokens ?? parsed.openai_max_tokens ?? parsed.max_tokens, 256, 32768);
 
   const embeddedRegexRaw = Array.isArray(parsed.extensions?.regex_scripts)
     ? parsed.extensions.regex_scripts

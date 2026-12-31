@@ -197,7 +197,7 @@ export async function readOpenAISseStream(resp, { onDelta = null } = {}) {
 // Session-local state is shared by all rounds, including calls in the same response.
 // The model sees only the current authorization snapshot. The hub rechecks on use.
 export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=globalThis.fetch, hub, privateData=false,
-  maxTokens=1024, temperature, topP, minP, repeatPenalty, apiKey='', signal, onDelta=null }) {
+  maxTokens=1024, temperature, topP, minP, repeatPenalty, apiKey='', signal, onDelta=null, timeoutMs=120000 }) {
   const base=localEndpoint(endpoint).href.replace(/\/+$/,'').replace(/\/chat\/completions$/i,'').replace(/\/v1$/,'');
   privateData ||= messages.some(hasPrivateMarker);
   const history = normalizeStrictAlternatingMessages(messages);
@@ -209,7 +209,7 @@ export async function runLocalToolChat({ endpoint, model, messages, fetchImpl=gl
     signal?.throwIfAborted();
     const table = modelToolCatalog(hub,privateData);
     const wantStream = typeof onDelta === 'function' && !table.size;
-    const timeout=AbortSignal.timeout(120000);
+    const timeout=AbortSignal.timeout(Math.max(30000,Number(timeoutMs)||120000));
     const reqSignal = signal ? AbortSignal.any([signal,timeout]) : timeout;
     const basePayload = {
       model, messages:history, max_tokens:maxTokens, stream:wantStream,

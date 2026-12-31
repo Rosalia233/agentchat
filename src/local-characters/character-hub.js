@@ -1430,9 +1430,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if (cloudOnly) fail('电脑当前已关机/离线，请在「角色设置」中配置公网云端 API（如 DeepSeek / OpenRouter）即可继续聊天', 400);
           const result = await runLocalToolChat({
             endpoint: cfg.endpoint, model: cfg.model, apiKey: cfg.apiKey || '', messages, fetchImpl, hub: null, privateData: true,
-            maxTokens: isRawGenerate ? 16384 : (activePreset?.maxTokens || 2048), temperature: effTemp, topP: effTopP, minP: effMinP, repeatPenalty: effRepeatPenalty, signal, onDelta: trackDelta,
+            maxTokens: isRawGenerate ? 32768 : Math.max(activePreset?.maxTokens || 16384, 8192),
+            timeoutMs: isRawGenerate ? 300000 : 180000,
+            temperature: effTemp, topP: effTopP, minP: effMinP, repeatPenalty: effRepeatPenalty, signal, onDelta: trackDelta,
           }).catch((err) => {
-            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型响应超时（超过 120 秒），请重试', 504);
+            if (err?.name === 'TimeoutError' || err?.name === 'AbortError') fail('本机模型响应超时，请重试', 504);
             if (err?.httpStatus) fail(`本机模型返回错误（HTTP ${err.httpStatus}），请检查模型库配置`, 502);
             fail('无法连接该模型库本机接口，请确认本地推理服务已启动', 502);
           });
@@ -1447,17 +1449,19 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             const payload = {
               model: cfg.model,
               messages: cloudMessages,
-              max_tokens: compatFallback ? 8192 : (isRawGenerate ? 32768 : (activePreset?.maxTokens || 4096)),
               temperature: effTemp,
               top_p: effTopP,
               stream: wantStream,
             };
-            if (!compatFallback && cfg.reasoningEffort) {
-              if (cfg.reasoningEffort === 'off') {
-                payload.reasoning_effort = 'none';
-                payload.enable_thinking = false;
-              } else if (['low', 'medium', 'high'].includes(cfg.reasoningEffort)) {
-                payload.reasoning_effort = cfg.reasoningEffort;
+            if (!compatFallback) {
+              payload.max_tokens = isRawGenerate ? 32768 : Math.max(activePreset?.maxTokens || 16384, 8192);
+              if (cfg.reasoningEffort) {
+                if (cfg.reasoningEffort === 'off') {
+                  payload.reasoning_effort = 'none';
+                  payload.enable_thinking = false;
+                } else if (['low', 'medium', 'high'].includes(cfg.reasoningEffort)) {
+                  payload.reasoning_effort = cfg.reasoningEffort;
+                }
               }
             }
             return payload;
@@ -1466,7 +1470,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             method: 'POST',
             headers,
             redirect: 'error',
-            signal: AbortSignal.any([signal, AbortSignal.timeout(isRawGenerate ? 290000 : 120000)]),
+            signal: AbortSignal.any([signal, AbortSignal.timeout(isRawGenerate ? 290000 : 180000)]),
             body: JSON.stringify(buildCloudPayload(wantStream, compatFallback)),
           });
           let resp;
@@ -1590,7 +1594,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         // 同时将采样参数锁定在稳重生动的 RP 区间（避免 llama-server 默认 temperature=1.0 导致幻觉/串戏）
         const result=await runLocalToolChat({
           endpoint:endpoint.href,model:slot?.model||model,messages,fetchImpl,hub:null,privateData:true,
-          maxTokens:isRawGenerate?12288:(activePreset?.maxTokens||2048),temperature:effTemp,topP:effTopP,minP:effMinP,repeatPenalty:effRepeatPenalty,signal,onDelta:trackDelta
+          maxTokens:isRawGenerate?32768:Math.max(activePreset?.maxTokens||16384,8192),
+          timeoutMs:isRawGenerate?300000:180000,
+          temperature:effTemp,topP:effTopP,minP:effMinP,repeatPenalty:effRepeatPenalty,signal,onDelta:trackDelta
         })
           .catch((err)=>{
             if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
