@@ -790,6 +790,10 @@
           if(new RegExp('\\b'+name+'\\s*\\.\\s*postMessage\\b').test(html))return m;
           return `${kw} ${name} = window;`;
         })
+        .replace(/\b([A-Za-z_$][\w$]*)\s*=\s*(?:window\.)?(?:parent|top)(?!\s*\.\s*postMessage\b)(?=\s*[;,\)\}\r\n]|$)/g,(m,name)=>{
+          if(new RegExp('\\b'+name+'\\s*\\.\\s*postMessage\\b').test(html))return m;
+          return `${name} = window`;
+        })
         .replace(/(?:window\.(?:parent|top)|(?<![.\w$])(?:parent|top))\s*\?\?\s*window\b/g,'window')
         .replace(/(?:window\.(?:parent|top)|(?<![.\w$])(?:parent|top))\s*\|\|\s*window\b/g,'window');
     }
