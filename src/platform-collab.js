@@ -4355,6 +4355,27 @@ export function resolveCliInstallRecipe(id, platform = process.platform) {
         { id: 'opencode', label: '备选：安装 OpenCode CLI', cmd: 'npm i -g opencode-ai' },
       ],
     },
+    'doubao-cli': {
+      docsUrl: 'https://www.npmjs.com/package/@bytedance/doubao-cli',
+      loginHint: '装好后在终端运行一次 doubao login 完成豆包账号登录，回到此处点重扫即可',
+      commands: [
+        { id: 'npm', label: 'npm 一键安装豆包官方 CLI（推荐）', cmd: 'npm install -g @bytedance/doubao-cli --foreground-scripts' },
+      ],
+    },
+    'ark-cli': {
+      docsUrl: 'https://github.com/volcengine/ark-cli',
+      loginHint: '装好后运行 arkcli auth login 完成火山方舟授权即可使用豆包/Seed 模型',
+      commands: [
+        { id: 'npm', label: 'npm 安装火山方舟 Ark CLI', cmd: 'npm install -g @volcengine/ark-cli' },
+      ],
+    },
+    'trae-cli': {
+      docsUrl: 'https://www.trae.cn/',
+      loginHint: '装好 Trae CLI 后在终端完成登录，回到此处点「装好了，立即重扫」即可识别',
+      commands: [
+        { id: 'npm', label: 'npm 安装 Trae CLI', cmd: 'npm install -g @trae/cli' },
+      ],
+    },
     'qoder-cli': {
       docsUrl: 'https://qoder.com/',
       loginHint: '装好后运行 qodercli 完成账号登录，回到此处点重扫即可',

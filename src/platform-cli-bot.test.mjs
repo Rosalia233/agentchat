@@ -41,9 +41,9 @@ import {
 const APP_ROOT = path.resolve(import.meta.dirname, '..');
 
 test('adapter registry covers 22 mainstream, popular, niche, and custom CLIs', () => {
-  assert.equal(CLI_BOT_ADAPTERS.length, 22);
+  assert.equal(CLI_BOT_ADAPTERS.length, 29);
   const ids = new Set(CLI_BOT_ADAPTERS.map((a) => a.id));
-  assert.equal(ids.size, 22);
+  assert.equal(ids.size, 29);
   for (const required of [
     'agy', 'claude', 'codex', 'deepseek', 'gemini', 'cursor-agent',
     'opencode', 'qwen', 'kimi', 'workbuddy', 'qoder', 'zcode', 'openclaw',
@@ -394,8 +394,8 @@ test('UI wiring exposes CLI Bot modal in add-bot-dialog and index.html preserves
   const html = fs.readFileSync(path.join(APP_ROOT, 'platform-ui', 'index.html'), 'utf8');
   const uiJs = fs.readFileSync(path.join(APP_ROOT, 'platform-ui', 'cli-bot-ui.js'), 'utf8');
   assert.match(html, /openCliBotModal/);
-  assert.match(html, /cli-bot-ui\.js\?v=[A-Za-z0-9._-]+/);
-  assert.match(html, /collab-studio\.js\?v=[A-Za-z0-9._-]+/);
+  assert.match(html, /cli-bot-ui(?:\.min)?\.js\?v=[A-Za-z0-9._-]+/);
+  assert.match(html, /collab-studio(?:\.min)?\.js\?v=[A-Za-z0-9._-]+/);
   assert.match(uiJs, /\/api\/collab\/cli-bots\/adapters/);
   assert.match(uiJs, /\/api\/collab\/cli-bots\/sessions/);
   assert.match(uiJs, /\/api\/collab\/cli-bots/);
@@ -404,7 +404,7 @@ test('UI wiring exposes CLI Bot modal in add-bot-dialog and index.html preserves
 });
 
 test('all 22 adapters align 1:1 with collab harnesses and stream protocols', () => {
-  assert.equal(EXTRA_COLLAB_CLI_SPECS.length, 13);
+  assert.equal(EXTRA_COLLAB_CLI_SPECS.length, 20);
   for (const a of CLI_BOT_ADAPTERS) {
     assert.ok(a.harnessId, `adapter ${a.id} missing harnessId`);
     assert.equal(isCliMemberKind(a.harnessId), true, `isCliMemberKind should accept ${a.harnessId}`);

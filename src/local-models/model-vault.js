@@ -46,10 +46,10 @@ export const VAULT_PRESETS = Object.freeze([
   },
   {
     id: 'volcengine',
-    label: '火山方舟（字节）',
+    label: '火山方舟 / 豆包（字节）',
     endpoint: 'https://ark.cn-beijing.volces.com/api/v3',
-    defaultModel: 'deepseek-v3-250324',
-    suggestedModels: ['deepseek-v3-250324', 'doubao-1-5-pro-32k-250115'],
+    defaultModel: 'doubao-seed-1-6-250615',
+    suggestedModels: ['doubao-seed-1-6-250615', 'doubao-1-5-pro-32k-250115', 'deepseek-v3-250324'],
     hint: '国内低延迟节点，填入推理接入点或官方模型 ID',
   },
   {
