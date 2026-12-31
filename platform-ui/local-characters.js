@@ -536,6 +536,7 @@
     let sandboxSeq=0;
     let lastSandboxSendAt=0;
     let gameFs=null;
+    let activeRawGenerates=0;
     const statusHtmlCache=new Map();
     function onSandboxMessage(ev){
       const data=ev?.data;
@@ -634,6 +635,7 @@
         const reqId=String(data.reqId||'');
         if(!bot?.id||!reqId)return;
         const targetWin=entry.iframe.contentWindow;
+        activeRawGenerates++;
         status.textContent='✨ 前端卡正在调用模型生成内容…';
         request('chat',{id:bot.id,rawGenerate:true,messages:Array.isArray(data.messages)?data.messages:[]})
           .then(res=>{
@@ -644,6 +646,9 @@
             const msg=String(err?.message||'模型生成失败');
             status.textContent=msg;
             try{targetWin?.postMessage({__acCardResp:1,reqId,ok:false,error:msg},'*');}catch{}
+          })
+          .finally(()=>{
+            activeRawGenerates=Math.max(0,activeRawGenerates-1);
           });
       }
     }
@@ -3617,13 +3622,13 @@ attachHeightObserver();
     }else dialog.showModal();
     let syncingBg=false,isStashed=false,lastSync=null;
     async function silentSync(){
-      if(isStashed||syncingBg||!alive()||!bot||busy||document.hidden||inFlightChats.has(bot.id)||variableWrites.has(bot.id))return;
+      if(isStashed||syncingBg||activeRawGenerates>0||!alive()||!bot||busy||document.hidden||inFlightChats.has(bot.id)||variableWrites.has(bot.id))return;
       syncingBg=true;
       const target=bot,targetId=bot.id,before=bot.messages,beforeVars=bot.variables;
       const revision=lastSync?.messages===before&&lastSync?.variables===beforeVars?lastSync.revision:undefined;
       try{
         const res=await request('detail',{id:targetId,view:'chat',syncOnly:true,revision,expanded:before?.length>16});
-        if(isStashed||!alive()||bot!==target||busy||before!==bot.messages||beforeVars!==bot.variables||
+        if(isStashed||activeRawGenerates>0||!alive()||bot!==target||busy||before!==bot.messages||beforeVars!==bot.variables||
            variableWrites.has(targetId)||inFlightChats.has(targetId))return;
         const snap=res?.bot;
         if(!snap)return;

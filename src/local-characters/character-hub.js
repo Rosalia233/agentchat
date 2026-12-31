@@ -1098,9 +1098,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       if (!isRawGenerate && (!text || text.length>64000))fail('请发送 1 到 64000 字内容');
       const fileKey=location(owner,bot.id);
       const pendingState={turnId:typeof input.turnId==='string'?input.turnId.slice(0,96):'',userText:isRegen?'':text,partial:'',startedAt:Date.now()};
-      pendingTurns.set(fileKey,pendingState);
+      if(!isRawGenerate)pendingTurns.set(fileKey,pendingState);
       const trackDelta=(delta)=>{
-        if(typeof delta==='string'&&delta)pendingState.partial+=delta;
+        if(!isRawGenerate&&typeof delta==='string'&&delta)pendingState.partial+=delta;
         if(onDelta)onDelta(delta);
       };
       try{
@@ -1438,7 +1438,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       }catch{}
       return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(nextVars?{variables:nextVars}:{})};
       } finally {
-        pendingTurns.delete(fileKey);
+        if(!isRawGenerate)pendingTurns.delete(fileKey);
       }
     },chatTimeoutMs);
   }
