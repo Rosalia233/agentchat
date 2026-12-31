@@ -10270,7 +10270,103 @@ export function createCollabRoutes({
     };
   }
 
-  async function executeMember(room, rawMember, systemPrompt, userPromptOrSpec, { cwd, signal, onChunk, onLiveMeta = null, allowTools = true, writeGuard = null, planScopeGuard = null, blockedWritePaths = null, taskAllowedFiles = null, permissionModeOverride = '', scratchWriteOnly = false, consumeLiveGuidance = null, onToolProgress = null, onCliOutput = null, onTestEvent = null, hardMaxSteps = 0, graceSteps = undefined, nudgeEarly = false, nudgeFirst = 0, nudgeSecond = 0, compactSoftCapTokens = 0, compactRunCommands = false, finalizeOnStepCap = false, maxTotalToolCalls = 0, maxTaskTokens = 0, maxSameFileReads = 0, maxZeroWriteSteps = 0, feedbackFocus = false, fileReadsOnly = false, isolatedFilesOnly = false, strictSandbox = false, suppressSandboxEvents = false, attachmentsOverride = null, jsonOnly = false, submitTool = null, responseFormat = null, sessionPolicy = null, deferSessionCommit = false }) {
+  let ephemeralLocalLlamaUsers = 0;
+  async function acquireEphemeralLocalLlama(member, { signal, onChunk } = {}) {
+    const hub = comfyStudio?.computeHub;
+    if (!hub || member?.kind !== 'http-openai') return null;
+    const rawBase = String(member.baseUrl || '').trim();
+    const mUrl = /^(https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+))/i.exec(rawBase);
+    if (!mUrl) return null;
+    const rootUrl = mUrl[1];
+    const reqPort = Number(mUrl[2]);
+    const st = hub.getState?.() || {};
+    const cfgPort = Number(st?.llamaConfig?.port) || Number(/:(\d+)/.exec(String(st?.llamaUrl || ''))?.[1]) || 8080;
+    if (reqPort !== cfgPort) return null;
+
+    const isReady = async (timeoutMs = 500) => {
+      try {
+        const r = await fetch(`${rootUrl}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+        if (r.ok) return true;
+        if (r.status === 404) {
+          const r2 = await fetch(`${rootUrl}/v1/models`, { signal: AbortSignal.timeout(timeoutMs) });
+          return r2.ok;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    };
+
+    if (await isReady(400)) {
+      if (ephemeralLocalLlamaUsers > 0) {
+        ephemeralLocalLlamaUsers += 1;
+        return async () => {
+          ephemeralLocalLlamaUsers = Math.max(0, ephemeralLocalLlamaUsers - 1);
+          if (ephemeralLocalLlamaUsers === 0) {
+            await hub.stopLlamaServer().catch(() => {});
+          }
+        };
+      }
+      return null; // User started llama-server manually; leave it running.
+    }
+
+    // Auto-start llama-server ephemerally, release idle ComfyUI VRAM first if idle, then stop right after turn ends.
+    onChunk?.('🚀 正在自动拉起本地模型，输出完自动秒退释放显存…');
+    try {
+      if (typeof comfyStudio.getActiveJobCount === 'function' && comfyStudio.getActiveJobCount() === 0) {
+        await hub.releaseVram?.({ target: 'comfy' }).catch(() => {});
+      }
+    } catch {}
+
+    const override = {};
+    const wantModel = String(member.model || '').trim();
+    const curSel = String(st?.llamaConfig?.selectedModel || '').trim();
+    if (wantModel && /\.gguf$/i.test(wantModel) && path.basename(curSel).toLowerCase() !== path.basename(wantModel).toLowerCase()) {
+      override.selectedModel = wantModel;
+    }
+    try {
+      await hub.startLlamaServer(override);
+    } catch (startErr) {
+      if (!/正在启动|已在运行/.test(String(startErr?.message || ''))) throw startErr;
+    }
+
+    ephemeralLocalLlamaUsers += 1;
+    const release = async () => {
+      ephemeralLocalLlamaUsers = Math.max(0, ephemeralLocalLlamaUsers - 1);
+      if (ephemeralLocalLlamaUsers === 0) {
+        await hub.stopLlamaServer().catch(() => {});
+      }
+    };
+
+    const deadline = Date.now() + 120_000;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) {
+        await release();
+        throw new Error('已取消拉起本地模型');
+      }
+      if (await isReady(600)) return release;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    await release();
+    throw new Error(`本地模型 ${rootUrl} 启动超时（120s 未就绪），请检查算力中心模型配置或显存占用`);
+  }
+
+  async function executeMember(room, rawMember, systemPrompt, userPromptOrSpec, opts = {}) {
+    const runtimeMember = resolveRuntimeMember(rawMember);
+    const ephemeralRelease = await acquireEphemeralLocalLlama(runtimeMember, {
+      signal: opts?.signal,
+      onChunk: opts?.onChunk,
+    });
+    try {
+      return await executeMemberCore(room, rawMember, systemPrompt, userPromptOrSpec, opts);
+    } finally {
+      if (ephemeralRelease) {
+        await ephemeralRelease().catch(() => {});
+      }
+    }
+  }
+
+  async function executeMemberCore(room, rawMember, systemPrompt, userPromptOrSpec, { cwd, signal, onChunk, onLiveMeta = null, allowTools = true, writeGuard = null, planScopeGuard = null, blockedWritePaths = null, taskAllowedFiles = null, permissionModeOverride = '', scratchWriteOnly = false, consumeLiveGuidance = null, onToolProgress = null, onCliOutput = null, onTestEvent = null, hardMaxSteps = 0, graceSteps = undefined, nudgeEarly = false, nudgeFirst = 0, nudgeSecond = 0, compactSoftCapTokens = 0, compactRunCommands = false, finalizeOnStepCap = false, maxTotalToolCalls = 0, maxTaskTokens = 0, maxSameFileReads = 0, maxZeroWriteSteps = 0, feedbackFocus = false, fileReadsOnly = false, isolatedFilesOnly = false, strictSandbox = false, suppressSandboxEvents = false, attachmentsOverride = null, jsonOnly = false, submitTool = null, responseFormat = null, sessionPolicy = null, deferSessionCommit = false }) {
     const emitSandbox = (entry) => { if (!suppressSandboxEvents) recordSandboxEvent(room, entry); };
     const runtimeMember = resolveRuntimeMember(rawMember);
     const scheduledModel = resolveMemberModel(runtimeMember, Date.now());

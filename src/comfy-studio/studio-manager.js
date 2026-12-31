@@ -10508,6 +10508,7 @@ async function polishForStudio(ownerId,wf,input) {
     processManager,
     modelDownloader,
     promptPolisher,
+    computeHub,
     dispose: () => {
       flushJobsSync();
       disposed = true;
