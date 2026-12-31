@@ -466,8 +466,12 @@
       out.push({ base: '', isLocalBridge: false, isDesktopCollab: false, bridgeToken: '' });
     }
     if (studio.activeEngine && !String(studio.activeEngine.base || '').includes(':3322') && studio.rooms.length && !studio.forceEngineBase) {
-      const pinned = out.find((c) => c.base === studio.activeEngine.base && c.isDesktopCollab === studio.activeEngine.isDesktopCollab);
-      return pinned ? [pinned] : [studio.activeEngine];
+      const activeIsLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(String(studio.activeEngine.base || ''));
+      const hasLoopbackCandidate = out.some((c) => /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(String(c.base || '')));
+      if (activeIsLoopback || !hasLoopbackCandidate) {
+        const pinned = out.find((c) => c.base === studio.activeEngine.base && c.isDesktopCollab === studio.activeEngine.isDesktopCollab);
+        return pinned ? [pinned] : [studio.activeEngine];
+      }
     }
     return out;
   }
@@ -512,7 +516,7 @@
       for (const reqOpts of attempts) {
         try {
           const resp = await fetch(target.base + path, reqOpts);
-          if (resp.status === 401 && target.isDesktopCollab && !options._retriedBridgeToken) {
+          if ((resp.status === 401 || resp.status === 403) && target.isDesktopCollab && !options._retriedBridgeToken) {
             const oldToken = target.bridgeToken || studio.desktopBridge?.token || '';
             studio.desktopBridge = undefined;
             const refreshed = await ensureDesktopCollabBridge();
@@ -520,11 +524,12 @@
               return collabFetch(path, { ...options, _retriedBridgeToken: true });
             }
           }
-          if ((resp.status === 404 || resp.status === 401) && hasNext) {
+          const targetIsLoopback = /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(String(target.base || ''));
+          if ((resp.status === 404 || resp.status === 401 || (resp.status === 403 && !targetIsLoopback)) && hasNext) {
             lastRespPair = { resp, target };
             break;
           }
-          if (resp.status === 401 && wasPinned && !options._retriedUnpinned) {
+          if ((resp.status === 401 || (resp.status === 403 && !targetIsLoopback)) && wasPinned && !options._retriedUnpinned) {
             studio.activeEngine = null;
             return collabFetch(path, { ...options, _retriedUnpinned: true });
           }
