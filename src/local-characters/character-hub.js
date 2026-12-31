@@ -145,6 +145,51 @@ export function compactVarsForPrompt(vars){
   };
   return walk(vars,0,'')||{};
 }
+// Serialize only the compacted view. Sort complete siblings within the old
+// character budget; the partially included child stays last. Arrays are positional.
+const frequentStateKey=/时间|日期|时刻|地点|位置|天气|金币|余额|货币|生命|体力|经验|回合|当前|状态值|^(?:hp|mp|xp|exp|turn|gold|money|clock|time|date|location|position|current|timestamp)$/i;
+export function orderedStateJson(value,limit,profile=null){
+  function encode(node,left,path=''){
+    if(!node||typeof node!=='object')return JSON.stringify(node).slice(0,left);
+    const array=Array.isArray(node);
+    const parts=[];
+    let tail=null,used=1;
+    for(const key of Object.keys(node)){
+      const head=(array?'':JSON.stringify(key)+':');
+      const available=left-used-(parts.length?1:0);
+      if(available<=head.length){tail=head;break;}
+      const child=profile?path+'/'+JSON.stringify(key):'';
+      const text=head+encode(node[key],available-head.length,child);
+      if(text.length>=available){tail=text;break;}
+      // A large character object often contains a changing hp/time leaf.
+      // Place independent inventory/lore siblings before that entire branch.
+      const liveBranch=text.length>=256&&node[key]&&typeof node[key]==='object'&&
+        !Array.isArray(node[key])&&Object.keys(node[key]).some(k=>frequentStateKey.test(k));
+      let rank=frequentStateKey.test(key)?4:liveBranch?3:text.length>=2048?0:text.length>=256?1:2;
+      // Repeated edits near the start of a large branch invalidate later siblings.
+      // Remember only digests, never the actual values or the rendered prompt.
+      if(profile&&!array&&text.length>=1024){
+        const id=hash(child);
+        const prior=profile.get(id);
+        if(prior||profile.size<64){
+          const prefix=hash(text.slice(head.length,head.length+512));
+          const streak=prior&&prior.prefix!==prefix?prior.streak+1:0;
+          const late=prior?.late||streak>=2;
+          profile.set(id,{prefix,streak,late});
+          if(late)rank=5;
+        }
+      }
+      parts.push({text,rank});
+      used+=text.length+(parts.length>1?1:0);
+    }
+    if(!array)parts.sort((a,b)=>a.rank-b.rank);
+    const strings=parts.map(part=>part.text);
+    if(tail!==null)strings.push(tail);
+    return ((array?'[':'{')+strings.join(',')+(array?']':'}')).slice(0,left);
+  }
+  return encode(value,limit);
+}
+
 const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
   ? {endpoint:bot.cloud.endpoint,model:bot.cloud.model,hasApiKey:Boolean(bot.cloud.apiKey)}
   : null;
@@ -740,7 +785,55 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   const active=new Map();
   const pendingTurns=new Map();
   const autoExtractInFlight=new Set();
-  const notepadSyncInFlight=new Set();
+  // Bound prefix-order hints by active card and session.
+  const stateProfiles=new Map();
+  function stateProfile(file,session){
+    const prev=stateProfiles.get(file);
+    const profile=prev&&prev.session===session?prev.profile:new Map();
+    stateProfiles.delete(file);
+    stateProfiles.set(file,{session,profile});
+    if(stateProfiles.size>64)stateProfiles.delete(stateProfiles.keys().next().value);
+    return profile;
+  }
+  // One trailing refresh per card. A new trigger during a request is retained.
+  const notepadJobs=new Map();
+  function cancelNotepad(key){
+    clearTimeout(notepadJobs.get(key)?.timer);
+    notepadJobs.delete(key);
+  }
+  function queueNotepad(owner,bot,key,store){
+    const session=bot.activeSessionId;
+    const previous=notepadJobs.get(key);
+    if(previous && previous.session===session){
+      if(previous.running)previous.dirty=true;
+      else if(++previous.count===6){
+        // Keep burst updates inside the 18-message transcript window.
+        clearTimeout(previous.timer);
+        previous.timer=setTimeout(previous.flush,0);
+        previous.timer.unref?.();
+      }
+      return;
+    }
+    cancelNotepad(key);
+    const job={session,running:false,dirty:false,count:1};
+    notepadJobs.set(key,job);
+    const delay=Math.max(1800,Math.min(60000,60000-(Date.now()-Number(store.notepadUpdatedAt||0))));
+    job.flush=async()=>{
+      job.running=true;
+      try{
+        const latest=load(owner,bot.id);
+        if(latest.activeSessionId!==session||!loadCharacterMemories(key).autoSyncNotepad)return;
+        await memoryOp(owner,{id:bot.id,op:'syncNotepad',auto:true},job);
+      }catch{}finally{
+        if(notepadJobs.get(key)===job){
+          notepadJobs.delete(key);
+          if(job.dirty)queueNotepad(owner,bot,key,loadCharacterMemories(key));
+        }
+      }
+    };
+    job.timer=setTimeout(job.flush,delay);
+    job.timer.unref?.();
+  }
   const kbMvuRulesCache=new Map();
   const loadKbMvuRules=(kbId)=>{
     const cleanId=String(kbId||'').trim();
@@ -1424,12 +1517,16 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             ragBlock='\n'+renderCardEjs(substitute(rawRag,bot.name,userLabel),ejsCtx);
           }
         }
+        const front=[];
         let varsBlock='';
         let mvuRulesBlock='';
         if(bot.variables&&typeof bot.variables==='object'&&Object.keys(bot.variables).length){
           const promptVars=compactVarsForPrompt(bot.variables);
           if(Object.keys(promptVars).length){
-            varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${JSON.stringify(promptVars).slice(0,48000)}`;
+            const json=JSON.stringify(promptVars);
+            const snapshot=cloud&&!hasLiveSystem&&formattedHistory.length&&json.length>=1024
+              ?orderedStateJson(promptVars,48000,stateProfile(fileKey,bot.activeSessionId)):json.slice(0,48000);
+            varsBlock=`\n【当前 MVU 变量状态 (stat_data)】\n${snapshot}`;
           }
           if(bot.kbId&&!/\[mvu_update\]/i.test(bot.constantRules||'')){
             const rawMvuRules=loadKbMvuRules(bot.kbId);
@@ -1441,18 +1538,40 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
                 // while keeping per-turn volatile templates (lastUserMessage/messageCount/random) beside current state.
                 const hasPerTurnMvuEjs=/<%[\s\S]*?(?:lastUserMessage|lastCharMessage|messageCount)[\s\S]*?%>|\{\{\s*(?:random|roll):/i.test(substitute(rawMvuRules,bot.name,userLabel));
                 if(cloud && !hasLiveSystem && formattedHistory.length && renderedMvu.length>=1024 && !hasPerTurnMvuEjs){
-                  const opening=messages[1]?.role==='assistant'?'\n\n（开始角色扮演）':'';
-                  messages.splice(1,0,{role:'user',content:mvuRulesBlock.trimStart()+opening});
+                  front.push(mvuRulesBlock);
                   mvuRulesBlock='\n请按前文【状态栏变量更新规范】更新本轮状态。';
                 }
               }
             }
           }
         }
-        const notepadBlock=formatCharacterNotepadBlock(loadCharacterMemories(fileKey).notepad);
-        if(ragBlock||memoryBlock||varsBlock||mvuRulesBlock||notepadBlock||dynamicConstantLoreBlock){
-          promptTurnMsg.content=promptTurnText+notepadBlock+varsBlock+mvuRulesBlock+dynamicConstantLoreBlock+memoryBlock+ragBlock+statusReminder;
+        let notepadBlock=formatCharacterNotepadBlock(loadCharacterMemories(fileKey).notepad);
+        let loreTail=dynamicConstantLoreBlock;
+        let reminder='';
+        if(cloud&&!hasLiveSystem&&formattedHistory.length){
+          // Only move complete literal paragraphs before the first template.
+          // Keep the actual rendered suffix intact, even for multi-entry conditionals.
+          if(loreTail){
+            const source=substitute(bot.constantRules,bot.name,userLabel);
+            const first=source.search(/<%|\{\{\s*(?:roll|random):/i);
+            const cut=source.lastIndexOf('\n\n',first);
+            const prefix='\n【世界书常驻规则】\n'+source.slice(0,cut);
+            if(first>0&&cut>=512&&loreTail.startsWith(prefix+'\n\n')){
+              front.push(prefix);
+              loreTail='\n【世界书常驻规则续】'+loreTail.slice(prefix.length);
+            }
+          }
+          if(varsBlock.length>=1024 || notepadBlock.length>=1024){
+            if(varsBlock.length>=1024){front.push(varsBlock);varsBlock='';}
+            if(notepadBlock.length>=1024){front.push(notepadBlock);notepadBlock='';}
+            reminder='\n历史前的状态资料是本轮最新快照，请按本轮行动继续更新。';
+          }
         }
+        if(front.length){
+          const opening=messages[1]?.role==='assistant'?'\n\n（开始角色扮演）':'';
+          messages.splice(1,0,{role:'user',content:front.join('').trimStart()+opening});
+        }
+        promptTurnMsg.content=promptTurnText+reminder+notepadBlock+varsBlock+mvuRulesBlock+loreTail+memoryBlock+ragBlock+statusReminder;
       };
       if (model === 'cloud:custom' || model.startsWith('vault:')) {
         let cfg = null;
@@ -1691,13 +1810,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           },1200);
         }
         const itemSignalRe=/装备|武器|盾|剑|弓|法杖|护甲|防具|饰品|戒指|项链|护符|药剂|药水|金币|银币|铜币|珂尔|钱|获得|掉落|拾取|购买|买下|卖出|消耗|使用|背包|物品|战利品|材料|碎片|矿|升级|强化|改造|附魔|天赋|祝福|诅咒|技能|被动|体质|契约|称号|血脉|熟练度|连招|战技|招式|盾反|格挡|反击|自学|领悟|习得|掌握|突破|buff|debuff/i;
-        if(memStore.autoSyncNotepad&&!notepadSyncInFlight.has(fileKey)&&(itemSignalRe.test(turn.content)||itemSignalRe.test(answer.content))){
-          notepadSyncInFlight.add(fileKey);
-          setTimeout(()=>{
-            memoryOp(owner,{id:bot.id,op:'syncNotepad',auto:true})
-              .catch(()=>{})
-              .finally(()=>notepadSyncInFlight.delete(fileKey));
-          },1800);
+        if(memStore.autoSyncNotepad&&(itemSignalRe.test(turn.content)||itemSignalRe.test(answer.content))){
+          queueNotepad(owner,bot,fileKey,memStore);
         }
       }catch{}
       return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(cacheUsage?{cacheUsage}:{}),...(nextVars?{variables:nextVars}:{})};
@@ -2097,7 +2211,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     return { ok: true, translated, engine: 'model' };
   }
 
-  async function memoryOp(owner, input = {}) {
+  async function memoryOp(owner, input = {}, job = null) {
     const bot = load(owner, input.id);
     const base = location(owner, bot.id);
     const op = String(input.op || 'list').trim();
@@ -2119,6 +2233,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       return pack(store);
     }
     if (op === 'saveNotepad') {
+      cancelNotepad(base);
       const store = saveCharacterNotepad(base, {
         notepad: input.notepad,
         autoSyncNotepad: input.autoSyncNotepad,
@@ -2126,6 +2241,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       return pack(store);
     }
     if (op === 'syncNotepad') {
+      if(!job)cancelNotepad(base);
       const curStore = loadCharacterMemories(base);
       const recent = (bot.messages || []).slice(-18);
       if (recent.length < 1) fail('还没有对话记录，先聊几句再整理记事本');
@@ -2157,7 +2273,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       ];
       const model = String(bot.model || 'local').trim();
       const signal = AbortSignal.timeout(180000);
-      let rawReply = '';
+      let rawReply = '', cacheUsage=null;
       if (model === 'cloud:custom' || model.startsWith('vault:')) {
         const cfg = model.startsWith('vault:')
           ? modelVault?.resolve?.(model)
@@ -2179,6 +2295,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           const headers = { 'Content-Type': 'application/json' };
           if (cfg.apiKey) headers.Authorization = 'Bearer ' + cfg.apiKey;
           const chatUrl = resolveCloudChatUrl(cfg.endpoint);
+          // Place the snapshot before the rewritten notebook, without changing its budget.
+          if(varsSnap.length>=1024){
+            promptMsgs[1].content=`【当前变量快照】\n${orderedStateJson(compactVars,18000)}\n\n【旧记事本】\n${curStore.notepad||'（空）'}\n\n【最近对话】\n${transcript}`;
+          }
           const postNotepad = (compatFallback = false) => fetchImpl(chatUrl, {
             method: 'POST', headers, redirect: 'error', signal,
             body: JSON.stringify(compatFallback
@@ -2198,6 +2318,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           }
           if (!resp.ok) fail(`整理记事本失败（HTTP ${resp.status}）`, 502);
           const data = await resp.json().catch(() => null);
+          cacheUsage=characterCacheUsage(data?.usage);
           rawReply = extractCloudReply(data?.choices?.[0]?.message);
         }
       } else if (model.startsWith('cli:')) {
@@ -2219,8 +2340,13 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       }
       const cleaned = String(rawReply || '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim().slice(0, 4000);
       if (!cleaned) fail('模型未返回有效的记事本内容，请重试');
+      const latestStore=loadCharacterMemories(base);
+      if((job&&notepadJobs.get(base)!==job)||latestStore.notepad!==curStore.notepad||
+        latestStore.notepadUpdatedAt!==curStore.notepadUpdatedAt||load(owner,bot.id).activeSessionId!==bot.activeSessionId){
+        return pack(latestStore,{superseded:true});
+      }
       const nextStore = saveCharacterNotepad(base, { notepad: cleaned });
-      return pack(nextStore);
+      return pack(nextStore,cacheUsage?{cacheUsage}:{});
     }
     if (op === 'toggle') {
       const store = setCharacterMemoryEnabled(base, input.enabled !== false);
@@ -2556,6 +2682,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     const kb=getKb();
     if(bot.kbId && !kb)fail('请先启用知识库以一并删除世界书');
     if(bot.kbId && kb.resolveAuthorizedKbIds({targetType:'bot',targetId:id,ownerId:owner}).includes(bot.kbId)) kb.deleteKb(bot.kbId);
+    stateProfiles.delete(file);
+    cancelNotepad(file);
     fs.unlinkSync(file+'.json');
     fs.rmSync(file+'.png',{force:true});
     fs.rmSync(file+'.gallery',{force:true});
@@ -2704,5 +2832,5 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     return { ok: true, id, bot: summary(nextBot), cloudOnly: Boolean(cloudOnly) };
   }
 
-  return {overview,detail,avatar,smallAvatar,attach,setModel,probeModels,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,presetsOp,exportSyncBundle,importSyncBundle,abort,remove,cloudOnly:Boolean(cloudOnly),dispose(){for(const c of active.values())c.abort();}};
+  return {overview,detail,avatar,smallAvatar,attach,setModel,probeModels,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,presetsOp,exportSyncBundle,importSyncBundle,abort,remove,cloudOnly:Boolean(cloudOnly),dispose(){stateProfiles.clear();for(const key of notepadJobs.keys())cancelNotepad(key);for(const c of active.values())c.abort();}};
 }

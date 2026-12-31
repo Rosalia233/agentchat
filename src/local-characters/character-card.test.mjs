@@ -601,7 +601,7 @@ test('ccv3-only card keeps author comments locally but excludes them from outgoi
 });
 
 // Real PNG -> hub -> captured OpenAI request; no external model or persistent account.
-async function cacheFixture(t,{dynamic=false,rules=''}={}){
+async function cacheFixture(t,{dynamic=false,rules='',large=false}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-prefix-'));
   const calls=[];
   const kb={
@@ -613,7 +613,7 @@ async function cacheFixture(t,{dynamic=false,rules=''}={}){
     modelVault:{resolve:()=>({endpoint:'https://example.invalid/v1',model:'fixture'})},
     fetchImpl:async(_,opts)=>{
       calls.push(JSON.parse(opts.body));
-      const content='回合'+calls.length+'。'+'叙事'.repeat(100);
+      const content='回合'+calls.length+'。'+'叙事'.repeat(large?280:100);
       if(calls.length===1)return new Response('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\ndata: {"choices":[],"usage":{"prompt_cache_hit_tokens":512,"prompt_cache_miss_tokens":128}}\n\ndata: [DONE]\n',{headers:{'content-type':'text/event-stream'}});
       return Response.json({choices:[{message:{content}}],usage:{prompt_tokens:900,prompt_tokens_details:{cached_tokens:768}}});
     }});
@@ -622,10 +622,14 @@ async function cacheFixture(t,{dynamic=false,rules=''}={}){
   fs.mkdirSync(dir,{recursive:true});
   if(rules)fs.writeFileSync(path.join(dir,'rules.md'),'## [mvu_update]\n'+rules);
   const png=cardPng({data:{system_prompt:dynamic?'实时=<%= lastUserMessage %>':'稳定设定',
-    post_history_instructions:'格式约束'+'条款'.repeat(850)}});
+    ...(large?{character_book:{entries:['固定世界甲'+'山'.repeat(1700),'固定世界乙'+'海'.repeat(1700),'本轮剧情专用动态指令<%= lastUserMessage %>'].map(content=>({constant:true,enabled:true,content}))}}:{}),
+    post_history_instructions:large?'格式约束':'格式约束'+'条款'.repeat(850)}});
   const {bot}=await hub.importPng('owner',{png,importLore:true});
   const chat=input=>hub.chat('owner',{id:bot.id,model:'vault:test',...input});
-  return {chat,calls};
+  return {chat,calls,memory:input=>hub.memoryOp('owner',{id:bot.id,...input})};
+}
+function largeCardState(i){
+  return {时间:i,角色:{hp:100-i,技能:Array.from({length:17},(_,n)=>'技能'+n+'剑'.repeat(980))},背包:Array.from({length:17},(_,n)=>'道具'+n+'盾'.repeat(990)),金币:20+i};
 }
 test('cloud card retains live EJS, stable rules, and cache usage from SSE and JSON',async t=>{
   const {chat,calls}=await cacheFixture(t,{dynamic:true});
@@ -679,4 +683,83 @@ test('ordinary card keeps turns in order with no synthetic rules, including rege
   assert.equal(calls[1].messages[3].content,'第一问');
   assert.equal(calls[1].messages[5].content,'第二问\n召回第二问');
   assert.equal(result.cacheUsage.cached,768);
+});
+
+test('large mixed card keeps the complete current snapshot before rolling history',async t=>{
+  const {chat,calls,memory}=await cacheFixture(t,{large:true});
+  const note='旅行笔记'.repeat(1000);
+  await memory({op:'saveNotepad',notepad:note});
+  let common=0,total=0,prev='';
+  for(let i=1;i<=8;i++){
+    const state=largeCardState(i);
+    await chat({setVariables:state});
+    const result=await chat({text:'沿路探索'+i});
+    const m=calls.at(-1).messages;
+    assert.equal(m[1].role,'user');
+    assert.ok(m[1].content.includes('固定世界甲'));
+    assert.ok(m[1].content.includes(note));
+    const json=m[1].content.split('(stat_data)】\n')[1].split('\n')[0];
+    assert.deepEqual(JSON.parse(json),state);
+    assert.ok(m.at(-1).content.includes('动态指令沿路探索'+i));
+    assert.ok(m.at(-1).content.includes('召回沿路探索'+i));
+    assert.equal(JSON.stringify(m).split('固定世界甲').length,2);
+    assert.ok(!JSON.stringify(result.messages).includes('旅行笔记'));
+    const raw=m.map(x=>x.role+' '+x.content).join('\n');
+    let n=0;while(n<prev.length&&prev[n]===raw[n])n++;
+    common+=n;total+=raw.length;prev=raw;
+  }
+  assert.ok(common/total>0.65);
+  const synced=await memory({op:'syncNotepad'});
+  assert.equal(synced.cacheUsage.cached,768);
+  const text=calls.at(-1).messages[1].content;
+  assert.ok(text.startsWith('【当前变量快照】'));
+  assert.ok(text.includes(note)&&text.includes('沿路探索8'));
+});
+test('state serializer preserves values, array order, and truncated field coverage',async()=>{
+  const {orderedStateJson}=await import('./character-hub.js');
+  const state={hp:1,skills:['乙','甲',{time:9,items:['b','a']}],memo:'x'.repeat(600),long:'尾'.repeat(3000)};
+  const raw=JSON.stringify(state);
+  assert.deepEqual(JSON.parse(orderedStateJson(state,48000)),state);
+  for(const n of [1,2,7,8,9,255,510,822,1700,3200]){
+    const out=orderedStateJson(state,n);
+    assert.equal(out.length,n);
+    assert.equal(out.split('尾').length,raw.slice(0,n).split('尾').length);
+  }
+});
+test('automatic notebook bursts use latest transcript, manual save cancels queued work',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:100000});
+  const {chat,calls,memory}=await cacheFixture(t);
+  await memory({op:'saveNotepad',notepad:'旧记录',autoSyncNotepad:true});
+  for(let i=1;i<=3;i++)await chat({text:'装备长剑'+i});
+  t.mock.timers.tick(59000);
+  assert.equal(calls.length,3);
+  t.mock.timers.tick(1000);
+  await new Promise(r=>setImmediate(r));
+  assert.equal(calls.length,4);
+  assert.ok(calls[3].messages[1].content.includes('装备长剑3'));
+  await chat({text:'购买金币'});
+  await memory({op:'saveNotepad',notepad:'手写',autoSyncNotepad:false});
+  t.mock.timers.tick(61000);
+  assert.equal(calls.length,5);
+  assert.equal((await memory({op:'list'})).notepad,'手写');
+  await memory({op:'saveNotepad',notepad:'新的记录',autoSyncNotepad:true});
+  for(let i=1;i<=6;i++)await chat({text:'获得物品'+i});
+  t.mock.timers.tick(1);
+  await new Promise(r=>setImmediate(r));
+  assert.equal(calls.length,12);
+  assert.ok(calls[11].messages[1].content.includes('获得物品6'));
+});
+
+test('frequently edited prefix moves once without reordering arrays or sharing state',async()=>{
+  const {orderedStateJson}=await import('./character-hub.js');
+  const profile=new Map();
+  for(let i=0;i<6;i++){
+    const state=largeCardState(i);
+    state.背包[0]='第'+i+'件'+state.背包[0];
+    const text=orderedStateJson(state,48000,profile);
+    assert.deepEqual(JSON.parse(text),state);
+    assert.equal(text.indexOf('角色')<text.indexOf('背包'),i>=2);
+    assert.ok(orderedStateJson(state,48000,new Map()).startsWith('{"背包"'));
+    assert.ok(!JSON.stringify([...profile]).includes('背包'));
+  }
 });
