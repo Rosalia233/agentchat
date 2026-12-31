@@ -49,6 +49,19 @@ async function probe(js,expression){
     setTimeout(()=>resolve(null),1500);
   })`);
 }
+test('自动存档可识别等长的数值、预设和会话变化',()=>{
+  const sig=Function('bot','readCardStorage','sessionOf',
+    source.slice(source.indexOf('function buildSaveSig()'),source.indexOf('let lastAutoSaveSig'))+';return buildSaveSig();');
+  const bot={id:'test',activeSessionId:'one',messages:[{content:'开场'}],variables:{hp:95}};
+  const preset={level:'1'};
+  const get=()=>sig(bot,()=>preset,b=>b.activeSessionId);
+  const seen=new Set([get()]);
+  bot.variables.hp=94;seen.add(get());
+  preset.level='2';seen.add(get());
+  bot.activeSessionId='two';seen.add(get());
+  assert.equal(seen.size,4);
+});
+
 const localDir=process.env.AC_TEST_CARD_FIXTURES;
 for(const width of [360,1280])test('Edge card sandbox '+width,async t=>{
   const {js}=await openWorkspace(t,width,width===360?'light':'dark');
@@ -69,6 +82,14 @@ for(const width of [360,1280])test('Edge card sandbox '+width,async t=>{
   await probe(js,"void Promise.all(Array.from({length:20},()=>generateRaw('mock'))).then(values=>toastr.success('ok:'+values.filter(v=>v==='ok').length))");
   for(let n=0;n<30&&!await js("return received.length>1");n++)await wait(100);
   assert.equal(await js("return received.at(-1)[1]"),'ok:20');
+  const preset=await probe(js,`(()=>{
+    const opts={type:'character'};
+    TavernHelper.insertOrAssignVariables({presets:{map:'lake'}},opts);
+    TavernHelper.updateVariablesWith(v=>{v.presets.name='晨风'},opts);
+    return [getVariables(opts).presets, getVariables().stat_data, Mvu.getMvuData().stat_data];
+  })()`);
+  assert.deepEqual(preset,[{map:'lake',name:'晨风'},{hp:75},{hp:75}]);
+  assert.equal(await js("return received.filter(([type])=>type==='setVars').length"),0);
   const retryDoc=build("<script>$('body').load('https://cdn.jsdelivr.net/status.html')</script>",'token',{})
     .replace('</script>',m=>m+'<script>let fails=true;window.fetch=async()=>{if(fails){fails=false;throw Error()}return new Response("<body><p id=loaded>done</p></body>")}</script>');
   await mount(js,retryDoc,width);

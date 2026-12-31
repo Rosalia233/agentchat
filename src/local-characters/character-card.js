@@ -311,13 +311,19 @@ export function parseCharacterPng(input) {
   if(!ended || !image || pos!==png.length)invalid();
   if(!records.has("chara")&&!records.has("ccv3"))invalid('这张 PNG 不含酒馆角色卡');
   const candidates=[records.get('ccv3'),records.get('chara')].filter(Boolean);
-  let json=null;
+  let invalidCard;
   for(const cand of candidates){
-    const parsed=decodeCardMetadata(cand);
-    if(parsed&&typeof parsed==='object'){json=parsed;break;}
+    const json=decodeCardMetadata(cand);
+    if(!json||typeof json!=='object')continue;
+    try{return {card:normalize(json),gallery:cardGallery(json.data,records),avatar:Buffer.concat(avatar)};}
+    catch(err){
+      if(!(err instanceof CharacterError))throw err;
+      invalidCard??=err;
+    }
   }
-  if(!json)invalid('角色卡元数据无法解析（可能是非标准编码、损坏或元数据超过 24 MB）');
-  return {card:normalize(json),gallery:cardGallery(json.data,records),avatar:Buffer.concat(avatar)};
+  if(invalidCard)throw invalidCard;
+  invalid('角色卡元数据无法解析（可能是非标准编码、损坏或元数据超过 24 MB）');
+
 }
 
 export function loreText(entries) {

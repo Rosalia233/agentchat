@@ -67,6 +67,57 @@ test('raw 自定义采样链、空值及循环引用', () => {
   assert.equal(graph[11].inputs.cfg, 5);
 });
 
+test('创作台深目录扫描不占用主线程，并发刷新合并、切换目录时丢弃旧快照',async t=>{
+  const root=temp(t);
+  const makeDir=(name,model)=>{
+    const dir=path.join(root,name), folder=path.join(dir,'models','checkpoints');
+    fs.mkdirSync(folder,{recursive:true});
+    fs.writeFileSync(path.join(folder,model+'.safetensors'),'fixture');
+    fs.writeFileSync(path.join(folder,model+'.agentchat.part'),'part');
+    return dir;
+  };
+  const first=makeDir('创作 1','a'),second=makeDir('创作 2','b');
+  let count=0,gate=null;
+  const manager=createComfyStudioManager({dataDir:path.join(root,'data'),detectComfyDirFn:()=>'',
+    comfyClientFactory:()=>({
+      async health(){count++;await gate;return {online:false};},
+      async getObjectInfo(){throw Error('offline');},
+    }),hardwareProfiler:async()=>({vramTier:'cpu_or_unknown',warnings:[]})});
+  t.after(()=>manager.dispose());
+  async function api(comfyDir){
+    let result;
+    const url=new URL('http://127.0.0.1/api/collab/comfy/'+(comfyDir?'config':'bootstrap?refresh=1'));
+    await manager.handleRoute({method:comfyDir?'PUT':'GET',headers:{}},{},url,'one',{
+      isLocal:true,body:async()=>({comfyDir}),json:(_,code,body)=>{result={code,body}},
+    });
+    assert.equal(result.code,200);
+    const checkpoints=result.body.inventory?.checkpoints;
+    if(checkpoints){
+      assert.equal(result.body.downloads.partCaches.length,1);
+      assert.equal(result.body.downloads.partCaches[0].name,checkpoints[0].replace('.safetensors','.agentchat.part'));
+    }
+    return checkpoints;
+  }
+  await api(first);
+  let onMain=0;
+  const orig=fs.readdirSync;
+  t.mock.method(fs,'readdirSync',function(dir,...rest){
+    if(String(dir).includes('checkpoints'))onMain++;
+    return orig.call(this,dir,...rest);
+  });
+  const before=count;
+  assert.deepEqual(await Promise.all([api(),api(),api()]),[['a.safetensors'],['a.safetensors'],['a.safetensors']]);
+  assert.equal(count-before,1);
+  assert.equal(onMain,0);
+  let release;
+  gate=new Promise(r=>{release=r});
+  const stale=api();
+  await tick();
+  await api(second);
+  release();
+  assert.deepEqual(await stale,['b.safetensors']);
+});
+
 function studio(t) {
   const dir = temp(t);
   const writes = [];
@@ -220,7 +271,7 @@ function gpuFixture(t, custom = {}) {
     spawnImpl(binary, args, opts) {
       assert.equal(opts.windowsHide, true);
       assert.equal(binary, process.execPath);
-      assert.equal(args[1], path.join(modelsDir, selectedModel));
+      assert.equal(fs.realpathSync(args[1]), fs.realpathSync(path.join(modelsDir, selectedModel)));
       const child = Object.assign(new EventEmitter(), { pid: 100 + children.length, exitCode: null });
       child.kill = () => {
         child.killed = true;

@@ -13620,6 +13620,7 @@
     let clis = [];
     let bots = [];
     let savedProfiles = [];
+    let localModels = [];
     let presets = [];
     let catalog = {};
     let readyClis = [];
@@ -13627,6 +13628,7 @@
       clis = studio.harnesses.clis || [];
       bots = studio.harnesses.apiBots || [];
       savedProfiles = Array.isArray(studio.harnesses.apiProfiles) ? studio.harnesses.apiProfiles : [];
+      localModels = Array.isArray(studio.harnesses.localModels) ? studio.harnesses.localModels : [];
       presets = studio.harnesses.presets || [];
       catalog = studio.harnesses.modelCatalog || {};
       readyClis = clis.filter((c) => c.available && c.id !== 'custom-cli');
@@ -13666,6 +13668,9 @@
       if (m.apiProfileId && savedProfiles.some((p) => p.id === m.apiProfileId)) {
         return `profile::${m.apiProfileId}`;
       }
+      const normUrl = (u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase();
+      const matchedLocal = localModels.find((lm) => normUrl(lm.baseUrl) === normUrl(m.baseUrl) && String(lm.model || '').toLowerCase() === String(m.model || '').toLowerCase());
+      if (matchedLocal) return `local::${matchedLocal.id}`;
       const base = String(m.baseUrl || '').toLowerCase();
       if (m.apiType === 'anthropic' || base.includes('anthropic')) return 'http::claude-http';
       if (base.includes('deepseek')) return 'http::deepseek-http';
@@ -13700,6 +13705,15 @@
         ? `<optgroup label="本机已就绪 · 免填 Key 直接用">${readyCliOpts}${readyBotOpts}</optgroup>`
         : '';
 
+      const localModelOpts = localModels.map((lm) => {
+        const engTag = lm.engine === 'ollama' ? 'Ollama' : (lm.engine === 'strata' ? 'Strata' : 'llama.cpp');
+        const stateTag = lm.running ? '🟢 运行中' : (lm.selected ? '已配置' : (lm.sizeGB ? `${lm.sizeGB} GB` : '已下载'));
+        return `<option value="local::${esc(lm.id)}" ${curKey === `local::${lm.id}` ? 'selected' : ''}>${lm.running ? '🟢' : '💻'} ${esc(engTag)} · ${esc(lm.label || lm.model)}（${esc(stateTag)}）</option>`;
+      }).join('');
+      const localModelGroup = localModelOpts
+        ? `<optgroup label="💻 本机已下载 / 配置的本地模型 · 免 Key">${localModelOpts}</optgroup>`
+        : '';
+
       const savedProfileOpts = savedProfiles.map((p) => {
         const hint = p.lastModel || p.keyMask || (p.hasApiKey ? '已保存Key' : '本机');
         return `<option value="profile::${esc(p.id)}" ${curKey === `profile::${p.id}` ? 'selected' : ''}>⭐ ${esc(p.label || p.baseUrl)}（${esc(hint)}）</option>`;
@@ -13727,7 +13741,7 @@
       const httpGroup = `<optgroup label="填 API Key 直连云端">${httpList.map(([k, l]) => `<option value="${k}" ${curKey === k ? 'selected' : ''}>${l}</option>`).join('')}</optgroup>`;
       const customGroup = `<optgroup label="高级 · 自定义命令"><option value="cli::custom-cli" ${curKey === 'cli::custom-cli' ? 'selected' : ''}>自定义本地命令</option></optgroup>`;
 
-      return unreadyOpt + readyGroup + savedProfileGroup + detectedGroup + httpGroup + customGroup;
+      return unreadyOpt + readyGroup + localModelGroup + savedProfileGroup + detectedGroup + httpGroup + customGroup;
     };
 
     const buildModelChoices = (m) => {
@@ -14433,6 +14447,23 @@
             m.keyMask = '';
             m.model = '';
             if (b && (!m.name || m.name === '新协作 Agent')) m.name = b.name;
+          } else if (val.startsWith('local::')) {
+            const lid = val.slice(7);
+            const lm = localModels.find((x) => x.id === lid);
+            m.kind = 'http-openai';
+            m.botId = '';
+            m.apiProfileId = '';
+            m.apiType = 'openai';
+            if (lm) {
+              m.baseUrl = lm.baseUrl || '';
+              m.model = lm.model || '';
+              m.apiKey = '';
+              m.hasApiKey = false;
+              m.keyMask = '本机免Key';
+              if (!m.name || m.name === '新协作 Agent' || m.name === '自定义云端模型' || m.name === '云端模型成员') {
+                m.name = lm.label || lm.model || '本地模型';
+              }
+            }
           } else if (val.startsWith('profile::')) {
             const pid = val.slice(9);
             const prof = savedProfiles.find((x) => x.id === pid);

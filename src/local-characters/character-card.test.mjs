@@ -7,11 +7,11 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { cardPng } from '../../scripts/fixtures/character-png.mjs';
 import { parseCharacterPng, CharacterError, applyRegexScripts } from './character-card.js';
-import { createCharacterHub } from './character-hub.js';
+import { createCharacterHub, applyMvuVariableUpdates } from './character-hub.js';
 import { createComfyStudioManager } from '../comfy-studio/studio-manager.js';
 
 test('PNG V2 and V3 normalize role fields and strip metadata from avatar',()=>{
-  for(const opts of [{version:2},{version:3},{version:3,key:'ccv3',extra:[['chara','{}']]}]){
+  for(const opts of [{version:2},{version:2,extra:[['ccv3','{}']]},{version:3},{version:3,key:'ccv3',extra:[['chara','{}']]}]){
     const {card,avatar}=parseCharacterPng(cardPng(opts));
     assert.equal(card.spec,'chara_card_v'+opts.version);
     assert.ok(['name','description','personality','mes_example','first_mes'].every(k=>Boolean(card[k])));
@@ -524,6 +524,59 @@ test('valid PNG imports without model discovery, failed optional CLI does not br
   assert.equal((await api('detail',{id:first.payload.bot.id,view:'chat'})).status,200);
   assert.equal((await api('import',{png,view:'settings'})).payload.reused,true);
 });
+test('角色新会话独立开局，切回、跨会话读档与删除均保持变量归属',async t=>{
+  const {hub}=isolatedImport(t);
+  const {bot:{id}}=await hub.importPng('one',{png:cardPng({version:3,key:'ccv3'}),importLore:false});
+  const chat=body=>hub.chat('one',{id,...body});
+  await chat({setVariables:{hero:{hp:88}}});
+  const {saved}=await hub.savesOp('one',{id,op:'save',kind:'manual'});
+  const {activeSessionId:b,variables}=await chat({sessionAction:'new',expectedSessionId:'s_main'});
+  assert.deepEqual(variables,{});
+  await assert.rejects(chat({expectedSessionId:'s_main',setVariables:{hp:0}}),e=>e.status===409);
+  await assert.rejects(chat({sessionAction:'delete',sessionId:'gone'}),e=>e.status===404);
+  await assert.rejects(hub.savesOp('one',{id,op:'load',slotId:saved.id,expectedSessionId:'s_main'}),e=>e.status===409);
+  await assert.rejects(chat({rawGenerate:true,sessionAction:'new'}),e=>e.status===400);
+  await chat({setVariables:{items:['map']},expectedSessionId:b});
+  const restore=await hub.savesOp('one',{id,op:'load',slotId:saved.id});
+  assert.equal(restore.bot.activeSessionId,'s_main');
+  assert.deepEqual(restore.bot.variables,{hero:{hp:88}});
+  assert.deepEqual((await chat({sessionAction:'switch',sessionId:b})).variables,{items:['map']});
+  assert.deepEqual((await chat({sessionAction:'delete',sessionId:b})).variables,{hero:{hp:88}});
+  assert.deepEqual((await chat({sessionAction:'delete'})).variables,{});
+});
+
+test('大卡背包与图鉴超过 256 项可完整保存，拒绝过大或嵌套过深的写入并保留原存档',async t=>{
+  const {hub}=isolatedImport(t);
+  const {bot:{id}}=await hub.importPng('one',{png:cardPng(),importLore:false});
+  const items=Array.from({length:550},(_,i)=>({id:i}));
+  const vars={items,index:Object.fromEntries(items.map(({id})=>[id,'item'+id]))};
+  const save=setVariables=>hub.chat('one',{id,setVariables});
+  assert.deepEqual((await save(vars)).variables,vars);
+  await assert.rejects(save({txt:'x'.repeat(270000)}),e=>e.status===400);
+  await assert.rejects(save({tree:items.reduce((n)=>({n}),{})}),e=>e.status===400);
+  const stored=hub.detail('one',id,{view:'chat'}).bot.variables;
+  assert.deepEqual(stored,vars);
+  const updated=applyMvuVariableUpdates(stored,'<UpdateVariable><JSONPatch>[{"op":"add","path":"/items/-","value":{"id":550}}]</JSONPatch></UpdateVariable>');
+  assert.equal(updated.items.length,551);
+  assert.equal(updated.index[549],'item549');
+});
+
+test('关闭角色引擎会取消仍在等待的前端卡辅助生成', {timeout:5000},async t=>{
+  let begin;
+  const started=new Promise(resolve=>{begin=resolve});
+  const {hub}=isolatedImport(t,{fetchImpl:async(url,{signal})=>{
+    begin(signal);
+    return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
+  }});
+  const {bot:{id}}=await hub.importPng('one',{png:cardPng(),importLore:false});
+  const turn=hub.chat('one',{id,endpoint:'http://127.0.0.1:43210/v1',model:'test',
+    rawGenerate:true,messages:[{role:'user',content:'选择角色'}]});
+  const signal=await started;
+  hub.dispose();
+  assert.equal(signal.aborted,true);
+  await assert.rejects(turn);
+});
+
 function isolatedImport(t,opts={}){
   const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-card-import-'));
   const hub=createCharacterHub({dataDir,getKb:()=>null,getCompute:()=>null,...opts});

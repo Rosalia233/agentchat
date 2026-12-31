@@ -26,6 +26,7 @@
     const opts=body?{method:'POST',body:JSON.stringify(body)}:{};
     if(typeof onStream==='function')opts.onStream=onStream;
     if(extSignal)opts.signal=extSignal;
+    else if(action==='chat'&&(body?.rawGenerate||body?.regenerate))opts.signal=AbortSignal.timeout(body.rawGenerate?310000:250000);
     const callRemote = async (canRetry) => {
       const token=state.token;
       if(!token)throw Error('请先登录 AC');
@@ -221,8 +222,8 @@
       <header class="ac-card-bar"><h2 id="ac-card-title">酒馆角色</h2><button type="button" class="lkb-btn" data-open-notepad hidden title="随身记事本：牢牢记住装备、盾牌、药剂、掉落物与金币，每轮强注入防遗忘">📒 记事本</button><button type="button" class="lkb-btn" data-open-saves hidden title="手动存档 / 读取进度 / 查看每 5 分钟自动存档">💾 存档</button><button type="button" class="lkb-btn" data-game-fs hidden title="进入全屏游戏模式，模型在后台无感刷新画面">🎮 全屏</button><button type="button" class="lkb-btn" data-settings aria-expanded="false" aria-controls="ac-role-controls" hidden>角色设置 ▾</button><button type="button" class="lkb-btn" data-close>关闭</button></header>
       <div class="ac-card-body">
         <section class="ac-card-library">
-          <label class="ac-card-drop"><b>点击导入 PNG 角色卡</b><small>也可拖入原图 · V2 / V3 · 最大 32 MB</small>
-            <input aria-label="选择角色卡" type="file" accept="image/png,.png"></label>
+          <label class="ac-card-drop"><b>导入角色卡 · PNG / JSON</b><small>点击或拖入 V2 / V3 文件 · PNG 32 MB 内，JSON 24 MB 内</small>
+            <input aria-label="选择角色卡" type="file" accept="image/png,.png,application/json,.json"></label>
           <div class="ac-chub-entry" data-chub-entry>
             <button type="button" class="lkb-btn primary" data-open-chub style="width:100%">🌐 社区搜卡（中文原卡 / 二次元）</button>
             <div class="ac-chub-url-row">
@@ -237,7 +238,7 @@
           </div>
           <label><input type="checkbox" data-lore checked> 同时导入世界书，让角色记住背景设定</label>
           <label>本机角色<select class="lkb-input" data-bots aria-label="本机角色"></select></label>
-          <small>请用原始 PNG，截图和转发压缩图通常没有角色设定。角色和对话只保存在本机。</small>
+          <small>请用原始 PNG 或 JSON。截图和转发压缩图通常没有角色设定。角色和对话只保存在本机。</small>
         </section>
         <section class="ac-card-chat" hidden>
           <header class="ac-card-bar"><img width="44" height="44" alt=""><div><strong></strong><div data-book></div></div>
@@ -313,6 +314,11 @@
     }
     async function call(action,body){
       check();
+      if(action==='chat' && body.id===bot?.id && !body.abort){
+        body={expectedSessionId:sessionOf(bot),...body};
+        await flushVariables(body.id);
+        check();
+      }
       const result=await request(action,body);
       check();return result;
     }
@@ -524,12 +530,45 @@
       box.append(wrap);
     }
     const sandboxFrames=new Map();
+    // MVU and the native RPG panel both send full snapshots. Drain only the newest
+    // pending snapshot per conversation, and release the sync gate on every exit.
     const variableWrites=new Map();
+    const sessionOf=b=>b?.activeSessionId||'s_main';
+    async function flushVariables(id){
+      while(variableWrites.has(id))await variableWrites.get(id).done;
+    }
+    function queueVariables(next,source){
+      const id=bot.id,expectedSessionId=sessionOf(bot);
+      const current=variableWrites.get(id);
+      if(current&&current.sid!==expectedSessionId)return Promise.reject(Error('正在切换会话，请稍后重试'));
+      syncCardVariables(next,source);
+      if(current){
+        current.next=next;
+        return current.done;
+      }
+      const job={sid:expectedSessionId,next};
+      variableWrites.set(id,job);
+      job.done=(async()=>{
+        try{
+          await new Promise(resolve=>setTimeout(resolve,24));
+          while(job.next){
+            const setVariables=job.next;
+            job.next=null;
+            if(user()!==owner||sessionKey()!==dialogSession)throw Error('请重新登录');
+            try{await request('chat',{id,expectedSessionId,setVariables});}
+            catch(e){if(!job.next)throw e;}
+          }
+        }finally{
+          if(variableWrites.get(id)===job)variableWrites.delete(id);
+        }
+      })();
+      return job.done;
+    }
     function syncCardVariables(next,source){
       if(!bot||!next||JSON.stringify(bot.variables)===JSON.stringify(next))return;
       bot.variables=next;
       for(const entry of sandboxFrames.values()){
-        if(entry===source||entry.botId!==bot.id||!entry.iframe.isConnected)continue;
+        if(entry===source||entry.botId!==bot.id||entry.session!==sessionOf(bot)||!entry.iframe.isConnected)continue;
         entry.iframe.contentWindow?.postMessage({__acVars:1,data:next},'*');
       }
     }
@@ -542,7 +581,7 @@
       const data=ev?.data;
       if(!data||data.__acCard!==1||typeof data.token!=='string')return;
       const entry=sandboxFrames.get(data.token);
-      if(!entry||entry.botId!==bot?.id||!entry.iframe?.isConnected||ev.source!==entry.iframe.contentWindow)return;
+      if(!entry||entry.botId!==bot?.id||entry.session!==sessionOf(bot)||!entry.iframe?.isConnected||ev.source!==entry.iframe.contentWindow)return;
       if(data.type==='cacheStatusHtml'){
         const u=String(data.url||'');
         const h=String(data.html||'');
@@ -619,11 +658,9 @@
       if(data.type==='setVars'){
         if(!bot||!data.data||typeof data.data!=='object'||Array.isArray(data.data))return;
         const id=bot.id;
-        syncCardVariables(data.data,entry);
-        const pending=(variableWrites.get(id)||Promise.resolve()).catch(()=>{}).then(()=>call('chat',{id,setVariables:data.data}));
-        variableWrites.set(id,pending);
-        pending.catch(()=>{if(bot?.id===id)status.textContent='角色进度未保存，请检查连接后重新保存。';})
-          .finally(()=>{if(variableWrites.get(id)===pending)variableWrites.delete(id);});
+        queueVariables(data.data,entry).catch(e=>{
+          if(bot?.id===id&&sessionOf(bot)===entry.session)status.textContent=e?.message||'进度未保存，请检查连接后再试。';
+        });
         return;
       }
       if(data.type==='cardStorage'){
@@ -642,7 +679,11 @@
         const targetWin=entry.iframe.contentWindow;
         activeRawGenerates++;
         status.textContent='✨ 前端卡正在调用模型生成内容…';
-        request('chat',{id:bot.id,rawGenerate:true,messages:Array.isArray(data.messages)?data.messages:[]})
+        flushVariables(entry.botId).then(()=>{
+          check();
+          if(entry.botId!==bot?.id||entry.session!==sessionOf(bot)||!entry.iframe.isConnected)throw Error('已切换会话');
+          return request('chat',{id:entry.botId,expectedSessionId:entry.session,rawGenerate:true,messages:Array.isArray(data.messages)?data.messages:[]});
+        })
           .then(res=>{
             status.textContent='前端卡模型生成完成';
             try{targetWin?.postMessage({__acCardResp:1,reqId,ok:true,text:String(res?.text||'')},'*');}catch{}
@@ -706,10 +747,7 @@
         '觉醒三':{unlock:100,max:1,sp:0},
       };
       const persistVars=(nextVars,msg)=>{
-        const id=bot.id;
-        syncCardVariables(nextVars,null);
-        const pending=(variableWrites.get(id)||Promise.resolve()).catch(()=>{}).then(()=>call('chat',{id,setVariables:nextVars}));
-        variableWrites.set(id,pending);
+        const pending=queueVariables(nextVars,null);
         pending.then(()=>{if(msg)status.textContent=msg;})
           .catch(()=>{status.textContent='保存状态变更失败，请重试';});
       };
@@ -999,7 +1037,7 @@
     // Some Tavern pages explicitly read parent.TavernHelper / top.Mvu / parent.document for
     // APIs or input. Map these adapter lookups to the opaque frame's own shimmed APIs without weakening sandbox.
     function bindCardAdapters(html){
-      const apis='SillyTavern|ST|TavernHelper|Mvu|toastr|triggerSlash|getVariables|replaceVariables|insertOrAssignVariables|getChatMessages|setChatMessages|setChatMessage|getCurrentMessageId|getLastMessageId|generateRaw|generate|eventOn|eventOnce|eventEmit|eventRemoveListener|waitGlobalInitialized|substitudeMacros|substituteParams|getvar|setvar|innerWidth|innerHeight|addEventListener|removeEventListener|document|localStorage|sessionStorage|rpg_status_bar_openTab|rpg_status_bar_setState|rpg_status_bar_setTheme|rpg_status_bar_setAppearance';
+      const apis='SillyTavern|ST|TavernHelper|Mvu|toastr|triggerSlash|getVariables|replaceVariables|insertOrAssignVariables|updateVariablesWith|getChatMessages|setChatMessages|setChatMessage|getCurrentMessageId|getLastMessageId|generateRaw|generate|eventOn|eventOnce|eventEmit|eventRemoveListener|waitGlobalInitialized|substitudeMacros|substituteParams|getvar|setvar|innerWidth|innerHeight|addEventListener|removeEventListener|document|localStorage|sessionStorage|rpg_status_bar_openTab|rpg_status_bar_setState|rpg_status_bar_setTheme|rpg_status_bar_setAppearance';
       const reDot=new RegExp('(?:window\\.(?:parent|top)|(?<![.\\w$])(?:parent|top))\\s*\\??\\.\\s*('+apis+')\\b','g');
       const reBracket=new RegExp('(?:window\\.(?:parent|top)|(?<![.\\w$])(?:parent|top))\\s*\\[\\s*([\'"])('+apis+')\\1\\s*\\]','g');
       const reIn=new RegExp('([\'"])('+apis+')\\1\\s+in\\s+(?:window\\.)?(?:parent|top)\\b','g');
@@ -1179,7 +1217,7 @@ window.triggerSlash=async function(cmd){parseSlash(cmd);return '';};
 window.getCurrentMessageId=()=>C.messageId;
 window.getLastMessageId=()=>C.lastMessageId;
 window.substitudeMacros=(s)=>String(s||'').replace(/\\{\\{user\\}\\}/gi,()=>C.userName).replace(/\\{\\{char\\}\\}/gi,()=>C.charName);
-window.getChatMessages=async function(range,opts){
+window.getChatMessages=function(range,opts){
   const item={message_id:C.messageId,name:C.charName,is_user:false,message:C.messageText,swipe_id:C.swipeId,data:{stat_data:clone(statData)}};
   if(opts&&opts.include_swipe)item.swipes=C.swipes.slice();
   return [item];
@@ -1201,18 +1239,39 @@ window.setChatMessages=async function(arr,opts){
   }
   return true;
 };
-window.getVariables=()=>({stat_data:clone(statData)});
-window.replaceVariables=(v)=>{
-  const next=v&&typeof v==='object'?(v.stat_data&&typeof v.stat_data==='object'?v.stat_data:v):{};
-  statData=clone(next);
+const characterVarKey='__ac_tavern_character_vars';
+function characterVars(){
+  try{
+    const v=JSON.parse(window.localStorage.getItem(characterVarKey)||'{}');
+    if(v&&typeof v==='object'&&!Array.isArray(v))return v;
+  }catch{}
+  return {};
+}
+window.getVariables=opts=>opts?.type==='character'?characterVars():{stat_data:clone(statData)};
+window.replaceVariables=(v,opts)=>{
+  const value=v&&typeof v==='object'&&!Array.isArray(v)?v:{};
+  if(opts?.type==='character'){
+    const raw=JSON.stringify(value);
+    if(raw.length>512000)throw Error('角色预设过大，请先清理不用的预设。');
+    window.localStorage.setItem(characterVarKey,raw);
+    return clone(value);
+  }
+  statData=clone(value.stat_data&&typeof value.stat_data==='object'?value.stat_data:value);
   post('setVars',{data:statData});
   return {stat_data:clone(statData)};
 };
-window.insertOrAssignVariables=(v)=>{
+window.insertOrAssignVariables=(v,opts)=>{
+  if(opts?.type==='character')return window.replaceVariables(deepMerge(characterVars(),v),opts);
   const patch=v&&typeof v==='object'?(v.stat_data&&typeof v.stat_data==='object'?v.stat_data:v):{};
   deepMerge(statData,patch);
   post('setVars',{data:statData});
   return {stat_data:clone(statData)};
+};
+window.updateVariablesWith=(updater,opts)=>{
+  const data=window.getVariables(opts);
+  const commit=value=>window.replaceVariables(value??data,opts);
+  const result=updater(data);
+  return result&&typeof result.then==='function'?result.then(commit):commit(result);
 };
 window.Mvu={
   getMvuData:()=>({stat_data:clone(statData),initialized_lorebooks:{}}),
@@ -1265,6 +1324,7 @@ window.TavernHelper={
   substitudeMacros:window.substitudeMacros,
   substituteParams:window.substitudeMacros,
   getVariables:window.getVariables,
+  updateVariablesWith:window.updateVariablesWith,
   replaceVariables:window.replaceVariables,
   insertOrAssignVariables:window.insertOrAssignVariables,
   eventOn:window.eventOn,
@@ -1537,7 +1597,7 @@ attachHeightObserver();
       }
       iframe.setAttribute('title',isFs?'角色卡全屏游戏画面':'角色卡交互面板');
       iframe.srcdoc=buildSandboxSrcdoc(htmlFragment,token,{...ctx,cardStorage:readCardStorage(bot?.id)});
-      sandboxFrames.set(token,{iframe,fullscreen:isFs,botId:bot?.id});
+      sandboxFrames.set(token,{iframe,fullscreen:isFs,botId:bot?.id,session:sessionOf(bot)});
       if(!isFs && !isAuxPanel){
         const fsBtn=document.createElement('button');
         fsBtn.type='button';
@@ -1974,8 +2034,7 @@ attachHeightObserver();
         },1200);
       }
       const runSend=async()=>{
-        const saving=variableWrites.get(targetBotId);
-        if(saving)await saving;
+        await flushVariables(targetBotId);
         ctrl.signal.throwIfAborted();
         if(customChanged&&!remote())await saveModel('');
         if(!currentTurn())return;
@@ -1995,7 +2054,7 @@ attachHeightObserver();
             pendingBubble.textContent=entry.partial;
           }
         }:null;
-        return await request('chat',{id:targetBotId,turnId,greeting,text:sendText,forceZh,storyGuide,stream:useStream,view:'chat'},true,onDelta,ctrl.signal);
+        return await request('chat',{id:targetBotId,expectedSessionId:entry.chatSession||'s_main',turnId,greeting,text:sendText,forceZh,storyGuide,stream:useStream,view:'chat'},true,onDelta,ctrl.signal);
       };
       runSend().then(result=>{
         if(!currentTurn())return;
@@ -2020,7 +2079,7 @@ attachHeightObserver();
           current.scrollToLatestReplyTop?.();
           current.syncStop?.();
           const st=current.dialog.querySelector('output');
-          if(st)st.textContent=result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成');
+          if(st)st.textContent=result.stateWarning||(result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成'));
         }
       }).catch(async err=>{
         if(!currentTurn()||err?.aborted||ctrl.signal.aborted){
@@ -2096,6 +2155,7 @@ attachHeightObserver();
         // 生成完成后不再自动 focus 输入框，避免手机端弹出软键盘或桌面端强行跳底打断阅读长文
       });
     }
+    const renderedText=new WeakMap();
     function history(messages,opts) {
       // 全屏游玩且后台正在生成回复时，保持当前全屏 iframe 原地存活（零闪烁、不丢失页面内状态），等最终回复落盘后再热切到新帧
       if(gameFs?.hudTop?.isConnected&&Array.isArray(messages)&&messages.some(m=>m?.pending)){
@@ -2108,18 +2168,18 @@ attachHeightObserver();
       const prevScrollTop=preserveScroll?log.scrollTop:0;
       const keepFsToken=gameFs?.activeToken||'';
       const msgRenderKey=(m,idx)=>{
-        const c=String(m?.content||'');
         const sw=Array.isArray(m?.swipes)?m.swipes.length:0;
         const swi=Number.isInteger(m?.swipeIndex)?m.swipeIndex:-1;
         const rxCnt=Array.isArray(bot?.regexScripts)?bot.regexScripts.length:0;
-        return `${bot?.id||''}|${idx}|${m?.role||''}|${m?.pending?1:0}|${c.length}|${c.slice(0,48)}|${c.slice(-48)}|${m?.image||0}|${sw}:${swi}|${bot?.frontendUi===false?0:1}|${rxCnt}`;
+        return `${bot?.id||''}|${idx}|${m?.role||''}|${m?.pending?1:0}|${sessionOf(bot)}|${bot?.userName||''}|${bot?.name||''}|${m?.image||0}|${sw}:${swi}|${bot?.frontendUi===false?0:1}|${rxCnt}`;
       };
       // 增量复用未变化的前缀消息节点，绝不销毁重建已有前端卡 iframe 和图片（彻底消除发消息/回复完成时连闪两三下）
       const existingEls=Array.from(log.children);
       let keepCount=0;
       while(
-        keepCount<existingEls.length
+        !opts?.restore&&keepCount<existingEls.length
         && keepCount<messages.length
+        && renderedText.get(existingEls[keepCount])===messages[keepCount]?.content
         && existingEls[keepCount].dataset.msgKey===msgRenderKey(messages[keepCount],keepCount)
       ){
         // 若这条旧消息原本不是最后一条但现在退回成最后一条（如撤回/读档），则重建以恢复重刷/撤回按钮
@@ -2152,12 +2212,13 @@ attachHeightObserver();
         const m=messages[idx];
         const el=document.createElement('div');
         el.dataset.role=m.role;
+        renderedText.set(el,m.content);
         el.dataset.msgKey=msgRenderKey(m,idx);
         el.dataset.wasLast=idx===messages.length-1?'1':'0';
         if(m.pending)el.dataset.pending='true';
         const bodyWrap=document.createElement('div');
         bodyWrap.className='ac-msg-body';
-        const trKey=`${bot?.id||''}:${m.content.length}:${m.content.slice(0,96)}`;
+        const trKey=`${bot?.id||''}:${sessionOf(bot)}:${m.content}`;
         let showingZh=!m.pending&&zhTranslations.has(trKey);
         const msgCtx={role:m.role,depth:messages.length-1-idx,messageId:idx,lastMessageId:messages.length-1,isLast:idx===messages.length-1,pending:Boolean(m.pending)};
         renderMessageBody(bodyWrap,showingZh?zhTranslations.get(trKey):m.content,msgCtx);
@@ -2215,6 +2276,7 @@ attachHeightObserver();
             trBtn.disabled=true;trBtn.textContent='翻译中…';
             try{
               const res=await translateToZh(m.content);
+              if(zhTranslations.size>=32)zhTranslations.delete(zhTranslations.keys().next().value);
               zhTranslations.set(trKey,res.text);
               showingZh=true;
               bodyWrap.replaceChildren();
@@ -2237,12 +2299,13 @@ attachHeightObserver();
             regenBtn.onclick=()=>run(async()=>{
               status.textContent='正在重新生成回复…';
               const res=await call('chat',{id:bot.id,regenerate:true});
+              if(res.variables)syncCardVariables(res.variables);
               if(Array.isArray(res.messages))bot.messages=res.messages;
               const contact=rows.find(b=>b.id===bot.id);
               if(contact){contact.updatedAt=Date.now();contact.preview=bot.messages.at(-1)?.content.slice(0,70);redraw()}
               rememberChat({...bot,messages:bot.messages});
               history(bot.messages);
-              return '已重刷一版新回复（可用 ◀ ▶ 切换对比）';
+              return res.stateWarning||'已重刷一版新回复（可用 ◀ ▶ 切换对比）';
             });
             const undoBtn=document.createElement('button');
             undoBtn.type='button';undoBtn.className='ac-act-btn';undoBtn.textContent='↩ 撤回本轮';
@@ -2349,56 +2412,43 @@ attachHeightObserver();
       sel.value=bot.activeSessionId||list[0].id;
       if(delBtn)delBtn.hidden=list.length<=1;
     }
+    async function changeSession(sessionAction,sessionId){
+      const target=bot,expectedSessionId=sessionOf(target);
+      const res=await call('chat',{id:target.id,expectedSessionId,sessionAction,sessionId});
+      if(target!==bot)throw Error('角色已切换');
+      bot.activeSessionId=res.activeSessionId;
+      bot.variables=res.variables||{};
+      bot.sessions=res.sessions;
+      bot.messages=res.messages||[];
+      bot.more=Boolean(res.more);
+      bot.greetingsCount=res.greetingsCount;
+      bot.greetingIndex=res.greetingIndex;
+      q('[data-earlier]').hidden=!bot.more;
+      renderSessionMenu();
+      rememberChat({...bot,messages:bot.messages});
+      history(bot.messages);
+      return res;
+    }
     if(q('[data-sessions]'))q('[data-sessions]').onchange=()=>{
       if(!bot)return;
       const sid=q('[data-sessions]').value;
       if(!sid||sid===bot.activeSessionId)return;
       run(async()=>{
-        const res=await call('chat',{id:bot.id,sessionAction:'switch',sessionId:sid});
-        bot.activeSessionId=res.activeSessionId;
-        bot.sessions=res.sessions;
-        bot.messages=res.messages||[];
-        bot.more=Boolean(res.more);
-        bot.greetingsCount=res.greetingsCount;
-        bot.greetingIndex=res.greetingIndex;
-        q('[data-earlier]').hidden=!bot.more;
-        renderSessionMenu();
-        rememberChat({...bot,messages:bot.messages});
-        history(bot.messages);
+        await changeSession('switch',sid);
         return '已切换会话';
       });
     };
     if(q('[data-new-session]'))q('[data-new-session]').onclick=()=>{
       if(!bot)return;
       run(async()=>{
-        const res=await call('chat',{id:bot.id,sessionAction:'new'});
-        bot.activeSessionId=res.activeSessionId;
-        bot.sessions=res.sessions;
-        bot.messages=res.messages||[];
-        bot.more=false;
-        bot.greetingsCount=res.greetingsCount;
-        bot.greetingIndex=res.greetingIndex;
-        q('[data-earlier]').hidden=true;
-        renderSessionMenu();
-        rememberChat({...bot,messages:bot.messages});
-        history(bot.messages);
+        const res=await changeSession('new');
         return res.greetingsCount>1?'已开启新会话，可点消息下方 ◀ ▶ 切换不同开场白':'已开启新会话（原会话已自动保留，随时可切回）';
       });
     };
     if(q('[data-del-session]'))q('[data-del-session]').onclick=()=>{
       if(!bot||!confirm('删除当前这个会话的聊天记录？（其他会话不受影响）'))return;
       run(async()=>{
-        const res=await call('chat',{id:bot.id,sessionAction:'delete',sessionId:bot.activeSessionId});
-        bot.activeSessionId=res.activeSessionId;
-        bot.sessions=res.sessions;
-        bot.messages=res.messages||[];
-        bot.more=Boolean(res.more);
-        bot.greetingsCount=res.greetingsCount;
-        bot.greetingIndex=res.greetingIndex;
-        q('[data-earlier]').hidden=!bot.more;
-        renderSessionMenu();
-        rememberChat({...bot,messages:bot.messages});
-        history(bot.messages);
+        await changeSession('delete',bot.activeSessionId);
         return '已删除该会话';
       });
     };
@@ -2625,6 +2675,42 @@ attachHeightObserver();
         r.readAsDataURL(new Blob([bytes],{type:'application/octet-stream'}));
       });
     }
+    // Keep the same import/relay, limits, world-book parser and sandbox as PNG cards.
+    // JSON exports lack cover art. Supply a local monogram, never fetch avatar URLs.
+    async function jsonCardPng(bytes){
+      if(bytes.length>24*1024*1024)throw Error('JSON 角色卡超过 24 MB，请精简后再导入。');
+      let obj;
+      try{obj=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}
+      catch{throw Error('无法读取 JSON，请从酒馆重新导出 UTF-8 角色卡。');}
+      const key=obj?.spec==='chara_card_v3'?'ccv3':obj?.spec==='chara_card_v2'?'chara':'';
+      const name=typeof obj?.data?.name==='string'?obj.data.name.trim():'';
+      if(!key||!name)throw Error('请选带角色名的 V2 / V3 角色卡。世界书或预设请在对应页面导入。');
+      const canvas=document.createElement('canvas');
+      canvas.width=canvas.height=192;
+      const ctx=canvas.getContext('2d');
+      ctx.fillStyle='#35334c';ctx.fillRect(0,0,192,192);
+      ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='600 100px sans-serif';
+      ctx.fillStyle='#ebe6ff';ctx.fillText(String.fromCodePoint(name.codePointAt(0)),96,100,166);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      if(!blob)throw Error('创建角色头像失败，请换用 PNG 角色卡。');
+      const cover=new Uint8Array(await blob.arrayBuffer());
+      const head=new TextEncoder().encode('iTXt'+key+'\0\0\0\0\0');
+      const chunk=new Uint8Array(8+head.length+bytes.length);
+      const view=new DataView(chunk.buffer);
+      view.setUint32(0,chunk.length-12);
+      chunk.set(head,4);chunk.set(bytes,4+head.length);
+      const table=Uint32Array.from({length:256},(_,x)=>{
+        for(let i=0;i<8;i++)x=(x>>>1)^((x&1)?0xedb88320:0);
+        return x;
+      });
+      let crc=0xffffffff;
+      for(let i=4;i<chunk.length-4;i++){
+        crc=table[(crc^chunk[i])&255]^(crc>>>8);
+        if(i%1048576===0)await new Promise(resolve=>setTimeout(resolve,0));
+      }
+      view.setUint32(chunk.length-4,crc^0xffffffff);
+      return new Blob([cover.subarray(0,33),chunk,cover.subarray(33)]);
+    }
     function dedupePngCardChunks(bytes){
       if(!bytes||bytes.length<33)return bytes;
       const sig=[137,80,78,71,13,10,26,10];
@@ -2669,8 +2755,8 @@ attachHeightObserver();
       return out;
     }
     const load=f=>busy?(queuedFile=f):run(async()=>{
-      if(!f || (!/\.png$/i.test(f.name)&&f.type!=='image/png') || f.size>32*1024*1024)throw new Error('请选择 32 MB 内的 PNG 角色卡');
-      status.textContent='正在读取并解析 PNG 角色卡，请稍候…';
+      if(!f||!f.size||f.size>32*1024*1024)throw Error('请选择 32 MB 内的 PNG 或 24 MB 内的 JSON 角色卡。');
+      status.textContent='正在读取角色卡…';
       // A minimized window or a throttled WebView may stop producing frames.
       await new Promise(resolve=>{
         const frame=requestAnimationFrame(()=>{clearTimeout(timer);resolve()});
@@ -2678,7 +2764,12 @@ attachHeightObserver();
       });
       check();
       const buf=await f.arrayBuffer();
-      const png=await bytesToBase64(dedupePngCardChunks(new Uint8Array(buf)));
+      const bytes=new Uint8Array(buf);
+      const isPng=bytes[0]===137&&bytes[1]===80&&bytes[2]===78&&bytes[3]===71;
+      if(!isPng&&!/\.json$/i.test(f.name)&&f.type!=='application/json'&&!/^\s*\{/.test(new TextDecoder().decode(bytes.subarray(0,128)))){
+        throw Error('未识别角色卡，请选择 PNG 原图或酒馆导出的 JSON。');
+      }
+      const png=await bytesToBase64(isPng?dedupePngCardChunks(bytes):await jsonCardPng(bytes));
       status.textContent='正在写入本机角色与世界书索引…';
       const data=await call('import',{png,view:'settings',importLore:q('[data-lore]').checked});
       await refresh(data.bot);
@@ -2689,7 +2780,7 @@ attachHeightObserver();
     if(q('[data-chub-entry]'))q('[data-chub-entry]').hidden=remote();
     if(remote()){
       if(q('[data-api-form]'))q('[data-api-form]').hidden=true;
-      q('.ac-card-library small:last-child').textContent='通过同账号连接电脑。请使用原始 PNG，角色和对话保存在电脑。';
+      q('.ac-card-library small:last-child').textContent='通过同账号连接电脑。请使用原始 PNG 或 JSON，角色和对话保存在电脑。';
     }
     if(q('[data-game-fs]'))q('[data-game-fs]').onclick=()=>enterGameFullscreen();
     q('[data-close]').onclick=()=>{
@@ -2815,30 +2906,28 @@ attachHeightObserver();
     function buildSaveSig(){
       if(!bot?.id)return '';
       const msgs=Array.isArray(bot.messages)?bot.messages:[];
-      const st=readCardStorage(bot.id);
-      let varsLen=0;
-      try{varsLen=JSON.stringify(bot.variables||{}).length;}catch{}
-      let stLen=0;
-      try{stLen=JSON.stringify(st).length;}catch{}
-      return `${bot.id}|${msgs.length}|${msgs.at(-1)?.content?.slice(-64)||''}|${varsLen}|${stLen}`;
+      // HP 95 → 94, a same-length edit, or switching to an identical opening still matters.
+      return JSON.stringify([bot.id,sessionOf(bot),msgs.length,msgs.at(-1)?.content,
+        msgs.at(-1)?.swipeIndex,bot.variables,readCardStorage(bot.id)]);
     }
     let lastAutoSaveSig='',autoSaving=false;
     async function performAutoSave(){
       if(autoSaving||isStashed||!alive()||!bot?.id||busy||document.hidden||inFlightChats.has(bot.id))return;
-      if(bot.autoSave===false)return;
+      if(bot.autoSave===false||variableWrites.has(bot.id)||bot.pending)return;
       const sig=buildSaveSig();
       if(!sig||sig===lastAutoSaveSig)return;
       autoSaving=true;
       const targetId=bot.id;
       try{
-        await request('saves',{id:targetId,op:'save',kind:'auto',cardStorage:readCardStorage(targetId)});
-        if(bot?.id===targetId){
+        const expectedSessionId=sessionOf(bot);
+        await request('saves',{id:targetId,expectedSessionId,op:'save',kind:'auto',cardStorage:readCardStorage(targetId)});
+        if(bot?.id===targetId&&sessionOf(bot)===expectedSessionId){
           lastAutoSaveSig=sig;
           const now=new Date();
           const hh=String(now.getHours()).padStart(2,'0'),mm=String(now.getMinutes()).padStart(2,'0');
           status.textContent=`💾 已自动存档（${hh}:${mm}）`;
         }
-      }catch{}finally{autoSaving=false;}
+      }catch{if(bot?.id===targetId)status.textContent='自动存档失败，请检查连接后手动存档。';}finally{autoSaving=false;}
     }
     function openSavesModal(){
       if(!bot?.id)return;
@@ -2915,7 +3004,9 @@ attachHeightObserver();
                 try{await call('chat',{id:targetId,abort:true,turnId:pending.turnId});}catch{}
               }
               const wasFs=Boolean(gameFs);
-              const res=await call('saves',{id:targetId,op:'load',slotId:s.id});
+              const expectedSessionId=sessionOf(bot);
+              await flushVariables(targetId);
+              const res=await call('saves',{id:targetId,expectedSessionId,op:'load',slotId:s.id});
               if(res.cardStorage&&typeof res.cardStorage==='object'){
                 try{
                   if(Object.keys(res.cardStorage).length)localStorage.setItem('ac_card_store_'+targetId,JSON.stringify(res.cardStorage));
@@ -2935,7 +3026,7 @@ attachHeightObserver();
                 q('[data-earlier]').hidden=!bot.more;
                 renderSessionMenu();
                 rememberChat({...bot,messages:bot.messages});
-                history(bot.messages);
+                history(bot.messages,{restore:true});
                 if(wasFs){
                   const restoredStage=pickFullscreenWrap();
                   if(restoredStage)enterGameFullscreen(restoredStage);
@@ -2974,9 +3065,12 @@ attachHeightObserver();
         btn.disabled=true;btn.textContent='保存中…';
         mq('[data-saves-status]').textContent='正在写入存档…';
         try{
-          const res=await call('saves',{id:targetId,op:'save',kind:'manual',name:note,cardStorage:readCardStorage(targetId)});
+          const expectedSessionId=sessionOf(bot);
+          await flushVariables(targetId);
+          const sig=buildSaveSig();
+          const res=await call('saves',{id:targetId,expectedSessionId,op:'save',kind:'manual',name:note,cardStorage:readCardStorage(targetId)});
           mq('[data-save-note]').value='';
-          lastAutoSaveSig=buildSaveSig();
+          lastAutoSaveSig=sig;
           renderList(res.saves||[]);
           mq('[data-saves-status]').textContent=`✅ 已保存「${res.saved?.name||'手动存档'}」`;
           status.textContent=`💾 已手动存档「${res.saved?.name||'手动存档'}」`;
@@ -4028,7 +4122,7 @@ attachHeightObserver();
     e.preventDefault();e.stopPropagation();
     if(type==='drop'){
       e.target.closest('#add-bot-dialog')?.close();
-      open(files.find(f=>/\.png$/i.test(f.name)) || files[0]);
+      open(files.find(f=>/\.png$/i.test(f.name)) || files.find(f=>/\.json$/i.test(f.name)) || files[0]);
     }
   },true);
 })();

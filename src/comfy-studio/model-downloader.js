@@ -425,6 +425,13 @@ function collectPartFiles(modelsDir) {
   return found;
 }
 
+export function scanPartCaches(comfyDir, comfyModelsDir) {
+  const root = resolvePrimaryModelsRoot({ comfyDir, comfyModelsDir });
+  if (!root.ok) return [];
+  return collectPartFiles(root.modelsDir).filter(p => !p.isMeta)
+    .map(({ name, subdir, sizeBytes, updatedAt }) => ({ name, subdir, sizeBytes, updatedAt }));
+}
+
 export function createModelDownloader({
   dataDir,
   getComfyDir,
@@ -531,12 +538,10 @@ export function createModelDownloader({
     return r.ok ? r.modelsDir : '';
   }
 
-  function listState({ isLocal = true } = {}) {
-    const modelsDir = getResolvedModelsDirSafe();
-    const partCaches = isLocal && modelsDir ? collectPartFiles(modelsDir).filter((x) => !x.isMeta) : [];
+  function listState({ isLocal = true, partCaches } = {}) {
     return {
       tasks: tasks.slice(-30).reverse().map((t) => sanitizeTaskForViewer(t, isLocal)),
-      partCaches: partCaches.map((p) => ({ name: p.name, subdir: p.subdir, sizeBytes: p.sizeBytes, updatedAt: p.updatedAt })),
+      partCaches: isLocal ? (partCaches ?? scanPartCaches(getComfyDir?.(), getComfyModelsDir?.())) : [],
     };
   }
 

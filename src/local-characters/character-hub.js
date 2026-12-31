@@ -195,16 +195,15 @@ const publicCloud=bot=>bot?.cloud?.endpoint&&bot?.cloud?.model
   : null;
 const UNSAFE_VAR_KEYS=new Set(['__proto__','constructor','prototype']);
 function sanitizeVarObject(val,depth=0){
-  if(depth>12||val==null)return val??null;
-  if(typeof val==='string')return val.slice(0,256000);
+  if(depth>48)fail('角色状态层级过深，原进度已保留。请精简嵌套数据后重试。');
+  if(val==null)return null;
+  if(typeof val==='string')return val;
   if(typeof val==='number')return Number.isFinite(val)?val:0;
   if(typeof val==='boolean')return val;
-  if(Array.isArray(val))return val.slice(0,256).map(x=>sanitizeVarObject(x,depth+1));
+  if(Array.isArray(val))return val.map(x=>sanitizeVarObject(x,depth+1));
   if(typeof val==='object'){
     const out={};
-    let n=0;
     for(const [k,v] of Object.entries(val)){
-      if(++n>256)break;
       if(!k||UNSAFE_VAR_KEYS.has(k))continue;
       out[k]=sanitizeVarObject(v,depth+1);
     }
@@ -284,11 +283,11 @@ function applyJsonPatchOp(root,item){
     const val=sanitizeVarObject(item.value);
     if(Array.isArray(cur)){
       if(last==='-'){
-        if(cur.length<256)cur.push(val);
+        cur.push(val);
         return true;
       }
       const idx=Number(last);
-      if(!Number.isInteger(idx)||idx<0||idx>cur.length||idx>=256)return false;
+      if(!Number.isInteger(idx)||idx<0||idx>cur.length)return false;
       if(op==='add'&&idx<cur.length)cur.splice(idx,0,val);
       else cur[idx]=val;
       return true;
@@ -469,7 +468,7 @@ export function applyMvuVariableUpdates(baseVars,replyText){
       }else if((op=/^_\.insert\(\s*['"]([^'"]+)['"]\s*,\s*([\s\S]+?)\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
         const cur=getVarByPath(next,op[1]);
         const arr=Array.isArray(cur)?cur.slice():[];
-        if(arr.length<256)arr.push(sanitizeVarObject(parseMvuValue(op[2])));
+        arr.push(sanitizeVarObject(parseMvuValue(op[2])));
         setVarByPath(next,op[1],arr);
         changed=true;
       }else if((op=/^_\.remove\(\s*['"]([^'"]+)['"]\s*,\s*([\s\S]+?)\s*\)\s*;?(?:\s*\/\/.*)?$/.exec(s))){
@@ -500,7 +499,7 @@ export function applyMvuVariableUpdates(baseVars,replyText){
   }
   if(!changed)return null;
   reconcileMvuLevelUp(baseVars,next);
-  if(JSON.stringify(next).length>1024*1024)return null;
+  if(JSON.stringify(next).length>1024*1024)fail('角色状态过大，已保留原进度。请精简记录后重试。');
   return next;
 }
 const displayRegexScripts=bot=>Array.isArray(bot?.regex_scripts)
@@ -783,6 +782,7 @@ function assertSafeCloudEndpoint(endpoint){
 
 export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=null,modelVault=null,comfyOutputs=null,fetchImpl=globalThis.fetch,cloudOnly=false}) {
   const active=new Map();
+  const rawTurns=new Set();
   const pendingTurns=new Map();
   const autoExtractInFlight=new Set();
   // Bound prefix-order hints by active card and session.
@@ -908,6 +908,8 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   const save=(owner,b)=>{
     if (Array.isArray(b.sessions) && b.sessions.length) {
       const cur = ensureSessions(b);
+      // Only inactive sessions carry a snapshot. The active state stays at the legacy top-level key.
+      delete cur.variables;
       cur.messages = Array.isArray(b.messages) ? b.messages : [];
       cur.updatedAt = b.updatedAt || Date.now();
     }
@@ -1232,14 +1234,28 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
 
   async function chat(owner,input,allowed=()=>true,opts={}) {
     const onDelta=typeof opts?.onDelta==='function'?opts.onDelta:null;
-    const chatTimeoutMs=input?.rawGenerate===true?300000:130000;
+    // Keep the whole turn inside the mobile relay deadline, but allow for a cold model.
+    const chatTimeoutMs=input?.rawGenerate===true?300000:240000;
     const runTurn=async signal=>{
       const bot=load(owner,input.id);
+      if(input.expectedSessionId && input.expectedSessionId!==(bot.activeSessionId||'s_main')){
+        fail('另一台设备已切换会话，请刷新并确认当前进度后再操作。',409);
+      }
+      if(input.rawGenerate===true&&(input.setVariables||input.sessionAction||input.swipe!=null||input.undo===true)){
+        fail('辅助生成不能同时修改角色进度',400);
+      }
       // 0) 多会话管理（开新会话 / 切换老会话 / 删除会话）
       if(typeof input.sessionAction==='string'&&input.sessionAction){
         const act=input.sessionAction;
         const cur=ensureSessions(bot);
         cur.messages=Array.isArray(bot.messages)?bot.messages:[];
+        const activate=(session)=>{
+          if(session===cur)return;
+          cur.variables=bot.variables||{};
+          bot.variables=session.variables||{};
+          bot.activeSessionId=session.id;
+          bot.messages=Array.isArray(session.messages)?session.messages:[];
+        };
         const lines=openings(bot);
         if(act==='new'){
           if(bot.sessions.length>=24)fail('单个角色最多保留 24 个历史会话，请先删除不需要的会话',409);
@@ -1252,49 +1268,48 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             messages:lines[gIdx]?[{role:'assistant',content:lines[gIdx]}]:[],
           };
           bot.sessions.unshift(newSess);
-          bot.activeSessionId=sid;
-          bot.messages=newSess.messages;
+          activate(newSess);
           bot.updatedAt=Date.now();
           if(!allowed())fail('授权已失效',403);
           save(owner,bot);
-          return {ok:true,activeSessionId:sid,sessions:sessionSummaries(bot),messages:bot.messages,more:false,greetingsCount:lines.length,greetingIndex:gIdx};
+          return {ok:true,variables:bot.variables||{},activeSessionId:sid,sessions:sessionSummaries(bot),messages:bot.messages,more:false,greetingsCount:lines.length,greetingIndex:gIdx};
         }
         if(act==='switch'){
           const target=bot.sessions.find((s)=>s&&s.id===input.sessionId);
           if(!target)fail('找不到目标会话',404);
-          bot.activeSessionId=target.id;
-          bot.messages=Array.isArray(target.messages)?target.messages:[];
+          activate(target);
           const gIdx=bot.messages.length===1&&bot.messages[0]?.role==='assistant'?Math.max(0,lines.indexOf(bot.messages[0].content)):0;
           bot.updatedAt=Date.now();
           if(!allowed())fail('授权已失效',403);
           save(owner,bot);
-          return {ok:true,activeSessionId:target.id,sessions:sessionSummaries(bot),messages:bot.messages.slice(-16),more:bot.messages.length>16,greetingsCount:lines.length,greetingIndex:gIdx};
+          return {ok:true,variables:bot.variables||{},activeSessionId:target.id,sessions:sessionSummaries(bot),messages:bot.messages.slice(-16),more:bot.messages.length>16,greetingsCount:lines.length,greetingIndex:gIdx};
         }
         if(act==='delete'){
           const sid=String(input.sessionId||bot.activeSessionId||'');
+          if(!bot.sessions.some(s=>s?.id===sid))fail('找不到目标会话',404);
           if(bot.sessions.length<=1){
+            bot.variables={};
             const only=bot.sessions[0];
             only.messages=lines[0]?[{role:'assistant',content:lines[0]}]:[];
             only.updatedAt=Date.now();
             bot.messages=only.messages;
           }else{
             bot.sessions=bot.sessions.filter((s)=>s&&s.id!==sid);
-            if(!bot.sessions.some((s)=>s.id===bot.activeSessionId))bot.activeSessionId=bot.sessions[0].id;
-            const nextCur=ensureSessions(bot);
-            bot.messages=Array.isArray(nextCur.messages)?nextCur.messages:[];
+            if(cur.id===sid)activate(bot.sessions[0]);
           }
           const gIdx=bot.messages.length===1&&bot.messages[0]?.role==='assistant'?Math.max(0,lines.indexOf(bot.messages[0].content)):0;
           bot.updatedAt=Date.now();
           if(!allowed())fail('授权已失效',403);
           save(owner,bot);
-          return {ok:true,activeSessionId:bot.activeSessionId,sessions:sessionSummaries(bot),messages:bot.messages.slice(-16),more:bot.messages.length>16,greetingsCount:lines.length,greetingIndex:gIdx};
+          return {ok:true,variables:bot.variables||{},activeSessionId:bot.activeSessionId,sessions:sessionSummaries(bot),messages:bot.messages.slice(-16),more:bot.messages.length>16,greetingsCount:lines.length,greetingIndex:gIdx};
         }
         fail('未知会话操作');
       }
       // 0b) MVU 变量状态持久化（前端卡 Mvu.replaceMvuData / replaceVariables 写入）
       if(input.setVariables&&typeof input.setVariables==='object'&&!Array.isArray(input.setVariables)){
+        // Bound the complete snapshot, never silently discard inventory entries past #256.
         const cleanVars=sanitizeVarObject(input.setVariables)||{};
-        if(JSON.stringify(cleanVars).length>256*1024)fail('变量状态超过 256 KB 上限',400);
+        if(JSON.stringify(cleanVars).length>256*1024)fail('角色状态过大，原进度已保留。请精简背包或记录后重试。',400);
         bot.variables=cleanVars;
         bot.updatedAt=Date.now();
         if(!allowed())fail('授权已失效',403);
@@ -1760,7 +1775,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           temperature:effTemp,topP:effTopP,minP:effMinP,repeatPenalty:effRepeatPenalty,signal,onDelta:trackDelta
         })
           .catch((err)=>{
-            if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时（超过 120 秒），可换轻量模型或精简上下文后重试',504);
+            if(err?.name==='TimeoutError'||err?.name==='AbortError')fail('本机模型响应超时，可换轻量模型或精简上下文后重试',504);
             if(err?.httpStatus)fail(`本机模型返回错误（HTTP ${err.httpStatus}），请检查模型名和算力中枢状态`,502);
             fail('未收到本机模型回复，请确认算力中枢中对应模型已启动，或在顶部切换其他模型/云端模型',502);
           });
@@ -1778,8 +1793,11 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         answer.image=Number(tag[1]);
         answer.content=answer.content.slice(0,tag.index).trim()||bot.galleryNames[answer.image-1];
       }
-      const nextVars=applyMvuVariableUpdates(bot.variables,answer.content);
+      let nextVars,stateWarning;
+      try{nextVars=applyMvuVariableUpdates(bot.variables,answer.content);}
+      catch(e){if(!(e instanceof CharacterError))throw e;stateWarning=e.message;}
       if(nextVars)bot.variables=nextVars;
+      const stateResult=nextVars?{variables:nextVars}:stateWarning?{stateWarning}:{};
       bot.updatedAt=Date.now();
       if(isRegen&&prevAssistant){
         const existingSwipes=Array.isArray(prevAssistant.swipes)&&prevAssistant.swipes.length
@@ -1791,7 +1809,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         answer.swipeIndex=trimmedSwipes.length-1;
         bot.messages[bot.messages.length-1]=answer;
         save(owner,bot);
-        return {ok:true,messages:bot.messages.slice(-16),more:bot.messages.length>16,regenerated:true,hitCount,...(cacheUsage?{cacheUsage}:{})};
+        return {ok:true,messages:bot.messages.slice(-16),more:bot.messages.length>16,regenerated:true,hitCount,...stateResult,...(cacheUsage?{cacheUsage}:{})};
       }
       bot.messages.push(turn,answer);
       while(bot.messages.length>64)bot.messages.splice(0,4);
@@ -1814,13 +1832,18 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           queueNotepad(owner,bot,fileKey,memStore);
         }
       }catch{}
-      return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(cacheUsage?{cacheUsage}:{}),...(nextVars?{variables:nextVars}:{})};
+      return {ok:true,messages:input.view==='chat'?bot.messages.slice(-2):bot.messages,delta:input.view==='chat',hitCount,...(cacheUsage?{cacheUsage}:{}),...stateResult};
       } finally {
         if(!isRawGenerate)pendingTurns.delete(fileKey);
       }
     };
     // rawGenerate 为前端卡只读辅助生成（不改消息/变量），不占 exclusive 排他锁，避免开局页同时存变量撞 409
-    if(input?.rawGenerate===true)return runTurn(AbortSignal.timeout(chatTimeoutMs));
+    if(input?.rawGenerate===true){
+      const ctrl=new AbortController();
+      rawTurns.add(ctrl);
+      try{return await runTurn(AbortSignal.any([ctrl.signal,AbortSignal.timeout(chatTimeoutMs)]));}
+      finally{rawTurns.delete(ctrl);}
+    }
     return exclusive(owner,input.id,runTurn,chatTimeoutMs);
   }
 
@@ -2592,6 +2615,9 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     }
     return exclusive(owner, id, async () => {
       const bot = load(owner, id);
+      if(input.expectedSessionId && input.expectedSessionId!==(bot.activeSessionId||'s_main')){
+        fail('另一台设备已切换会话，请刷新并确认当前进度后再存档或读档。',409);
+      }
       let list = readSaves();
       if (op === 'save') {
         const kind = input.kind === 'auto' ? 'auto' : 'manual';
@@ -2630,20 +2656,12 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         const slotId = String(input.slotId || '');
         const slot = list.find((s) => s && String(s.id) === slotId);
         if (!slot) fail('找不到指定的存档槽位', 404);
+        if(slot.activeSessionId!==bot.activeSessionId && bot.sessions?.some(s=>s?.id===slot.activeSessionId)){
+          ensureSessions(bot).variables=bot.variables||{};
+          bot.activeSessionId=slot.activeSessionId;
+        }
         bot.messages = Array.isArray(slot.messages) ? cloneSafe(slot.messages, []) : [];
         bot.variables = slot.variables && typeof slot.variables === 'object' ? cloneSafe(slot.variables, {}) : {};
-        if (slot.activeSessionId && Array.isArray(bot.sessions) && bot.sessions.some((s) => s && s.id === slot.activeSessionId)) {
-          bot.activeSessionId = slot.activeSessionId;
-        }
-        if (Array.isArray(bot.sessions)) {
-          const activeSid = bot.activeSessionId || 's_main';
-          const sess = bot.sessions.find((s) => s && s.id === activeSid);
-          if (sess) {
-            sess.messages = cloneSafe(bot.messages, []);
-            sess.variables = cloneSafe(bot.variables, {});
-            sess.updatedAt = Date.now();
-          }
-        }
         // 清理残留的未完成生成状态，确保读档后时间线绝对干净
         pendingTurns.delete(fileKey);
         bot.updatedAt = Date.now();
@@ -2832,5 +2850,5 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
     return { ok: true, id, bot: summary(nextBot), cloudOnly: Boolean(cloudOnly) };
   }
 
-  return {overview,detail,avatar,smallAvatar,attach,setModel,probeModels,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,presetsOp,exportSyncBundle,importSyncBundle,abort,remove,cloudOnly:Boolean(cloudOnly),dispose(){stateProfiles.clear();for(const key of notepadJobs.keys())cancelNotepad(key);for(const c of active.values())c.abort();}};
+  return {overview,detail,avatar,smallAvatar,attach,setModel,probeModels,importPng,importFromChub,searchCommunity,translate,chat,memoryOp,galleryOp,savesOp,presetsOp,exportSyncBundle,importSyncBundle,abort,remove,cloudOnly:Boolean(cloudOnly),dispose(){stateProfiles.clear();for(const key of notepadJobs.keys())cancelNotepad(key);for(const c of active.values())c.abort();for(const c of rawTurns)c.abort();rawTurns.clear();}};
 }

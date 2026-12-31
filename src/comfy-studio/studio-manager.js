@@ -10,6 +10,7 @@ import { LoraTrainer } from './lora-trainer.js';
 
 import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import { Worker } from 'node:worker_threads';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -1512,6 +1513,7 @@ async function polishForStudio(ownerId,wf,input) {
           swipe:input.swipe,
           forceZh:input.forceZh===true,
           ...(input.storyGuide!==undefined?{storyGuide:Boolean(input.storyGuide)}:{}),
+          ...(typeof input.expectedSessionId==='string'?{expectedSessionId:input.expectedSessionId}:{}),
           ...(input.sessionAction?{sessionAction:input.sessionAction,sessionId:input.sessionId,title:input.title}:{}),
           ...(input.setVariables&&typeof input.setVariables==='object'&&!Array.isArray(input.setVariables)?{setVariables:input.setVariables}:{}),
           ...(input.rawGenerate===true?{rawGenerate:true,messages:input.messages,prompt:input.prompt}:{}),
@@ -3240,6 +3242,10 @@ async function polishForStudio(ownerId,wf,input) {
   }
 
   function invalidateInventoryCaches() {
+    inventoryRevision += 1;
+    for (const stop of scanStops) stop();
+    partSnapshot = null;
+    cachedInventoryObjRef = cachedInventoryDiskRef = null;
     cachedObjectInfo = null;
     cachedObjectInfoAt = 0;
     cachedDiskScan = null;
@@ -3251,6 +3257,7 @@ async function polishForStudio(ownerId,wf,input) {
   let endpointGeneration = 1;
   function invalidateEndpointCaches() {
     endpointGeneration += 1;
+    cachedHardwareAt = 0;
     invalidateInventoryCaches();
   }
 
@@ -3643,80 +3650,114 @@ async function polishForStudio(ownerId,wf,input) {
   let cachedHardware = null;
   let cachedHardwareAt = 0;
   let pendingInspectEnv = null;
+  let inventoryRevision = 0;
+  const scanStops = new Set();
+  let partSnapshot = null;
+  async function downloadState(isLocal, refresh = false) {
+    if (!isLocal || disposed || (!config.comfyDir && !config.comfyModelsDir)) {
+      return modelDownloader.listState({ isLocal, partCaches: [] });
+    }
+    const rev = inventoryRevision;
+    if (!partSnapshot || refresh || Date.now() - partSnapshot.at > 10_000) {
+      partSnapshot = { at: Date.now(), pending: scanOffThread(config.comfyDir, config.comfyModelsDir, true) };
+    }
+    const result = await partSnapshot.pending;
+    return modelDownloader.listState({ isLocal, partCaches: rev === inventoryRevision ? result?.parts || [] : [] });
+  }
 
-  async function inspectEnvironment({ refreshObjectInfo = false } = {}) {
-    if (!refreshObjectInfo && pendingInspectEnv) {
-      return pendingInspectEnv;
+  // Reuse the scanner's realpath checks without doing recursive I/O on Electron's main thread.
+  function scanOffThread(comfyDir, extraModelsDir, partsOnly = false) {
+    if (!comfyDir && !extraModelsDir) return Promise.resolve({ models: scanLocalComfyDir(''), parts: [] });
+    return new Promise((resolve) => {
+      let worker, timer, settled = false;
+      const stop = () => finish(null);
+      function finish(result) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        scanStops.delete(stop);
+        if (!result) worker?.terminate().catch(() => {});
+        resolve(result);
+      }
+      try {
+        worker = new Worker(new URL('./model-scan-worker.js', import.meta.url), {
+          workerData: { comfyDir, extraModelsDir, partsOnly }, execArgv: [],
+        });
+        scanStops.add(stop);
+        worker.once('message', finish);
+        worker.once('error', stop);
+        worker.once('exit', stop);
+        timer = setTimeout(stop, 10_000);
+      } catch { stop(); }
+    });
+  }
+
+  async function inspectEnvironment({ refreshObjectInfo = false, retries = 2 } = {}) {
+    if (disposed) throw new Error('创作台已关闭');
+    const revision = inventoryRevision;
+    if (pendingInspectEnv?.revision === revision) {
+      if (!refreshObjectInfo || pendingInspectEnv.fresh) return pendingInspectEnv.run;
+      // A forced refresh must not inherit an earlier cached result, or race its writes.
+      await pendingInspectEnv.run.catch(() => {});
+      return inspectEnvironment({ refreshObjectInfo, retries });
     }
     const run = (async () => {
       const gen = endpointGeneration;
-      const client = comfyClientFactory(config.comfyUrl);
-      const health = await client.health();
-      const now = Date.now();
-      let objectInfo = null;
-      if (health.online) {
-        const cacheValid = !refreshObjectInfo && cachedObjectInfo && (now - cachedObjectInfoAt < 60_000);
-        if (cacheValid) {
-          objectInfo = cachedObjectInfo;
-        } else {
-          try {
-            objectInfo = await client.getObjectInfo();
-            if (gen === endpointGeneration) {
-              cachedObjectInfo = objectInfo;
-              cachedObjectInfoAt = Date.now();
-            }
-          } catch {
-            objectInfo = gen === endpointGeneration ? cachedObjectInfo : null;
-          }
-        }
-      }
       const targetDir = String(config.comfyDir || '');
       const extraModelsDir = String(config.comfyModelsDir || '');
-      const scanCacheKey = `${gen}||${targetDir}||${extraModelsDir}`;
-      const diskCacheValid = !refreshObjectInfo && cachedDiskScan && cachedDiskScanDir === scanCacheKey && (now - cachedDiskScanAt < 30_000);
-      const diskScan = diskCacheValid
-        ? cachedDiskScan
-        : ((() => {
-          const scanned = (targetDir || extraModelsDir) ? scanLocalComfyDir(targetDir, { extraModelsDir }) : scanLocalComfyDir('');
-          if (gen === endpointGeneration) {
-            cachedDiskScan = scanned;
-            cachedDiskScanDir = scanCacheKey;
-            cachedDiskScanAt = now;
-          }
-          return scanned;
-        })());
-      const invValid = !refreshObjectInfo
-        && cachedInventory
-        && cachedInventoryKey === scanCacheKey
-        && cachedInventoryObjRef === objectInfo
-        && cachedInventoryDiskRef === diskScan;
-      const inventory = invValid
-        ? cachedInventory
-        : (() => {
-            const built = buildInventory({ comfyDir: config.comfyDir, objectInfo, diskScan });
-            if (gen === endpointGeneration) {
-              cachedInventory = built;
-              cachedInventoryKey = scanCacheKey;
-              cachedInventoryObjRef = objectInfo;
-              cachedInventoryDiskRef = diskScan;
-            }
-            return built;
-          })();
-      const hwCacheValid = !refreshObjectInfo && cachedHardware && (now - cachedHardwareAt < 15_000);
-      const hardware = hwCacheValid
-        ? cachedHardware
-        : (cachedHardware = await hardwareProfiler({ comfySystemStats: health.systemStats || null }), cachedHardwareAt = Date.now(), cachedHardware);
-      return { client, health, objectInfo, inventory, hardware };
-    })();
-    if (!refreshObjectInfo) {
-      pendingInspectEnv = run;
-      try {
-        return await run;
-      } finally {
-        if (pendingInspectEnv === run) pendingInspectEnv = null;
+      const scanCacheKey = JSON.stringify([gen, targetDir, extraModelsDir]);
+      const previous = cachedDiskScanDir === scanCacheKey ? cachedDiskScan : null;
+      const reuse = !refreshObjectInfo && previous && Date.now() - cachedDiskScanAt < 30_000;
+      const client = comfyClientFactory(config.comfyUrl);
+      let disk = previous;
+      if (!reuse) {
+        const pending = scanOffThread(targetDir, extraModelsDir);
+        partSnapshot = { at: Date.now(), pending };
+        disk = pending.then(result => result?.models);
       }
-    }
-    return run;
+      const health = await client.health();
+      const now = Date.now();
+      const needsInfo = health.online && (refreshObjectInfo || !cachedObjectInfo || now - cachedObjectInfoAt >= 60_000);
+      const needsHardware = refreshObjectInfo || !cachedHardware || now - cachedHardwareAt >= 15_000;
+      const [scanned, info, profile] = await Promise.all([
+        disk,
+        needsInfo ? Promise.resolve().then(() => client.getObjectInfo()).catch(() => null) : cachedObjectInfo,
+        needsHardware ? hardwareProfiler({ comfySystemStats: health.systemStats || null }) : cachedHardware,
+      ]);
+      if (disposed) throw new Error('创作台已关闭');
+      if (revision !== inventoryRevision) {
+        if (!retries) throw new Error('模型目录正在更新，请稍后刷新创作台');
+        return inspectEnvironment({ refreshObjectInfo, retries: retries - 1 });
+      }
+      if (needsInfo && info) {
+        cachedObjectInfo = info;
+        cachedObjectInfoAt = Date.now();
+      }
+      if (needsHardware) {
+        cachedHardware = profile;
+        cachedHardwareAt = Date.now();
+      }
+      if (!reuse && scanned) {
+        cachedDiskScan = scanned;
+        cachedDiskScanDir = scanCacheKey;
+        cachedDiskScanAt = Date.now();
+      }
+      const objectInfo = health.online ? cachedObjectInfo : null;
+      const diskScan = scanned || previous || scanLocalComfyDir('');
+      if (!cachedInventory || cachedInventoryKey !== scanCacheKey ||
+          cachedInventoryObjRef !== objectInfo || cachedInventoryDiskRef !== diskScan) {
+        cachedInventory = buildInventory({ comfyDir: targetDir, objectInfo, diskScan });
+        cachedInventoryKey = scanCacheKey;
+        cachedInventoryObjRef = objectInfo;
+        cachedInventoryDiskRef = diskScan;
+      }
+      const hardware = scanned ? profile : { ...profile, warnings: [...(profile?.warnings || []),
+        '没能读完本地模型目录，模型列表可能不完整。请检查磁盘连接后点刷新。'] };
+      return { client, health, objectInfo, inventory: cachedInventory, hardware, revision };
+    })();
+    pendingInspectEnv = { revision, fresh: refreshObjectInfo, run };
+    try { return await run; }
+    finally { if (pendingInspectEnv?.run === run) pendingInspectEnv = null; }
   }
 
   function findOwnerWorkflow(ownerId, workflowId) {
@@ -4752,9 +4793,9 @@ async function polishForStudio(ownerId,wf,input) {
       if (disposed) return;
       const cachedInitial = queueItem?.initialEnv;
       let env = null;
-      if (cachedInitial?.client && cachedInitial.objectInfo && (Date.now() - (cachedInitial.inspectedAt || 0)) < 2500) {
+      if (cachedInitial?.revision === inventoryRevision && cachedInitial.client && cachedInitial.objectInfo && (Date.now() - (cachedInitial.inspectedAt || 0)) < 2500) {
         const liveHealth = await cachedInitial.client.health();
-        if (liveHealth?.online) {
+        if (liveHealth?.online && cachedInitial.revision === inventoryRevision) {
           env = { ...cachedInitial, health: liveHealth };
         }
       }
@@ -7153,7 +7194,7 @@ async function polishForStudio(ownerId,wf,input) {
           config: sanitizeConfigForViewer(config, isLocal),
           health: { online: env.health.online, baseUrl: env.health.baseUrl, latencyMs: env.health.latencyMs, error: env.health.error || '' },
           runtime: processManager.sanitizeRuntimeForViewer(await processManager.getStatus({ health: env.health }), isLocal),
-          downloads: modelDownloader.listState({ isLocal }),
+          downloads: await downloadState(isLocal),
           hardware: env.hardware,
           inventory: summarizeInventoryForLlm(env.inventory),
           catalog,
@@ -7373,7 +7414,7 @@ async function polishForStudio(ownerId,wf,input) {
       }
 
       if (route === '/api/collab/comfy/downloads' && req.method === 'GET') {
-        json(res, 200, { ok: true, ...modelDownloader.listState({ isLocal }), mirror: config.downloadMirror });
+        json(res, 200, { ok: true, ...await downloadState(isLocal), mirror: config.downloadMirror });
         return true;
       }
 
@@ -7387,7 +7428,7 @@ async function polishForStudio(ownerId,wf,input) {
           slots: Array.isArray(input?.slots) ? input.slots : [],
           mirror: typeof input?.mirror === 'string' ? input.mirror : config.downloadMirror,
         });
-        json(res, 202, { ok: true, tasks: createdTasks, ...modelDownloader.listState({ isLocal }) });
+        json(res, 202, { ok: true, tasks: createdTasks, ...await downloadState(isLocal, true) });
         return true;
       }
 
@@ -7902,7 +7943,7 @@ async function polishForStudio(ownerId,wf,input) {
           slots: ['polisher'],
           mirror: typeof input?.mirror === 'string' ? input.mirror : config.downloadMirror,
         });
-        json(res, 202, { ok: true, tasks: createdTasks, ...modelDownloader.listState({ isLocal }) });
+        json(res, 202, { ok: true, tasks: createdTasks, ...await downloadState(isLocal, true) });
         return true;
       }
 
@@ -7915,7 +7956,7 @@ async function polishForStudio(ownerId,wf,input) {
         if (!targetFilename && presetId) {
           targetFilename = LOCAL_POLISHER_PRESETS.find((p) => p.id === presetId)?.filename || '';
         }
-        const dlTasks = modelDownloader.listState({ isLocal: true })?.tasks || [];
+        const dlTasks = modelDownloader.listState({ isLocal: true, partCaches: [] })?.tasks || [];
         const isDownloading = dlTasks.some((t) => (
           ['queued', 'downloading', 'verifying'].includes(t.status)
           && (
@@ -7951,7 +7992,7 @@ async function polishForStudio(ownerId,wf,input) {
         const auth = authorizeComfyAccess({ isLocal, actionType: 'download', source: 'http' });
         if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
         const resClean = modelDownloader.cleanupPartFiles();
-        json(res, 200, { ok: true, ...resClean, ...modelDownloader.listState({ isLocal }) });
+        json(res, 200, { ok: true, ...resClean, ...await downloadState(isLocal, true) });
         return true;
       }
 
@@ -7959,7 +8000,7 @@ async function polishForStudio(ownerId,wf,input) {
         const auth = authorizeComfyAccess({ isLocal, actionType: 'download', source: 'http' });
         if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
         const clrRes = modelDownloader.clearInactiveDownloads({ cleanupPart: true });
-        json(res, 200, { ok: true, ...clrRes, ...modelDownloader.listState({ isLocal }) });
+        json(res, 200, { ok: true, ...clrRes, ...await downloadState(isLocal, true) });
         return true;
       }
 
@@ -7970,7 +8011,7 @@ async function polishForStudio(ownerId,wf,input) {
         const dlId = decodeURIComponent(dlCancelMatch[1]);
         const input = await body(req, 4096).catch(() => ({}));
         const task = modelDownloader.cancelDownload(dlId, { cleanupPart: input?.cleanupPart === true });
-        json(res, 200, { ok: true, task, ...modelDownloader.listState({ isLocal }) });
+        json(res, 200, { ok: true, task, ...await downloadState(isLocal, true) });
         return true;
       }
 
@@ -7980,7 +8021,7 @@ async function polishForStudio(ownerId,wf,input) {
         if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
         const dlId = decodeURIComponent(dlDeleteMatch[1]);
         const delRes = modelDownloader.deleteDownload(dlId, { cleanupPart: true });
-        json(res, 200, { ok: true, ...delRes, ...modelDownloader.listState({ isLocal }) });
+        json(res, 200, { ok: true, ...delRes, ...await downloadState(isLocal, true) });
         return true;
       }
 
@@ -10470,6 +10511,8 @@ async function polishForStudio(ownerId,wf,input) {
     dispose: () => {
       flushJobsSync();
       disposed = true;
+      for (const stop of scanStops) stop();
+      partSnapshot = null;
       runtimeQueue.length = 0;
       try { activeAbortController?.abort(); } catch {}
       for (const subs of jobSubscribers.values()) {

@@ -158,7 +158,7 @@ async function exercise(theme) {
         clickGuide('[data-step-index="'+idx+'"]');
         const heading=guide().querySelector('h2').textContent;
         headings.add(heading);
-        if(topic==='chat' && idx===1)report.checks.guideCardFormat=/PNG/.test(guide().innerText) && !/JSON/.test(guide().innerText);
+        if(topic==='chat' && idx===1)report.checks.guideCardFormat=/PNG.*32 MB/.test(guide().innerText) && /JSON.*24 MB/.test(guide().innerText);
         if(guide().dataset.step!==String(idx) || !hit(guide().querySelector('[data-tour=go]'))) throw Error('Missing step');
       }
       report.checks[topic+'Steps']=guide().dataset.topic===topic && headings.size===3 &&

@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {parseCharacterPng} from '../src/local-characters/character-card.js';
 import assert from 'node:assert/strict';
 import { openWorkspace } from './edge-workspace-fixture.mjs';
 
@@ -29,14 +30,16 @@ async function mountFrontendCard(t, width, theme) {
       '<script>',
       '(function(){',
       '  let docBlocked=false, lsBlocked=false;',
-      '  try{ void window.parent.document.title; }catch(e){ docBlocked=true; }',
-      '  try{ void window.parent.localStorage.length; }catch(e){ lsBlocked=true; }',
+      '  try{ void Reflect.get(window,"parent").document.title; }catch(e){ docBlocked=true; }',
+      '  try{ void Reflect.get(window,"parent").localStorage.length; }catch(e){ lsBlocked=true; }',
       '  const msg = (docBlocked && lsBlocked) ? "SANDBOX_OK" : "SANDBOX_LEAK";',
       '  document.getElementById("sec-probe").textContent = msg;',
+      '  const firstOpen = !localStorage.getItem("wizard_step");',
+      '  if(firstOpen){for(let hp=95;hp>=92;hp--)replaceVariables({stat_data:{hp}});}',
       '  localStorage.setItem("wizard_step", "3");',
       '  window.TavernHelper.generateRaw({ ordered_prompts: [{ role: "user", content: "生成防反剑士技能树" }] }).then(r => { window.__rawGenOut = r; }).catch(() => {});',
       '  window.triggerSlash("/setinput " + msg + ":" + TavernHelper.getCurrentMessageId() + ":递给她一杯热茶");',
-      '  setTimeout(() => { if (!window.__sentOnce && document.getElementById("sec-probe")) { window.__sentOnce = 1; window.TavernHelper.triggerSlash("/send 继续探索星图"); } }, 220);',
+      '  setTimeout(() => { if (firstOpen && TavernHelper.getCurrentMessageId() === 0 && !window.__sentOnce && document.getElementById("sec-probe")) { window.__sentOnce = 1; window.TavernHelper.triggerSlash("/send 继续探索星图"); } }, 220);',
       '})();',
       '<\\/script>'
     ].join('');
@@ -96,6 +99,7 @@ async function mountFrontendCard(t, width, theme) {
       if (p.includes('/characters/chat')) {
         const body = JSON.parse(init.body || '{}');
         window.cardApiCalls.push({ action: 'chat', body });
+        if (body.setVariables) return Response.json({ok:true,variables:body.setVariables});
         if (body.rawGenerate === true) {
           return Response.json({ ok: true, text: '防反剑士技能树：格挡反击 / 剑气震荡' });
         }
@@ -121,7 +125,7 @@ async function mountFrontendCard(t, width, theme) {
   await js(`
     const deadline = Date.now() + 2500;
     while (Date.now() < deadline) {
-      if (document.querySelector('#ac-characters iframe.ac-card-sandbox') && window.cardApiCalls.some(c => c.action === 'chat' && !c.body?.rawGenerate)) break;
+      if (document.querySelector('#ac-characters iframe.ac-card-sandbox') && window.cardApiCalls.some(c => c.action === 'chat' && c.body?.text)) break;
       await nap(80);
     }
     await nap(150);
@@ -158,6 +162,8 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
     assert.match(state.inputVal, /^SANDBOX_OK:\d+:递给她一杯热茶$/, 'iframe must be isolated from parent DOM/localStorage and bridge triggerSlash(/setinput)');
     assert.ok(state.chatTexts.some(x => x.includes('继续探索星图')), 'TavernHelper.triggerSlash(/send) must submit chat message');
 
+    const writes=await js("return window.cardApiCalls.filter(c=>c.body?.setVariables).map(c=>[c.body.expectedSessionId,c.body.setVariables.hp])");
+    assert.deepEqual(writes,[['s_main',92]],'rapid full snapshots should persist just the final value');
     // 2. Verify interactive /setinput and /send via postMessage from the iframe (simulate clicking inside iframe? No — cross-origin iframe cannot be queried by parent! Instead verify via a test trigger or real pointer click at iframe coordinates!)
     // Since sandbox="allow-scripts" has an opaque origin, even parent JS cannot reach frame.contentDocument — which itself proves isolation!
     // Let's double check parent cannot read frame.contentDocument, then test toggling frontendUi off -> plain text fallback.
@@ -265,6 +271,38 @@ for (const [width, theme] of [[1280, 'dark'], [360, 'light']]) {
     assert.equal(fsResult.cardStoreSaved, true, 'in-sandbox localStorage must persist per-card across reloads');
     assert.equal(fsResult.fsOverflow, 0, 'fullscreen game mode must have zero horizontal overflow');
     assert.equal(fsResult.closedAfterExit, true, 'exit button must cleanly close fullscreen overlay');
+
+    // Use a real File and canvas, then verify the exact transport payload with the desktop reader.
+    const png = await js(`
+      const origFetch=window.fetch;
+      let sent='';
+      window.fetch=async(url,opts)=>{
+        if(String(url).includes('/characters/import')){
+          sent=JSON.parse(opts.body).png;
+          return Response.json({ok:false,error:'fixture captured'},{status:400});
+        }
+        return origFetch(url,opts);
+      };
+      const picker=document.querySelector('#ac-characters .ac-card-drop input');
+      if(!picker?.accept.includes('.json'))return '';
+      const files=new DataTransfer();
+      const json={spec:'chara_card_v${width===360?3:2}',data:{name:'星夜',first_mes:'山顶',alternate_greetings:['湖边'],
+        character_book:{entries:[{keys:['moon'],content:'满月'}]}}};
+      files.items.add(new File([JSON.stringify(json)],'星夜.json',{type:'application/json'}));
+      picker.files=files.files;
+      picker.dispatchEvent(new Event('change',{bubbles:true}));
+      const end=Date.now()+3000;
+      while(!sent&&Date.now()<end)await nap(40);
+      window.fetch=origFetch;
+      return sent;
+    `);
+    assert.ok(png,'JSON picker should send a readable card');
+    const {card,avatar}=parseCharacterPng(png);
+    assert.equal(card.spec,width===360?'chara_card_v3':'chara_card_v2');
+    assert.equal(card.name,'星夜');
+    assert.deepEqual(card.alternate_greetings,['湖边']);
+    assert.equal(card.character_book.entries[0].content,'满月');
+    assert.ok(avatar.includes('IDAT')&&!avatar.includes('iTXt'));
 
     // 6. Private-chat keep-alive: returning to main list & reopening frontend card must preserve exact same iframe (zero reload)
     const keepAlive = await js(`

@@ -8521,6 +8521,162 @@ export function createCollabRoutes({
     ].map((c) => (c.id === 'custom-cli' ? c : { ...c, installGuide: resolveCliInstallRecipe(c.id) }));
   }
 
+  let localModelsCache = { at: 0, items: [] };
+  async function listLocalComputeModels(force = false) {
+    const now = Date.now();
+    if (!force && localModelsCache.items.length && now - localModelsCache.at < 30_000) {
+      return localModelsCache.items;
+    }
+    const items = [];
+    const seen = new Set();
+    const pushItem = (entry) => {
+      if (!entry || !entry.id || !entry.baseUrl || seen.has(entry.id)) return;
+      seen.add(entry.id);
+      items.push(entry);
+    };
+    let hubCfg = {};
+    try {
+      const cfgPath = path.join(dataDir, 'comfy-studio', 'compute-hub.json');
+      if (fs.existsSync(cfgPath)) hubCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) || {};
+    } catch {}
+
+    const normLocalV1 = (rawUrl, fallback) => {
+      const base = String(rawUrl || fallback || '').trim().replace(/\/+$/, '');
+      if (!/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(base)) return '';
+      return /\/v1$/i.test(base) ? base : `${base}/v1`;
+    };
+    const probeJson = async (urlStr, timeoutMs = 450) => {
+      try {
+        const resp = await fetch(urlStr, { signal: AbortSignal.timeout(timeoutMs) });
+        if (!resp.ok) return null;
+        return await resp.json().catch(() => null);
+      } catch {
+        return null;
+      }
+    };
+
+    const llamaPort = Number(hubCfg?.llamaConfig?.port) || 8080;
+    const llamaBase = normLocalV1(hubCfg?.llamaUrl, `http://127.0.0.1:${llamaPort}`);
+    const ollamaBase = normLocalV1(hubCfg?.ollamaUrl, 'http://127.0.0.1:11434');
+    const ollamaRoot = ollamaBase ? ollamaBase.replace(/\/v1$/i, '') : '';
+    const strataPort = Number(hubCfg?.strataConfig?.port) || 8081;
+    const strataBase = hubCfg?.strataConfig?.binPath ? normLocalV1(`http://127.0.0.1:${strataPort}`, '') : '';
+
+    const [llamaLive, ollamaLive, strataLive] = await Promise.all([
+      llamaBase ? probeJson(`${llamaBase}/models`) : null,
+      ollamaRoot ? probeJson(`${ollamaRoot}/api/tags`) : null,
+      strataBase ? probeJson(`${strataBase}/models`) : null,
+    ]);
+
+    const liveLlamaIds = new Set();
+    if (Array.isArray(llamaLive?.data)) {
+      for (const m of llamaLive.data) {
+        const mid = String(m?.id || '').trim();
+        if (!mid) continue;
+        liveLlamaIds.add(mid.toLowerCase());
+        const shortName = path.basename(mid).replace(/\.gguf$/i, '');
+        pushItem({
+          id: `llama-live:${mid}`,
+          engine: 'llama',
+          label: shortName,
+          baseUrl: llamaBase,
+          model: mid,
+          running: true,
+          selected: true,
+        });
+      }
+    }
+
+    if (Array.isArray(ollamaLive?.models)) {
+      for (const m of ollamaLive.models) {
+        const mid = String(m?.name || m?.model || '').trim();
+        if (!mid) continue;
+        const sizeGB = m?.size ? Math.round((Number(m.size) / (1024 ** 3)) * 10) / 10 : 0;
+        pushItem({
+          id: `ollama:${mid}`,
+          engine: 'ollama',
+          label: mid,
+          baseUrl: ollamaBase,
+          model: mid,
+          running: true,
+          sizeGB,
+        });
+      }
+    }
+
+    if (Array.isArray(strataLive?.data)) {
+      for (const m of strataLive.data) {
+        const mid = String(m?.id || '').trim();
+        if (!mid) continue;
+        pushItem({
+          id: `strata:${mid}`,
+          engine: 'strata',
+          label: path.basename(mid),
+          baseUrl: strataBase,
+          model: mid,
+          running: true,
+        });
+      }
+    }
+
+    // Configured selected llama.cpp GGUF & downloaded GGUFs in modelsDir (skip mmproj)
+    const selectedRel = String(hubCfg?.llamaConfig?.selectedModel || '').trim();
+    if (llamaBase && selectedRel) {
+      const baseName = path.basename(selectedRel);
+      const shortName = baseName.replace(/\.gguf$/i, '');
+      if (!liveLlamaIds.has(baseName.toLowerCase()) && !liveLlamaIds.has(selectedRel.toLowerCase())) {
+        pushItem({
+          id: `llama-sel:${baseName}`,
+          engine: 'llama',
+          label: shortName,
+          baseUrl: llamaBase,
+          model: baseName,
+          running: false,
+          selected: true,
+        });
+      }
+    }
+    const modelsDir = String(hubCfg?.llamaConfig?.modelsDir || '').trim();
+    if (llamaBase && modelsDir && fs.existsSync(modelsDir)) {
+      try {
+        const found = [];
+        const walk = (dir, depth) => {
+          if (depth > 2 || found.length >= 24) return;
+          const entries = fs.readdirSync(dir, { withFileTypes: true });
+          for (const e of entries) {
+            if (found.length >= 24) break;
+            const full = path.join(dir, e.name);
+            if (e.isDirectory()) walk(full, depth + 1);
+            else if (e.isFile() && /\.gguf$/i.test(e.name) && !/mmproj/i.test(e.name)) {
+              try {
+                const st = fs.statSync(full);
+                if (st.size >= 50 * 1024 * 1024) found.push({ name: e.name, size: st.size });
+              } catch {}
+            }
+          }
+        };
+        walk(modelsDir, 0);
+        for (const f of found) {
+          if (liveLlamaIds.has(f.name.toLowerCase())) continue;
+          const shortName = f.name.replace(/\.gguf$/i, '');
+          const sizeGB = Math.round((f.size / (1024 ** 3)) * 10) / 10;
+          pushItem({
+            id: `llama-gguf:${f.name}`,
+            engine: 'llama',
+            label: shortName,
+            baseUrl: llamaBase,
+            model: f.name,
+            running: false,
+            sizeGB,
+          });
+        }
+      } catch {}
+    }
+
+    localModelsCache = { at: now, items };
+    return items;
+  }
+
   async function discoverHarnesses(ownerId, force = false) {
     const now = Date.now();
     let clis;
@@ -8608,11 +8764,14 @@ export function createCollabRoutes({
       }
     }
 
+    const localModels = await listLocalComputeModels(force);
+
     lastDiscovered = { clis, apiBots: bots };
     return {
       clis,
       apiBots: bots,
       apiProfiles: listMergedApiProfiles(),
+      localModels,
       templates: ROOM_TEMPLATES,
       modelCatalog,
       presets: [
@@ -20586,6 +20745,24 @@ export function createCollabRoutes({
     }
   }
 
+  function pickAssistantMemberForPrompt(enabledMembers, rawText = '') {
+    const list = Array.isArray(enabledMembers) ? enabledMembers.filter((m) => m && m.enabled !== false) : [];
+    if (!list.length) return null;
+    const text = String(rawText || '');
+    if (text && /[@＠]/.test(text)) {
+      const sorted = [...list]
+        .filter((m) => String(m.name || '').trim().length > 0)
+        .sort((a, b) => String(b.name || '').trim().length - String(a.name || '').trim().length);
+      for (const m of sorted) {
+        const nm = String(m.name || '').trim();
+        const escNm = nm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const re = new RegExp(`[@＠]${escNm}(?=$|[\\s,，。.:：;；!！?？、\\)\\]】])`, 'i');
+        if (re.test(text)) return m;
+      }
+    }
+    return list.find((m) => m.role === 'lead') || list[0];
+  }
+
   async function startPersonalAssistantTurn(room, userId, messageText, { attachments = [], isOwnerInitiated = true, systemOrigin = '' } = {}) {
     const uidStr = String(userId || room.hostUserId || room.ownerId || '').trim();
     const rawPromptStr = String(messageText || '').trim();
@@ -20595,7 +20772,7 @@ export function createCollabRoutes({
     if (room && room.comfyStudioEnabled === true && !room.isRemote && room.assistantVision !== 'local' && !systemOrigin && !preparedAttachments.some((a) => String(a?.mime || '').startsWith('image/'))) {
       try {
         const enabled = (room.members || []).filter((m) => m && m.enabled !== false);
-        const lead = enabled.find((m) => m.role === 'lead') || enabled[0];
+        const lead = pickAssistantMemberForPrompt(enabled, rawPromptStr);
         if (lead && supportsCollabImages(lead, null)) {
           const recent = jobsForOwnerRecent(uidStr, 1, 10 * 60 * 1000);
           if (recent.length) {
@@ -20626,7 +20803,7 @@ export function createCollabRoutes({
     }
     await discoverHarnesses(String(room.ownerId || uidStr), false);
     const enabled = (room.members || []).filter((m) => m && m.enabled !== false);
-    const lead = enabled.find((m) => m.role === 'lead') || enabled[0];
+    const lead = pickAssistantMemberForPrompt(enabled, rawPromptStr);
     if (!lead) {
       const err = new Error('当前协作室尚未启用可用主控成员，请先在右侧「成员与模型」启用至少一位成员');
       err.status = 400;
