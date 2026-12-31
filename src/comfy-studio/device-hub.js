@@ -29,11 +29,16 @@ export function cleanTask(input,w){
  if(!/^[a-zA-Z0-9_-]{12,64}$/.test(input.id||''))fail(400,'任务编号无效');
  return o;
 }
-function media(req,res,dir,name,download){
+async function mediaInfo(dir,file){
+ const [st,parent]=await Promise.all([file,dir].map(p=>fs.promises.lstat(p).catch(()=>null)));
+ if(!st?.isFile()||!parent?.isDirectory()||parent.isSymbolicLink())fail(404,'成品不存在');
+ return st;
+}
+async function media(req,res,dir,name,download,allowed){
  if(!validMedia.test(name))fail(404,'成品不存在');
  const file=path.join(dir,name);
- const st=fs.lstatSync(file,{throwIfNoEntry:false});
- if(!st?.isFile()||fs.lstatSync(dir).isSymbolicLink())fail(404,'成品不存在');
+ const st=await mediaInfo(dir,file);
+ if(!allowed())fail(403,'连接已关闭');
  const headers={'Content-Type':types[name.split('.').pop().toLowerCase()],'Content-Disposition':(download?'attachment':'inline')+'; filename="'+name+'"','Accept-Ranges':'bytes'};
  let start=0,end=st.size-1;
  if(req.headers.range){
@@ -50,24 +55,45 @@ function media(req,res,dir,name,download){
 }
 export function createDeviceHub(ctx){
  let binary,workers=0;
+ // A busy ComfyUI can spend seconds answering /system_stats. Do not hold
+ // the phone's workflows, drafts and gallery behind that optional check.
+ let probe=null,checkedAt=0,lastOnline=false;
+ async function readiness(){
+  if(Date.now()-checkedAt<1500)return lastOnline;
+  if(!probe){
+   probe=Promise.resolve().then(()=>ctx.online()).then(Boolean,()=>false).then(value=>{
+    lastOnline=value;checkedAt=Date.now();probe=null;return value;
+   });
+  }
+  let timeout;
+  try{
+   return await Promise.race([probe,new Promise(resolve=>{timeout=setTimeout(()=>resolve(lastOnline),160)})]);
+  }finally{clearTimeout(timeout)}
+ }
  const waiting=[],thumbs=new Map();
- async function thumbnail(res,dir,name,hd=false){
-  const file=path.join(dir,name),st=fs.lstatSync(file,{throwIfNoEntry:false});
-  if(!st?.isFile()||fs.lstatSync(dir).isSymbolicLink())fail(404,'成品不存在');
-  const k=(hd?"hd:":"sm:")+file+':'+st.mtimeMs;
+ async function thumbnail(res,dir,name,hd,allowed){
+  const file=path.join(dir,name),st=await mediaInfo(dir,file);
+  if(!allowed())fail(403,'连接已关闭');
+  const k=(hd?"hd:":"sm:")+file+':'+st.mtimeMs+':'+st.size+':'+st.ino;
   if(!thumbs.has(k)){
    if(waiting.length>=32)fail(429,'稍后重试');
    const task=(async()=>{
     if(workers>=2)await new Promise(r=>waiting.push(r));else workers++;
     try{
-     binary??=ctx.ffmpeg();const bin=await binary;if(!bin)throw Error('ffmpeg');
+     binary??=Promise.resolve().then(()=>ctx.ffmpeg()).catch(()=>null);
+     const bin=await binary;
+     if(!bin){binary=null;throw Error('ffmpeg')}
      const {stdout}=await runFile(bin,['-v','error','-nostdin','-threads','1','-protocol_whitelist','file','-i',file,'-vf',hd?'scale=1440:1440:force_original_aspect_ratio=decrease':'scale=360:360:force_original_aspect_ratio=decrease','-frames:v','1','-threads','1','-f','image2pipe','-vcodec','mjpeg','-q:v',hd?'3':'6','pipe:1'],{encoding:'buffer',windowsHide:true,timeout:15000,maxBuffer:hd?4194304:1048576});
      if(!stdout.length)throw Error('thumbnail');return stdout;
     }finally{if(waiting.length)waiting.shift()();else workers--}
    })();
    thumbs.set(k,task);if(thumbs.size>96)thumbs.delete(thumbs.keys().next().value);
   }
-  try{const img=await thumbs.get(k);res.setHeader('Content-Type','image/jpeg');res.end(img)}catch{thumbs.delete(k);fail(503,'缩略图暂不可用')}
+  const task=thumbs.get(k);
+  let img;
+  try{img=await task}catch{if(thumbs.get(k)===task)thumbs.delete(k);fail(503,'缩略图暂不可用')}
+  if(!allowed())fail(403,'连接已关闭');
+  res.setHeader('Content-Type','image/jpeg');res.end(img);
  }
  const {owner,origin}=ctx;
  const prefix='/studio/';
@@ -174,21 +200,26 @@ export function createDeviceHub(ctx){
     return send(job);
    }
    if(!post&&route==='/state'){
-    const online=await ctx.online().catch(()=>false);
+    const online=await readiness();
     if(!allowed())fail(403,'连接已关闭');
     const all=mine().reverse();
     const tasks=all.filter((j,i)=>i<40||active(j)).map(j=>({id:j.id,name:ctx.redact(j.workflowName||'创作任务'),status:j.status,percent:Number(j.progress?.percent)||0,time:j.createdAt,own:j.clientRequestId?.startsWith('mobile-'+device.id+'-')||false}));
-    const outputs=all.flatMap(j=>(j.outputs||[]).filter(o=>validMedia.test(o.filename)).map(o=>({file:o.filename,kind:o.kind,workflow:j.workflowId,seed:o.seed??j.currentSeed,size:o.sizeBytes,time:j.finishedAt}))).slice(0,200);
+    const outputs=[];
+    recent:for(const j of all)for(const o of j.outputs||[]){
+     if(!validMedia.test(o.filename))continue;
+     outputs.push({file:o.filename,kind:o.kind,workflow:j.workflowId,seed:o.seed??j.currentSeed,size:o.sizeBytes,time:j.finishedAt});
+     if(outputs.length===200)break recent;
+    }
     const workflows=presets().map(w=>{const {width,height,cfg,steps,seed,positive,negative}=w.params||{};return {id:w.id,name:ctx.redact(w.name),kind:w.kind,room:ctx.room?.(w),loras:loraList(w),length:w.params?.length,fps:w.params?.fps,width,height,cfg,steps,seed,positive:ctx.redact(positive||''),negative:ctx.redact(negative||'')}});
-    return send({online,tasks,outputs,workflows,polisher:ctx.models?.(),polishing,training:ctx.training(),accountOnly:true});
+    return send({online,checking:!!probe,tasks,outputs,workflows,polisher:ctx.models?.(),polishing,training:ctx.training(),accountOnly:true});
    }
    if(!post&&/^\/(file|save|thumb)\/[^/]+$/.test(route)){
     let name=route.split('/')[2];
     const hd=route.startsWith('/thumb/..hd..');
     if(hd)name=name.slice(6);
     if(!validMedia.test(name)||!mine().some(j=>j.outputs?.some(o=>o.filename===name)))fail(404,'成品不存在');
-    if(route.startsWith('/thumb/'))return await thumbnail(res,ctx.dir(owner),name,hd);
-    return media(req,res,ctx.dir(owner),name,route.startsWith('/save/'));
+    if(route.startsWith('/thumb/'))return await thumbnail(res,ctx.dir(owner),name,hd,allowed);
+    return await media(req,res,ctx.dir(owner),name,route.startsWith('/save/'),allowed);
    }
    if(post&&route==='/cancel'){
     const {id}=await read(req);

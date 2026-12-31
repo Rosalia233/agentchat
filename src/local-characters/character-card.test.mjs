@@ -437,6 +437,16 @@ test('frontend card parses regex_scripts, prompts, depth_prompt, preserves card 
   assert.ok(!('regexScripts' in sync.bot)&&!('models' in sync));
   const partial=(await api('detail',{id:first.id,view:'chat',syncOnly:true,partialOnly:true})).payload;
   assert.deepEqual(partial.bot,{pending:null});
+  const checkSync=async revision=>(await api('detail',{id:first.id,view:'chat',syncOnly:true,revision})).payload.bot;
+  const same=await checkSync(sync.bot.revision);
+  assert.ok(sync.bot.revision);
+  assert.deepEqual(same,{revision:sync.bot.revision,unchanged:true,pending:null});
+  t.diagnostic('card sync bytes: '+Buffer.byteLength(JSON.stringify(sync.bot))+' -> '+Buffer.byteLength(JSON.stringify(same)));
+  await api('chat',{id:first.id,setVariables:{hero:{hp:76,gold:60}}});
+  const updated=await checkSync(same.revision);
+  assert.notEqual(updated.revision,same.revision);
+  assert.equal(updated.variables.hero.hp,76);
+  assert.deepEqual(updated.messages,sync.bot.messages);
   assert.equal(({}).polluted,undefined,'prototype pollution must be blocked');
 
   // Verify rawGenerate runs against the bot model without mutating chat history
@@ -452,6 +462,10 @@ test('short card chats preserve the full wire prefix while lore stays in the liv
   const model=http.createServer(async(req,res)=>{
     let body='';for await(const b of req)body+=b;
     calls.push(JSON.parse(body).messages);
+    if(calls.length===1){
+      const stale=await api('chat',{id:bot.id,abort:true,turnId:'previous'});
+      assert.equal(stale.payload.aborted,false);
+    }
     res.writeHead(200,{'content-type':'application/json'});
     res.end(JSON.stringify({choices:[{message:{content:'reply-'+calls.length}}]}));
   });
@@ -459,11 +473,18 @@ test('short card chats preserve the full wire prefix while lore stays in the liv
   t.after(()=>model.close());
   const {bot}=(await api('import',{png:cardPng({key:'ccv3'}).toString('base64')})).payload;
   for(let i=0;i<14;i++){
-    const result=await api('chat',{id:bot.id,model:'mock',text:i===7?'lighthouse signal':'question-'+i,
+    const result=await api('chat',{id:bot.id,turnId:'current-'+i,model:'mock',text:i===7?'lighthouse signal':'question-'+i,
       endpoint:'http://127.0.0.1:'+model.address().port+'/v1'});
     assert.equal(result.status,200);
   }
   assert.equal(calls.length,14);
+  const sync=async expanded=>(await api('detail',{id:bot.id,view:'chat',syncOnly:true,expanded})).payload.bot;
+  const compact=await sync(false), expanded=await sync(true);
+  assert.equal(compact.messages.length,16);
+  assert.equal(compact.more,true);
+  assert.deepEqual(expanded.messages,(await api('detail',{id:bot.id,view:'history'})).payload.messages);
+  assert.equal(expanded.more,false);
+  assert.ok(expanded.messages.some(m=>m.content==='question-0'));
   let full=0;
   for(let i=0;i<calls.length;i++){
     const now=calls[i],prev=calls[i-1];

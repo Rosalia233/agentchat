@@ -688,7 +688,6 @@
     latestSeqByRoom: {},
     remoteSnapshotVersionByRoom: {},
     relayPollTimer: 0,
-    relayPollInFlight: false,
     lastMetaSyncAt: 0,
     lastRemoteSseEventAt: 0,
     snapshotDebounceTimer: 0,
@@ -2043,9 +2042,27 @@
 
   let relayPending;
   function pollRelayProgressNow(options = {}) {
-    if (relayPending && !options.forceFull && !options.forceMeta) return relayPending;
-    const job = pollRelayOnce(options).finally(() => { if (relayPending === job) relayPending = null; });
-    relayPending = job;
+    const scope = () => JSON.stringify([studio.switchSeq, studio.viewMode, studio.activeGroup?.id,
+      studio.activeDiscussionId, studio.currentRoom?.id, remoteCacheKey(studio.currentRoom?.id)]);
+    const key = scope();
+    if (relayPending?.key === key) {
+      if (options.forceFull || options.forceMeta) {
+        relayPending.next = {forceFull: !!(options.forceFull || relayPending.next?.forceFull),
+          forceMeta: !!(options.forceMeta || relayPending.next?.forceMeta)};
+      }
+      return relayPending.job;
+    }
+    const entry = {key};
+    relayPending = entry;
+    const job = Promise.resolve().then(async () => {
+      let request = options;
+      while (request && studio.open && relayPending === entry && scope() === key) {
+        await pollRelayOnce(request);
+        request = entry.next;
+        entry.next = null;
+      }
+    }).finally(() => { if (relayPending === entry) relayPending = null; });
+    entry.job = job;
     return job;
   }
   async function pollRelayOnce({ forceMeta = false, forceFull = false } = {}) {
@@ -2060,10 +2077,9 @@
     } else if (studio.viewMode === 'group-dashboard' && studio.activeGroup?.id) {
       await openGroupDashboard(studio.activeGroup.id, { silent: true }).catch(() => {});
     } else if (studio.currentRoom?.isRemote && studio.currentRoom?.id) {
-      if (studio.relayPollInFlight) return;
-      studio.relayPollInFlight = true;
       try {
         const rid = studio.currentRoom.id;
+        const viewerKey = remoteCacheKey(rid);
         const switchSeq = studio.switchSeq;
         const tailLimit = forceFull ? 0 : Math.max(60, Number(studio.visibleMsgLimit) || 40);
         const qp = new URLSearchParams();
@@ -2078,7 +2094,7 @@
         }
         const qs = qp.toString();
         const data = await platformApiJson(`/api/collab-relay/rooms/${encodeURIComponent(rid)}/snapshot${qs ? '?' + qs : ''}`);
-        if (!studio.open || switchSeq !== studio.switchSeq || studio.currentRoom?.id !== rid) return;
+        if (!studio.open || switchSeq !== studio.switchSeq || studio.currentRoom?.id !== rid || viewerKey !== remoteCacheKey(rid)) return;
         const prevOnline = studio.remoteRoomMeta?.hostOnline;
         if (data?.meta) {
           studio.remoteRoomMeta = data.meta;
@@ -2114,7 +2130,7 @@
         };
         if (data.meta?.hostName && !nextSnap.hostName) nextSnap.hostName = data.meta.hostName;
         studio.currentRoom = nextSnap;
-        studio.roomCache.set('remote:' + rid, { ...nextSnap, _meta: data.meta || null });
+        rememberRemoteRoom(rid, { ...nextSnap, _meta: data.meta || null });
         const nextSig = roomRenderFingerprint(nextSnap);
         if (nextSig === prevSig && !onlineChanged) return;
         studio.lastRenderedRoomSig = nextSig;
@@ -2136,9 +2152,6 @@
         }
         scheduleLiveWorkerLanesRender(false);
       } catch { /* ignore transient relay poll errors */ }
-      finally {
-        studio.relayPollInFlight = false;
-      }
     }
   }
 
@@ -2199,10 +2212,44 @@
     }
   }
 
+  // SSE gateways may send LF or CRLF, even split between byte chunks.
+  async function readRoomEvents(body, signal, dispatch) {
+    const reader = body.getReader(), decoder = new TextDecoder();
+    const cancel = () => { reader.cancel().catch(() => {}); };
+    signal.addEventListener('abort', cancel, {once:true});
+    let buffer = '', complete = false;
+    try {
+      while (!signal.aborted) {
+        const chunk = await reader.read();
+        if (chunk.done) { complete=true;break; }
+        if (signal.aborted) break;
+        const from = Math.max(0,buffer.length-3);
+        buffer += decoder.decode(chunk.value,{stream:true});
+        const separator = /\r?\n\r?\n/g;
+        separator.lastIndex = from;
+        let match, start=0;
+        while (!signal.aborted && (match=separator.exec(buffer))) {
+          const block=buffer.slice(start,match.index);
+          start=separator.lastIndex;
+          if (block) dispatch(block);
+        }
+        if (start) buffer=buffer.slice(start);
+        if (buffer.length>8*1024*1024) throw Error('协作室数据流异常，正在重新同步');
+      }
+    } finally {
+      signal.removeEventListener('abort',cancel);
+      if (!complete && !signal.aborted) cancel();
+      reader.releaseLock();
+    }
+  }
+
   async function startEventStream(roomId, { isRemote = false } = {}) {
     stopEventStream();
     const controller = new AbortController();
     studio.sseController = controller;
+    const streamKey=(isRemote?'remote:':'local:')+roomId;
+    if(studio.sseRoomKey!==streamKey)studio.sseRetryAttempt=0;
+    studio.sseRoomKey=streamKey;
     let endedUnexpectedly = false;
     const afterSeq = studio.latestSeqByRoom[roomId] || 0;
     studio.sseAfterSeqAtConnect = afterSeq;
@@ -2221,25 +2268,11 @@
       if (!resp.ok || !resp.body) {
         endedUnexpectedly = true;
       } else {
-        studio.sseRetryAttempt = 0;
-        const reader = resp.body.getReader();
-        const dec = new TextDecoder();
-        let buf = '';
-        while (true) {
-          const chunk = await reader.read();
-          if (controller.signal.aborted) break;
-          if (chunk.done) {
-            endedUnexpectedly = true;
-            break;
-          }
-          buf += dec.decode(chunk.value, { stream: true });
-          let idx;
-          while ((idx = buf.indexOf('\n\n')) >= 0) {
-            const block = buf.slice(0, idx);
-            buf = buf.slice(idx + 2);
-            handleSseBlock(roomId, block);
-          }
-        }
+        await readRoomEvents(resp.body,controller.signal,block=>{
+          studio.sseRetryAttempt=0;
+          handleSseBlock(roomId,block);
+        });
+        endedUnexpectedly=!controller.signal.aborted;
       }
     } catch (err) {
       if (err.name !== 'AbortError') {
@@ -2292,7 +2325,7 @@
           studio.remoteSnapshotVersionByRoom[roomId] = Number(fresh.meta?.snapshotVersion) || 0;
           studio.remoteStateRevByRoom ||= {};
           studio.remoteStateRevByRoom[roomId] = Number(fresh.meta?.stateRev) || 0;
-          studio.roomCache.set('remote:' + roomId, { ...studio.currentRoom, _meta: studio.remoteRoomMeta });
+          rememberRemoteRoom(roomId, { ...studio.currentRoom, _meta: studio.remoteRoomMeta });
         } else {
           studio.roomCache.set(roomId, studio.currentRoom);
           if (!fresh.room.running) studio.trackedRunningRooms.delete(roomId);
@@ -3756,6 +3789,19 @@
     };
   }
 
+  function remoteCacheKey(roomId) {
+    const account = (typeof state!=='undefined' && state?.myId) || window.state?.myId;
+    return account ? 'remote:'+JSON.stringify([account,roomId]) : '';
+  }
+  function rememberRemoteRoom(roomId,room) {
+    const key=remoteCacheKey(roomId);
+    if(!key)return;
+    studio.roomCache.delete(key);
+    studio.roomCache.set(key,room);
+    const remoteKeys=[...studio.roomCache.keys()].filter(k=>k.startsWith('remote:'));
+    for(const old of remoteKeys.slice(0,-12))studio.roomCache.delete(old);
+  }
+
   async function selectRemoteRelayRoom(roomId) {
     const seq = ++studio.switchSeq;
     stopEventStream();
@@ -3765,15 +3811,17 @@
     studio.rosterDirty = false;
     setStageViewMode('room');
     if (window.innerWidth < 760) $('#workspace-collab')?.classList.remove('show-rail', 'show-inspector');
-    let cached = studio.roomCache.get('remote:' + roomId);
+    const cacheKey=remoteCacheKey(roomId);
+    let cached = cacheKey && studio.roomCache.get(cacheKey);
     if (!cached) {
       try {
-        const raw = sessionStorage.getItem('collab_remote_snap_' + roomId);
+        sessionStorage.removeItem('collab_remote_snap_' + roomId);
+        const raw = cacheKey && sessionStorage.getItem('collab_remote_snap_' + cacheKey);
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && parsed.id === roomId) {
             cached = parsed;
-            studio.roomCache.set('remote:' + roomId, parsed);
+            rememberRemoteRoom(roomId, parsed);
           }
         }
       } catch {}
@@ -3827,7 +3875,7 @@
     try {
       const tailLimit = Math.max(60, Number(studio.visibleMsgLimit) || 40);
       const data = await platformApiJson(`/api/collab-relay/rooms/${encodeURIComponent(roomId)}/snapshot?tail=${tailLimit}`);
-      if (seq !== studio.switchSeq) return;
+      if (seq !== studio.switchSeq || cacheKey!==remoteCacheKey(roomId)) return;
       const snap = data.room || {
         id: roomId,
         name: data.meta?.name || '受邀协作室',
@@ -3848,15 +3896,15 @@
         studio.remoteStateRevByRoom ||= {};
         studio.remoteStateRevByRoom[roomId] = Number(data.meta.stateRev);
       }
-      const cacheObj = { ...snap, _meta: data.meta || null };
-      studio.roomCache.set('remote:' + roomId, cacheObj);
+      const cacheObj = { ...snap, viewerRole:data?.role==='owner'?'owner':'co-commander', isRemote:true, _meta: data.meta || null };
+      rememberRemoteRoom(roomId, cacheObj);
       try {
         const compact = {
-          ...snap,
+          ...cacheObj,
           messages: Array.isArray(snap.messages) ? snap.messages.slice(-40) : [],
           _meta: data.meta || null,
         };
-        sessionStorage.setItem('collab_remote_snap_' + roomId, JSON.stringify(compact));
+        if(cacheKey)sessionStorage.setItem('collab_remote_snap_' + cacheKey, JSON.stringify(compact));
       } catch {}
       const nextSnapRoom = {
         ...snap,
@@ -10382,7 +10430,7 @@
               studio.currentRoom.messages = fullData.room.messages || [];
               studio.currentRoom.totalMessages = studio.currentRoom.messages.length;
               studio.currentRoom.messagesTruncated = false;
-              studio.roomCache.set('remote:' + roomId, { ...studio.currentRoom, _meta: fullData.meta || studio.remoteRoomMeta || null });
+              rememberRemoteRoom(roomId, { ...studio.currentRoom, _meta: fullData.meta || studio.remoteRoomMeta || null });
             }
           } catch {
             moreBtn.disabled = false;

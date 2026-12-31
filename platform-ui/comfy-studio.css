@@ -5183,3 +5183,8 @@ html[data-theme="light"] #workspace-comfy .cs-hw-banner h3 { color: var(--airy-i
 .cs-fixed-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .cs-fixed-actions .primary { margin-left: auto; }
 .cs-pol-char-bar [data-cs-fixed] { font-size: 11px; }
+
+/* 窄屏无作品时，优先呈现可操作的输入区，保留预览。 */
+@container studio (max-width:925px) {
+ .cs-shell .cs-workbench:not(.hide-right):has(.cs-stage-empty span) .cs-wb-right {grid-row:1}
+}

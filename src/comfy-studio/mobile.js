@@ -6,7 +6,7 @@ const initial=session(),urls=new Set();
 let ended=false,accessVersion=0;
 function finish(reason){
  if(ended)return;
- ended=true;loading?.abort();stopReads();clearInterval(chatTimer);lazy.disconnect();queue.clear();mediaCache.clear();clearTimeout(timer);clearInterval(watch);
+ ended=true;cancelMedia();loading?.abort();stopReads();clearInterval(chatTimer);lazy.disconnect();queue.clear();mediaCache.clear();clearTimeout(timer);clearInterval(watch);
  for(const u of urls)URL.revokeObjectURL(u);
  if(reason==='expired')document.documentElement.dataset.acStudioExpired='1';
  if(parent!==window)parent.postMessage(reason==='expired'?'ac-studio-expired':'ac-studio-close',location.origin);
@@ -24,7 +24,16 @@ async function acFetch(path,options={}){
  else if(r.status===401)finish('expired');
  return r;
 }
-const mediaCache=new Map(),requests=new Map();
+const mediaCache=new Map(),requests=new Map(),mediaControllers=new Set();
+function cancelMedia(){
+ for(const ctrl of mediaControllers)ctrl.abort();
+ mediaControllers.clear();requests.clear();
+}
+// Same filename can be overwritten on the PC. Keep preview and download
+// deduplication on the same generation without changing the file path.
+function mediaPath(prefix,o){
+ return prefix+encodeURIComponent(o.file)+'#v='+encodeURIComponent(JSON.stringify([o.time,o.size,o.kind]));
+}
 let cachedBytes=0;
 function remember(key,b){
  if(b.size>24*1048576||ended)return b;
@@ -51,27 +60,29 @@ function shared(key,load){
  return requests.get(key);
 }
 async function previewBlob(url,priority){
- const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),15000);
+ const ctrl=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),url.startsWith('./file/')?120000:15000);
+ mediaControllers.add(ctrl);
  try{
-  const response=await acFetch(url,{priority,signal:ctrl.signal});
+  const response=await acFetch(url.split('#')[0],{priority,signal:ctrl.signal});
   if(!response.ok)throw Error();
   return await response.blob();
- }finally{clearTimeout(timeout)}
+ }finally{clearTimeout(timeout);mediaControllers.delete(ctrl)}
 }
 async function displayMedia(m,url){
  try{
- const blob=await shared(url,()=>url.startsWith('./thumb/')?previewBlob(url,'low'):acFetch(url,{priority:'high'}).then(r=>{if(!r.ok)throw Error();return r.blob()}));
+ const blob=await shared(url,()=>previewBlob(url,url.startsWith('./thumb/')?'low':'high'));
  if(ended||!m.isConnected)return;
  const u=URL.createObjectURL(blob);urls.add(u);m.src=u;
  }catch{m.onerror?.()}
 }
 function original(o,progress){
- return shared('./file/'+encodeURIComponent(o.file),async()=>{
+ const version=accessVersion;
+ return shared(mediaPath('./file/',o),async()=>{
   const parts=[];let offset=0,failures=0,type='';
   const size=Number(o.size);
   if(!size)throw Error('无法获取文件大小');
-  while(offset<size&&!ended){
-   const ac=new AbortController();
+  while(offset<size&&!ended&&version===accessVersion){
+   const ac=new AbortController();mediaControllers.add(ac);
    let timer;
    const reset=()=>{clearTimeout(timer);timer=setTimeout(()=>ac.abort(),30000)};
    try{
@@ -94,11 +105,11 @@ function original(o,progress){
     failures=0;
    }catch(e){
     ac.abort();
-    if(e.stop||++failures>3||ended)throw e;
+    if(e.stop||++failures>3||ended||version!==accessVersion)throw e;
     await new Promise(r=>setTimeout(r,500*failures))
-   }finally{clearTimeout(timer)}
+   }finally{clearTimeout(timer);mediaControllers.delete(ac)}
   }
-  if(ended||offset!==size)throw Error();
+  if(ended||version!==accessVersion||offset!==size)throw Error();
   return new Blob(parts,{type})
  })
 }
@@ -197,7 +208,7 @@ function zoomImage(m){
 }
 function openMedia(o,img,dl){
  const old=$('save'),fresh=old.cloneNode(false);delete fresh.dataset.busy;old.replaceWith(fresh);
- const video=o.kind==='video',m=el(video?'video':'img'),box=$('preview'),url='./file/'+encodeURIComponent(o.file);
+ const video=o.kind==='video',m=el(video?'video':'img'),box=$('preview'),url=mediaPath('./file/',o);
  box.replaceChildren(m);box.classList.toggle('photo',!video);
  $('zoomTools').hidden=video;$('quality').hidden=video;
  $('save').textContent=!video&&albumBridge()?'保存到相册':'下载原件';$('save').href=dl.href;$('save').download=o.file;$('save').onclick=e=>download(e,o,$('save'));
@@ -218,7 +229,7 @@ function openMedia(o,img,dl){
   catch{if(m.isConnected){q.disabled=false;q.textContent='重试原图'}}
  };
  if(mediaCache.has(url)){q.disabled=true;show(mediaCache.get(url),'原图');return}
- const key='./thumb/..hd..'+encodeURIComponent(o.file);
+ const key=mediaPath('./thumb/..hd..',o);
  shared(key,()=>previewBlob(key,'high'))
   .then(b=>{if(!full)show(b,'查看原图')}).catch(()=>{if(!full&&m.isConnected)q.textContent='查看原图'});
 }
@@ -484,11 +495,13 @@ const stamp=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric'
 const names={queued:'排队中',running:'生成中',starting:'启动中',pending:'等待中',completed:'已完成',failed:'失败，请在电脑检查',cancelled:'已停止'};
 let requestedWorkflow=window.frameElement?.dataset.workflowId||'';
 function render(){
- const workflows=data.workflows,ids=JSON.stringify(workflows.map(x=>[x.id,x.name]));
+ const workflows=data.workflows,ids=JSON.stringify(workflows.map(x=>[x.id,x.name,x.kind]));
  if($('workflow').dataset.ids!==ids){
   const requested=requestedWorkflow;
   requestedWorkflow='';
-  const prev=$('workflow').value;$('workflow').replaceChildren(...workflows.map(w=>new Option((w.kind==='video'?'视频 · ':'生图 · ')+w.name,w.id)));
+  const prev=$('workflow').value;
+  if(liveWf&&!workflows.some(w=>w.id===liveWf))saveDraft();
+  $('workflow').replaceChildren(...workflows.map(w=>new Option((w.kind==='video'?'视频 · ':'生图 · ')+w.name,w.id)));
   $('workflow').dataset.ids=ids;
   if(requested&&workflows.some(w=>w.id===requested)){
    $('workflow').value=requested;loadPreset();
@@ -496,15 +509,15 @@ function render(){
    const blank=new Option('请选择工作流','');blank.disabled=true;$('workflow').add(blank,0);$('workflow').value='';
    $('hint').textContent='当前电脑找不到这个工作流，请重新选择。';
   }else if(workflows.some(w=>w.id===prev))$('workflow').value=prev;
-  else{$('workflow').value=(workflows.find(w=>w.kind==='image')||workflows[0])?.id||'';loadPreset()}
+  else{$('workflow').value=(workflows.find(w=>w.id===liveWf)||workflows.find(w=>w.kind==='image')||workflows[0])?.id||'';loadPreset()}
  }
  if(!workflows.length)$('hint').textContent='请先在电脑创作台添加生图或视频预设。';
  if(tab==='rooms'&&!rid&&!roomLoading)syncRoom({list:true});
- $('run').disabled=busy||!workflow()||!!data.training;
+ $('run').disabled=!connected||busy||pending||!workflow()||!!data.training||!!data.polishing;
  modelOptions();
  $('status').className='ok';
  const jobs=data.tasks.filter(j=>['running','queued','starting','pending'].includes(j.status));
- $('status').textContent='电脑在线 · '+(data.training?'正在训练或打标':data.online?'就绪':'提交时启动生成服务')+(jobs.length?' · '+jobs.length+' 项处理中':'');
+ $('status').textContent='电脑在线 · '+(data.training?'正在训练或打标':data.checking?'正在检查生成服务':data.online?'就绪':'提交时启动生成服务')+(jobs.length?' · '+jobs.length+' 项处理中':'');
  $('device').textContent='已连接同账号电脑';
  if(tab==='queue')renderQueue();
  if(tab==='gallery')gallery();
@@ -558,7 +571,7 @@ function gallery(){
    if(cached){cachedBytes-=cached.size;mediaCache.delete(img.dataset.src)}
    card._mediaKey=null;signature='';
    btn.textContent=o.kind==='video'?'▶ 播放视频':'查看原图'
-  };img.dataset.src='./thumb/'+encodeURIComponent(o.file);lazy.observe(img);btn.append(img);if(o.kind==='video')dl.textContent='视频 · '+dl.textContent;
+  };img.dataset.src=mediaPath('./thumb/',o);lazy.observe(img);btn.append(img);if(o.kind==='video')dl.textContent='视频 · '+dl.textContent;
   else if(albumBridge())dl.textContent=dl.textContent.replace('下载','保存到相册');
   btn.onclick=()=>openMedia(o,img,dl);
   card.append(btn,el('time',stamp(o.time)),dl);
@@ -590,7 +603,7 @@ async function refresh(){
   if([401,403].includes(e.status)){
    // Clear private state immediately on denial. Re-check only an unchanged login's state.
    retry=e.status===403 && session()===initial && failures<10;
-   failures++;accessVersion++;stopReads();requests.clear();queue.clear();lazy.disconnect();queueKey='';$('tasks').replaceChildren();
+   failures++;accessVersion++;stopReads();cancelMedia();queue.clear();lazy.disconnect();queueKey='';$('tasks').replaceChildren();
    revision='';roomItems=[];timeline.replaceChildren();roomPick.replaceChildren();roomPick._listKey='';
    log.replaceChildren();lastThread='';
    $('status').textContent='请确认手机和电脑登录同一账号，且电脑已开启同账号访问。';
@@ -605,7 +618,7 @@ async function refresh(){
   if(current===loading){
    loading=null;
    const delay=failures?[1000,2000,4000,8000,12000][Math.min(4,failures-1)]:
-    data?.tasks.some(j=>['running','queued'].includes(j.status))||data?.training?3000:10000;
+    data?.tasks.some(j=>['running','queued','starting','pending'].includes(j.status))||data?.training||data?.polishing||data?.checking?3000:10000;
    if(retry&&!ended&&!document.hidden)timer=setTimeout(refresh,refreshPending?50:delay);
    refreshPending=false;
   }

@@ -1501,9 +1501,9 @@ async function polishForStudio(ownerId,wf,input) {
         if(action==='memory')return await characters.memoryOp(owner,input);
         if(action==='saves')return await characters.savesOp(owner,input);
         if(action==='presets')return await characters.presetsOp(owner,input);
-        if(action==='chat'&&input.abort===true)return characters.abort(owner,input.id);
+        if(action==='chat'&&input.abort===true)return characters.abort(owner,input.id,input.turnId);
         if(action==='chat')return await characters.chat(owner,{
-          id:input.id,
+          id:input.id,turnId:input.turnId,
           text:input.text,
           greeting:input.greeting,
           view:input.view,
@@ -2494,7 +2494,7 @@ async function polishForStudio(ownerId,wf,input) {
           if(action==='import'&&input.attach===true)return json(200,await characters.attach(ownerId,input));
           if(action==='import'&&(input.chubPath||input.communityUrl||input.ctPath))return json(200,await characters.importFromChub(ownerId,input));
           if(action==='import')return json(200,await characters.importPng(ownerId,input));
-          if(action==='chat'&&input.abort===true)return json(200,characters.abort(ownerId,input.id));
+          if(action==='chat'&&input.abort===true)return json(200,characters.abort(ownerId,input.id,input.turnId));
           if(action==='chat'&&input.stream===true&&res){
             res.writeHead(200,{
               'content-type':'text/event-stream; charset=utf-8',

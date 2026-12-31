@@ -248,8 +248,10 @@ async function exercise(theme) {
     q('[data-cs-setup=refresh]').click();
     await wait(400);
     report.stage='comfy-first-image';
-    report.checks.writeShortcut=hit(q('[data-cs-setup=write]'));
-    q('[data-cs-setup=write]').click();
+    // 检查连接后已有工作流会直达输入区。若停在推荐页，验证快捷入口。
+    const writeTarget=q('[data-cs-setup=write]') || q('#cs-direct-pos');
+    report.checks.writeShortcut=hit(writeTarget);
+    writeTarget.click();
     await measure('workbench','#workspace-comfy');
     const prompt=q('#cs-direct-pos');
     report.checks.firstImage=visible(prompt) && !q('[data-read=batch]')?.open && !!q('#cs-run-btn');
@@ -357,7 +359,7 @@ async function exercise(theme) {
     }
     q('#ac-characters details').open=true;
     await measure('characters','#ac-characters');
-    change('#ac-characters [data-endpoint]',location.origin+'/v1');
+    change('#ac-characters [data-cloud-endpoint]',location.origin+'/v1');
     change('#ac-characters [data-text]','lighthouse signal');
     q('#ac-characters [type=submit]').click();
     await until('reply',()=>q('#ac-characters [data-messages]')?.children.length===3

@@ -7,7 +7,7 @@ import {openWorkspace} from './edge-workspace-fixture.mjs';
 const source=fs.readFileSync('platform-ui/local-characters.js','utf8');
 const section=source.slice(source.indexOf('function escapeCardRegex'),source.indexOf('function createFrontendSandbox'));
 const {applyCardDisplayRegex:apply,splitFrontendHtmlSegments:split,buildSandboxSrcdoc:build}=
-  Function('document',section+';return {applyCardDisplayRegex,splitFrontendHtmlSegments,buildSandboxSrcdoc}')(
+  Function('document','const statusHtmlCache=new Map();'+section+';return {applyCardDisplayRegex,splitFrontendHtmlSegments,buildSandboxSrcdoc}')(
     {documentElement:{dataset:{}},body:{classList:{contains:()=>false}}});
 const fence=String.fromCharCode(96).repeat(3);
 test('display keeps large pages and fences inside scripts, bounds repeated expansion',()=>{

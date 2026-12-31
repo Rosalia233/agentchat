@@ -46,7 +46,7 @@ async function handleCloudCharacterFallback(req, res, ownerId, rawBody) {
     else if (action === 'memory') result = await hub.memoryOp(ownerId, input);
     else if (action === 'saves') result = await hub.savesOp(ownerId, input);
     else if (action === 'presets') result = await hub.presetsOp(ownerId, input);
-    else if (action === 'chat' && input.abort === true) result = hub.abort(ownerId, input.id);
+    else if (action === 'chat' && input.abort === true) result = hub.abort(ownerId, input.id, input.turnId);
     else if (action === 'chat') result = await hub.chat(ownerId, input, () => true);
     else return json(res, 404, { ok: false, error: '未知云端角色操作' });
     res.setHeader('X-AC-Char-Source', 'cloud');

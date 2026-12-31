@@ -4445,13 +4445,16 @@
       gpus.forEach((gpu, i) => {
         const card = state.root.querySelector(`.ch-gpu-card[data-gpu-index="${gpu.index}"]`);
         if (!card) return;
+        const oldGpu = previous?.hardware?.gpus?.find(g=>g?.index===gpu.index);
+        const oldBreakdown = previous?.vramBreakdown?.[i];
+        if (oldGpu && JSON.stringify([oldGpu,oldBreakdown])===JSON.stringify([gpu,breakdowns[i]])) return;
         const parts = buildGpuLiveParts(gpu, breakdowns[i]);
         const metaEl = card.querySelector('.ch-gpu-meta');
-        if (metaEl) metaEl.innerHTML = parts.metaHtml;
+        if (metaEl && metaEl._liveHtml!==parts.metaHtml) metaEl.innerHTML = metaEl._liveHtml = parts.metaHtml;
         const gaugesEl = card.querySelector('.ch-gauges');
-        if (gaugesEl) gaugesEl.innerHTML = parts.gaugesHtml;
+        if (gaugesEl && gaugesEl._liveHtml!==parts.gaugesHtml) gaugesEl.innerHTML = gaugesEl._liveHtml = parts.gaugesHtml;
         const vramEl = card.querySelector('.ch-vram-block');
-        if (vramEl) vramEl.innerHTML = parts.vramHtml;
+        if (vramEl && vramEl._liveHtml!==parts.vramHtml) vramEl.innerHTML = vramEl._liveHtml = parts.vramHtml;
       });
     }
   }

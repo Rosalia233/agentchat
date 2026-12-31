@@ -124,6 +124,7 @@ function friendlyFetchError(error) {
 }
 
 async function api(path, options = {}) {
+  const requestSession = state.token;
   let response;
   try {
     response = await fetch(path, { ...options, headers: { 'content-type': 'application/json', ...auth(), ...options.headers } });
@@ -134,7 +135,7 @@ async function api(path, options = {}) {
   try { data = await response.json(); }
   catch { throw new Error(response.status >= 500 ? `服务暂时不可用（${response.status}），请稍后重试` : `接口响应格式异常（${response.status}）`); }
   if (!response.ok) {
-    if (response.status === 401 && state.token) {
+    if (response.status === 401 && state.token && requestSession === state.token) {
       state.token = '';
       clearAndroidPushAuth();
       localStorage.removeItem('agent-chat-token');
@@ -2845,9 +2846,26 @@ function scheduleSaveCachedHistory(key) {
 }
 window.addEventListener('pagehide',flushHistoryCache);
 document.addEventListener('visibilitychange',()=>{if(document.hidden)flushHistoryCache();});
+// Coalesce the same page only. A scroll-up during a refresh must still fetch
+// the requested cursor. Serialize distinct pages to keep reconciliation ordered.
+const historyPages = new Map();
+const historyRetries = new Map();
 function loadHistory(key, options = {}) {
-  if (state.historyTasks.has(key)) return state.historyTasks.get(key);
-  const task = fetchHistoryPage(key, options).finally(() => state.historyTasks.delete(key));
+  const session = state.token;
+  const page = JSON.stringify([key, options.before || 0, options.beforeId || '']);
+  const current = historyPages.get(page);
+  if (current && current.session === session) return current.task;
+  if (!options.before && !options.beforeId) {
+    clearTimeout(historyRetries.get(key));
+    historyRetries.delete(key);
+  }
+  const previous = state.historyTasks.get(key);
+  const run = () => session === state.token ? fetchHistoryPage(key, options) : undefined;
+  const task = (previous ? previous.then(run, run) : Promise.resolve(run())).finally(() => {
+    if (historyPages.get(page)?.task === task) historyPages.delete(page);
+    if (state.historyTasks.get(key) === task) state.historyTasks.delete(key);
+  });
+  historyPages.set(page,{session,task});
   state.historyTasks.set(key, task);
   return task;
 }
@@ -2873,7 +2891,12 @@ async function fetchHistoryPage(key, { before = 0, beforeId = '', limit = 60, _r
       // 老消息按时间去插，并按 id 去重（重连/重复翻页时不会长出一堆重复气泡）。
       // 翻页时可能有新消息正在进来，不能无脑 unshift 到最前面。
       const known = new Set(list.map((item) => item.id).filter(Boolean));
-      const older = incoming.filter((item) => !item.id || !known.has(item.id));
+      const older = incoming.filter(item => {
+        if (!item.id) return true;
+        if (known.has(item.id)) return false;
+        known.add(item.id);
+        return true;
+      });
       addedCount = older.length;
       if (addedCount > 0) changed = true;
       for (const message of older) insertMessage(list, message);
@@ -2971,15 +2994,18 @@ async function fetchHistoryPage(key, { before = 0, beforeId = '', limit = 60, _r
     scheduleSaveCachedHistory(key);
     return { added: addedCount, changed, total: (state.messages.get(key) || []).length, hasMore: data.hasMore === true };
   } catch (error) {
+    if (retryToken !== state.token || targetKey() !== key) return;
     show('status', error.message);
     // 2026-12-03：只要当前会话的首屏历史还没真正拉成（!historyLoaded），就算已经发/收到实时消息也要退避补拉，
     // 避免只剩一条新消息 +「↑ 查看更早的消息」卡住。
     const attempt = _retryCount || (_retried ? 1 : 0);
     if (!before && !beforeId && !state.historyLoaded.has(key) && attempt < 4) {
       const delayMs = [1200, 2200, 4500][attempt] || 4500;
-      setTimeout(() => {
-        if (state.token !== retryToken || state.historyLoaded.has(key)) return;
-        fetchHistoryPage(key, { before, beforeId, limit, _retryCount: attempt + 1 })
+      clearTimeout(historyRetries.get(key));
+      const retry = setTimeout(() => {
+        historyRetries.delete(key);
+        if (state.token !== retryToken || state.historyLoaded.has(key) || targetKey() !== key || document.hidden) return;
+        loadHistory(key, { before, beforeId, limit, _retryCount: attempt + 1 })
           .then(() => {
             if (targetKey() === key) {
               drawConversation({ forceBottom: state.userNearBottom !== false });
@@ -2988,6 +3014,7 @@ async function fetchHistoryPage(key, { before = 0, beforeId = '', limit = 60, _r
           })
           .catch(() => {});
       }, delayMs);
+      historyRetries.set(key, retry);
     }
   } finally {
     state.historyLoading.delete(key);
@@ -10210,28 +10237,22 @@ function scheduleRecentHistoryPrefetch() {
     void warm();void warm();
   }, 350);
 }
-const BOOT_MIN_SHOW_MS = 1200;
 async function bootSplashHold(ready) {
-  const nativeSplash = document.documentElement.classList.contains('android-native-splash');
-  const isMobile = window.innerWidth < 760 || nativeSplash;
-  const visible = document.documentElement.classList.contains('boot-authed') && !nativeSplash;
-  const minShow = visible && !isMobile ? new Promise((resolve) => setTimeout(resolve, Math.max(0, BOOT_MIN_SHOW_MS - performance.now()))) : null;
-  await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, isMobile ? 250 : 1500))]);
-  if (!visible) {
-    // 移动端跳过冷启动同步协作室预热（避免构建整套协作室 DOM 与遍历 218KB CSS 卡死首屏）
-    return;
-  }
-  await minShow;
-  if (!isMobile) {
-    let pwTimer = null;
-    try {
-      await Promise.race([
-        Promise.resolve().then(() => window.AgentChatCollab?.prewarm?.()),
-        new Promise((resolve) => { pwTimer = setTimeout(resolve, 1500); }),
-      ]);
-    } catch { /* 预热失败只是第一次打开慢一点，照常进工作台 */ }
-    finally { if (pwTimer && typeof clearTimeout === 'function') clearTimeout(pwTimer); }
-  }
+  const mobile = window.innerWidth < 760 || document.documentElement.classList.contains('android-native-splash');
+  let timer;
+  try {
+    await Promise.race([ready, new Promise(resolve => { timer = setTimeout(resolve, mobile ? 250 : 600); })]);
+  } finally { clearTimeout(timer); }
+}
+function scheduleCollabWarmup() {
+  const session = state.token;
+  if (!session || window.innerWidth < 760 || document.documentElement.classList.contains('android-native-splash')) return;
+  const warm = async () => {
+    if (document.hidden || session !== state.token || window.innerWidth < 760 || state.view === 'collab') return;
+    try { await window.AgentChatCollab?.prewarm?.(); } catch { /* 首次进入时再加载 */ }
+  };
+  if (window.requestIdleCallback) window.requestIdleCallback(warm, {timeout: 3000});
+  else setTimeout(warm, 1100);
 }
 // 有 token 时拉 /api/me。返回用户；返回 null 表示已经交给登录框（401 失效 / 用户选了切换账号）。
 async function bootLoadMe() {
@@ -10373,10 +10394,11 @@ async function init(knownUser = null) {
     try { window.dispatchEvent?.(new Event('agent-chat-login')); } catch {}
     try { window.AgentChatOnboarding?.onLogin?.(); } catch {}
     // Contacts and optional UI data are not part of authentication.
-    // 开屏等联系人到了再淡出（最多 1.5 秒）、且至少停 1.2 秒顺手预热协作室，见 bootSplashHold。
+    // 联系人就绪即进入，桌面协作室留到空闲时预热。
     const social = loadSocial().then(() => null, (error) => error);
     await bootSplashHold(social);
     bootSplashDone();
+    scheduleCollabWarmup();
     const error = await social;
     if (error) {
       show('status','已登录，联系人暂时加载失败：'+error.message+'。可以刷新重试。');

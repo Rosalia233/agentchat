@@ -368,12 +368,13 @@
     devicePoll=setInterval(async()=>{
       if(polling||!state.open||document.hidden||!state.bootstrap?.localExecution||state.loading)return;
       polling=true;
+      const epoch=bootstrapEpoch;
       try{
-        const {activity}=await deviceApi({action:'activity'});if(!activity?.length)return;
+        const {activity}=await deviceApi({action:'activity'});if(!activity?.length||!state.open||epoch!==bootstrapEpoch)return;
         const sig=JSON.stringify(activity);if(sig===lastActivity)return;
         const existing=state.bootstrap.jobs||[];
         if(activity.every(([id,status,count])=>existing.some(j=>j.id===id&&j.status===status&&j.outputs?.length===count))){lastActivity=sig;return}
-        const out=await comfyApi('/api/collab/comfy/jobs');if(!state.open)return;
+        const out=await comfyApi('/api/collab/comfy/jobs');if(!state.open||epoch!==bootstrapEpoch||!Array.isArray(out?.jobs))return;
         state.bootstrap.jobs=out.jobs;lastActivity=sig;
         const job=pickActiveLiveJob(out.jobs);
         if(job&&job.id!==state.activeJob?.id){state.activeJob=job;subscribeJobEvents(job.id)}
@@ -1854,8 +1855,10 @@
     try {
       const data = await comfyApi('/api/collab/comfy/bootstrap');
       if (epoch !== bootstrapEpoch || seq !== quietRefreshSeq) return;
-      if (data) state.bootstrap = data;
+      if (!data) return false;
+      state.bootstrap = data;
       panelState.lastBootAt = 0;
+      return true;
     } catch {}
   }
 
@@ -2156,10 +2159,10 @@
           const { done, value } = await reader.read();
           if (done) break;
           buf += decoder.decode(value, { stream: true });
-          let splitAt;
-          while ((splitAt = buf.indexOf('\n\n')) >= 0) {
-            const block = buf.slice(0, splitAt);
-            buf = buf.slice(splitAt + 2);
+          let eventBreak;
+          while ((eventBreak = /\r?\n\r?\n/.exec(buf))) {
+            const block = buf.slice(0, eventBreak.index);
+            buf = buf.slice(eventBreak.index + eventBreak[0].length);
             let evName = 'message';
             let dataLine = '';
             for (const line of block.split(/\r?\n/)) {
@@ -3576,7 +3579,7 @@
       if(running){
         let fetching=false;
         trainUi.timer=setInterval(async()=>{
-          if(!live())return;
+          if(!live()||document.hidden)return;
           if(fetching)return;fetching=true;
           try{const {job}=await comfyApi(trainBase+path);if(!live())return;if(job.stage!==j.stage||job.train.checkpoints.length!==t.checkpoints.length)redraw();else progress(job)}
           catch(e){error(e)}finally{fetching=false}
@@ -11312,6 +11315,7 @@
     closeJobStream();
     const ac = new AbortController();
     state.jobEventSource = ac;
+    let reader;
     try {
       let resp;
       if(studioHost)resp=await studioFetch('/api/collab/comfy/jobs/'+encodeURIComponent(jobId)+'/events',{signal:ac.signal,headers:{accept:'text/event-stream'}});
@@ -11329,7 +11333,7 @@
         });
       }
       if (!resp || !resp.ok || !resp.body) return;
-      const reader = resp.body.getReader();
+      reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let buf = '';
       while (true) {
@@ -11337,10 +11341,10 @@
         if (ac.signal.aborted || state.jobEventSource !== ac || !state.open) return;
         if (done) break;
         buf += decoder.decode(value, { stream: true });
-        let splitAt;
-        while ((splitAt = buf.indexOf('\n\n')) >= 0) {
-          const block = buf.slice(0, splitAt);
-          buf = buf.slice(splitAt + 2);
+        let eventBreak;
+        while ((eventBreak = /\r?\n\r?\n/.exec(buf))) {
+          const block = buf.slice(0, eventBreak.index);
+          buf = buf.slice(eventBreak.index + eventBreak[0].length);
           let evName = 'message';
           let dataLine = '';
           for (const line of block.split(/\r?\n/)) {
@@ -11350,7 +11354,9 @@
           if (!dataLine) continue;
           let payload;
           try { payload = JSON.parse(dataLine); } catch { continue; }
-          if (payload.job) {
+          if (state.jobEventSource !== ac || ac.signal.aborted || !state.open) return;
+          if (payload?.job?.id && payload.job.id !== jobId) continue;
+          if (payload?.job) {
             state.activeJob = payload.job;
             if (state.bootstrap?.jobs) {
               const jIdx = state.bootstrap.jobs.findIndex((x) => x.id === payload.job.id);
@@ -11408,7 +11414,15 @@
         }
       }
     } catch { /* aborted or ended */ } finally {
-      if (state.jobEventSource === ac) state.jobEventSource = null;
+      if (reader) {
+        try { reader.cancel().catch(() => {}); } catch {}
+        try { reader.releaseLock(); } catch {}
+      }
+      if (state.jobEventSource === ac) {
+        state.jobEventSource = null;
+        // EOF can arrive without a terminal event. Reconcile before resubscribing.
+        if (state.open && !ac.signal.aborted) syncDirectorRunPolling();
+      }
     }
   }
 
@@ -14757,7 +14771,11 @@
     { id: 'narration', label: '旁白框' },
   ];
 
+  let comicRead=null,comicRenderPending=false;
   function stopComicPolling() {
+    comicRead?.abort();
+    comicRead=null;
+    comicRenderPending=false;
     if (state.comicPollTimer) {
       clearInterval(state.comicPollTimer);
       state.comicPollTimer = 0;
@@ -14790,24 +14808,38 @@
           stopComicPolling();
           return;
         }
+        if(document.hidden||comicRead)return;
+        const editing=()=>document.getElementById('workspace-comfy')?.contains(document.activeElement)
+          && document.activeElement?.matches('input,textarea,select,[contenteditable="true"]');
+        if(comicRenderPending&&!editing()){
+          comicRenderPending=false;
+          if(!hasActiveComicRender())stopComicPolling();
+          renderBody();
+          return;
+        }
+        if(!hasActiveComicRender()){
+          if(!comicRenderPending)stopComicPolling();
+          return;
+        }
+        const ctrl=comicRead=new AbortController();
+        const timeout=setTimeout(()=>ctrl.abort(),20000);
+        const previous=state.comicState;
         try {
-          const res = await comfyApi('/api/collab/comfy/comic/state');
-          const nextCs = { characters: res.characters || [], projects: res.projects || [] };
-          const nextSig = computeComicSig(nextCs);
-          const stillActive = hasActiveComicRender(nextCs);
-          if (nextSig !== state.comicLastSig) {
-            state.comicLastSig = nextSig;
-            state.comicState = nextCs;
-            const activeEl = document.activeElement;
-            const isEditingText = activeEl && document.getElementById('workspace-comfy')?.contains(activeEl)
-              && ['INPUT', 'TEXTAREA', 'SELECT'].includes(activeEl.tagName);
-            if (!isEditingText) renderBody();
-          }
-          if (!stillActive) {
-            stopComicPolling();
-            renderBody();
-          }
-        } catch {}
+          const res=await comfyApi('/api/collab/comfy/comic/state',{signal:ctrl.signal});
+          if(ctrl.signal.aborted||comicRead!==ctrl||!state.open||state.studioMode!=='comic'||previous!==state.comicState)return;
+          const nextCs={characters:res.characters||[],projects:res.projects||[]};
+          const nextSig=computeComicSig(nextCs);
+          if(nextSig===state.comicLastSig&&hasActiveComicRender(nextCs))return;
+          state.comicLastSig=nextSig;
+          state.comicState=nextCs;
+          if(editing()){comicRenderPending=true;return;}
+          comicRenderPending=false;
+          if(!hasActiveComicRender(nextCs))stopComicPolling();
+          renderBody();
+        } catch {} finally {
+          clearTimeout(timeout);
+          if(comicRead===ctrl)comicRead=null;
+        }
       }, 1800);
     } else if (!active) {
       stopComicPolling();
@@ -16235,20 +16267,20 @@
       ['running_keyframes', 'running_video'].includes(r.status)
       || (r.shots || []).some((s) => s.status === 'running')
     ));
-    const active = hasActiveDirector || (!state.jobEventSource && jobsList.some((j) => j && ['running', 'queued'].includes(j.status)));
+    const active = hasActiveDirector || (!state.jobEventSource && [state.activeJob, ...jobsList].some((j) => j && ['running', 'queued'].includes(j.status)));
     if (!active || !state.open) {
       stopDirectorPolling();
       return;
     }
     if (state.directorPollTimer) return;
     state._lastDirectorPollSig = directorRunsSignature(runs);
-    state.directorPollTimer = setInterval(async () => {
+    const timer = state.directorPollTimer = setInterval(async () => {
       if (!state.open) { stopDirectorPolling(); return; }
       if (document.hidden || state._directorBusy) return;
       state._directorBusy = true;
       try {
-        await syncStudioBootstrapQuiet();
-        if (!state.open) return;
+        const epoch = bootstrapEpoch;
+        if (!await syncStudioBootstrapQuiet() || !state.open || epoch !== bootstrapEpoch || timer !== state.directorPollTimer) return;
         const curRuns = Array.isArray(state.bootstrap?.directorRuns) ? state.bootstrap.directorRuns : [];
         const curJobs = Array.isArray(state.bootstrap?.jobs) ? state.bootstrap.jobs : [];
         // Keep state.activeJob & SSE stream attached to whichever job is actively running on GPU
@@ -16262,13 +16294,19 @@
           } else {
             state.activeJob = liveJob;
             syncGraphExecutionState(liveJob);
+            if (!state.jobEventSource) subscribeJobEvents(liveJob.id);
           }
+        } else if (state.activeJob) {
+          const finished = curJobs.find(j => j?.id === state.activeJob.id);
+          if (finished) state.activeJob = finished;
+          else if (['running','queued'].includes(state.activeJob.status)) state.activeJob = null;
         }
-        const stillActive = curRuns.some((r) => (
+        const directorRunning = curRuns.some((r) => (
           ['running_keyframes', 'running_video'].includes(r.status)
           || (r.shots || []).some((s) => s.status === 'running')
-        )) || Boolean(liveJob);
-        if (!stillActive) stopDirectorPolling();
+        ));
+        const stillActive = directorRunning || Boolean(liveJob);
+        if (!directorRunning && (!liveJob || state.jobEventSource)) stopDirectorPolling();
         const nextSig = directorRunsSignature(curRuns);
         const changed = nextSig !== state._lastDirectorPollSig;
         state._lastDirectorPollSig = nextSig;
@@ -16424,10 +16462,10 @@
         const { done, value } = await reader.read();
         if (done || ac.signal.aborted || !panelCurrent(epoch)) break;
         buf += decoder.decode(value, { stream: true });
-        let splitAt;
-        while ((splitAt = buf.indexOf('\n\n')) >= 0) {
-          const block = buf.slice(0, splitAt);
-          buf = buf.slice(splitAt + 2);
+        let eventBreak;
+        while ((eventBreak = /\r?\n\r?\n/.exec(buf))) {
+          const block = buf.slice(0, eventBreak.index);
+          buf = buf.slice(eventBreak.index + eventBreak[0].length);
           let evName = 'message';
           let dataLine = '';
           for (const line of block.split(/\r?\n/)) {

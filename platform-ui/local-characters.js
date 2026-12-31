@@ -5,6 +5,20 @@
   const sessionKey=()=>typeof state!=='undefined' && state.token;
   let current,contactOwner,contactSession,rows=[],revision=0,refreshAt=0,loading,online=false;
   const inFlightChats=new Map();
+  function releaseTurn(id,entry){
+    if(inFlightChats.get(id)!==entry)return false;
+    inFlightChats.delete(id);
+    return true;
+  }
+  function recoveredReply(snapshot,previous,text,session){
+    if(!snapshot||snapshot.pending||session&&snapshot.activeSessionId&&session!==snapshot.activeSessionId)return false;
+    const rows=snapshot.messages;
+    if(!Array.isArray(rows)||rows.at(-2)?.role!=='user'||rows.at(-2).content!==text||rows.at(-1)?.role!=='assistant')return false;
+    return rows.length>previous.length||rows.some((m,i)=>{
+      const old=previous[previous.length-rows.length+i];
+      return m.role!==old?.role||m.content!==old?.content;
+    });
+  }
   const chubZhCache=new Map();
   const chubDetailCache=new Map();
   const remote=()=>!!window.AgentChatBridge||(!window.AgentChatDesktop&&/Android|iPhone|iPad|Mobile|HarmonyOS/i.test(navigator.userAgent));
@@ -124,6 +138,10 @@
   function contacts(){
     const owner=user();
     if(owner!==contactOwner||contactSession!==sessionKey()){
+      for(const [id,entry] of inFlightChats){
+        if(entry.owner===owner&&entry.session===sessionKey())continue;
+        entry.aborted=true;entry.stopMobileStream();entry.ctrl.abort();releaseTurn(id,entry);
+      }
       contactSession=sessionKey();online=false;
       contactOwner=owner;revision++;rows=[];refreshAt=0;loading=null;icons.clear();thumbRequests.clear();recentChats.clear();
     }
@@ -186,7 +204,7 @@
       try{st?.destroy();}catch{}
       stashedDialogs.delete(friend);
     }
-    const latestKbCss='/local-kb.css?v=hc8f24b77';
+    const latestKbCss='/local-kb.css?v=h083ba74c';
     const existingKbCss=document.querySelector('link[data-local-kb-css]');
     if(!existingKbCss){
       const css=document.createElement('link');
@@ -1616,7 +1634,7 @@ attachHeightObserver();
         if(inp&&!inp.value&&entry.userText)inp.value=entry.userText;
       }
       bot.pending=null;
-      request('chat',{id:bot.id,abort:true}).catch(()=>{});
+      request('chat',{id:bot.id,abort:true,turnId:entry?.turnId}).catch(()=>{});
       history(bot.messages||[]);
       syncStopButton();
       status.textContent='已停止生成';
@@ -1656,19 +1674,23 @@ attachHeightObserver();
       const ctrl=new AbortController();
       let mobileStreamTimer=null;
       const stopMobileStream=()=>{if(mobileStreamTimer){clearInterval(mobileStreamTimer);mobileStreamTimer=null;}};
-      const entry={owner:targetOwner,userText:msgText,startedAt:Date.now(),partial:'',ctrl,aborted:false,baseMessages,stopMobileStream};
+      const turnId=globalThis.crypto?.randomUUID?.()||Date.now()+'-'+Math.random().toString(36).slice(2);
+      const entry={turnId,owner:targetOwner,session:dialogSession,chatSession:targetBot.activeSessionId,userText:msgText,startedAt:Date.now(),partial:'',ctrl,aborted:false,baseMessages,stopMobileStream};
       inFlightChats.set(targetBotId,entry);
       syncStopButton();
-      const isViewing=()=>Boolean(current?.dialog?.open&&current.getBot?.()?.id===targetBotId);
+      const sameLogin=()=>targetOwner===user()&&dialogSession===sessionKey();
+      const currentTurn=()=>!entry.aborted&&sameLogin()&&inFlightChats.get(targetBotId)===entry;
+      const isViewing=()=>Boolean(sameLogin()&&current?.dialog?.open&&current.getBot?.()?.id===targetBotId&&
+        (!entry.chatSession||current.getBot().activeSessionId===entry.chatSession));
       // 手机端经云端中继非 SSE，每 1.2s 拉取电脑端实时生成的 pending.partial，实现手机端同样 2 秒内边吐字边显示
       if(remote()){
         let pollingPartial=false;
         mobileStreamTimer=setInterval(async()=>{
-          if(pollingPartial||entry.aborted||!inFlightChats.has(targetBotId)||document.hidden)return;
+          if(pollingPartial||!currentTurn()||document.hidden)return;
           pollingPartial=true;
           try{
             const snap=await request('detail',{id:targetBotId,view:'chat',syncOnly:true,partialOnly:true});
-            if(entry.aborted||!inFlightChats.has(targetBotId))return;
+            if(!currentTurn())return;
             const part=String(snap?.bot?.pending?.partial||'');
             if(part&&part!==entry.partial){
               entry.partial=part;
@@ -1689,6 +1711,7 @@ attachHeightObserver();
         if(saving)await saving;
         ctrl.signal.throwIfAborted();
         if(customChanged&&!remote())await saveModel('');
+        if(!currentTurn())return;
         const useStream=!remote();
         let lastPaint=0;
         const onDelta=useStream?(delta)=>{
@@ -1705,14 +1728,13 @@ attachHeightObserver();
             pendingBubble.textContent=entry.partial;
           }
         }:null;
-        return await request('chat',{id:targetBotId,greeting,text:sendText,forceZh,storyGuide,stream:useStream,view:'chat'},true,onDelta,ctrl.signal);
+        return await request('chat',{id:targetBotId,turnId,greeting,text:sendText,forceZh,storyGuide,stream:useStream,view:'chat'},true,onDelta,ctrl.signal);
       };
       runSend().then(result=>{
-        if(entry.aborted)return;
-        inFlightChats.delete(targetBotId);
-        const finalMessages=result.delta
-          ? baseMessages.concat(result.messages).slice(-60)
-          : result.messages;
+        if(!currentTurn())return;
+        releaseTurn(targetBotId,entry);
+        const finalMessages=result.delta ? baseMessages.concat(result.messages) : result.messages;
+        if(result.delta)while(finalMessages.length>64)finalMessages.splice(0,4);
         const contact=rows.find(b=>b.id===targetBotId);
         if(contact){
           contact.updatedAt=Date.now();
@@ -1734,8 +1756,8 @@ attachHeightObserver();
           if(st)st.textContent=result.hitCount?'已引用 '+result.hitCount+' 条私密资料':(targetIsCloud?'云端回复完成':'本机回复完成');
         }
       }).catch(async err=>{
-        if(entry.aborted||err?.aborted||ctrl.signal.aborted){
-          inFlightChats.delete(targetBotId);
+        if(!currentTurn()||err?.aborted||ctrl.signal.aborted){
+          releaseTurn(targetBotId,entry);
           if(isViewing())current.syncStop?.();
           return;
         }
@@ -1751,19 +1773,24 @@ attachHeightObserver();
           }
           const deadline=Date.now()+90000;
           let idlePolls=0;
-          while(Date.now()<deadline&&!entry.aborted){
+          while(Date.now()<deadline&&currentTurn()){
             try{
-              const fresh=await request('detail',{id:targetBotId,view:'chat',syncOnly:true});
-              if(entry.aborted)return;
-              const freshMsgs=Array.isArray(fresh?.bot?.messages)?fresh.bot.messages:null;
-              if(freshMsgs&&(freshMsgs.length>baseMessages.length||freshMsgs.at(-1)?.content!==baseMessages.at(-1)?.content)){
-                inFlightChats.delete(targetBotId);
+              const fresh=await request('detail',{id:targetBotId,view:'chat',syncOnly:true,expanded:baseMessages.length>14},true,null,ctrl.signal);
+              if(!currentTurn())return;
+              if(recoveredReply(fresh?.bot,baseMessages,msgText,entry.chatSession)){
+                const freshMsgs=fresh.bot.messages;
+                releaseTurn(targetBotId,entry);
                 const contact=rows.find(b=>b.id===targetBotId);
                 if(contact){contact.updatedAt=Date.now();contact.preview=freshMsgs.at(-1)?.content.slice(0,70);redraw();}
                 rememberChat({...targetBot,messages:freshMsgs});
                 if(isViewing()){
                   const activeBot=current.getBot();
-                  if(activeBot)activeBot.messages=freshMsgs;
+                  if(activeBot){
+                    activeBot.messages=freshMsgs;
+                    activeBot.more=!!fresh.bot.more;
+                    current.dialog.querySelector('[data-earlier]').hidden=!activeBot.more;
+                    if(fresh.bot.variables)current.syncCardVariables(fresh.bot.variables);
+                  }
                   current.renderHistory(freshMsgs,{preserveScroll:true});
                   current.scrollToLatestReplyTop?.();
                   current.syncStop?.();
@@ -1781,9 +1808,9 @@ attachHeightObserver();
             }catch{}
             await new Promise(ok=>setTimeout(ok,2500));
           }
-          if(entry.aborted)return;
+          if(!currentTurn())return;
         }
-        inFlightChats.delete(targetBotId);
+        releaseTurn(targetBotId,entry);
         rememberChat({...targetBot,messages:baseMessages});
         if(isViewing()){
           const activeBot=current.getBot();
@@ -1796,6 +1823,7 @@ attachHeightObserver();
           if(inp&&!inp.value)inp.value=msgText;
         }
       }).finally(()=>{
+        releaseTurn(targetBotId,entry);
         stopMobileStream();
         if(isViewing())current.syncStop?.();
         // 生成完成后不再自动 focus 输入框，避免手机端弹出软键盘或桌面端强行跳底打断阅读长文
@@ -2596,8 +2624,11 @@ attachHeightObserver();
             mq('[data-saves-status]').textContent='正在恢复存档…';
             try{
               // 若正在生成回复，先中止旧生成，防止旧回复晚到污染读档后的时间线
-              if(inFlightChats.has(targetId)){
-                try{await call('chat',{id:targetId,abort:true});}catch{}
+              const pending=inFlightChats.get(targetId);
+              if(pending){
+                pending.aborted=true;pending.stopMobileStream();pending.ctrl.abort();
+                releaseTurn(targetId,pending);
+                try{await call('chat',{id:targetId,abort:true,turnId:pending.turnId});}catch{}
               }
               const wasFs=Boolean(gameFs);
               const res=await call('saves',{id:targetId,op:'load',slotId:s.id});
@@ -2616,7 +2647,7 @@ attachHeightObserver();
                 if(res.bot.activeSessionId)bot.activeSessionId=res.bot.activeSessionId;
                 bot.greetingsCount=res.bot.greetingsCount;
                 bot.greetingIndex=res.bot.greetingIndex;
-                bot._syncSig='';
+                lastSync=null;
                 q('[data-earlier]').hidden=!bot.more;
                 renderSessionMenu();
                 rememberChat({...bot,messages:bot.messages});
@@ -3551,51 +3582,54 @@ attachHeightObserver();
         show({...cached.data});
       }
     }else dialog.showModal();
-    let syncingBg=false,isStashed=false;
+    let syncingBg=false,isStashed=false,lastSync=null;
     async function silentSync(){
-      if(isStashed||syncingBg||!alive()||!bot||busy||document.hidden||inFlightChats.has(bot.id))return;
+      if(isStashed||syncingBg||!alive()||!bot||busy||document.hidden||inFlightChats.has(bot.id)||variableWrites.has(bot.id))return;
       syncingBg=true;
-      const targetId=bot.id;
+      const target=bot,targetId=bot.id,before=bot.messages,beforeVars=bot.variables;
+      const revision=lastSync?.messages===before&&lastSync?.variables===beforeVars?lastSync.revision:undefined;
       try{
-        const beforeVars=bot.variables;
-        const res=await request('detail',{id:targetId,view:'chat',syncOnly:true});
-        if(isStashed||!alive()||!bot||bot.id!==targetId||inFlightChats.has(targetId))return;
-        const nextMsgs=Array.isArray(res?.bot?.messages)?res.bot.messages:null;
-        if(!nextMsgs)return;
-        if(res.bot.variables&&bot.variables===beforeVars&&!variableWrites.has(targetId))syncCardVariables(res.bot.variables);
-        const remotePending=res?.bot?.pending||null;
+        const res=await request('detail',{id:targetId,view:'chat',syncOnly:true,revision,expanded:before?.length>16});
+        if(isStashed||!alive()||bot!==target||busy||before!==bot.messages||beforeVars!==bot.variables||
+           variableWrites.has(targetId)||inFlightChats.has(targetId))return;
+        const snap=res?.bot;
+        if(!snap)return;
+        const wasPending=bot.pending;
+        const remotePending=snap.pending||null;
+        const sessionChanged=!!snap.activeSessionId&&snap.activeSessionId!==bot.activeSessionId;
+        if(snap.sessions){
+          bot.sessions=snap.sessions;
+          bot.activeSessionId=snap.activeSessionId;
+          if(sessionChanged||document.activeElement!==q('[data-sessions]'))renderSessionMenu();
+        }
+        if(snap.variables)syncCardVariables(snap.variables);
+        const tail=snap.unchanged?before:snap.messages;
+        if(!Array.isArray(tail))return;
+        // Compare the whole returned window. Edits to earlier rows or equal-length
+        // partial replies used to disappear behind the last 64 characters.
+        const matches=!sessionChanged&&Array.isArray(before)&&(snap.unchanged||
+          ((before.length===tail.length||(snap.more&&before.length>tail.length))&&
+           tail.every((m,i)=>{const old=before[before.length-tail.length+i];return old?.content===m.content&&old?.role===m.role&&old?.swipeIndex===m.swipeIndex})));
+        const nextMsgs=matches?before:tail;
+        lastSync={revision:snap.revision,messages:nextMsgs,variables:bot.variables};
         bot.pending=remotePending;
         syncStopButton();
+        if(matches&&wasPending?.startedAt===remotePending?.startedAt&&wasPending?.userText===remotePending?.userText&&
+           wasPending?.partial===remotePending?.partial&&!!wasPending===!!remotePending)return;
         const displayMsgs=remotePending
-          ? [
-              ...nextMsgs,
-              ...(remotePending.userText?[{role:'user',content:remotePending.userText}]:[]),
-              {role:'assistant',content:remotePending.partial||'正在思考回复…',pending:true},
-            ]
+          ? [...nextMsgs,...(remotePending.userText?[{role:'user',content:remotePending.userText}]:[]),
+             {role:'assistant',content:remotePending.partial||'正在思考回复…',pending:true}]
           : nextMsgs;
-        const prevKey=bot._syncSig||'';
-        const nextKey=`${nextMsgs.length}|${nextMsgs.at(-1)?.role||''}|${nextMsgs.at(-1)?.content?.slice(-64)||''}|${remotePending?remotePending.userText.slice(0,32)+':'+remotePending.partial.length:''}`;
-        if(prevKey===nextKey)return;
-        // 若消息条数和末条内容完全一致（含 delta 追加超过 16 条但末条与服务端一致）且无远端流式输出，仅记录签名，不重建 DOM
-        const sameTail=!remotePending&&Array.isArray(bot.messages)&&nextMsgs.length>0&&(
-          (bot.messages.length===nextMsgs.length&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content)
-          ||(bot.messages.length>=nextMsgs.length&&nextMsgs.length===16&&bot.messages.at(-1)?.role===nextMsgs.at(-1)?.role&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content)
-        );
-        if(sameTail){
-          bot._syncSig=nextKey;
-          return;
-        }
-        const onlyPartialGrew=Boolean(remotePending&&bot.messages?.length===nextMsgs.length&&bot.messages.at(-1)?.content===nextMsgs.at(-1)?.content);
-        bot._syncSig=nextKey;
+        const onlyPartialGrew=matches&&remotePending&&wasPending&&wasPending.userText===remotePending.userText;
         const log=q('[data-messages]');
         const wasReading=log&&(log.scrollHeight-log.scrollTop-log.clientHeight>64);
         const oldTop=log?log.scrollTop:0;
         bot.messages=nextMsgs;
-        if(res.bot.more!=null)bot.more=res.bot.more;
+        if(!matches&&snap.more!=null)bot.more=snap.more;
         q('[data-earlier]').hidden=!bot.more;
         const contact=rows.find(b=>b.id===targetId);
         if(contact){contact.updatedAt=Date.now();contact.preview=(remotePending?.partial||nextMsgs.at(-1)?.content||'').slice(0,70);redraw();}
-        rememberChat({...bot,messages:displayMsgs});
+        rememberChat({...bot,messages:nextMsgs});
         const pendingBubble=onlyPartialGrew?log?.querySelector('[data-pending="true"] .ac-msg-body'):null;
         if(pendingBubble&&remotePending?.partial){
           pendingBubble.textContent=remotePending.partial;
@@ -3656,6 +3690,7 @@ attachHeightObserver();
       if(!dialog.open)dialog.show();
       syncStopButton();
       status.textContent='已恢复上次游戏进度';
+      void silentSync();
     }
     function close(){
       hideTogglePreview();

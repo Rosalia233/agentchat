@@ -346,3 +346,33 @@ test('phone home always shows both launchers and permits real taps before host d
  await js("AgentChatCollab.close({immediate:true});");
  assert.ok(await js("return until(()=>document.querySelectorAll('#ac-mobile-workspaces button').length===2&&document.getElementById('ac-mobile-studio').getBoundingClientRect().width>70)"));
 });
+test('Android same-name replacement reloads thumbnails, empty workflow list preserves draft',async t=>{
+ const {js}=await phone(t);
+ const result=await js(`
+  await AgentChatComfyStudio.open();await waitForStudio(loaded);
+  const w=getFrame().contentWindow,d=mobileDoc(),orig=w.fetch.bind(w);
+  const preview=await new Promise(resolve=>d.createElement('canvas').toBlob(resolve));
+  let version=1,empty=false,calls=0;
+  w.fetch=async(u,o)=>{
+   if(u.pathname.includes('/thumb/')){
+    if(u.search||u.hash)return new Response('',{status:403});
+    calls++;return new Response(preview)
+   }
+   const r=await orig(u,o);if(u.pathname!=='/studio/state')return r;
+   const m=await r.json();if(empty)m.workflows=[];
+   m.outputs=[{file:'same.png',kind:'image',time:version,size:100}];
+   return Response.json(m);
+  };
+  const wf=d.querySelector('#workflow');
+  wf.value='linked';wf.onchange();d.querySelector('#positive').value='未提交的草稿';
+  empty=true;await w.refresh();empty=false;await w.refresh();
+  const draft=d.querySelector('#positive').value;
+  w.switchTab('gallery');await waitForStudio(()=>d.querySelector('#files img')?.naturalWidth);
+  const first=d.querySelector('#files img');
+  await w.refresh();const stable=first===d.querySelector('#files img');
+  version++;await w.refresh();
+  const changed=await waitForStudio(()=>!first.isConnected&&d.querySelector('#files img')?.naturalWidth);
+  return [wf.value,draft,stable,changed,calls];
+ `);
+ assert.deepEqual(result,['linked','未提交的草稿',true,true,2]);
+});
