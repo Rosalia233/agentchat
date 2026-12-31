@@ -6,7 +6,7 @@
     if (document.querySelector('link[data-local-kb-css]')) return;
     const link = document.createElement('link');
     link.rel = 'stylesheet';
-    link.href = '/local-kb.css?v=h083ba74c';
+    link.href = '/local-kb.css?v=h7e596a58';
     link.dataset.localKbCss = 'true';
     document.head.append(link);
   }

@@ -947,7 +947,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
   async function chat(owner,input,allowed=()=>true,opts={}) {
     const onDelta=typeof opts?.onDelta==='function'?opts.onDelta:null;
     const chatTimeoutMs=input?.rawGenerate===true?300000:130000;
-    return exclusive(owner,input.id,async signal=>{
+    const runTurn=async signal=>{
       const bot=load(owner,input.id);
       // 0) 多会话管理（开新会话 / 切换老会话 / 删除会话）
       if(typeof input.sessionAction==='string'&&input.sessionAction){
@@ -1440,7 +1440,10 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       } finally {
         if(!isRawGenerate)pendingTurns.delete(fileKey);
       }
-    },chatTimeoutMs);
+    };
+    // rawGenerate 为前端卡只读辅助生成（不改消息/变量），不占 exclusive 排他锁，避免开局页同时存变量撞 409
+    if(input?.rawGenerate===true)return runTurn(AbortSignal.timeout(chatTimeoutMs));
+    return exclusive(owner,input.id,runTurn,chatTimeoutMs);
   }
 
   const isChineseCommunityCard=(item)=>HAS_CJK_RE.test(String(item?.name||''))||HAS_CJK_RE.test(String(item?.tagline||''));

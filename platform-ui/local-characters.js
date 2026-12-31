@@ -204,7 +204,7 @@
       try{st?.destroy();}catch{}
       stashedDialogs.delete(friend);
     }
-    const latestKbCss='/local-kb.css?v=h083ba74c';
+    const latestKbCss='/local-kb.css?v=h7e596a58';
     const existingKbCss=document.querySelector('link[data-local-kb-css]');
     if(!existingKbCss){
       const css=document.createElement('link');
@@ -783,7 +783,7 @@
     // Some Tavern pages explicitly read parent.TavernHelper / top.Mvu / parent.document for
     // APIs or input. Map these adapter lookups to the opaque frame's own shimmed APIs without weakening sandbox.
     function bindCardAdapters(html){
-      const apis='SillyTavern|ST|TavernHelper|Mvu|toastr|triggerSlash|getVariables|replaceVariables|insertOrAssignVariables|getChatMessages|setChatMessages|setChatMessage|getCurrentMessageId|getLastMessageId|generateRaw|generate|eventOn|eventOnce|eventEmit|eventRemoveListener|waitGlobalInitialized|substitudeMacros|substituteParams|getvar|setvar';
+      const apis='SillyTavern|ST|TavernHelper|Mvu|toastr|triggerSlash|getVariables|replaceVariables|insertOrAssignVariables|getChatMessages|setChatMessages|setChatMessage|getCurrentMessageId|getLastMessageId|generateRaw|generate|eventOn|eventOnce|eventEmit|eventRemoveListener|waitGlobalInitialized|substitudeMacros|substituteParams|getvar|setvar|innerWidth|innerHeight|addEventListener|removeEventListener|document|localStorage|sessionStorage';
       const reDot=new RegExp('(?:window\\.(?:parent|top)|(?<![.\\w$])(?:parent|top))\\s*\\??\\.\\s*('+apis+')\\b','g');
       const reBracket=new RegExp('(?:window\\.(?:parent|top)|(?<![.\\w$])(?:parent|top))\\s*\\[\\s*([\'"])('+apis+')\\1\\s*\\]','g');
       const reIn=new RegExp('([\'"])('+apis+')\\1\\s+in\\s+(?:window\\.)?(?:parent|top)\\b','g');
