@@ -10162,7 +10162,8 @@ export function createCollabRoutes({
       }
     }
 
-    const apiKey = secrets[`${room.id}:${member.id}`] || '';
+    const isLoopbackBase = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(member.baseUrl || ''));
+    const apiKey = secrets[`${room.id}:${member.id}`] || (isLoopbackBase ? 'local' : '');
     if (!apiKey) throw Object.assign(new Error(`成员「${member.name}」未配置 API Key`), { collabPreDispatchValidation: true, collabDispatchedCalls: 0 });
     const fakeBot = {
       id: member.id,
