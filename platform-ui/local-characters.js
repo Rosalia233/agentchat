@@ -2345,9 +2345,16 @@ attachHeightObserver();
       show(item || (id && (await call('detail',{id,view:'settings'})).bot));
     }
     function bytesToBase64(bytes){
-      let bin='';
-      for(let i=0;i<bytes.length;i+=0x8000)bin+=String.fromCharCode(...bytes.subarray(i,i+0x8000));
-      return btoa(bin);
+      return new Promise((resolve,reject)=>{
+        const r=new FileReader();
+        r.onload=()=>{
+          const s=String(r.result||'');
+          const i=s.indexOf(',');
+          resolve(i>=0?s.slice(i+1):s);
+        };
+        r.onerror=()=>reject(new Error('读取 PNG 文件失败'));
+        r.readAsDataURL(new Blob([bytes],{type:'application/octet-stream'}));
+      });
     }
     function dedupePngCardChunks(bytes){
       if(!bytes||bytes.length<33)return bytes;
@@ -2394,8 +2401,11 @@ attachHeightObserver();
     }
     const load=f=>busy?(queuedFile=f):run(async()=>{
       if(!f || (!/\.png$/i.test(f.name)&&f.type!=='image/png') || f.size>32*1024*1024)throw new Error('请选择 32 MB 内的 PNG 角色卡');
+      status.textContent='正在读取并解析 PNG 角色卡，请稍候…';
+      await new Promise(ok=>requestAnimationFrame(()=>ok()));
       const buf=await f.arrayBuffer();
-      const png=bytesToBase64(dedupePngCardChunks(new Uint8Array(buf)));
+      const png=await bytesToBase64(dedupePngCardChunks(new Uint8Array(buf)));
+      status.textContent='正在写入本机角色与世界书索引…';
       const data=await call('import',{png,view:'settings',importLore:q('[data-lore]').checked});
       await refresh(data.bot);
       return data.reused?'已打开已有角色':'已添加到好友。在顶部选择模型即可聊天。';
