@@ -8568,6 +8568,40 @@ export function createCollabRoutes({
       strataBase ? probeJson(`${strataBase}/models`) : null,
     ]);
 
+    // Model Fleet instances from Compute Hub (e.g. :8082 / :8083 / :8084 / :18088)
+    const fleetList = Array.isArray(hubCfg?.modelFleet) ? hubCfg.modelFleet : [];
+    const fleetSquads = Array.isArray(hubCfg?.fleetSquads) ? hubCfg.fleetSquads : [];
+    if (fleetList.length) {
+      const fleetProbes = await Promise.all(fleetList.map(async (slot) => {
+        const port = Number(slot?.port) || 0;
+        const base = normLocalV1(slot?.url, port ? `http://127.0.0.1:${port}` : '');
+        if (!base) return { slot, base: '', live: null };
+        const live = await probeJson(`${base}/models`, 350);
+        return { slot, base, live };
+      }));
+      for (const { slot, base, live } of fleetProbes) {
+        if (!base) continue;
+        const sel = String(slot.selectedModel || '').trim();
+        const liveId = Array.isArray(live?.data) && live.data[0]?.id ? String(live.data[0].id).trim() : '';
+        const modelName = liveId || path.basename(sel) || String(slot.name || '').trim();
+        if (!modelName) continue;
+        const squad = fleetSquads.find((sq) => Array.isArray(sq?.slotIds) && sq.slotIds.includes(slot.id));
+        const label = slot.name
+          ? `${slot.name}${squad ? ` [${squad.name}]` : ''}`
+          : path.basename(modelName).replace(/\.gguf$/i, '');
+        pushItem({
+          id: `fleet:${slot.id}`,
+          engine: slot.engine || 'llama',
+          label,
+          baseUrl: base,
+          model: modelName,
+          running: Boolean(liveId),
+          selected: true,
+          slotId: slot.id,
+        });
+      }
+    }
+
     const liveLlamaIds = new Set();
     if (Array.isArray(llamaLive?.data)) {
       for (const m of llamaLive.data) {
@@ -10271,6 +10305,7 @@ export function createCollabRoutes({
   }
 
   let ephemeralLocalLlamaUsers = 0;
+  const ephemeralFleetSlotUsers = new Map(); // slotId -> refCount
   async function acquireEphemeralLocalLlama(member, { signal, onChunk } = {}) {
     const hub = comfyStudio?.computeHub;
     if (!hub || member?.kind !== 'http-openai') return null;
@@ -10280,15 +10315,13 @@ export function createCollabRoutes({
     const rootUrl = mUrl[1];
     const reqPort = Number(mUrl[2]);
     const st = hub.getState?.() || {};
-    const cfgPort = Number(st?.llamaConfig?.port) || Number(/:(\d+)/.exec(String(st?.llamaUrl || ''))?.[1]) || 8080;
-    if (reqPort !== cfgPort) return null;
 
-    const isReady = async (timeoutMs = 500) => {
+    const probePortReady = async (baseRoot, timeoutMs = 500) => {
       try {
-        const r = await fetch(`${rootUrl}/health`, { signal: AbortSignal.timeout(timeoutMs) });
+        const r = await fetch(`${baseRoot}/health`, { signal: AbortSignal.timeout(timeoutMs) });
         if (r.ok) return true;
         if (r.status === 404) {
-          const r2 = await fetch(`${rootUrl}/v1/models`, { signal: AbortSignal.timeout(timeoutMs) });
+          const r2 = await fetch(`${baseRoot}/v1/models`, { signal: AbortSignal.timeout(timeoutMs) });
           return r2.ok;
         }
         return false;
@@ -10297,7 +10330,91 @@ export function createCollabRoutes({
       }
     };
 
-    if (await isReady(400)) {
+    // 1. Check if this port belongs to a Compute Hub Model Fleet slot (and its squad!)
+    const fleetSlots = Array.isArray(st?.modelFleet) ? st.modelFleet : [];
+    const matchedSlot = fleetSlots.find((s) => Number(s?.port) === reqPort && s?.engine !== 'external');
+    if (matchedSlot && typeof hub.startFleetSlot === 'function' && typeof hub.stopFleetSlot === 'function') {
+      const squads = Array.isArray(st?.fleetSquads) ? st.fleetSquads : [];
+      const squad = squads.find((sq) => Array.isArray(sq?.slotIds) && sq.slotIds.includes(matchedSlot.id));
+      const targetSlots = squad
+        ? squad.slotIds.map((sid) => fleetSlots.find((s) => s.id === sid && s.engine !== 'external')).filter(Boolean)
+        : [matchedSlot];
+
+      const startedSlotIds = [];
+      const trackedSlotIds = [];
+      const slotRoots = new Map();
+      const offlineSlots = [];
+      for (const sl of targetSlots) {
+        const sRoot = `http://127.0.0.1:${Number(sl.port)}`;
+        slotRoots.set(sl.id, sRoot);
+        const readyNow = await probePortReady(sRoot, 400);
+        if (!readyNow) {
+          offlineSlots.push(sl);
+        } else if ((ephemeralFleetSlotUsers.get(sl.id) || 0) > 0) {
+          trackedSlotIds.push(sl.id);
+        }
+      }
+
+      if (!offlineSlots.length && !trackedSlotIds.length) {
+        return null; // All target slots were already started manually; leave them running.
+      }
+
+      if (offlineSlots.length) {
+        const names = offlineSlots.map((s) => s.name || s.id).join(' + ');
+        onChunk?.(`🚀 正在自动拉起本地模型${offlineSlots.length > 1 ? '组' : ''}（${names}），输出完自动秒退释放显存…`);
+        try {
+          if (typeof comfyStudio.getActiveJobCount === 'function' && comfyStudio.getActiveJobCount() === 0) {
+            await hub.releaseVram?.({ target: 'comfy' }).catch(() => {});
+          }
+        } catch {}
+        for (const sl of offlineSlots) {
+          try {
+            await hub.startFleetSlot(sl.id);
+          } catch (startErr) {
+            if (!/正在启动|已在运行/.test(String(startErr?.message || ''))) {
+              for (const sid of startedSlotIds) await hub.stopFleetSlot(sid, { manual: true }).catch(() => {});
+              throw startErr;
+            }
+          }
+          startedSlotIds.push(sl.id);
+          trackedSlotIds.push(sl.id);
+        }
+      }
+
+      for (const sid of trackedSlotIds) {
+        ephemeralFleetSlotUsers.set(sid, (ephemeralFleetSlotUsers.get(sid) || 0) + 1);
+      }
+      const releaseFleet = async () => {
+        for (const sid of trackedSlotIds) {
+          const next = Math.max(0, (ephemeralFleetSlotUsers.get(sid) || 0) - 1);
+          if (next === 0) {
+            ephemeralFleetSlotUsers.delete(sid);
+            await hub.stopFleetSlot(sid, { manual: true }).catch(() => {});
+          } else {
+            ephemeralFleetSlotUsers.set(sid, next);
+          }
+        }
+      };
+
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline) {
+        if (signal?.aborted) {
+          await releaseFleet();
+          throw new Error('已取消拉起本地模型');
+        }
+        const statuses = await Promise.all(targetSlots.map((sl) => probePortReady(slotRoots.get(sl.id), 600)));
+        if (statuses.every(Boolean)) return releaseFleet;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      await releaseFleet();
+      throw new Error(`本地模型组启动超时（120s 未就绪），请检查算力中心显存占用与参数`);
+    }
+
+    // 2. Fallback: main compute-hub llama-server port (e.g. :18088)
+    const cfgPort = Number(st?.llamaConfig?.port) || Number(/:(\d+)/.exec(String(st?.llamaUrl || ''))?.[1]) || 8080;
+    if (reqPort !== cfgPort) return null;
+
+    if (await probePortReady(rootUrl, 400)) {
       if (ephemeralLocalLlamaUsers > 0) {
         ephemeralLocalLlamaUsers += 1;
         return async () => {
@@ -10351,7 +10468,7 @@ export function createCollabRoutes({
         await release();
         throw new Error('已取消拉起本地模型');
       }
-      if (await isReady(600)) return release;
+      if (await probePortReady(rootUrl, 600)) return release;
       await new Promise((r) => setTimeout(r, 500));
     }
     await release();
