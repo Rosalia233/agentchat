@@ -1299,16 +1299,30 @@ window.rpg_status_bar_openTab=(tabIndex)=>{
   post('rpgPanel',{tab:Number(tabIndex)||0});
   return true;
 };
-document.addEventListener('click',(ev)=>{
+let __acLastRpgTap=0,__acTapPt=null;
+const __acTriggerRpgTab=(ev)=>{
   const btn=ev.target&&ev.target.closest?ev.target.closest('.nav-btn[data-tab]'):null;
   if(!btn)return;
   const tab=Number(btn.dataset.tab);
   if(Number.isInteger(tab)&&tab>=0&&tab<=4){
+    const now=Date.now();
+    if(now-__acLastRpgTap<350)return;
+    __acLastRpgTap=now;
     ev.stopImmediatePropagation();
     ev.preventDefault();
     post('rpgPanel',{tab});
   }
+};
+document.addEventListener('touchstart',(ev)=>{
+  const t=ev.touches&&ev.touches[0];
+  __acTapPt=t?{x:t.clientX,y:t.clientY}:null;
 },true);
+document.addEventListener('touchend',(ev)=>{
+  const t=ev.changedTouches&&ev.changedTouches[0];
+  if(__acTapPt&&t&&Math.hypot(t.clientX-__acTapPt.x,t.clientY-__acTapPt.y)>16)return;
+  __acTriggerRpgTab(ev);
+},true);
+document.addEventListener('click',__acTriggerRpgTab,true);
 function attachHeightObserver(){
   let lastH=0,raf=0,growStreak=0;
   function measureContentHeight(){
