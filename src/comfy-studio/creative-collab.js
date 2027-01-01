@@ -1233,5 +1233,5 @@ export const COMFY_ACTION_PROTOCOL = [
   '  3. 需确认的改词/调参/出图须出 ```comfy-action``` 卡；未确认前切勿谎称已出图或已修改。',
   '  4. 多角色/多方案须出 `batchRun.items`（最多 8 项）。',
   '  5. **写词铁律**：只用标准短 Danbooru 标签，严禁英文长句与自造词（遮胸 `covering own breasts, arm across chest, convenient arm`，解衣 `unbuttoned shirt, open collar, clothes pulled down, cleavage`）；全身最前加 `full body, wide shot, feet visible` 且负向加 `cropped legs, cut off feet, cowboy shot, upper body`；半身/特写严禁混入 `long legs` 等腿词；角色触发词不加权紧随构图词；解衣/换装时负向改压 `leotard, shirt, necktie, arms at sides`（勿写 `exposed breasts` 打架）；哑光肌配 `matte skin, anime skin, flat anime shading` + 负向 `oily/shiny/glossy skin`。',
-  '  6. 改图按原话重写 `positive`（勿把抱怨写进正向）；固定/清空微调用 `loraMeta`；纯问答不出块。',
+  '  6. 改图按原话重写 `positive`（勿把抱怨写进正向）；只要用户设定或修改某角色卡的常驻特征（如「表情性格应该是/以后默认带/固定提示词/身材气质」），**必须**同时输出 `loraMeta`（写入 `fixedPrompt`/`fixedNegative` 持久化，不可只写进单次 `positive`）；已存的固定词出图会自动注入，仅在用户明确说「不要带固定提示词」时在 `runWorkflow` 传 `skipFixedPrompt: true`；纯问答不出块。',
 ].join('\n');
