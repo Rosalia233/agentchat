@@ -8069,7 +8069,7 @@
 <details class="cs-read cs-fold" data-read="memory"><summary>显存与高清设置</summary><div class="cs-fold-body">
           <label class="cs-check"><input type="checkbox" id="cs-p-tiled" ${p.tiledVae !== false ? 'checked' : ''}> VAE 分块解码（省显存）</label>
           <label class="cs-check"><input type="checkbox" id="cs-p-cpuc" ${p.clipDevice === 'cpu' ? 'checked' : ''}> 使用 CPU 运行 CLIP</label>
-          ${wf.kind === 'image' ? `<label class="cs-check"><input type="checkbox" id="cs-p-hires" ${p.hiresEnabled ? 'checked' : ''}> 高清放大（HiRes）</label>` : ''}
+          ${wf.kind === 'image' ? `<label class="cs-check"><input type="checkbox" id="cs-p-hires" ${p.hiresEnabled ? 'checked' : ''}> 高清放大（HiRes）</label><label class="cs-check"><input type="checkbox" id="cs-p-thirdpass" ${p.thirdPassEnabled ? 'checked' : ''}> 三段精绘（6步细节抛光）</label>` : ''}
 </div></details>
         ` : (() => {
           const rawFields = extractEditableRawNodeFields(wf.rawGraph || wf.graph);
@@ -10773,6 +10773,7 @@
         tiledVae: Boolean($('#cs-p-tiled', root)?.checked),
         clipDevice: $('#cs-p-cpuc', root)?.checked ? 'cpu' : 'default',
         hiresEnabled: Boolean($('#cs-p-hires', root)?.checked),
+        thirdPassEnabled: Boolean($('#cs-p-thirdpass', root)?.checked),
       } : {}),
     });
 

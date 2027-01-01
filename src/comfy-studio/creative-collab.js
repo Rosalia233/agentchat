@@ -554,6 +554,7 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
       if (![
         'positive', 'negative', 'width', 'height', 'aspectRatio', 'steps', 'cfg', 'sampler', 'scheduler',
         'seed', 'tiledVae', 'clipDevice', 'hiresEnabled', 'hiresScale', 'hiresSteps', 'hiresDenoise',
+        'thirdPassEnabled', 'thirdPassSteps', 'thirdPassDenoise',
         'length', 'fps', 'videoSegments', 'videoSegmentPrompts', 'lightx2vEnabled',
       ].includes(k)) {
         ignored.push({ path: `params.${k}`, reason: '不在白名单参数范围内' });

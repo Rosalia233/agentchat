@@ -1936,6 +1936,32 @@ export function compileWorkflowGraph(workflow, { inventory = null, hardware = nu
     };
     latentRef = ['9', 0];
   }
+  if (p.thirdPassEnabled) {
+    const polishSuffix = 'ultra-detailed eyes, sparkling irises, crisp eyelashes, clean fine lineart, intricate clothing details, delicate lace embroidery, refined skin texture, sharp focus';
+    const basePos = String(g['4']?.inputs?.text || '').trim();
+    g['90'] = {
+      class_type: 'CLIPTextEncode',
+      inputs: { clip: ['2', 0], text: basePos ? `${basePos}, ${polishSuffix}` : polishSuffix },
+      _meta: { title: '三段精绘正向提示词' },
+    };
+    g['91'] = {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['1', 0],
+        positive: ['90', 0],
+        negative: ['5', 0],
+        latent_image: latentRef,
+        seed: seed + 2,
+        steps: Math.max(2, Math.min(20, Math.round(Number(p.thirdPassSteps) || 6))),
+        cfg: Math.round(Math.max(1.5, Math.min(6.0, Number(p.thirdPassCfg) || 3.2)) * 10) / 10,
+        sampler_name: p.sampler || 'euler',
+        scheduler: 'simple',
+        denoise: Math.max(0.08, Math.min(0.45, Number(p.thirdPassDenoise) || 0.24)),
+      },
+      _meta: { title: '三段细节精绘采样' },
+    };
+    latentRef = ['91', 0];
+  }
 
   buildDecodeAndSaveNodes(g, { samplesRef: latentRef, vaeRef: ['3', 0], tiledVae: p.tiledVae !== false, kind: 'image', prefix: 'agentchat_anima', inventory });
   const loraRes = applyLorasToGraph(g, workflow.loras || [], { preferModelOnly: true });
