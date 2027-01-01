@@ -313,9 +313,9 @@ function allocateNodeId(graph) {
   let max = 0;
   for (const k of Object.keys(graph || {})) {
     const n = Number(k);
-    if (Number.isInteger(n) && n > max) max = n;
+    if (Number.isSafeInteger(n) && n < Number.MAX_SAFE_INTEGER && n > max) max = n;
   }
-  let candidate = max + 1;
+  let candidate = max >= Number.MAX_SAFE_INTEGER - 1 ? 1 : max + 1;
   while (Object.prototype.hasOwnProperty.call(graph, String(candidate))) {
     candidate += 1;
   }
@@ -959,7 +959,48 @@ function resolveSeedValue(seed) {
 /**
  * Compile a structured preset workflow or raw imported graph (applying LoRA chain + overrides).
  */
-export function compileWorkflowGraph(workflow, { inventory = null, hardware = null } = {}) {
+// Optional pixel-space pass after decoding. Leave the editable source graph intact.
+function attachImageUpscaler(graph, params, preset) {
+  const name = String(params.imageUpscaler || '').trim();
+  if (!name) return;
+  if (/[:\x00-\x1f]/.test(name) || name.split(/[\\/]/).some(part => !part || part === '..' || part === '.')) {
+    throw new Error('超分模型路径无效，请从本机模型列表重新选择。');
+  }
+  const nodes = Object.values(graph);
+  // Tiered redraw already resizes the decoded image. Reuse that pass instead
+  // of appending a second upscale or ignoring the chosen engine.
+  if (preset && nodes.some(n => n?.class_type === 'SplitImageToTileList')) {
+    const loader = nodes.find(n => n?.class_type === 'UpscaleModelLoader');
+    if (!loader) throw new Error('未找到超分模型，请刷新模型目录后重试。');
+    loader.inputs.model_name = name;
+    loader._meta = { title: '超分模型 (' + name + ')' };
+    return;
+  }
+  const saves = nodes.filter(n => n?.class_type === 'SaveImage');
+  if (saves.length !== 1 || !isLinkTuple(saves[0].inputs?.images) || nodes.some(n => n?.class_type === 'ImageUpscaleWithModel')) {
+    throw new Error('此工作流已有超分节点或没有唯一的保存节点，请关闭附加超分并在原工作流中设置。');
+  }
+  const add = (class_type, inputs, title) => {
+    const id = allocateNodeId(graph);
+    graph[id] = { class_type, inputs, _meta: { title } };
+    return [id, 0];
+  };
+  const model = add('UpscaleModelLoader', { model_name: name }, '加载图片超分引擎');
+  const up = add('ImageUpscaleWithModel', { upscale_model: model, image: saves[0].inputs.images }, '图片超分');
+  saves[0].inputs.images = params.imageUpscalerHalf === true
+    ? add('ImageScaleBy', { image: up, upscale_method: 'lanczos', scale_by: 0.5 }, '缩至模型输出的一半')
+    : up;
+}
+
+export function compileWorkflowGraph(workflow, options = {}) {
+  const result = compileBaseGraph(workflow, options);
+  if (workflow?.kind === 'image' && workflow.params?.imageUpscaler) {
+    attachImageUpscaler(result.graph, workflow.params, workflow.mode !== 'raw');
+  }
+  return result;
+}
+
+function compileBaseGraph(workflow, { inventory = null, hardware = null } = {}) {
   if (workflow?.mode === 'raw' && workflow.rawGraph) {
     const base = cloneGraph(workflow.rawGraph);
     // Apply param overrides onto matched nodes when user or collab agent adjusted common controls on a raw workflow
@@ -1345,9 +1386,9 @@ export function compileWorkflowGraph(workflow, { inventory = null, hardware = nu
     const sviProEnabled = Boolean(p.sviProEnabled);
     if (sviProEnabled) {
       const invLoras = Array.isArray(inventory?.loras) ? inventory.loras : [];
-      const sviHighName = invLoras.find((n) => /svi[_.-]?v2[_.-]?pro.*wan2\.?2.*high/i.test(String(n)))
+      const sviHighName = (invLoras.includes(m.sviHigh) && m.sviHigh) || invLoras.find((n) => /svi[_.-]?v2[_.-]?pro.*wan2\.?2.*high/i.test(String(n)))
         || 'SVI_v2_PRO_Wan2.2-I2V-A14B_HIGH_lora_rank_128_fp16.safetensors';
-      const sviLowName = invLoras.find((n) => /svi[_.-]?v2[_.-]?pro.*wan2\.?2.*low/i.test(String(n)))
+      const sviLowName = (invLoras.includes(m.sviLow) && m.sviLow) || invLoras.find((n) => /svi[_.-]?v2[_.-]?pro.*wan2\.?2.*low/i.test(String(n)))
         || 'SVI_v2_PRO_Wan2.2-I2V-A14B_LOW_lora_rank_128_fp16.safetensors';
       g['1a_svi'] = {
         class_type: 'LoraLoaderModelOnly',
@@ -1963,7 +2004,88 @@ export function compileWorkflowGraph(workflow, { inventory = null, hardware = nu
     latentRef = ['91', 0];
   }
 
-  buildDecodeAndSaveNodes(g, { samplesRef: latentRef, vaeRef: ['3', 0], tiledVae: p.tiledVae !== false, kind: 'image', prefix: 'agentchat_anima', inventory });
+  const upscaleTier = String(p.upscaleTier || '').trim().toLowerCase();
+  const tierScaleMap = { '2k': 1.5, '4k': 2.0, '8k': 4.0 };
+  const tierScale = tierScaleMap[upscaleTier] || 0;
+  if (tierScale > 0) {
+    const baseW = p.hiresEnabled ? Math.round(((p.width || 1024) * (p.hiresScale || 1.3)) / 16) * 16 : (p.width || 1024);
+    const baseH = p.hiresEnabled ? Math.round(((p.height || 1536) * (p.hiresScale || 1.3)) / 16) * 16 : (p.height || 1536);
+    const targetW = Math.max(64, Math.round((baseW * tierScale) / 16) * 16);
+    const targetH = Math.max(64, Math.round((baseH * tierScale) / 16) * 16);
+    const overlap = 128;
+    // Odd-column center-safe tile grid so the overlap band never falls on the vertical centerline (face/chest/brooch)
+    const cols = targetW <= 1152 ? 1 : (targetW <= 2688 ? 3 : 5);
+    const tileW = Math.min(targetW, Math.ceil((targetW + (cols - 1) * overlap) / cols / 16) * 16);
+    const rows = Math.max(1, Math.ceil((targetH - overlap) / (1088 - overlap)));
+    const tileH = Math.min(targetH, Math.ceil((targetH + (rows - 1) * overlap) / rows / 16) * 16);
+
+    const decodeId = allocateNodeId(g);
+    g[decodeId] = p.tiledVae !== false
+      ? { class_type: 'VAEDecodeTiled', inputs: { samples: latentRef, vae: ['3', 0], tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, _meta: { title: 'VAE 分块解码（省显存）' } }
+      : { class_type: 'VAEDecode', inputs: { samples: latentRef, vae: ['3', 0] }, _meta: { title: 'VAE 解码' } };
+
+    const upscalers = Array.isArray(inventory?.upscalers) ? inventory.upscalers : [];
+    const pickUpscaler = upscalers.find((u) => /animesharp/i.test(u))
+      || upscalers.find((u) => /ultrasharp|remacri|esrgan|4x/i.test(u))
+      || upscalers[0]
+      || '';
+    let scaledRef = [decodeId, 0];
+    if (pickUpscaler) {
+      const upLoadId = allocateNodeId(g);
+      g[upLoadId] = { class_type: 'UpscaleModelLoader', inputs: { model_name: pickUpscaler }, _meta: { title: `超分模型 (${pickUpscaler})` } };
+      const upRunId = allocateNodeId(g);
+      g[upRunId] = { class_type: 'ImageUpscaleWithModel', inputs: { upscale_model: [upLoadId, 0], image: [decodeId, 0] }, _meta: { title: `${upscaleTier.toUpperCase()} 像素超分` } };
+      scaledRef = [upRunId, 0];
+    }
+    const resizeId = allocateNodeId(g);
+    g[resizeId] = {
+      class_type: 'ImageScale',
+      inputs: { image: scaledRef, upscale_method: 'lanczos', width: targetW, height: targetH, crop: 'disabled' },
+      _meta: { title: `对齐目标尺寸 (${targetW}x${targetH})` },
+    };
+    const splitId = allocateNodeId(g);
+    g[splitId] = {
+      class_type: 'SplitImageToTileList',
+      inputs: { image: [resizeId, 0], tile_width: tileW, tile_height: tileH, overlap },
+      _meta: { title: `避中轴分块 (${cols}x${rows} · ${tileW}x${tileH})` },
+    };
+    const encId = allocateNodeId(g);
+    g[encId] = { class_type: 'VAEEncode', inputs: { pixels: [splitId, 0], vae: ['3', 0] }, _meta: { title: '分块 VAE 编码' } };
+    const tilePosRef = p.thirdPassEnabled && g['90'] ? ['90', 0] : ['4', 0];
+    const sampId = allocateNodeId(g);
+    g[sampId] = {
+      class_type: 'KSampler',
+      inputs: {
+        model: ['1', 0],
+        positive: tilePosRef,
+        negative: ['5', 0],
+        latent_image: [encId, 0],
+        seed: seed + 3,
+        steps: 8,
+        cfg: 3.2,
+        sampler_name: p.sampler || 'euler',
+        scheduler: 'simple',
+        denoise: 0.31,
+      },
+      _meta: { title: `${upscaleTier.toUpperCase()} 分块高精重绘` },
+    };
+    const tileDecId = allocateNodeId(g);
+    g[tileDecId] = { class_type: 'VAEDecode', inputs: { samples: [sampId, 0], vae: ['3', 0] }, _meta: { title: '分块 VAE 解码' } };
+    const mergeId = allocateNodeId(g);
+    g[mergeId] = {
+      class_type: 'ImageMergeTileList',
+      inputs: { image_list: [tileDecId, 0], final_width: targetW, final_height: targetH, overlap },
+      _meta: { title: `无缝拼合 ${upscaleTier.toUpperCase()}` },
+    };
+    const saveId = allocateNodeId(g);
+    g[saveId] = {
+      class_type: 'SaveImage',
+      inputs: { images: [mergeId, 0], filename_prefix: `agentchat_anima_${upscaleTier}` },
+      _meta: { title: `输出 ${upscaleTier.toUpperCase()} 成品 (PNG)` },
+    };
+  } else {
+    buildDecodeAndSaveNodes(g, { samplesRef: latentRef, vaeRef: ['3', 0], tiledVae: p.tiledVae !== false, kind: 'image', prefix: 'agentchat_anima', inventory });
+  }
   const loraRes = applyLorasToGraph(g, workflow.loras || [], { preferModelOnly: true });
   return { graph: loraRes.graph, managedLoraNodeIds: loraRes.managedLoraNodeIds || [], loraWarning: loraRes.ok ? '' : loraRes.reason };
 }

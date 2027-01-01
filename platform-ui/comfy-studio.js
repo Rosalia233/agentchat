@@ -766,6 +766,7 @@
       body: JSON.stringify({
         filename: cleanName,
         workflowId: targetWf?.id || currentWorkflow()?.id || '',
+        upscalerName: (targetWf || currentWorkflow())?.params?.videoUpscaler || '',
         interpolate2x: Boolean(interpolate2x),
         ...(confirmStart ? { confirmStartComfy: true } : {}),
       }),
@@ -4207,6 +4208,72 @@
     `;
   }
 
+  function openCommunityApply(item) {
+    if (!item) return;
+    const options = (state.bootstrap.workflows || []).filter(w => item.workflowIds?.includes(w.id));
+    const hints = {
+      'sdxl-dmd2-4step':'SDXL · 4 步 / CFG 1，会停用 Hyper-SDXL',
+      'sdxl-hypersd-8step':'SDXL · 8 步 / CFG 4，会停用 DMD2',
+      'flux-turbo-8step':'Flux.1 Dev GGUF · 8 步',
+      'wan21-i2v-lightx2v':'Wan 2.1 I2V 14B · 4 步 / CFG 1',
+      'wan22-i2v-lightx2v':'Wan 2.2 图生视频 · 双模型 4 步 / CFG 1',
+      'wan22-t2v-lightx2v':'Wan 2.2 文生视频 · 双模型 4 步 / CFG 1',
+      'wan22-svi2-pro':'Wan 2.2 图生视频 · 开启 SVI，需 KJNodes 和起始图',
+    };
+    showModal('应用到工作流', `
+      <b>${esc(item.name)}</b>
+      <p>${esc(hints[item.id] || '图片默认放大 2 倍，可在参数页更改。视频将在高清精绘时使用。')}</p>
+      ${options.length ? `<div class="cs-field"><label for="cs-enh-wf">选择要修改的工作流</label>
+      <select id="cs-enh-wf">${options.map(w=>`<option value="${esc(w.id)}" ${currentWorkflow()?.id===w.id?'selected':''}>${w.kind==='video'?'视频':'图片'} · ${esc(w.name)}</option>`).join('')}</select></div>
+      <button class="cs-btn primary" id="cs-enh-confirm">保存并打开工作台</button>`
+      : '<p>还没有匹配的工作流。请先从推荐基底创建对应工作流，再回来应用。</p>'}
+    `, (modal, close) => {
+      const btn = $('#cs-enh-confirm', modal);
+      if (!btn) return;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try {
+          const id = $('#cs-enh-wf', modal).value;
+          const result = await comfyApi('/api/collab/comfy/workflows/'+encodeURIComponent(id), {
+            method:'PATCH', body:JSON.stringify({communityEnhancerId:item.id})
+          });
+          const wf = result.workflow;
+          replaceWorkflowInCache(wf);
+          if (!modal.isConnected) return;
+          close();
+          switchStudioMode(wf.kind,{targetView:'workbench',preferWorkflowId:wf.id});
+          const issue = result.validation?.errors?.[0] || wf.validation?.errors?.[0];
+          showToast(issue || '已保存到 '+wf.name+'，下次生成生效',issue?'warn':'ok');
+        } catch(err) { btn.disabled=false; showToast(err.message,'error'); }
+      };
+    });
+  }
+
+  function renderUpscalePicker(wf,p) {
+    const video = wf.kind === 'video';
+    const selected = (video ? p.videoUpscaler : p.imageUpscaler) || '';
+    const models = state.bootstrap?.inventory?.upscalers || [];
+    if (!video && wf.mode === 'raw' && !selected) {
+      const nodes = Object.values(wf.rawGraph || wf.graph || {});
+      if (nodes.filter(n=>n?.class_type==='SaveImage').length !== 1 || nodes.some(n=>n?.class_type==='ImageUpscaleWithModel')) {
+        return '<div class="cs-muted">已有超分节点或没有唯一保存节点，请在原工作流设置超分。</div>';
+      }
+    }
+    return `<div class="cs-field" style="min-width:0"><label for="cs-p-upscale">${video?'视频精绘':'图片'}超分引擎</label>
+      <select id="cs-p-upscale" style="width:100%;min-width:0">
+        <option value="">${video?'自动选择':'关闭'}</option>
+        ${selected&&!models.includes(selected)?`<option selected value="${esc(selected)}">未找到 · ${esc(selected)}</option>`:''}
+        ${models.map(name=>`<option value="${esc(name)}" ${name===selected?'selected':''}>${esc(name)}</option>`).join('')}
+      </select>
+      ${video?'':`<select aria-label="超分输出倍率" id="cs-p-upscale-size" ${selected?'':'hidden'}>
+        <option value="half" ${p.imageUpscalerHalf!==false?'selected':''}>模型倍率的一半（4× 模型输出 2×）</option>
+        <option value="full" ${p.imageUpscalerHalf===false?'selected':''}>原生倍率（4× 模型输出 4×）</option>
+      </select>`}
+      <small class="cs-muted" id="cs-upscale-help">${video?'用于视频高清精绘和极速渲染后的自动超分。':'在保存前放大。无需勾选 HiRes，同时开启会叠加放大，增加显存占用。'}</small>
+      <button type="button" id="cs-upscale-store" class="cs-link-btn">去推荐基底下载超分模型</button>
+    </div>`;
+  }
+
   function renderCatalogEnhancerShelfHtml(bs) {
     if (!bs?.localExecution) return '';
     const enh = bs.enhancers;
@@ -4277,7 +4344,7 @@
         </div>
         <div class="cs-enh-protip">
           ${csIcon('sparkle', 13)}
-          <span>建议先用 480p 试片，再对满意的成品做高清精绘。</span>
+          <span>下载完成后点「应用到工作流」，选择兼容的工作流。</span>
         </div>
         <div class="cs-cat-pol-grid">
           ${visibleItems.map((e) => {
@@ -4289,7 +4356,7 @@
               ? Math.round(actTasks.reduce((s, t) => s + Number(t.percent || 0), 0) / actTasks.length)
               : 0;
             const domLabel = e.domain === 'video' ? '视频专用' : (e.domain === 'image' ? '生图专用' : '图/视频通用');
-            const catLabel = e.category === 'upscaler' ? '2× 高清超分' : '极速加速 LoRA';
+            const catLabel = e.category === 'upscale' ? '高清超分' : '极速加速 LoRA';
             const sizeTxt = e.sizeLabel || (e.totalMB >= 1024 ? `${Number(e.totalGB || 0).toFixed(2)} GB` : `${Math.round(Number(e.totalMB || 0))} MB`);
             return `
               <div class="cs-cat-pol-card cs-cat-enh-card ${isFeatured ? 'is-rec' : ''}">
@@ -4306,7 +4373,7 @@
                 <div class="cs-cat-pol-foot">
                   <span class="cs-muted" style="font-size:11px;">${esc(sizeTxt)}</span>
                   ${isReady
-                    ? `<span class="cs-pill ok" style="height:24px;padding:0 9px;font-size:11px;"><span class="cs-dot"></span><span>已就绪</span></span>`
+                    ? `<button type="button" class="cs-btn sm" data-enh-apply="${esc(e.id)}">${Array.isArray(e.workflowIds)?'应用到工作流':'已就绪'}</button>`
                     : (actTasks.length
                       ? `<span class="cs-mini-tag">下载中 ${dlPct}%</span>`
                       : (canDl
@@ -4487,6 +4554,13 @@
     $('#cs-cat-enh-more', root)?.addEventListener('click', () => {
       state.catalogEnhancerExpanded = !state.catalogEnhancerExpanded;
       renderCatalogView(root);
+    });
+    root.querySelectorAll('[data-enh-apply]').forEach(btn => {
+      btn.onclick = () => {
+        const item = state.bootstrap?.enhancers?.items?.find(e=>e.id===btn.dataset.enhApply);
+        if (!item?.workflowIds) return showToast('请先更新电脑端创作台服务。','warn');
+        openCommunityApply(item);
+      };
     });
     root.querySelectorAll('[data-enh-dl]').forEach((btn) => {
       btn.onclick = () => {
@@ -8054,6 +8128,9 @@
         <div class="cs-field" style="grid-column:1 / -1;"><label>快速画幅</label><div class="cs-seg" id="cs-aspect-presets" style="flex-wrap:wrap;gap:6px;">
           ${[['方图','1024','1024'],['竖图 2:3','832','1216'],['竖图 3:4','768','1024'],['横图 3:2','1216','832'],['横图 16:9','1344','768'],['宽幅 21:9','1344','576'],['9:16','720','1280']].map(([n,w,h]) => `<button type="button" class="cs-seg-chip ${(Number(p.width)===+w && Number(p.height)===+h) ? 'active' : ''}" data-size="${w}x${h}">${n}</button>`).join('')}
         </div></div>
+        ${wf.kind === 'image' ? `<div class="cs-field" style="grid-column:1 / -1;"><label>画质档位（避中轴超分重绘）</label><div class="cs-seg" id="cs-upscale-tier" style="flex-wrap:wrap;gap:6px;">
+          ${[['','标准 (~30s)'],['2k','2K (~2m)'],['4k','4K (~4m)'],['8k','8K (~15m)']].map(([val, label]) => `<button type="button" class="cs-seg-chip ${(String(p.upscaleTier || '') === val) ? 'active' : ''}" data-tier="${val}">${label}</button>`).join('')}
+        </div></div>` : ''}
           </div>
           ${wf.kind === 'video' ? `
             <div class="cs-row-2">
@@ -8105,6 +8182,7 @@
           `;
         })()}
         ${renderVideoI2vBoxHtml(wf)}
+        ${renderUpscalePicker(wf,p)}
         <button type="button" class="cs-btn" id="cs-save-params-btn">${csIcon('save', 13)}<span>保存参数</span></button>
       `;
     }
@@ -10748,7 +10826,27 @@
         root.querySelectorAll('#cs-aspect-presets [data-size]').forEach((x) => x.classList.toggle('active', x === chip));
       };
     });
+    const upSelect = $('#cs-p-upscale', root);
+    const upSize = $('#cs-p-upscale-size', root);
+    const syncUpscaleSize = () => {
+      if (!upSize || !upSelect) return;
+      const tier = $('#cs-upscale-tier .cs-seg-chip.active', root)?.dataset.tier;
+      const tiled = !!tier && !['sdxl','sd15','flux'].includes(wf.loaderFamily);
+      upSize.hidden = !upSelect.value || tiled;
+      upSelect.options[0].textContent = tiled ? '按画质档位自动选择' : '关闭';
+      const help = $('#cs-upscale-help', root);
+      if (help) help.textContent = tiled ? '由画质档位决定成品尺寸，所选引擎只放大一次。' : '在保存前放大。无需勾选 HiRes，同时开启会叠加放大，增加显存占用。';
+    };
+    syncUpscaleSize();
+    upSelect?.addEventListener('change', syncUpscaleSize);
+    $('#cs-upscale-store', root)?.addEventListener('click', () => {
+      state.catalogEnhancerExpanded = true;
+      $('#cs-tab-catalog')?.click();
+      $('.cs-cat-enh-shelf')?.scrollIntoView({block:'start'});
+    });
     const collectParams = () => ({
+      ...(upSelect ? (wf.kind === 'video' ? {videoUpscaler:upSelect.value}
+        : {imageUpscaler:upSelect.value, imageUpscalerHalf:upSize?.value==='half'}) : {}),
       positive: $('#cs-p-pos', root)?.value ?? '',
       negative: $('#cs-p-neg', root)?.value ?? '',
       ...(wf.mode === 'preset' ? {
@@ -10774,6 +10872,7 @@
         clipDevice: $('#cs-p-cpuc', root)?.checked ? 'cpu' : 'default',
         hiresEnabled: Boolean($('#cs-p-hires', root)?.checked),
         thirdPassEnabled: Boolean($('#cs-p-thirdpass', root)?.checked),
+        upscaleTier: String($('#cs-upscale-tier .cs-seg-chip.active', root)?.dataset?.tier || ''),
       } : {}),
     });
 
@@ -10786,6 +10885,21 @@
       state.directDraftByWfId.delete(wf.id);
       return res.workflow;
     };
+
+    root.querySelectorAll('#cs-upscale-tier [data-tier]').forEach((chip) => {
+      chip.onclick = async (e) => {
+        e.preventDefault();
+        root.querySelectorAll('#cs-upscale-tier [data-tier]').forEach((x) => x.classList.toggle('active', x === chip));
+        const tier = String(chip.dataset.tier || '');
+        syncUpscaleSize();
+        try {
+          await saveParams();
+          showToast(tier ? `已切换为 ${tier.toUpperCase()} 超分重绘` : '已切回标准画质（三段精绘）', 'ok');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      };
+    });
 
     $('#cs-save-params-btn', root)?.addEventListener('click', async () => {
       try {

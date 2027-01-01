@@ -122,6 +122,7 @@ async function startMockComfyServer({
   nonEmptyQueue = false,
   dropWsAfterQueued = false,
   dropPromptResponseMode = 'none',
+  includeCommunity = false,
   includeCustomNodes = false,
 } = {}) {
   const socketsByClient = new Map();
@@ -161,6 +162,11 @@ async function startMockComfyServer({
         VAEDecode: { input: { required: {} } },
         VAEDecodeTiled: { input: { required: {} } },
         SaveImage: { input: { required: {} } },
+        ...(includeCommunity ? {
+          UpscaleModelLoader:{input:{required:{model_name:[['社区\\4x-UltraSharp.safetensors']]}}},
+          ImageUpscaleWithModel:{input:{required:{}}},
+          ImageScaleBy:{input:{required:{}}},
+        } : {}),
         ...(includeCustomNodes ? {
           SomeThirdPartyCustomNode: { input: { required: {} } },
           PythonExecScriptNode: { input: { required: {} } },
@@ -3731,5 +3737,47 @@ test('studio seed locking and config writes use the registered HTTP methods',()=
     const config=[...ui.matchAll(/api\/collab\/comfy\/config['"]\s*,\s*\{\s*method:\s*['"]([A-Z]+)['"]/g)];
     assert.ok(config.length>0);
     for(const m of config) assert.equal(m[1],'PUT');
+  }
+});
+
+test('community shelf applies installed files under the workflow lock and rejects incompatible choices',async t=>{
+  const dir=makeTempDir('community-dir-'),data=makeTempDir('community-data-');
+  createFakeComfyDir(dir);
+  const mock=await startMockComfyServer({includeCommunity:true});
+  try {
+    const model='社区/4x-UltraSharp.safetensors';
+    fs.mkdirSync(path.join(dir,'models','upscale_models','社区'));
+    const lora='dmd2_sdxl_4step_lora_fp16.safetensors';
+    for(const [slot,file] of [['upscale_models',model],['loras',lora]]) {
+      fs.writeFileSync(path.join(dir,'models',slot,file),makeValidSafetensorsBuffer());
+    }
+    const manager=managedStudio(t,{dataDir:data,detectComfyDirFn:()=>dir});
+    await callManagerRoute(manager,{method:'PUT',pathname:'/api/collab/comfy/config',bodyObj:{comfyUrl:mock.baseUrl,comfyDir:dir}});
+    const {workflow}=await manager.createWorkflowFromPreset('owner1',{presetId:'sdxl-anime'});
+    const boot=(await callManagerRoute(manager,{})).body;
+    const item=boot.enhancers.items.find(e=>e.id==='upscale-ultrasharp-4x');
+    assert.ok(item.workflowIds.includes(workflow.id));
+    const apply=communityEnhancerId=>callManagerRoute(manager,{method:'PATCH',pathname:'/api/collab/comfy/workflows/'+workflow.id,bodyObj:{communityEnhancerId}});
+    const up=await apply(item.id);
+    assert.equal(up.status,200);
+    assert.equal(up.body.workflow.params.imageUpscaler,model);
+    const accelerated=await apply('sdxl-dmd2-4step');
+    assert.equal(accelerated.status,200);
+    const nodes=Object.values(accelerated.body.workflow.graph);
+    assert.ok(nodes.some(n=>n.inputs.model_name===model));
+    assert.ok(nodes.some(n=>n.inputs.lora_name===lora));
+    assert.equal(accelerated.body.workflow.params.steps,4);
+    assert.equal((await apply('wan22-svi2-pro')).status,400);
+    const run=await callManagerRoute(manager,{method:'POST',pathname:'/api/collab/comfy/workflows/'+workflow.id+'/run',bodyObj:{}});
+    assert.equal(run.status,202,run.body.error);
+    const done=await manager.waitForJob('owner1',run.body.job.id,{timeoutMs:10000});
+    assert.equal(done.status,'completed',done.error);
+    const sent=Object.values(mock.getStats().submittedGraphs[0]);
+    assert.ok(sent.some(n=>n.inputs.model_name===model.replace('/','\\')));
+    assert.ok(sent.some(n=>n.inputs.lora_name===lora));
+  } finally {
+    await mock.close();
+    await removeStudioFixture(data);
+    await removeStudioFixture(dir);
   }
 });

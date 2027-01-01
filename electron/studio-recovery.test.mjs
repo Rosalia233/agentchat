@@ -515,3 +515,41 @@ for (const [width,theme] of [[360,'light'],[1280,'dark']]) {
   assert.deepEqual(result,{retry:true,loaded:true,last:true,count:17,compare:true,scored:true});
 });
 }
+
+for (const [width,theme] of [[360,'light'],[1280,'dark']]) {
+  test('Edge '+width+' community model picker and application',async t=>{
+    const js=await start(t,width,theme);
+    const result=await js(`
+      const model='社区/4x-UltraSharp.safetensors';
+      Object.assign(fakeWf,{mode:'preset',loaderFamily:'sdxl',validation:{ok:true},baseModels:{}});
+      bootSample.inventory.upscalers=[model];
+      bootSample.enhancers={items:[{id:'upscale-ultrasharp-4x',name:'UltraSharp',category:'upscale',installed:true,workflowIds:['example']}]};
+      const originalFetch=window.fetch;
+      const patches=[];
+      window.fetch=async(url,init={})=>{
+        if(String(url).endsWith('/workflows/example')&&init.method==='PATCH'){
+          const patch=JSON.parse(init.body);
+          patches.push(patch);
+          Object.assign(fakeWf.params,patch.params||{});
+          return Response.json({ok:true,workflow:fakeWf});
+        }
+        return originalFetch(url,init);
+      };
+      await AgentChatComfyStudio.openWorkflow('example');await nap(200);
+      getOne('#cs-rtab-expand-pro')?.click();
+      getOne('[data-cs-rtab="params"]').click();
+      const sel=getOne('#cs-p-upscale');
+      sel.value=model;
+      sel.dispatchEvent(new Event('change'));
+      const size=getOne('#cs-p-upscale-size');
+      const available=!size.hidden;
+      size.value='full';
+      getOne('#cs-save-params-btn').click();await nap(200);
+      getOne('#cs-tab-catalog').click();await nap(100);
+      getOne('[data-enh-apply]').click();
+      getOne('#cs-enh-confirm').click();await nap(150);
+      return [available,patches[0]?.params?.imageUpscaler,patches[0]?.params?.imageUpscalerHalf,patches[1]?.communityEnhancerId];
+    `);
+    assert.deepEqual(result,[true,'社区/4x-UltraSharp.safetensors',false,'upscale-ultrasharp-4x']);
+  });
+}

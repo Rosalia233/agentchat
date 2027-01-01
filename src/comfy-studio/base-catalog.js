@@ -6646,3 +6646,47 @@ export function describeMissingModel(slot, file) {
   const { presetId, tier, slot: downloadSlot, expectedBytes, targetSubdir } = spec;
   return { targetDir: 'models/' + targetSubdir, download: { presetId, tier, slot: downloadSlot, expectedBytes } };
 }
+
+export function communityPatch(wf, item) {
+  if (!item?.installed || !wf || !['image','video'].includes(wf.kind)) return null;
+  const files = item.fileChecks.map(f => f.matchedFile);
+  if (!files.length || files.some(f => !f) || new Set(files).size !== files.length) return null;
+  const [name, low] = files;
+  const family = wf.loaderFamily;
+  const id = item.id;
+  if (item.category === 'upscale') {
+    if (wf.kind === 'video') return { params: { videoUpscaler: name } };
+    if (wf.mode === 'raw') {
+      const nodes = Object.values(wf.rawGraph || wf.graph || {});
+      if (nodes.filter(n => n?.class_type === 'SaveImage').length !== 1 || nodes.some(n => n?.class_type === 'ImageUpscaleWithModel')) return null;
+    }
+    return { params: { imageUpscaler: name, imageUpscalerHalf: true } };
+  }
+  if (wf.mode !== 'preset') return null;
+  const base = String(wf.baseModels?.unetHigh || wf.baseModels?.unet || '');
+  if (family === 'wan22_moe_video' && wf.kind === 'video') {
+    const t2v = /t2v/i.test(wf.presetId) || (/t2v/i.test(base) && !/i2v/i.test(base));
+    if (!low) return null;
+    if (!t2v && id === 'wan22-svi2-pro') {
+      return { params: { sviProEnabled:true }, baseModels: { sviHigh:name, sviLow:low } };
+    }
+    if (id !== (t2v ? 'wan22-t2v-lightx2v' : 'wan22-i2v-lightx2v')) return null;
+    return { params:{ lightx2vEnabled:true, steps:4, cfg:1 }, baseModels:{ loraLightx2vHigh:name, loraLightx2vLow:low } };
+  }
+  let params;
+  if (family === 'sdxl' && wf.kind === 'image' && id === 'sdxl-dmd2-4step') params={ steps:4, cfg:1 };
+  if (family === 'sdxl' && wf.kind === 'image' && id === 'sdxl-hypersd-8step') params={ steps:8, cfg:4 };
+  if (family === 'flux' && wf.presetId === 'flux-gguf' && id === 'flux-turbo-8step') params={ steps:8 };
+  if (family === 'wan_video' && /wan[._-]?2[._-]?1/i.test(base) && /i2v/i.test(base) && /14b/i.test(base) &&
+      !/flf2v/i.test(base) && id === 'wan21-i2v-lightx2v') params={ steps:4, cfg:1 };
+  if (!params) return null;
+  // Keep character/style LoRAs. Never stack the two SDXL acceleration recipes.
+  const loras = (wf.loras || []).map(l => ({ ...l }));
+  if (family === 'sdxl') {
+    for (const l of loras) if (/dmd2.*sdxl|hyper-sdxl.*8steps/i.test(l.name)) l.enabled=false;
+  }
+  const entry = loras.find(l => l.name === name) || { name };
+  if (!loras.includes(entry)) loras.push(entry);
+  Object.assign(entry,{ enabled:true, strengthModel:1, strengthClip:0, activationMode:'always', category:'style' });
+  return { params, loras };
+}

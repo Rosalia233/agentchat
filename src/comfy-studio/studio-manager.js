@@ -79,7 +79,7 @@ import { createMcpHub } from '../local-mcp/mcp-hub.js';
 import { hasPrivateMarker } from '../local-mcp/model-tools.js';
 import { createAutomationHub } from '../local-automation/automation-hub.js';
 import { createUserExtensionsManager } from './user-extensions.js';
-import { evaluateEnhancersAgainstInventory, matchCatalogToEnvironment } from './base-catalog.js';
+import { communityPatch, evaluateEnhancersAgainstInventory, matchCatalogToEnvironment } from './base-catalog.js';
 import {
   buildPreviewRunPlan,
   filterLorasByWorkflowFamily,
@@ -3714,6 +3714,15 @@ async function polishForStudio(ownerId,wf,input) {
     });
   }
 
+  // Inventory uses slash-separated paths. ComfyUI combo inputs require the
+  // exact spelling of the installed file, including Windows separators.
+  function liveModelName(info, type, field, value) {
+    const choices = info?.[type]?.input?.required?.[field]?.[0];
+    if (!Array.isArray(choices) || typeof value !== 'string') return value;
+    const key = value.replaceAll('\\','/');
+    return choices.find(n => typeof n === 'string' && n.replaceAll('\\','/') === key) || value;
+  }
+
   async function inspectEnvironment({ refreshObjectInfo = false, retries = 2 } = {}) {
     if (disposed) throw new Error('创作台已关闭');
     const revision = inventoryRevision;
@@ -4267,6 +4276,11 @@ async function polishForStudio(ownerId,wf,input) {
     // 验证和编译在副本上进行。失败时既不污染当前对象，也不改变已授权的图。
     const wf = structuredClone(original);
     const env = await inspectEnvironment();
+    if (patch.communityEnhancerId) {
+      const item = evaluateEnhancersAgainstInventory(env.inventory, env.hardware).items.find(e => e.id === patch.communityEnhancerId);
+      patch = communityPatch(wf, item);
+      if (!patch) throw Object.assign(new Error('模型尚未就绪或工作流不兼容，请刷新推荐基底并重选。'), { status: 400 });
+    }
     let graphOrConfigMutated = false;
     let structuralOrNodeMutated = false;
     const prevUntrustedSig = wf.allowUntrustedNodes && wf.trustedGraphHash
@@ -4873,6 +4887,14 @@ async function polishForStudio(ownerId,wf,input) {
           let lastActiveNode = '';
           const compileRes = compileWorkflowGraph(segWorkingWf, { inventory: env.inventory, hardware: env.hardware });
           let currentGraph = compileRes.graph;
+          for (const node of Object.values(currentGraph)) {
+            const type = node.class_type;
+            const field = type === 'UpscaleModelLoader' ? 'model_name'
+              : (type === 'LoraLoaderModelOnly' || type === 'LoraLoader') ? 'lora_name' : '';
+            if (field && node.inputs?.[field]) {
+              node.inputs[field] = liveModelName(env.objectInfo, type, field, node.inputs[field]);
+            }
+          }
           const tailFrameNodeId = !isKeyframeBridge && isChain && segIdx < segTotal - 1 ? String(compileRes.tailFrameNodeId || '') : '';
           const tailLatentNodeId = !isKeyframeBridge && isChain && segIdx < segTotal - 1 ? String(compileRes.tailLatentNodeId || '') : '';
 
@@ -5158,7 +5180,8 @@ async function polishForStudio(ownerId,wf,input) {
           const vidOut = cardSavedOutputs.find((o) => o && o.kind === 'video' && o.filename);
           if (!vidOut) return;
           const upList = Array.isArray(env.inventory?.upscalers) ? env.inventory.upscalers : [];
-          const chosenUpscaler = upList.find((u) => /animesharp/i.test(String(u)))
+          const selected = String(baseWorkingWf.params?.videoUpscaler || '');
+          const chosenUpscaler = selected ? (upList.includes(selected) ? selected : '') : upList.find((u) => /animesharp/i.test(String(u)))
             || upList.find((u) => /ultrasharp|realesrgan/i.test(String(u)))
             || upList[0]
             || '';
@@ -5203,7 +5226,7 @@ async function polishForStudio(ownerId,wf,input) {
               fs.copyFileSync(chunkSrc, stPath);
               const upGraph = buildVideoUpscaleGraph({
                 videoFile: stName,
-                upscalerName: chosenUpscaler,
+                upscalerName: liveModelName(env.objectInfo, 'UpscaleModelLoader', 'model_name', chosenUpscaler),
                 scaleBy: 0.5,
                 prefix: `agentchat_autohd_${job.id}_c${ci + 1}`,
               });
@@ -7071,6 +7094,10 @@ async function polishForStudio(ownerId,wf,input) {
               : w;
             return sanitizeWorkflowForViewer(snapshot, { isLocal, comfyDir: config.comfyDir });
           });
+        const enhancers = evaluateEnhancersAgainstInventory(env.inventory, env.hardware);
+        for (const item of enhancers.items) {
+          item.workflowIds = ownerWorkflows.filter(w => communityPatch(w, item)).map(w => w.id);
+        }
         const ownerJobs = listOwnerJobsForViewer(ownerId, { isLocal, limit: 200 });
         json(res, 200, {
           ok: true,
@@ -7080,9 +7107,9 @@ async function polishForStudio(ownerId,wf,input) {
           runtime: processManager.sanitizeRuntimeForViewer(await processManager.getStatus({ health: env.health }), isLocal),
           downloads: await downloadState(isLocal),
           hardware: env.hardware,
-          inventory: summarizeInventoryForLlm(env.inventory),
+          inventory: { ...summarizeInventoryForLlm(env.inventory), upscalers: env.inventory.upscalers || [] },
           catalog,
-          enhancers: evaluateEnhancersAgainstInventory(env.inventory, env.hardware),
+          enhancers,
           workflows: ownerWorkflows,
           jobs: ownerJobs,
           directorRuns: listOwnerDirectorRuns(ownerId),
@@ -8355,6 +8382,10 @@ async function polishForStudio(ownerId,wf,input) {
         }
         const availUpscalers = Array.isArray(env.inventory?.upscalers) ? env.inventory.upscalers : [];
         const requestedUpscaler = String(input?.upscalerName || '').trim();
+        if (requestedUpscaler && !availUpscalers.includes(requestedUpscaler)) {
+          json(res, 400, { ok: false, error: '所选超分模型已不可用，请在参数中重选或重新下载。' });
+          return;
+        }
         let chosenUpscaler = requestedUpscaler && availUpscalers.includes(requestedUpscaler) ? requestedUpscaler : '';
         if (!chosenUpscaler) {
           chosenUpscaler = availUpscalers.find((u) => /4x[-_]?animesharp/i.test(u))
@@ -8492,7 +8523,7 @@ async function polishForStudio(ownerId,wf,input) {
               fs.copyFileSync(chunkSrcPath, passStagedPath);
               const upGraph = buildVideoUpscaleGraph({
                 videoFile: passStagedName,
-                upscalerName: chosenUpscaler,
+                upscalerName: liveModelName(env.objectInfo, 'UpscaleModelLoader', 'model_name', chosenUpscaler),
                 scaleBy: 0.5,
                 prefix: `agentchat_hd_${job.id}${chunkTotal > 1 ? `_c${chunkIdx + 1}` : ''}`,
               });

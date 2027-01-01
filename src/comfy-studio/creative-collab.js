@@ -550,11 +550,19 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
         }
       }
     }
+    if (typeof rawParams.upscaleTier === 'string') {
+      const cleanTier = rawParams.upscaleTier.trim().toLowerCase();
+      const normTier = ['2k', '4k', '8k'].includes(cleanTier) ? cleanTier : '';
+      if (normTier !== String(wf.params?.upscaleTier || '')) {
+        nextParams.upscaleTier = normTier;
+        ops.push({ type: 'patch_params', field: 'upscaleTier', risk: 'low', text: `画质档位：${normTier ? normTier.toUpperCase() + ' 超分重绘' : '标准直出'}` });
+      }
+    }
     for (const [k, v] of Object.entries(rawParams)) {
       if (![
         'positive', 'negative', 'width', 'height', 'aspectRatio', 'steps', 'cfg', 'sampler', 'scheduler',
         'seed', 'tiledVae', 'clipDevice', 'hiresEnabled', 'hiresScale', 'hiresSteps', 'hiresDenoise',
-        'thirdPassEnabled', 'thirdPassSteps', 'thirdPassDenoise',
+        'thirdPassEnabled', 'thirdPassSteps', 'thirdPassDenoise', 'upscaleTier',
         'length', 'fps', 'videoSegments', 'videoSegmentPrompts', 'lightx2vEnabled',
       ].includes(k)) {
         ignored.push({ path: `params.${k}`, reason: '不在白名单参数范围内' });
