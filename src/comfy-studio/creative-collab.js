@@ -579,7 +579,7 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
   const rawLoraOpsAll = Array.isArray(p.loras) ? p.loras : (Array.isArray(p.loraOps) ? p.loraOps : null);
   // LoRA 锁：用户已固定好的 LoRA 链默认严格锁定，出图复盘/改画面时绝不碰 LoRA；仅当用户明确点名要调整 LoRA/权重时才放行。
   const isSystemReviewPrompt = /^【(?:出图|批量出图)看图检查】/.test(String(userText || '').trim());
-  const LORA_INTENT_RE = /(?:(?:挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低|改|调整)[^，。！？\n]{0,8}(?:lora|角色卡|画风卡|权重)|(?:lora|角色卡|画风卡)[^，。！？\n]{0,8}(?:权重|挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|调高|调低)|(?:调高|调低)(?:到|至)?\s*\d+(?:\.\d+)?|(?:权重|\bstrength\b))/i;
+  const LORA_INTENT_RE = /(?:(?:挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低|改|调整)[^，。！？\n]{0,8}(?:lora|角色卡|画风卡|权重)|(?:lora|角色卡|画风卡)[^，。！？\n]{0,8}(?:权重|挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|调高|调低)|(?:调高|调低)(?:到|至)?\s*\d+(?:\.\d+)?|(?:权重|\bstrength\b)|(?:串角|串脸|脸崩|画歪|歪了|歪的|歪得|画风不对|不像本人|像别人|常驻))/i;
   const mentionsLora = !isSystemReviewPrompt && LORA_INTENT_RE.test(String(userText || ''));
   const rawLoraOps = (rawLoraOpsAll && rawLoraOpsAll.length && !mentionsLora) ? null : rawLoraOpsAll;
   if (rawLoraOpsAll && rawLoraOpsAll.length && !mentionsLora) {

@@ -9446,8 +9446,14 @@
             <span class="pa-cfg-text">${esc(o.text || '')}</span>
           </li>`).join('')}</ul>`
       : '';
+    const ignoredMeta = ignored.length && ignored.every((i) => i && i.type === 'lora')
+      ? 'LoRA 防误改锁已生效，点开看原因'
+      : '部分改动受保护或不在允许范围，点开看详情';
     const ignoredHtml = ignored.length
-      ? `<details class="pa-details"><summary><span>已拦截 ${ignored.length} 项</span><span class="pa-details-meta">本地无此文件或不在允许范围</span></summary><ul class="pa-cfg-ignored">${ignored.map((i) => `<li><code>${esc(i.path)}</code> ${esc(i.reason)}</li>`).join('')}</ul></details>`
+      ? `<details class="pa-details"><summary><span>已拦截 ${ignored.length} 项</span><span class="pa-details-meta">${ignoredMeta}</span></summary><ul class="pa-cfg-ignored">${ignored.map((i) => {
+        const label = i?.path || (Array.isArray(i?.items) && i.items.length ? i.items.join('、') : (i?.type || '项'));
+        return `<li><code>${esc(label)}</code> ${esc(i?.reason || '')}</li>`;
+      }).join('')}</ul></details>`
       : '';
     const conflictHtml = conflictDiff.length
       ? `<div class="pa-degrade-hint">${paIcon('shield')}<div><b>并发改动差异（为防误覆盖已停止）：</b>${esc(conflictDiff.join('；'))}</div></div>`
