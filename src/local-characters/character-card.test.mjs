@@ -654,7 +654,7 @@ test('ccv3-only card keeps author comments locally but excludes them from outgoi
 });
 
 // Real PNG -> hub -> captured OpenAI request; no external model or persistent account.
-async function cacheFixture(t,{dynamic=false,rules='',large=false}={}){
+async function cacheFixture(t,{dynamic=false,rules='',large=false,lore=null}={}){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'ac-prefix-'));
   const calls=[];
   const kb={
@@ -675,7 +675,7 @@ async function cacheFixture(t,{dynamic=false,rules='',large=false}={}){
   fs.mkdirSync(dir,{recursive:true});
   if(rules)fs.writeFileSync(path.join(dir,'rules.md'),'## [mvu_update]\n'+rules);
   const png=cardPng({data:{system_prompt:dynamic?'实时=<%= lastUserMessage %>':'稳定设定',
-    ...(large?{character_book:{entries:['固定世界甲'+'山'.repeat(1700),'固定世界乙'+'海'.repeat(1700),'本轮剧情专用动态指令<%= lastUserMessage %>'].map(content=>({constant:true,enabled:true,content}))}}:{}),
+    ...(large?{character_book:{entries:(lore??['固定世界甲'+'山'.repeat(1700),'固定世界乙'+'海'.repeat(1700),'本轮剧情专用动态指令<%= lastUserMessage %>']).map(content=>({constant:true,enabled:true,content}))}}:{}),
     post_history_instructions:large?'格式约束':'格式约束'+'条款'.repeat(850)}});
   const {bot}=await hub.importPng('owner',{png,importLore:true});
   const chat=input=>hub.chat('owner',{id:bot.id,model:'vault:test',...input});
@@ -814,5 +814,65 @@ test('frequently edited prefix moves once without reordering arrays or sharing s
     assert.equal(text.indexOf('角色')<text.indexOf('背包'),i>=2);
     assert.ok(orderedStateJson(state,48000,new Map()).startsWith('{"背包"'));
     assert.ok(!JSON.stringify([...profile]).includes('背包'));
+  }
+});
+
+test('dominant skill catalogue survives volatile siblings, live lore and notebook edits',async t=>{
+  const lore=['当轮指令来自玩家输入<%= lastUserMessage %>','常驻甲'+'甲'.repeat(1700),'常驻乙'+'乙'.repeat(1700)];
+  const {chat,calls,memory}=await cacheFixture(t,{large:true,lore});
+  const skills=Array.from({length:29},(_,k)=>'剑术'+k+'剑'.repeat(995));
+  const rates=[];
+  let prev;
+  for(const [i,v] of [0,1,1,2,3,3,4,5].entries()){
+    const note='手记'.repeat(1950)+Math.floor(i/4);
+    if(i%4===0)await memory({op:'saveNotepad',notepad:note});
+    const state={场所:'村庄'+v,背包:{数量:v,道具:'药'.repeat(2200)},战斗回合:v,
+      人物:{生命值:100-v,名字:'甲',技能列表:skills,装备:'甲'.repeat(1400)}};
+    await chat({setVariables:state});
+    const text='前进'+i;
+    await chat({text});
+    const m=calls.at(-1).messages;
+    const snapshot=m[1].content.split('(stat_data)】\n')[1].split('\n')[0];
+    assert.deepEqual(JSON.parse(snapshot),state);
+    assert.ok(m.at(-1).content.includes('玩家输入'+text));
+    assert.ok(m.at(-1).content.includes('召回'+text));
+    assert.ok(m[1].content.includes(note));
+    const bytes=Buffer.from(JSON.stringify(m));
+    if(prev){
+      let n=0;
+      while(n<Math.min(prev.length,bytes.length)&&prev[n]===bytes[n])n++;
+      rates.push(Math.round(n/bytes.length*1000)/10);
+    }
+    prev=bytes;
+  }
+  t.diagnostic('UTF8 prefix % '+JSON.stringify(rates));
+  assert.ok(Math.min(...rates)>65);
+  for(const {messages:m} of calls){
+    assert.ok(m[1].content.includes('常驻甲'));
+    assert.equal(JSON.stringify(m).split('常驻乙').length,2);
+    assert.ok(m[1].content.indexOf('"人物"')<m[1].content.indexOf('"场所"'));
+  }
+});
+
+test('conditional worldbook remains intact and live beside the current message',async t=>{
+  const lore=['<% if (lastUserMessage === "开门") { %>条件开始','秘密段落'+'暗'.repeat(800)+'<% } %>','尾段规则'+'山'.repeat(600)];
+  const {chat,calls}=await cacheFixture(t,{large:true,lore});
+  for(const text of ['开门','关门']){
+    await chat({text});
+    const m=calls.at(-1).messages;
+    assert.equal(m.at(-1).content.includes('秘密段落'),text==='开门');
+    assert.ok(m.at(-1).content.includes('尾段规则'));
+    assert.ok(!JSON.stringify(m.slice(0,-1)).includes('秘密段落'));
+  }
+});
+
+test('repeated changes at the start of a dominant catalogue still trigger adaptive demotion',async()=>{
+  const {orderedStateJson}=await import('./character-hub.js');
+  const profile=new Map();
+  for(let i=0;i<5;i++){
+    const state={库存:'仓'.repeat(3000),人物:{hp:i,技能:[i+'剑'.repeat(9000)]}};
+    const text=orderedStateJson(state,48000,profile);
+    assert.equal(text.startsWith('{"人物"'),i<2);
+    assert.deepEqual(JSON.parse(text),state);
   }
 });

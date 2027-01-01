@@ -182,7 +182,14 @@ export function orderedStateJson(value,limit,profile=null){
       parts.push({text,rank});
       used+=text.length+(parts.length>1?1:0);
     }
-    if(!array)parts.sort((a,b)=>a.rank-b.rank);
+    if(!array){
+      // A single large branch can hold a whole skill catalogue plus one live
+      // field. Its own live fields are already last. Keep learned churn last
+      // and never displace a partially included field across the budget cut.
+      const dominant=parts.find(p=>p.rank<5&&p.text.length>=8192&&p.text.length*2>used);
+      if(dominant)dominant.rank=-1;
+      parts.sort((a,b)=>a.rank-b.rank);
+    }
     const strings=parts.map(part=>part.text);
     if(tail!==null)strings.push(tail);
     return ((array?'[':'{')+strings.join(',')+(array?']':'}')).slice(0,left);
@@ -1564,7 +1571,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         let loreTail=dynamicConstantLoreBlock;
         let reminder='';
         if(cloud&&!hasLiveSystem&&formattedHistory.length){
-          // Only move complete literal paragraphs before the first template.
+          // Move only verified literal blocks. Never evaluate a template twice.
           // Keep the actual rendered suffix intact, even for multi-entry conditionals.
           if(loreTail){
             const source=substitute(bot.constantRules,bot.name,userLabel);
@@ -1574,6 +1581,19 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
             if(first>0&&cut>=512&&loreTail.startsWith(prefix+'\n\n')){
               front.push(prefix);
               loreTail='\n【世界书常驻规则续】'+loreTail.slice(prefix.length);
+            }
+            // Some cards put a one-line live instruction FIRST. Only lift
+            // independent paragraphs after simple interpolations, never code,
+            // conditionals, dice or a delimiter supplied by the player's text.
+            const end=source.lastIndexOf('%>')+2;
+            const boundary=source.indexOf('\n\n',end);
+            if(end>1&&boundary>=end&&source.length-boundary-2>=512&&
+                !/<%|\{\{\s*(?:roll|random):/i.test(source.replace(/<%=\s*(?:lastUserMessage|lastCharMessage|messageCount)\s*%>/g,''))){
+              const suffix=source.slice(boundary);
+              if(loreTail.endsWith(suffix)){
+                front.push('\n【世界书常驻规则】\n'+suffix.slice(2));
+                loreTail=loreTail.slice(0,-suffix.length);
+              }
             }
           }
           if(varsBlock.length>=1024 || notepadBlock.length>=1024){
