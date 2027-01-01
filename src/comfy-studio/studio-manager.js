@@ -94,6 +94,7 @@ import {
   applyFixedCharacterPrompts,
   applyFixedCharacterNegative,
   composeCharacterPromptInjection,
+  shouldSkipFixedCharacterPrompts,
   stockingsGuardNegative,
   stripTermsFromPositive,
   readLoraMetaMap,
@@ -5871,11 +5872,17 @@ async function polishForStudio(ownerId,wf,input) {
   function resolveWorkflowForRun(wfObj, { overrides = null, lorasOverride = null } = {}) {
     const working = JSON.parse(JSON.stringify(wfObj));
     const promptHint = typeof overrides?.promptHint === 'string' ? overrides.promptHint : '';
+    const skipFixedPrompt = overrides?.skipFixedPrompt === true
+      || shouldSkipFixedCharacterPrompts(promptHint)
+      || shouldSkipFixedCharacterPrompts(typeof overrides?.positive === 'string' ? overrides.positive : '');
     if (overrides && typeof overrides === 'object' && Object.keys(overrides).length) {
       working.params = { ...(working.params || {}), ...overrides };
     }
     if (working.params && 'promptHint' in working.params) {
       delete working.params.promptHint;
+    }
+    if (working.params && 'skipFixedPrompt' in working.params) {
+      delete working.params.skipFixedPrompt;
     }
     if (Array.isArray(lorasOverride) && working.mode === 'preset') {
       // 2026-12-22 评审 P0-1：override 链（漫画分镜 buildPanelLoras、手机端预览、训练预览等自动构造）
@@ -5891,7 +5898,7 @@ async function polishForStudio(ownerId,wf,input) {
       working.loras = kept;
       // The caller already selected the cast (e.g. comic panels). Respect it
       // without running alias matching a second time or trusting client text.
-      if (working.params && kept.length) {
+      if (working.params && kept.length && !skipFixedPrompt) {
         const metadata = readLoraMetaMap(dataDir);
         const cards = kept.filter(l => (l.category || metadata[l.name]?.category) === 'character')
           .map(l => metadata[l.name]).filter(Boolean);
@@ -5928,8 +5935,11 @@ async function polishForStudio(ownerId,wf,input) {
         missingTriggers: sel.missingCharacterTriggers || [],
         missingAppearance: sel.missingCharacterAppearance || [],
         matchedCharacters: sel.matchedCharacters || [],
+        skipFixed: skipFixedPrompt,
       });
-      working.params.negative = applyFixedCharacterNegative(working.params.negative, sel.matchedCharacters || [], working.params.positive);
+      if (!skipFixedPrompt) {
+        working.params.negative = applyFixedCharacterNegative(working.params.negative, sel.matchedCharacters || [], working.params.positive);
+      }
     }
     if (working.params && working.mode === 'preset') {
       // 有丝袜时把脚留在丝袜里（默认提示词的 detailed toes 会把脚趾往裸露推）

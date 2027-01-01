@@ -1341,6 +1341,12 @@ function shouldSkipTagForIntent(tag, intent, positiveKeys) {
   return false;
 }
 
+const SKIP_FIXED_PROMPT_RE = /(?:不(?:要|用)?(?:带|加|用|拼|套|启用)|跳过|去掉|忽略|关掉|不用|别(?:带|加|用|拼|套))[^，。！？\n]{0,8}(?:固定(?:正向|负向|微调)?(?:提示词|词|prompt)|pinned\s*prompt)|\bskip[_\s-]?fixed[_\s-]?prompt\b/i;
+
+export function shouldSkipFixedCharacterPrompts(text = '') {
+  return SKIP_FIXED_PROMPT_RE.test(String(text || ''));
+}
+
 export function applyFixedCharacterPrompts(positive, matchedCharacters = []) {
   if (!matchedCharacters.some((card) => card.fixedPrompt)) return positive;
   const parts = promptParts(positive);
@@ -1404,6 +1410,7 @@ export function composeCharacterPromptInjection(positive = '', {
   missingTriggers = [],
   missingAppearance = [],
   matchedCharacters = [],
+  skipFixed = false,
 } = {}) {
   const parts = promptParts(positive);
   const intent = detectPromptOutfitIntent(positive, matchedCharacters);
@@ -1433,13 +1440,15 @@ export function composeCharacterPromptInjection(positive = '', {
     seen.add(k);
   }
   const addFixed = [];
-  for (const card of Array.isArray(matchedCharacters) ? matchedCharacters : []) {
-    for (const tag of promptParts(card?.fixedPrompt || '')) {
-      const k = normalizeTagKey(tag);
-      if (!k || seen.has(k)) continue;
-      if (shouldSkipTagForIntent(tag, intent, seen)) continue;
-      addFixed.push(tag);
-      seen.add(k);
+  if (!skipFixed) {
+    for (const card of Array.isArray(matchedCharacters) ? matchedCharacters : []) {
+      for (const tag of promptParts(card?.fixedPrompt || '')) {
+        const k = normalizeTagKey(tag);
+        if (!k || seen.has(k)) continue;
+        if (shouldSkipTagForIntent(tag, intent, seen)) continue;
+        addFixed.push(tag);
+        seen.add(k);
+      }
     }
   }
   const addAppearance = [];

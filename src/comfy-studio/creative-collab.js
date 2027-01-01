@@ -907,6 +907,8 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
   }
 
   // 5. run_workflow (HIGH RISK -> ALWAYS require confirmation, never auto-execute GPU)
+  const SKIP_FIXED_PROMPT_RE = /(?:不(?:要|用)?(?:带|加|用|拼|套|启用)|跳过|去掉|忽略|关掉|不用|别(?:带|加|用|拼|套))[^，。！？\n]{0,8}(?:固定(?:正向|负向|微调)?(?:提示词|词|prompt)|pinned\s*prompt)|\bskip[_\s-]?fixed[_\s-]?prompt\b/i;
+  const userSkipFixed = SKIP_FIXED_PROMPT_RE.test(String(userText || ''));
   if (p.runWorkflow === true || (p.runWorkflow && typeof p.runWorkflow === 'object')) {
     hasRun = true;
     const rawOv = typeof p.runWorkflow === 'object' ? p.runWorkflow : {};
@@ -916,11 +918,12 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     if (rawOv.seed !== undefined && Number.isFinite(Number(rawOv.seed))) ov.seed = Math.round(Number(rawOv.seed));
     const ovSteps = clampRoundStep(rawOv.steps, 1, 80, 1);
     if (ovSteps !== undefined) ov.steps = ovSteps;
+    if (rawOv.skipFixedPrompt === true || userSkipFixed) ov.skipFixedPrompt = true;
     runOverrides = { ...(runOverrides || {}), ...ov };   // 保留 batchItems（批量拆分）
     ops.push({
       type: 'run_workflow',
       risk: 'high',
-      text: `提交当前工作流到本机 GPU 出图${Object.keys(ov).length ? '（含临时覆盖参数）' : ''}`,
+      text: `提交当前工作流到本机 GPU 出图${ov.skipFixedPrompt ? '（跳过角色固定提示词）' : (Object.keys(ov).length ? '（含临时覆盖参数）' : '')}`,
     });
   }
 
@@ -933,10 +936,11 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     if (!isComfyPanelRelay && !userWantsNoRun && userWantsDraw) {
       hasRun = true;
       runOverrides = runOverrides || {};
+      if (userSkipFixed) runOverrides.skipFixedPrompt = true;
       ops.push({
         type: 'run_workflow',
         risk: 'high',
-        text: '提交当前工作流到本机 GPU 出图',
+        text: `提交当前工作流到本机 GPU 出图${userSkipFixed ? '（跳过角色固定提示词）' : ''}`,
       });
       if (typeof p.summary === 'string') {
         p.summary = p.summary.replace(/[；;，,\s]*不出图[，,、\s]*由创作台接力[^\n]*/g, '').trim();
