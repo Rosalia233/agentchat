@@ -109,6 +109,7 @@ import {
   applyLorasToGraph,
   applyOomDegradationStep,
   buildInpaintGraphFromCompiled,
+  buildImageTiledUpscaleFromCompiled,
   buildMultiRegionRemovalGraph,
   buildObjectRemovalGraph,
   buildPresetWorkflow,
@@ -8724,6 +8725,224 @@ async function polishForStudio(ownerId,wf,input) {
         })();
 
         json(res, 202, { ok: true, upscaler: chosenUpscaler, job: sanitizeJobForViewer(job, { isLocal, comfyDir: config.comfyDir }) });
+        return true;
+      }
+
+      if (route === '/api/collab/comfy/images/upscale' && req.method === 'POST') {
+        const auth = authorizeComfyAccess({ isLocal, actionType: 'run_gpu', source: 'http' });
+        if (!auth.ok) { json(res, auth.status, { ok: false, error: auth.error }); return true; }
+        const input = await body(req, 2 * 1024 * 1024).catch(() => ({}));
+        const rawFilename = String(input?.filename || '').trim();
+        const cleanName = path.basename(rawFilename);
+        if (!cleanName || cleanName !== rawFilename || !SAFE_OUTPUT_NAME_RE.test(cleanName) || !/\.(png|jpg|jpeg|webp)$/i.test(cleanName)) {
+          json(res, 400, { ok: false, error: '无效的待超分图片文件名' });
+          return true;
+        }
+        const tier = ['2k', '4k', '8k'].includes(String(input?.tier || '').toLowerCase()) ? String(input.tier).toLowerCase() : '4k';
+        const ownerOutDir = path.join(outputsRoot, safeOwnerSlug(ownerId));
+        const srcPath = path.join(ownerOutDir, cleanName);
+        if (!fs.existsSync(ownerOutDir) || !fs.existsSync(srcPath)) {
+          json(res, 404, { ok: false, error: '找不到要超分的图片成品' });
+          return true;
+        }
+        const outReal = fs.realpathSync(ownerOutDir);
+        const srcReal = fs.realpathSync(srcPath);
+        const relOut = path.relative(outReal, srcReal);
+        if (!relOut || relOut === '..' || relOut.startsWith(`..${path.sep}`) || path.isAbsolute(relOut)) {
+          json(res, 403, { ok: false, error: '安全限制：图片路径越界' });
+          return true;
+        }
+
+        const env = await getEnvironment({ refresh: true });
+        if (!env.health?.online) {
+          if (config.comfyDir && !input?.confirmStartComfy) {
+            json(res, 409, { ok: false, needsStartConfirm: true, error: '本机 ComfyUI 尚未启动，是否现在自动启动并开始超分重绘？' });
+            return true;
+          }
+          if (config.comfyDir) {
+            const st = await procMgr.ensureRunning(config.comfyDir, config.comfyUrl);
+            if (!st?.ok) { json(res, 503, { ok: false, error: st?.error || '自动启动 ComfyUI 失败' }); return true; }
+          } else {
+            json(res, 503, { ok: false, error: '本地 ComfyUI 未启动，请先启动后再超分' });
+            return true;
+          }
+        }
+
+        const srcJob = jobs.find((j) => j && String(j.ownerId) === String(ownerId) && (j.outputs || []).some((o) => o && o.filename === cleanName));
+        const targetWfId = String(input?.workflowId || srcJob?.workflowId || '').trim();
+        const wf = workflows.find((w) => w && String(w.ownerId) === String(ownerId) && w.id === targetWfId && (w.kind || 'image') === 'image')
+          || workflows.find((w) => w && String(w.ownerId) === String(ownerId) && (w.kind || 'image') === 'image');
+        if (!wf) { json(res, 404, { ok: false, error: '未找到可用的生图工作流底模' }); return true; }
+
+        // Keep only style/always LoRAs so no foreign character LoRA leaks into tiled texture refine
+        const metaMap = readLoraMetaMap(dataDir);
+        const workingWf = JSON.parse(JSON.stringify(wf));
+        workingWf.params = { ...(workingWf.params || {}), upscaleTier: '', thirdPassEnabled: false, hiresEnabled: false };
+        workingWf.loras = (workingWf.loras || []).filter((l) => {
+          if (!l || l.enabled === false) return false;
+          const m = metaMap[l.name] || metaMap[String(l.name || '').replace(/\\/g, '/')] || {};
+          const cat = normalizeLoraCategory(l.category || m.category || inferLoraCategory(l.name));
+          return cat !== 'character';
+        });
+        const compiled = compileWorkflowGraph(workingWf, env.inventory);
+        const srcDims = probeImageDimensions(await fs.promises.readFile(srcReal));
+        const upscalers = Array.isArray(env.inventory?.upscalers) ? env.inventory.upscalers : [];
+        const chosenUpscaler = String(wf.params?.imageUpscaler || '').trim()
+          || upscalers.find((u) => /animesharp/i.test(u))
+          || upscalers.find((u) => /ultrasharp|remacri|esrgan|4x/i.test(u))
+          || upscalers[0]
+          || '';
+
+        const comfyInputDir = path.join(config.comfyDir || detectDefaultComfyDir() || '', 'input');
+        if (!comfyInputDir || !fs.existsSync(comfyInputDir)) {
+          json(res, 500, { ok: false, error: '找不到本机 ComfyUI input 目录' });
+          return true;
+        }
+        const jobId = uid('cjob');
+        const tok = crypto.randomBytes(2).toString('hex');
+        const stagedName = `agentchat_up_src_${jobId}_${tok}${path.extname(cleanName) || '.png'}`;
+        const stagedPath = path.join(comfyInputDir, stagedName);
+
+        let built;
+        try {
+          built = buildImageTiledUpscaleFromCompiled(compiled.graph, {
+            imageFile: stagedName,
+            srcWidth: srcDims?.width || 1080,
+            srcHeight: srcDims?.height || 1584,
+            tier,
+            upscalerName: chosenUpscaler,
+            prefix: `agentchat_up_${jobId}`,
+          });
+          const check = validateWorkflowGraph(built.graph, { allowUntrusted: false, inventory: env.inventory });
+          if (!check.valid || !check.executable) {
+            throw new Error((check.errors || check.warnings || []).join('；') || '超分重绘工作流校验失败');
+          }
+        } catch (err) {
+          json(res, 400, { ok: false, error: String(err?.message || '构建成品超分图失败') });
+          return true;
+        }
+
+        const job = {
+          id: jobId,
+          ownerId: String(ownerId),
+          workflowId: wf.id,
+          workflowName: `${wf.name} · ${tier.toUpperCase()} 超分精绘`,
+          kind: 'image',
+          status: 'running',
+          progress: { value: 0, max: 8, percent: 2, node: '1', nodeTitle: `准备 ${tier.toUpperCase()} 分块超分 (${built.targetW}×${built.targetH} · 共 ${built.tileTotal} 块)…` },
+          previewDataUrl: '',
+          attempt: 1,
+          maxAttempts: 1,
+          batchTotal: 1,
+          batchCompleted: 0,
+          batchCurrent: 1,
+          fastDraft: false,
+          completedNodes: [],
+          currentSeed: built.seed,
+          degradationHistory: [],
+          outputs: [],
+          error: '',
+          createdAt: Date.now(),
+          startedAt: Date.now(),
+          finishedAt: 0,
+        };
+        jobs.push(job);
+        saveJobs();
+
+        void (async () => {
+          const startedAt = Date.now();
+          let tileIdx = 0;
+          let lastStep = 0;
+          try {
+            fs.copyFileSync(srcReal, stagedPath);
+            const cid = `ac_up_${crypto.randomBytes(4).toString('hex')}`;
+            const execRes = await env.client.executePromptWithWatch(built.graph, cid, {
+              onNode: (nodeId) => {
+                const nid = String(nodeId || '');
+                const title = built.graph[nid]?._meta?.title || nid;
+                let pct = job.progress?.percent || 5;
+                let lbl = title;
+                if (nid === built.tileSamplerId && built.tileTotal > 1) {
+                  tileIdx = Math.min(built.tileTotal, tileIdx + 1);
+                  lastStep = 0;
+                  pct = Math.min(98, Math.max(5, Math.round(((tileIdx - 1) / built.tileTotal) * 100)));
+                  lbl = `${tier.toUpperCase()} 分块高精重绘 · 第 ${tileIdx}/${built.tileTotal} 块`;
+                }
+                job.progress = { value: 0, max: 8, percent: pct, node: nid, nodeTitle: lbl };
+                emitJobSse(job.id, 'job-progress', { progress: job.progress, attempt: 1, completedNodes: job.completedNodes });
+              },
+              onProgress: ({ value, max, node }) => {
+                const nid = String(node || job.progress?.node || '');
+                let pct = max > 0 ? Math.min(98, Math.round((value / max) * 100)) : 50;
+                let lbl = `${tier.toUpperCase()} 分块高精重绘`;
+                if (nid === built.tileSamplerId && built.tileTotal > 1) {
+                  if (tileIdx === 0 || value < lastStep) tileIdx = Math.min(built.tileTotal, tileIdx + 1);
+                  lastStep = value;
+                  pct = Math.min(99, Math.round((((Math.max(1, tileIdx) - 1) + (max > 0 ? value / max : 0)) / built.tileTotal) * 100));
+                  lbl = `${tier.toUpperCase()} 分块高精重绘 · 第 ${Math.max(1, tileIdx)}/${built.tileTotal} 块`;
+                }
+                job.progress = { value, max, percent: pct, node: nid, nodeTitle: lbl };
+                emitJobSse(job.id, 'job-progress', { progress: job.progress, attempt: 1, completedNodes: job.completedNodes });
+              },
+            });
+            const pickImg = (bucket) => {
+              for (const nodeOut of Object.values(bucket || {})) {
+                if (!Array.isArray(nodeOut?.images)) continue;
+                const hit = nodeOut.images.find((r) => r && r.filename && /\.(png|jpg|jpeg|webp)$/i.test(r.filename));
+                if (hit) return hit;
+              }
+              return null;
+            };
+            let outRef = pickImg(execRes?.executedOutputs);
+            if (!outRef && execRes?.promptId && typeof env.client.getHistory === 'function') {
+              const hist = await env.client.getHistory(execRes.promptId).catch(() => ({}));
+              outRef = pickImg(hist?.[execRes.promptId]?.outputs);
+            }
+            if (!outRef) throw new Error('成品超分完成但未从 ComfyUI 返回图片');
+            const outBuf = await env.client.fetchOutput({ filename: outRef.filename, subfolder: outRef.subfolder || '', type: outRef.type || 'output' });
+            const outMagic = detectMediaMagic(outBuf);
+            if (!outMagic || outMagic.kind !== 'image') throw new Error('成品超分返回的文件不是合法图片');
+            const finalName = `${job.id}-${tier}-1.${outMagic.ext}`;
+            const finalPath = path.join(ownerOutDir, finalName);
+            fs.writeFileSync(finalPath, outBuf, { mode: 0o600 });
+            const outUrl = `/api/collab/comfy/outputs/${encodeURIComponent(finalName)}`;
+            const srcOut = srcJob?.outputs?.find((o) => o && o.filename === cleanName) || {};
+            job.outputs = [{
+              filename: finalName,
+              kind: 'image',
+              mime: outMagic.mime,
+              sizeBytes: outBuf.length,
+              sha256: crypto.createHash('sha256').update(outBuf).digest('hex'),
+              width: built.targetW,
+              height: built.targetH,
+              seed: srcOut.seed ?? built.seed,
+              positive: srcOut.positive || '',
+              negative: srcOut.negative || '',
+              enhanced: true,
+              upscaleTier: tier,
+              upscaleModel: chosenUpscaler,
+              sourceFilename: cleanName,
+              elapsedMs: Date.now() - startedAt,
+              url: outUrl,
+            }];
+            job.status = 'completed';
+            job.batchCompleted = 1;
+            job.progress = { value: built.tileTotal, max: built.tileTotal, percent: 100, node: '', nodeTitle: `${tier.toUpperCase()} 成品超分完成 (${built.targetW}×${built.targetH})` };
+            job.finishedAt = Date.now();
+            saveJobs();
+            emitJobSse(job.id, 'job-complete', { status: 'completed', job: sanitizeJobForViewer(job, { isLocal: true, comfyDir: config.comfyDir }) });
+          } catch (err) {
+            job.status = 'failed';
+            job.error = String(err?.message || '成品超分重绘失败');
+            job.finishedAt = Date.now();
+            saveJobs();
+            emitJobSse(job.id, 'job-complete', { status: 'failed', error: job.error, job: sanitizeJobForViewer(job, { isLocal: true, comfyDir: config.comfyDir }) });
+          } finally {
+            try { if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath); } catch {}
+          }
+        })();
+
+        json(res, 202, { ok: true, tier, targetW: built.targetW, targetH: built.targetH, tileTotal: built.tileTotal, job: sanitizeJobForViewer(job, { isLocal, comfyDir: config.comfyDir }) });
         return true;
       }
 

@@ -2877,6 +2877,134 @@ export function buildMultiRegionRemovalGraph({
   return g;
 }
 
+export function buildImageTiledUpscaleFromCompiled(compiledGraph, {
+  imageFile,
+  srcWidth = 1080,
+  srcHeight = 1584,
+  tier = '4k',
+  upscalerName = '',
+  seed = null,
+  prefix = 'agentchat_upscale',
+} = {}) {
+  const cleanImg = String(imageFile || '').trim();
+  if (!cleanImg) throw new Error('成品超分缺少原图文件名');
+  const cleanTier = ['2k', '4k', '8k'].includes(String(tier || '').toLowerCase()) ? String(tier).toLowerCase() : '4k';
+  const scaleMap = { '2k': 1.5, '4k': 2.0, '8k': 4.0 };
+  const scale = scaleMap[cleanTier];
+  const baseW = Math.max(256, Number(srcWidth) || 1080);
+  const baseH = Math.max(256, Number(srcHeight) || 1584);
+  const targetW = Math.max(64, Math.min(8192, Math.round((baseW * scale) / 16) * 16));
+  const targetH = Math.max(64, Math.min(8192, Math.round((baseH * scale) / 16) * 16));
+  const overlap = 128;
+  const cols = targetW <= 1152 ? 1 : (targetW <= 2688 ? 3 : 5);
+  const tileW = Math.min(targetW, Math.ceil((targetW + (cols - 1) * overlap) / cols / 16) * 16);
+  const rows = Math.max(1, Math.ceil((targetH - overlap) / (1088 - overlap)));
+  const tileH = Math.min(targetH, Math.ceil((targetH + (rows - 1) * overlap) / rows / 16) * 16);
+
+  const src = cloneGraph(compiledGraph || {});
+  const g = {};
+  const keepTypes = new Set([
+    'UNETLoader', 'UnetLoaderGGUF', 'CheckpointLoaderSimple', 'CLIPLoader', 'DualCLIPLoader', 'VAELoader',
+    'LoraLoader', 'LoraLoaderModelOnly', 'ModelSamplingAuraFlow', 'ModelSamplingSD3', 'PatchModelAddDownscale',
+  ]);
+  for (const [nid, node] of Object.entries(src)) {
+    if (keepTypes.has(node?.class_type)) g[nid] = node;
+  }
+
+  let modelRef = null;
+  let clipRef = null;
+  let vaeRef = null;
+  let negText = 'worst quality, low quality, blurry, watermark, signature, text, bad anatomy';
+  for (const node of Object.values(src)) {
+    if (node?.class_type === 'KSampler' && Array.isArray(node.inputs?.model)) {
+      modelRef = node.inputs.model;
+      if (Array.isArray(node.inputs?.negative)) {
+        const negNode = src[String(node.inputs.negative[0])];
+        if (negNode?.class_type === 'CLIPTextEncode' && typeof negNode.inputs?.text === 'string') {
+          negText = negNode.inputs.text;
+        }
+      }
+    }
+    if ((node?.class_type === 'VAEDecode' || node?.class_type === 'VAEDecodeTiled') && Array.isArray(node.inputs?.vae)) {
+      vaeRef = node.inputs.vae;
+    }
+    if (node?.class_type === 'CLIPTextEncode' && Array.isArray(node.inputs?.clip)) {
+      clipRef = node.inputs.clip;
+    }
+  }
+  if (!modelRef) {
+    const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple' || n.class_type === 'UNETLoader' || n.class_type === 'UnetLoaderGGUF');
+    if (ckpt) modelRef = [ckpt[0], 0];
+  }
+  if (!clipRef) {
+    const cl = Object.entries(g).find(([, n]) => n.class_type === 'CLIPLoader' || n.class_type === 'DualCLIPLoader');
+    if (cl) clipRef = [cl[0], 0];
+    else {
+      const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple');
+      if (ckpt) clipRef = [ckpt[0], 1];
+    }
+  }
+  if (!vaeRef) {
+    const vl = Object.entries(g).find(([, n]) => n.class_type === 'VAELoader');
+    if (vl) vaeRef = [vl[0], 0];
+    else {
+      const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple');
+      if (ckpt) vaeRef = [ckpt[0], 2];
+    }
+  }
+  if (!modelRef || !clipRef || !vaeRef) {
+    throw new Error('当前工作流缺少可用的底模/CLIP/VAE 链路，无法执行成品超分重绘');
+  }
+
+  const add = (class_type, inputs, title) => {
+    const id = allocateNodeId(g);
+    g[id] = { class_type, inputs, _meta: { title } };
+    return id;
+  };
+
+  const loadId = add('LoadImage', { image: cleanImg }, '载入待超分成品图');
+  let scaledRef = [loadId, 0];
+  const cleanUp = String(upscalerName || '').trim();
+  if (cleanUp) {
+    const upLoadId = add('UpscaleModelLoader', { model_name: cleanUp }, `超分模型 (${cleanUp})`);
+    const upRunId = add('ImageUpscaleWithModel', { upscale_model: [upLoadId, 0], image: [loadId, 0] }, `${cleanTier.toUpperCase()} 像素超分`);
+    scaledRef = [upRunId, 0];
+  }
+  const resizeId = add('ImageScale', { image: scaledRef, upscale_method: 'lanczos', width: targetW, height: targetH, crop: 'disabled' }, `对齐 ${cleanTier.toUpperCase()} (${targetW}×${targetH})`);
+  const splitId = add('SplitImageToTileList', { image: [resizeId, 0], tile_width: tileW, tile_height: tileH, overlap }, `避中轴分块 (${cols}×${rows})`);
+  const encId = add('VAEEncode', { pixels: [splitId, 0], vae: vaeRef }, '分块 VAE 编码');
+  const posId = add('CLIPTextEncode', {
+    clip: clipRef,
+    text: 'masterpiece, best quality, highres, anime style, crisp clean lineart, sharp focus, fine details, high contrast, clear lighting and shadows',
+  }, '分块纯纹理精绘词（防鬼影）');
+  const negId = add('CLIPTextEncode', { clip: clipRef, text: negText }, '负向保护词');
+  const effSeed = Number.isFinite(Number(seed)) && Number(seed) >= 0 ? Math.floor(Number(seed)) : Math.floor(Math.random() * 2147483647);
+  const denoise = cleanTier === '8k' ? 0.18 : 0.26;
+  const sampId = add('KSampler', {
+    model: modelRef,
+    positive: [posId, 0],
+    negative: [negId, 0],
+    latent_image: [encId, 0],
+    seed: effSeed,
+    steps: 8,
+    cfg: 2.8,
+    sampler_name: 'euler',
+    scheduler: 'simple',
+    denoise,
+  }, `${cleanTier.toUpperCase()} 分块高精重绘`);
+  const decId = add('VAEDecode', { samples: [sampId, 0], vae: vaeRef }, '分块 VAE 解码');
+  const mergeId = add('ImageMergeTileList', { image_list: [decId, 0], final_width: targetW, final_height: targetH, overlap }, `无缝拼合 ${cleanTier.toUpperCase()}`);
+  add('SaveImage', { images: [mergeId, 0], filename_prefix: `${prefix}_${cleanTier}` }, `输出 ${cleanTier.toUpperCase()} 成品 (PNG)`);
+
+  const sx = Math.round(Math.max(tileW * 0.25, tileW - overlap));
+  const sy = Math.round(Math.max(tileH * 0.25, tileH - overlap));
+  let realCols = 0;
+  for (let x = 0; x < targetW; x += sx) { realCols++; if (x + tileW >= targetW) break; }
+  let realRows = 0;
+  for (let y = 0; y < targetH; y += sy) { realRows++; if (y + tileH >= targetH) break; }
+  return { graph: g, targetW, targetH, tileTotal: Math.max(1, realCols * realRows), tileSamplerId: sampId, seed: effSeed, tier: cleanTier };
+}
+
 /**
  * Turn a painted region into the box LaMa should work on. LaMa resizes whatever it gets to 256x256, so:
  *  - the box is SQUARE (a wide strip would squash the object horizontally and lose detail),

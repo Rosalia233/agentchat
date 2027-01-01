@@ -825,6 +825,59 @@
     }
   }
 
+  async function upscaleImageOutput(filename, tier = '4k', targetWf = null) {
+    const cleanName = String(filename || '').trim();
+    const cleanTier = ['2k', '4k', '8k'].includes(String(tier || '').toLowerCase()) ? String(tier).toLowerCase() : '4k';
+    if (!cleanName) return;
+    if (!state.bootstrap?.localExecution) {
+      showToast('成品超分重绘仅支持在本机桌面端运行', 'warn');
+      return;
+    }
+    const key = `${cleanName}:${cleanTier}`;
+    if (!state.upscalingImageKeys) state.upscalingImageKeys = new Set();
+    if (state.upscalingImageKeys.has(key)) {
+      showToast(`该成品正在提交 ${cleanTier.toUpperCase()} 超分重绘，请稍候`, 'info');
+      return;
+    }
+    state.upscalingImageKeys.add(key);
+    const submitUp = async (confirmStart = false) => comfyApi('/api/collab/comfy/images/upscale', {
+      method: 'POST',
+      timeoutMs: 95000,
+      body: JSON.stringify({
+        filename: cleanName,
+        tier: cleanTier,
+        workflowId: targetWf?.id || currentWorkflow()?.id || '',
+        ...(confirmStart ? { confirmStartComfy: true } : {}),
+      }),
+    });
+    try {
+      let res;
+      try {
+        res = await submitUp(false);
+      } catch (err) {
+        if (err?.data?.needsStartConfirm) {
+          const ok = await askConfirmStartComfy(err.message);
+          if (!ok) return;
+          res = await submitUp(true);
+        } else {
+          throw err;
+        }
+      }
+      if (res?.job) {
+        state.activeJob = res.job;
+        const prevJobs = (state.bootstrap?.jobs || []).filter((j) => j.id !== res.job.id);
+        state.bootstrap.jobs = [res.job, ...prevJobs];
+        subscribeJobEvents(res.job.id);
+        showToast(`已启动 ${cleanTier.toUpperCase()} 避中轴分块重绘（${res.targetW}×${res.targetH} · 共 ${res.tileTotal} 块），不改常驻档位`, 'ok');
+        renderBody();
+      }
+    } catch (err) {
+      if (err?.message !== '已取消启动') showToast(err.message || `启动 ${cleanTier.toUpperCase()} 超分失败`, 'error');
+    } finally {
+      state.upscalingImageKeys.delete(key);
+    }
+  }
+
   async function openLocalInpaintModal({
     filename,
     url,
@@ -6086,7 +6139,7 @@
             ${o.draftMode ? '<span class="cs-draft-pill">草稿</span>' : ''}
             ${o.bestPick ? `<span class="cs-draft-pill" style="background:rgba(245,158,11,0.16);color:#f59e0b;border-color:rgba(245,158,11,0.38);" title="${esc(o.bestReason || `稳出优选：从 ${o.bestOfTotal || 2} 张候选中自动挑出表现最佳的一张`)}">★ 稳出优选</span>` : ''}
             ${o.inpainted ? '<span class="cs-draft-pill" style="background:rgba(45,212,191,0.16);color:#2dd4bf;border-color:rgba(45,212,191,0.34);">局部已修</span>' : ''}
-            ${o.enhanced ? `<span class="cs-draft-pill" style="background:rgba(168,136,242,0.18);color:#c4b5fd;border-color:rgba(168,136,242,0.42);" title="${esc(o.upscaleModel ? `已用 ${o.upscaleModel} 完成 2× 超分` : '已完成高清超分')}">${o.interpolated ? `HD 2× · ${esc(o.fps || 32)}fps` : 'HD 2×'}</span>` : ''}
+            ${o.enhanced ? `<span class="cs-draft-pill" style="background:rgba(168,136,242,0.18);color:#c4b5fd;border-color:rgba(168,136,242,0.42);" title="${esc(o.upscaleModel ? `已用 ${o.upscaleModel} 完成超分` : '已完成高清超分')}">${o.upscaleTier ? `${esc(String(o.upscaleTier).toUpperCase())} 精绘` : (o.interpolated ? `HD 2× · ${esc(o.fps || 32)}fps` : 'HD 2×')}</span>` : ''}
             ${o.stitched && Number(o.segmentTotal) > 1 ? `<span class="cs-draft-pill" style="background:rgba(45,212,191,0.16);color:#2dd4bf;border-color:rgba(45,212,191,0.34);">${esc(o.segmentTotal)}段接力 · ${(Math.max(1, Number(o.totalFrames || 0)) / Math.max(1, Number(o.fps || 16))).toFixed(1)}s</span>` : ''}
             ${!o.stitched && Number(o.segmentIndex) > 0 && Number(o.segmentTotal) > 1 ? `<span class="cs-draft-pill">第 ${esc(o.segmentIndex)}/${esc(o.segmentTotal)} 段</span>` : ''}
             ${isImgOut ? `<button type="button" class="cs-btn sm cs-i2v-send-btn" data-img-to-video="${esc(o.filename)}" title="将此成品设为图生视频首帧，一键跳转视频创作">${csIcon('film', 11)}<span>转视频</span></button>` : ''}
@@ -6096,7 +6149,7 @@
             ${isImgOut && stage ? `<button type="button" class="cs-btn sm" data-showcase-card="${esc(o.filename)}" data-showcase-job="${esc(o.jobId || '')}" title="导出带模型、提示词与参数的暗色质感展示卡 PNG">${csIcon('image', 11)}<span>参数卡</span></button>` : ''}
             ${isImgOut && stage ? `<button type="button" class="cs-btn sm" data-share-chat="${esc(o.filename)}" data-share-job="${esc(o.jobId || '')}" title="将成品图与可一键复刻的咒语卡片发到当前聊天">${csIcon('send', 11)}<span>发到聊天</span></button>` : ''}
             ${isImgOut
-              ? (hasSeed ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-refine-seed="${esc(o.seed)}" title="让 Gemma 看图找出画错的地方，再在原图上重绘修正（低/中/高三档）">${csIcon('sparkle', 11)}<span>精修</span></button>` : '')
+              ? `${hasSeed ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-refine-seed="${esc(o.seed)}" title="让 Gemma 看图找出画错的地方，再在原图上重绘修正（低/中/高三档）">${csIcon('sparkle', 11)}<span>精修</span></button>` : ''}<button type="button" class="cs-btn sm" data-upscale-img="${esc(o.filename)}" data-upscale-tier="4k" title="直接拿这张成品图做 4K 避中轴分块超分重绘（约 4 分钟，不改常驻档位）">4K</button><button type="button" class="cs-btn sm" data-upscale-img="${esc(o.filename)}" data-upscale-tier="8k" title="直接拿这张成品图做 8K 避中轴分块超分重绘（约 15 分钟，不改常驻档位）">8K</button>`
               : (!o.enhanced ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-enhance-video="${esc(o.filename)}" ${state.enhancingVideoNames?.has(o.filename) ? 'disabled' : ''} title="${refineTitle}">${csIcon('sparkle', 11)}<span>${state.enhancingVideoNames?.has(o.filename) ? '精绘中…' : '高清精绘'}</span></button>` : '')}
             ${hasSeed ? `<button type="button" class="cs-btn sm icon-only cs-seed-copy-btn" data-copy-seed="${esc(o.seed)}" title="复制 Seed (${esc(o.seed)})：随机种子号，用来复现同一张图">${csIcon('copy', 11)}</button>` : ''}
             ${isImgOut && hasSeed ? (() => {
@@ -9185,6 +9238,17 @@
         const targetWf = (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
         // SMART-REFINE（2026-12-19）：改为"看图找问题 → 原图重绘"，不再只是加步数
         openSmartRefineModal({ filename, targetWf, jobId });
+      };
+    });
+    root.querySelectorAll('[data-upscale-img]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const card = btn.closest('.cs-output-card');
+        const filename = String(btn.dataset.upscaleImg || card?.dataset?.outName || '').trim();
+        const tier = String(btn.dataset.upscaleTier || '4k').trim();
+        const cardWfId = card?.dataset?.outWfid || '';
+        const targetWf = (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
+        upscaleImageOutput(filename, tier, targetWf);
       };
     });
     root.querySelectorAll('[data-copy-seed]').forEach((btn) => {
