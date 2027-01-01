@@ -2059,11 +2059,11 @@ function compileBaseGraph(workflow, { inventory = null, hardware = null } = {}) 
       class_type: 'CLIPTextEncode',
       inputs: {
         clip: ['2', 0],
-        text: 'masterpiece, best quality, highres, ultra-detailed, sharp focus, crisp clean lineart, intricate fine textures, refined shading, natural lighting',
+        text: 'masterpiece, best quality, highres, anime style, crisp clean lineart, sharp focus, fine details, high contrast, clear lighting and shadows',
       },
       _meta: { title: '分块纯纹理精绘词（防背景鬼影）' },
     };
-    const tileDenoise = upscaleTier === '8k' ? 0.22 : 0.28;
+    const tileDenoise = upscaleTier === '8k' ? 0.18 : 0.26;
     const sampId = allocateNodeId(g);
     g[sampId] = {
       class_type: 'KSampler',
