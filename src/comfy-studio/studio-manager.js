@@ -4927,7 +4927,39 @@ async function polishForStudio(ownerId,wf,input) {
             currentSeed: cardSeed,
           });
 
-          const buildWatchCallbacks = (attemptNum) => ({
+          const buildWatchCallbacks = (attemptNum) => {
+            let tileSamplerId = '';
+            let tileTotal = 0;
+            let tileIndex = 0;
+            let tileLastStep = 0;
+            const splitEntry = Object.entries(currentGraph || {}).find(([, n]) => n?.class_type === 'SplitImageToTileList');
+            const mergeEntry = Object.entries(currentGraph || {}).find(([, n]) => n?.class_type === 'ImageMergeTileList');
+            if (splitEntry && mergeEntry) {
+              const tw = Number(splitEntry[1]?.inputs?.tile_width) || 1024;
+              const th = Number(splitEntry[1]?.inputs?.tile_height) || 1024;
+              const ov = Number(splitEntry[1]?.inputs?.overlap) || 128;
+              const fw = Number(mergeEntry[1]?.inputs?.final_width) || tw;
+              const fh = Number(mergeEntry[1]?.inputs?.final_height) || th;
+              const sx = Math.round(Math.max(tw * 0.25, tw - ov));
+              const sy = Math.round(Math.max(th * 0.25, th - ov));
+              let cols = 0;
+              for (let x = 0; x < fw; x += sx) { cols++; if (x + tw >= fw) break; }
+              let rows = 0;
+              for (let y = 0; y < fh; y += sy) { rows++; if (y + th >= fh) break; }
+              tileTotal = Math.max(1, cols * rows);
+              const encEntry = Object.entries(currentGraph || {}).find(([, n]) =>
+                (n?.class_type === 'VAEEncode' || n?.class_type === 'VAEEncodeTiled')
+                && Array.isArray(n?.inputs?.pixels) && String(n.inputs.pixels[0]) === splitEntry[0]
+              );
+              const ksEntry = encEntry
+                ? Object.entries(currentGraph || {}).find(([, n]) =>
+                    n?.class_type === 'KSampler'
+                    && Array.isArray(n?.inputs?.latent_image) && String(n.inputs.latent_image[0]) === encEntry[0]
+                  )
+                : null;
+              if (ksEntry) tileSamplerId = ksEntry[0];
+            }
+            return {
             onCached: ({ nodes } = {}) => {
               if (!Array.isArray(nodes) || !nodes.length) return;
               for (const nid of nodes) cardCompletedSet.add(String(nid));
@@ -4950,9 +4982,16 @@ async function polishForStudio(ownerId,wf,input) {
               }
               lastActiveNode = nid;
               const baseTitle = currentGraph[nid]?._meta?.title || currentGraph[nid]?.class_type || nid;
-              const title = `${segTag}${baseTitle}`;
+              let title = `${segTag}${baseTitle}`;
+              let pct = 0;
+              if (tileSamplerId && nid === tileSamplerId && tileTotal > 1) {
+                tileIndex = Math.min(tileTotal, tileIndex + 1);
+                tileLastStep = 0;
+                pct = Math.min(99, Math.round(((tileIndex - 1) / tileTotal) * 100));
+                title = `${segTag}${baseTitle} · 第 ${tileIndex}/${tileTotal} 块`;
+              }
               job.completedNodes = [...cardCompletedSet];
-              job.progress = { value: 0, max: 0, percent: 0, node: nid, nodeTitle: title };
+              job.progress = { value: 0, max: 0, percent: pct, node: nid, nodeTitle: title };
               emitJobSse(job.id, 'job-progress', {
                 progress: job.progress,
                 attempt: attemptNum,
@@ -4970,9 +5009,17 @@ async function polishForStudio(ownerId,wf,input) {
                 cardCompletedSet.add(lastActiveNode);
                 lastActiveNode = nid;
               }
-              const percent = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
+              let percent = max > 0 ? Math.min(100, Math.round((value / max) * 100)) : 0;
               const baseTitle = currentGraph[nid]?._meta?.title || currentGraph[nid]?.class_type || job.progress?.nodeTitle || '';
-              const title = baseTitle.startsWith(segTag) ? baseTitle : `${segTag}${baseTitle}`;
+              let title = baseTitle.startsWith(segTag) ? baseTitle : `${segTag}${baseTitle}`;
+              if (tileSamplerId && nid === tileSamplerId && tileTotal > 1) {
+                if (tileIndex === 0 || value < tileLastStep) {
+                  tileIndex = Math.min(tileTotal, tileIndex + 1);
+                }
+                tileLastStep = value;
+                percent = Math.min(99, Math.round((((Math.max(1, tileIndex) - 1) + (max > 0 ? value / max : 0)) / tileTotal) * 100));
+                title = `${segTag}${baseTitle} · 第 ${Math.max(1, tileIndex)}/${tileTotal} 块`;
+              }
               job.completedNodes = [...cardCompletedSet];
               job.progress = { value, max, percent, node: nid, nodeTitle: title };
               emitJobSse(job.id, 'job-progress', {
@@ -4999,7 +5046,8 @@ async function polishForStudio(ownerId,wf,input) {
               }
               job.completedNodes = [...cardCompletedSet];
             },
-          });
+            };
+          };
 
           const recoverPromptStateWithoutResubmit = async (probePid, clientId, attemptNum) => {
             let curPid = String(probePid || '').trim();
