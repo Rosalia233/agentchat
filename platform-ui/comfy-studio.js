@@ -3302,7 +3302,7 @@
   }
 
   const trainBase='/api/collab/comfy/train/jobs';
-  const trainUi={id:'',timer:0,auto:new Set(),busy:false,previews:new Map(),drafts:new Map()};
+  const trainUi={id:'',timer:0,auto:new Set(),busy:false,previews:new Map(),drafts:new Map(),strengths:new Map()};
   const trainStages={images:'选图',captioning:'打标中',ready:'待训练',training:'训练中',done:'已完成',failed:'已停止'};
   function stopTrainingPoll(){clearInterval(trainUi.timer);trainUi.timer=0}
   function trainRequest(path,body,method='POST'){
@@ -3410,8 +3410,8 @@
         <section><h3>预览与安装</h3>
         <p>使用当前生图工作流和固定种子 42 对比各轮结果。训练完成后自动逐张生成。</p>
         <label>预览提示词 <input data-prompt value="${esc(trainUi.drafts.get(j.id)||'outdoors, garden, soft sunlight, full view')}"></label>
-        <div class="cs-train-previews">${t.checkpoints.map(c=>`<article data-epoch="${c.epoch}"><b>第 ${c.epoch} 轮</b><div class="cs-train-preview-box" style="position:relative;min-height:180px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,0.03);border-radius:8px;overflow:hidden"><span class="cs-train-preview-empty" style="color:var(--text-muted,#888);font-size:12px"${c.preview?' hidden':''}>等待预览</span><img alt="第 ${c.epoch} 轮预览" title="点击放大查看"${c.preview?'':' hidden'} style="cursor:zoom-in"></div><label>权重 <output>${c.strength??.75}</output>
-        <input type="range" min=".5" max="1" step=".05" value="${c.strength??.75}"></label><button class="cs-btn" data-preview>重新出图</button><button class="cs-btn primary" data-install ${c.installed?'disabled':''}>${c.installed?'已安装':'安装这一版'}</button><small></small></article>`).join('')}</div></section>`);
+        <div class="cs-train-previews">${t.checkpoints.map(c=>{const curStr=trainUi.strengths.get(j.id+'/'+c.epoch)??c.strength??.75;return `<article data-epoch="${c.epoch}"><b>第 ${c.epoch} 轮</b><div class="cs-train-preview-box" style="position:relative;min-height:180px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,0.03);border-radius:8px;overflow:hidden"><span class="cs-train-preview-empty" style="color:var(--text-muted,#888);font-size:12px"${c.preview?' hidden':''}>等待预览</span><img alt="第 ${c.epoch} 轮预览" title="点击放大查看"${c.preview?'':' hidden'} style="cursor:zoom-in"></div><label>权重 <output>${curStr}</output>
+        <input type="range" min=".5" max="1" step=".05" value="${curStr}"></label><button class="cs-btn" data-preview>重新出图</button><button class="cs-btn primary" data-install ${c.installed?'disabled':''}>${c.installed?'已安装':'安装这一版'}</button><small></small></article>`;}).join('')}</div></section>`);
       const sections=[...main.querySelectorAll(':scope > section')];
       const steps=[...main.querySelectorAll('[data-stage]')];
       const selectStep=index=>{
@@ -3525,7 +3525,7 @@
       const auto=[];
       for(const c of t.checkpoints){
         const card=$('[data-epoch="'+c.epoch+'"]',main),range=$('input',card),label=$('small',card);
-        range.oninput=()=>{$('output',card).textContent=range.value};
+        range.oninput=()=>{trainUi.strengths.set(j.id+'/'+c.epoch,+range.value);$('output',card).textContent=range.value};
         if(c.preview)showImage(c,card).catch(error);
         if(running){$('[data-preview]',card).disabled=true;$('[data-install]',card).disabled=true;label.textContent='训练结束后可预览和安装'}
         const make=async()=>{
@@ -3534,8 +3534,10 @@
           if(trainUi.previews.has(key))return trainUi.previews.get(key);
           const wf=currentWorkflow();if(!wf||wf.loaderFamily!=='anima'){label.textContent='请先选择 Anima 生图工作流';return}
           label.textContent='正在出图…';
-          const work=trainRequest(path+'/preview',{epoch:c.epoch,strength:+range.value,seed:42,workflowId:wf.id,prompt:prompt.value})
-            .then(()=>showImage(c,card)).then(()=>label.textContent='已生成').catch(e=>label.textContent=e.message).finally(()=>trainUi.previews.delete(key));
+          const chosenStrength=+range.value;
+          trainUi.strengths.set(key,chosenStrength);
+          const work=trainRequest(path+'/preview',{epoch:c.epoch,strength:chosenStrength,seed:42,workflowId:wf.id,prompt:prompt.value})
+            .then(()=>{c.strength=chosenStrength;return showImage(c,card);}).then(()=>label.textContent='已生成').catch(e=>label.textContent=e.message).finally(()=>trainUi.previews.delete(key));
           trainUi.previews.set(key,work);return work;
         };
         $('[data-preview]',card).onclick=make;
