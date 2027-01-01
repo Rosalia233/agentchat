@@ -3677,7 +3677,9 @@
     bodyEl.classList.toggle('is-comic', isComicMode);
     if (isComicMode) renderComicView(bodyEl);
     else if (state.viewTab === 'catalog') renderCatalogView(bodyEl);
-    else if(state.viewTab==='train'&&state.bootstrap.localExecution&&state.studioMode!=='video')renderTrainView(bodyEl);
+    else if(state.viewTab==='train'&&state.bootstrap.localExecution&&state.studioMode!=='video'){
+      if (!bodyEl.querySelector('.cs-train')) renderTrainView(bodyEl);
+    }
     else if (state.viewTab === 'loras') renderLoraLibraryView(bodyEl);
     else renderWorkbenchView(bodyEl);
     rememberReading(bodyEl,"wb/"+state.selectedWorkflowId);
