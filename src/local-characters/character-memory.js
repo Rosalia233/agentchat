@@ -52,7 +52,7 @@ export function loadCharacterMemories(basePath) {
       autoExtractEvery: clampAutoEvery(raw?.autoExtractEvery),
       lastExtractedCount: Number(raw?.lastExtractedCount || 0),
       lastExtractedAt: Number(raw?.lastExtractedAt || 0),
-      notepad: typeof raw?.notepad === 'string' ? raw.notepad.slice(0, 4000) : '',
+      notepad: typeof raw?.notepad === 'string' ? raw.notepad.slice(0, 6000) : '',
       autoSyncNotepad: Boolean(raw?.autoSyncNotepad),
       notepadUpdatedAt: Number(raw?.notepadUpdatedAt || 0),
       items,
@@ -71,7 +71,7 @@ export function saveCharacterMemories(basePath, store) {
     autoExtractEvery: clampAutoEvery(store.autoExtractEvery),
     lastExtractedCount: Number(store.lastExtractedCount || 0),
     lastExtractedAt: Number(store.lastExtractedAt || 0),
-    notepad: typeof store.notepad === 'string' ? store.notepad.slice(0, 4000) : '',
+    notepad: typeof store.notepad === 'string' ? store.notepad.slice(0, 6000) : '',
     autoSyncNotepad: Boolean(store.autoSyncNotepad),
     notepadUpdatedAt: Number(store.notepadUpdatedAt || 0),
     items: (Array.isArray(store.items) ? store.items : []).slice(0, 120),
@@ -180,7 +180,7 @@ export function markCharacterMemoryExtracted(basePath, turnCount) {
 export function saveCharacterNotepad(basePath, { notepad, autoSyncNotepad } = {}) {
   const store = loadCharacterMemories(basePath);
   if (notepad !== undefined) {
-    store.notepad = String(notepad || '').replace(/\r\n/g, '\n').trim().slice(0, 4000);
+    store.notepad = String(notepad || '').replace(/\r\n/g, '\n').trim().slice(0, 6000);
     store.notepadUpdatedAt = Date.now();
   }
   if (autoSyncNotepad !== undefined) {

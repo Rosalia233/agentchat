@@ -1603,6 +1603,7 @@ async function polishForStudio(ownerId,wf,input) {
         extraLoras:[{name,strengthModel:strength,strengthClip:strength,enabled:true}],
       });
       cachedObjectInfo=null;
+      invalidateInventoryCaches();
       const job=await enqueueJob(owner,wf.id,{overrides:{seed,positive,hiresEnabled:false,width:768,height:768},lorasOverride,priorFamilyMismatch,confirmStartComfy:true});
       const result=await waitForJob(owner,job.id,{timeoutMs:600000});
       if(result.status!=='completed'||!result.outputs?.length)throw Error(result.error||'预览未完成');

@@ -1812,14 +1812,16 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
         return {ok:true,messages:bot.messages.slice(-16),more:bot.messages.length>16,regenerated:true,hitCount,...stateResult,...(cacheUsage?{cacheUsage}:{})};
       }
       bot.messages.push(turn,answer);
+      const visibleAssistantTurns=bot.messages.filter(m=>m.role==='assistant').length;
+      bot.totalAssistantTurns=Math.max(Number(bot.totalAssistantTurns||0),visibleAssistantTurns-1)+1;
       while(bot.messages.length>64)bot.messages.splice(0,4);
       save(owner,bot);
       // 定期自动提炼长期记忆 & 自动同步随身记事本：非阻塞后台执行，绝不拖慢正常聊天回复
       try{
         const memStore=loadCharacterMemories(fileKey);
-        const assistantTurns=bot.messages.filter(m=>m.role==='assistant').length;
-        const delta=assistantTurns-Number(memStore.lastExtractedCount||0);
-        if(memStore.enabled&&memStore.autoExtract&&assistantTurns>=2&&(delta<0||delta>=memStore.autoExtractEvery)&&!autoExtractInFlight.has(fileKey)){
+        const totalTurns=Math.max(Number(bot.totalAssistantTurns||0),bot.messages.filter(m=>m.role==='assistant').length);
+        const delta=totalTurns-Number(memStore.lastExtractedCount||0);
+        if(memStore.enabled&&memStore.autoExtract&&totalTurns>=2&&(delta<0||delta>=memStore.autoExtractEvery)&&!autoExtractInFlight.has(fileKey)){
           autoExtractInFlight.add(fileKey);
           setTimeout(()=>{
             memoryOp(owner,{id:bot.id,op:'extract',auto:true})
@@ -1827,7 +1829,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
               .finally(()=>autoExtractInFlight.delete(fileKey));
           },1200);
         }
-        const itemSignalRe=/装备|武器|盾|剑|弓|法杖|护甲|防具|饰品|戒指|项链|护符|药剂|药水|金币|银币|铜币|珂尔|钱|获得|掉落|拾取|购买|买下|卖出|消耗|使用|背包|物品|战利品|材料|碎片|矿|升级|强化|改造|附魔|天赋|祝福|诅咒|技能|被动|体质|契约|称号|血脉|熟练度|连招|战技|招式|盾反|格挡|反击|自学|领悟|习得|掌握|突破|buff|debuff/i;
+        const itemSignalRe=/装备|武器|盾|剑|弓|法杖|护甲|防具|饰品|戒指|项链|护符|药剂|药水|金币|银币|铜币|珂尔|钱|获得|掉落|拾取|购买|买下|卖出|消耗|使用|背包|物品|战利品|材料|碎片|矿|升级|强化|改造|附魔|天赋|祝福|诅咒|技能|被动|体质|契约|称号|血脉|熟练度|连招|战技|招式|盾反|格挡|反击|自学|领悟|习得|掌握|突破|buff|debuff|次日|第二天|第三天|第[一二三四五六七八九十\d]+天|过夜|睡醒|天亮|黎明|清晨|中午|下午|黄昏|夜晚|入夜|击杀|讨伐|击败|精英|首领|boss|同伴|组队|加入|离开|抵达|出城|进城|回城|任务完成|交付|结识|好感|性别/i;
         if(memStore.autoSyncNotepad&&(itemSignalRe.test(turn.content)||itemSignalRe.test(answer.content))){
           queueNotepad(owner,bot,fileKey,memStore);
         }
@@ -2287,7 +2289,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const promptMsgs = [
         {
           role: 'system',
-          content: '你是 RPG 跑团与角色扮演的「随身状态与背包账本」整理员。请结合【旧记事本】、【当前变量快照】和【最近对话】，输出一份最新、准确、细节完整的中文清单，分栏列出：\n【天赋 / 技能 / 自学连招与熟练度 / 祝福 / 诅咒与特殊体质】\n【已装备武器 / 盾牌 / 防具 / 饰品】\n【背包道具与药剂】\n【掉落素材与战利品】\n【金币/货币】\n【当前任务与同伴状态】\n核心规则：\n1. 务必详细保留角色所有核心【天赋、职业/面板技能、自学招式与连招、武器/战技熟练度、神明祝福、诅咒、契约、称号、永久 Buff/Debuff】的名称、等级/熟练度、数值、效果与触发条件，严禁遗漏！特别注意：玩家在剧情中自学、领悟、反复练习或自创的实用技巧/连招/战技（例如：盾反、格挡反击连招、剑术熟练度等），即使暂未写入正式变量面板，也必须完整记录其掌握程度、动作要点与实战效果！\n2. 每一件【武器、盾牌、防具、饰品、关键道具】都必须像技能一样写清楚全部已知细节：名称、部位/槽位、品阶/品质、材质、强化/改造记录、伤害/防御/属性加成、特殊效果/词条/被动、附魔、耐久或数量（例如：`石甲加固铁木圆盾（左手副手·精良，石甲片升级加固，防御+2，格挡检定+1，格挡成功反弹1d4钝击）`）。优先从【当前变量快照】和【最近对话】提取完整属性，严禁只写“长剑×1”“盾牌×1”这类光秃秃的白板简称！\n3. 保留旧记事本中未被解除/消耗/丢弃的祝福、诅咒、自学连招/熟练度与装备物品及其全部细节；准确加上新获得的天赋/技能/熟练度/连招/祝福/诅咒/装备与升级改造，扣减已消耗的药剂、素材或金币。\n4. 未出现过具体属性的装备或招式如实注明已知信息，不要编造没出现过的数值；不要输出多余寒暄或解释，总字数控制在 2200 字以内。',
+          content: '你是 RPG 跑团与角色扮演的「全要素随身记事本」整理员。请结合【旧记事本】、【当前变量快照】和【最近对话】，输出一份最新、准确、细节完整的中文清单，分栏列出：\n【主角基础档案（姓名/性别/职业/外貌/身份）】\n【时间线与已历大事（当前第几天/日期/时段 + 按天简述已完成的战斗、讨伐、移动与关键剧情）】\n【重要 NPC 与同伴档案（每个重要同伴/NPC 的实战履历、已知经历、装备、关系与当前状态）】\n【天赋 / 技能 / 自学连招与熟练度 / 祝福 / 诅咒与特殊体质】\n【已装备武器 / 盾牌 / 防具 / 饰品】\n【背包道具与药剂】\n【掉落素材与战利品】\n【金币/货币】\n【当前任务与目标】\n核心规则：\n1. **主角档案与性别铁律**：始终保留主角姓名、性别、职业与核心设定，严禁丢失性别导致 NPC 叫错称呼。\n2. **时间线只进不退**：明确记录已度过的天数、日期、时段及按天推进的关键节点（如第 1 天入城/开荒、第 2 天讨伐狂暴野猪/精英怪、第 3 天采买/出城探索等）；即使变量里的开局简介写着“第一日”，也要以真实经历的时间线为准，严禁退回第一天！\n3. **重要 NPC 与同伴履历**：对每一位核心同伴和重要 NPC（如队友、铁匠、任务发布者），保留其与主角共同经历的关键战斗/事件（例如已多次出城并肩作战、击杀过精英怪/野猪群等）、关系变化与当前装备，绝不可把老队友写回“初次出城/萌新/初见”。\n4. 务必详细保留角色所有核心【天赋、职业/面板技能、自学招式与连招、武器/战技熟练度、神明祝福、诅咒、契约、称号、永久 Buff/Debuff】的名称、等级/熟练度、数值、效果与触发条件，严禁遗漏！\n5. 每一件【武器、盾牌、防具、饰品、关键道具】都必须写清楚全部已知细节：名称、部位/槽位、品阶/品质、材质、强化/改造记录、属性加成、特殊效果与数量；扣减已消耗的药剂、素材或金币。\n6. 不要编造没出现过的数值，不要输出多余寒暄或解释，总字数控制在 3600 字以内。',
         },
         {
           role: 'user',
@@ -2446,7 +2448,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
       const extracted = parseExtractedMemories(rawReply);
       if (!extracted.length) {
         if (input.auto) {
-          const latestStore = markCharacterMemoryExtracted(base, assistantTurns);
+          const latestStore = markCharacterMemoryExtracted(base, Math.max(Number(bot.totalAssistantTurns || 0), assistantTurns));
           return pack(latestStore, { addedCount: 0, extractedCount: 0 });
         }
         fail('本轮对话暂未提炼出新的关键记忆，可手动添加');
@@ -2458,7 +2460,7 @@ export function createCharacterHub({dataDir,getKb,getMcp,getCompute,cliBridge=nu
           if (!res.deduplicated) addedCount++;
         } catch {}
       }
-      const latestStore = markCharacterMemoryExtracted(base, assistantTurns);
+      const latestStore = markCharacterMemoryExtracted(base, Math.max(Number(bot.totalAssistantTurns || 0), assistantTurns));
       return pack(latestStore, { addedCount, extractedCount: extracted.length });
     }
     fail('未知记忆操作');
