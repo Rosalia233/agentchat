@@ -12729,7 +12729,7 @@
             <div style="break-inside:avoid;margin-bottom:10px;border-radius:9px;overflow:hidden;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.08));position:relative;">
               ${scBadge}
               <button type="button" data-gal-star="${esc(item.filename)}" title="${isStar ? '取消星标' : '星标精选'}" style="position:absolute;top:7px;right:7px;z-index:2;width:26px;height:26px;border-radius:99px;border:1px solid rgba(255,255,255,0.16);background:rgba(20,20,20,0.72);color:${isStar ? '#e2be82' : '#d1d5db'};font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;">${isStar ? '★' : '☆'}</button>
-              <img src="${esc(item.url)}" loading="lazy" alt="${esc(item.filename)}" data-gal-preview="${esc(item.filename)}" style="width:100%;display:block;cursor:pointer;background:#161616;">
+              <img data-gal-src="${esc(item.url)}" loading="lazy" alt="${esc(item.filename)}" data-gal-preview="${esc(item.filename)}" style="width:100%;min-height:140px;display:block;cursor:pointer;background:#161616;">
               <div style="padding:7px 8px;display:flex;flex-direction:column;gap:5px;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--muted-text, #949494);">
                   <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(item.wfName)}</span>
@@ -12744,6 +12744,15 @@
             </div>
           `;
         }).join('') + '</div>';
+
+        gridEl.querySelectorAll('img[data-gal-src]').forEach((imgEl) => {
+          const rel = imgEl.getAttribute('data-gal-src') || '';
+          if (!rel) return;
+          resolveDirectMediaUrl(rel).then((direct) => {
+            if (direct) { imgEl.src = direct; return; }
+            return loadMediaBlob(rel).then((blob) => { if (blob) imgEl.src = blob; });
+          }).catch(() => {});
+        });
 
         gridEl.querySelectorAll('[data-gal-star]').forEach((b) => {
           b.onclick = (e) => {
