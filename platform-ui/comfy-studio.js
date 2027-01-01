@@ -728,106 +728,6 @@
     }
   }
 
-  async function refineWithSeed(wf, seedVal, { positive = '', negative = '', draftMode = false, recordedOutput = null } = {}) {
-    const numSeed = Number(seedVal);
-    if (!wf?.id || !Number.isFinite(numSeed)) return;
-    const recPos = typeof positive === 'string' ? positive.trim() : '';
-    const recNeg = typeof negative === 'string' ? negative.trim() : '';
-    const hasRecordedPos = Boolean(recPos);
-    const hasRecordedNeg = Boolean(recNeg);
-
-    let targetWf = wf;
-    if (hasRecordedPos) {
-      try {
-        const patchParams = {
-          positive: recPos,
-          ...(hasRecordedNeg ? { negative: recNeg } : {}),
-        };
-        const patchRes = await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(wf.id)}`, {
-          method: 'PATCH',
-          body: JSON.stringify({ params: patchParams }),
-        });
-        if (patchRes?.workflow) {
-          replaceWorkflowInCache(patchRes.workflow);
-          targetWf = patchRes.workflow;
-        }
-        state.directDraftByWfId.set(wf.id, {
-          pos: recPos,
-          neg: hasRecordedNeg ? recNeg : String(targetWf.params?.negative || ''),
-          rev: Number(targetWf.revision || 0),
-        });
-      } catch (err) {
-        showToast(`恢复该图原提示词失败：${err.message}`, 'error');
-        return;
-      }
-    }
-
-    const refineOverrides = {
-      seed: numSeed,
-      ...(hasRecordedPos ? { positive: recPos } : {}),
-      ...(hasRecordedNeg ? { negative: recNeg } : {}),
-    };
-    let refineSummary = '全精度高清精绘';
-
-    if (targetWf.mode === 'preset') {
-      if (draftMode) {
-        if (targetWf.kind === 'image') refineOverrides.hiresEnabled = true;
-        refineSummary = '草稿升级为全精度高清精绘';
-      } else {
-        const wasHires = targetWf.kind === 'image' && (
-          typeof recordedOutput?.hiresEnabled === 'boolean'
-            ? recordedOutput.hiresEnabled
-            : Boolean(targetWf.params?.hiresEnabled)
-        );
-        if (targetWf.kind === 'image' && !wasHires) {
-          refineOverrides.hiresEnabled = true;
-          refineOverrides.hiresSteps = Math.max(8, Number(targetWf.params?.hiresSteps || 8));
-          refineOverrides.hiresDenoise = Math.max(0.35, Number(targetWf.params?.hiresDenoise || 0.35));
-          refineSummary = '开启二阶段高清细化精绘';
-        } else {
-          const prevSteps = Math.max(Number(targetWf.params?.steps || 12), Number(recordedOutput?.steps || 0));
-          const nextSteps = Math.min(40, prevSteps + 4);
-          refineOverrides.steps = nextSteps;
-          if (targetWf.kind === 'image') {
-            const prevHiresSteps = Math.max(Number(targetWf.params?.hiresSteps || 8), Number(recordedOutput?.hiresSteps || 0));
-            const nextHiresSteps = Math.min(24, prevHiresSteps + 4);
-            const prevHiresDenoise = Math.max(Number(targetWf.params?.hiresDenoise || 0.35), Number(recordedOutput?.hiresDenoise || 0));
-            const nextHiresDenoise = Math.round(Math.min(0.55, Math.max(0.42, prevHiresDenoise + 0.08)) * 100) / 100;
-            refineOverrides.hiresEnabled = true;
-            refineOverrides.hiresSteps = nextHiresSteps;
-            refineOverrides.hiresDenoise = nextHiresDenoise;
-            refineSummary = `二次深度精绘（步数 ${prevSteps}→${nextSteps}，二阶 ${prevHiresSteps}→${nextHiresSteps}，细化重绘 ${nextHiresDenoise}）`;
-          } else {
-            refineSummary = `深度精绘（步数 ${prevSteps}→${nextSteps}）`;
-          }
-        }
-      }
-    } else {
-      refineSummary = '导入 JSON 同 Seed 重新渲染（如需调整细节请在底层 JSON 修改步数或放大节点）';
-    }
-
-    executeWorkflowRunWithAutoStart(targetWf, {
-      overrides: refineOverrides,
-      batchCount: 1,
-      fastDraft: false,
-      onQueued: (res) => {
-        state.activeJob = res.job;
-        state.bootstrap.jobs = [res.job, ...(state.bootstrap.jobs || [])];
-        subscribeJobEvents(res.job.id);
-        showToast(
-          hasRecordedPos
-            ? `已恢复原提示词 · Seed ${numSeed} ${refineSummary}`
-            : `Seed ${numSeed} ${refineSummary}（旧图未记录提示词，沿用当前词）`,
-          'ok',
-        );
-        renderBody();
-      },
-      onError: (err) => {
-        if (err?.message !== '已取消启动') showToast(err.message, 'error');
-      },
-    });
-  }
-
   function pickActiveLiveJob(jobsList) {
     const list = Array.isArray(jobsList) ? jobsList.filter(Boolean) : [];
     const running = list.filter((j) => j.status === 'running');
@@ -9250,7 +9150,7 @@
           if (!unlocking && meta?.positive) nextParams.positive = String(meta.positive);
           if (!unlocking && meta?.negative) nextParams.negative = String(meta.negative);
           const res = await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(wf.id)}`, {
-            method: 'PUT',
+            method: 'PATCH',
             body: JSON.stringify({ params: nextParams }),
           });
           if (res?.workflow) replaceWorkflowInCache(res.workflow);

@@ -15,7 +15,7 @@ import { AccountStore } from '../platform-auth.js';
 import { createCollabRoutes, isDirectInquiry, directFailureReason, parseReviewVerdict, evaluateCollabTests } from '../platform-collab.js';
 
 function temp(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), '本地 AC 核心-'));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), '本地 AC 核心-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   return dir;
 }
@@ -271,7 +271,7 @@ function gpuFixture(t, custom = {}) {
     spawnImpl(binary, args, opts) {
       assert.equal(opts.windowsHide, true);
       assert.equal(binary, process.execPath);
-      assert.equal(fs.realpathSync(args[1]), fs.realpathSync(path.join(modelsDir, selectedModel)));
+      assert.equal(fs.realpathSync.native(args[1]), fs.realpathSync.native(path.join(modelsDir, selectedModel)));
       const child = Object.assign(new EventEmitter(), { pid: 100 + children.length, exitCode: null });
       child.kill = () => {
         child.killed = true;
@@ -438,6 +438,13 @@ test('执行师返工、复审和主机验收相互独立，未执行测试不�
 });
 
 test('隔离房间端到端执行 A → 审查退回 → A 修改 → 复审通过，存档对应本轮', async t => {
+  let route;
+  t.after(() => {
+    if (!route) return;
+    route.stopSchedules();
+    route._testHooks.comfyStudio.dispose();
+    route.closeCliBots();
+  });
   const dataDir = temp(t);
   const workspaceDir = temp(t);
   const bots = ['worker', 'reviewer'].map(id => ({ id, name: id, apiType: 'openai', model: 'fixture', enabled: true }));
@@ -472,9 +479,8 @@ test('隔离房间端到端执行 A → 审查退回 → A 修改 → 复审通�
       return { text: '已完成 demo.js 修改，提交审查。' };
     },
   };
-  const route = createCollabRoutes({ dataDir, apiBots, isLocal: true, body: async req => req.data,
+  route = createCollabRoutes({ dataDir, apiBots, isLocal: true, body: async req => req.data,
     json: (res, status, payload) => { res.status = status; res.payload = payload; } });
-  t.after(() => { route._testHooks.comfyStudio.dispose(); route.closeCliBots(); });
   async function request(method, url, data) {
     const res = { writeHead(status) { this.status = status; }, end(body) { this.payload = JSON.parse(body); } };
     const req = { method, data, headers: {}, socket: { remoteAddress: '127.0.0.1' } };
@@ -505,6 +511,9 @@ test('隔离房间端到端执行 A → 审查退回 → A 修改 → 复审通�
   assert.ok(result.lastRunDiagnostics.testEntries.some(entry =>
     entry.command.includes('review.test.mjs') && entry.exitCode === 0 && !entry.stale));
   assert.equal(result.tasks[0].status, 'done');
+  route.stopSchedules();
+  const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'collab', 'rooms.json'), 'utf8'));
+  assert.equal(saved.find(r => r.id === result.id)?.lastRunDiagnostics?.finalVerdict?.passed, true);
 });
 test('定向只读边界不受审查转交语句影响', () => {
   assert.equal(isDirectInquiry('请写入 demo.js，完成后交给审查官审查'), false);

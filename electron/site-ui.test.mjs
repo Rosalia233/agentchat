@@ -205,7 +205,26 @@ async function exercise(theme) {
     await window.AgentChatCollab.open();
     await measure('scenarios','#workspace-collab');
     report.checks.scenarios=q('#workspace-collab').querySelectorAll('[data-tpl]').length===4 && hit(q('[data-tpl="code-team"]'));
-    window.AgentChatCollab.close({immediate:true,fromPopstate:true});
+    // Rebuilding the modal must not stack Escape handlers or cover the next room.
+    const keys=new Set();
+    const add=document.addEventListener, remove=document.removeEventListener;
+    try {
+      document.addEventListener=function(type,fn,...rest){
+        if(type==='keydown') keys.add(fn);
+        return add.call(this,type,fn,...rest);
+      };
+      document.removeEventListener=function(type,fn,...rest){
+        if(type==='keydown') keys.delete(fn);
+        return remove.call(this,type,fn,...rest);
+      };
+      for(let i=0;i<25;i++) q('#collab-new-btn').click();
+      report.checks.singleModal=keys.size===1 && document.querySelectorAll('#collab-modal-backdrop').length===1;
+      window.AgentChatCollab.close({immediate:true,fromPopstate:true});
+      report.checks.noModalLeak=keys.size===0 && !q('#collab-modal-backdrop');
+    } finally {
+      delete document.addEventListener;
+      delete document.removeEventListener;
+    }
     window.fixtureNoRooms=false;
     await window.AgentChatCollab.open();
     await measure('collab','#workspace-collab');

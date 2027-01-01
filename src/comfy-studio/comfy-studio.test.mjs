@@ -5,6 +5,30 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+
+// Dispose before removing the data directory. Windows may still hold a file
+// during the final asynchronous write, so retry deletion without blocking it.
+const studioCleanups = new Map();
+function managedStudio(t, options) {
+  const manager = createComfyStudioManager(options);
+  const key = options.dataDir;
+  if (!studioCleanups.has(key)) studioCleanups.set(key, new Set());
+  const pending = studioCleanups.get(key);
+  const dispose = () => {
+    if (!pending.delete(dispose)) return;
+    if (!pending.size) studioCleanups.delete(key);
+    manager.dispose();
+  };
+  pending.add(dispose);
+  t.after(dispose);
+  return manager;
+}
+
+async function removeStudioFixture(dir) {
+  for (const dispose of studioCleanups.get(dir) || []) dispose();
+  await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
 import { WebSocketServer } from 'ws';
 
 import { probeLocalHardware, classifyVramTier, detectGpuArchFlags } from './hardware-profiler.js';
@@ -577,7 +601,7 @@ test('authorization guard blocks comfyWorkflowId bypass, readonly mutations, co-
   assert.equal(serialized.includes('[HOST_COMFY_DIR]'), true);
 });
 
-test('studio manager job queue handles OOM degradation retry and Collab tool loop executes end-to-end', async () => {
+test('studio manager job queue handles OOM degradation retry and Collab tool loop executes end-to-end', async (t) => {
   const tmpData = makeTempDir('comfy-mgr-data-');
   const tmpComfy = makeTempDir('comfy-mgr-dir-');
   const tmpWs = makeTempDir('comfy-mgr-ws-');
@@ -585,7 +609,7 @@ test('studio manager job queue handles OOM degradation retry and Collab tool loo
   const mockComfy = await startMockComfyServer({ failFirstWithOom: true });
 
   try {
-    const manager = createComfyStudioManager({
+    const manager = managedStudio(t, {
       dataDir: tmpData,
       detectComfyDirFn: () => tmpComfy,
       hardwareProfiler: async () => ({
@@ -659,8 +683,8 @@ test('studio manager job queue handles OOM degradation retry and Collab tool loo
     assert.equal(stats.submittedGraphs[1]['10'].class_type, 'VAEDecodeTiled');
   } finally {
     await mockComfy.close();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
@@ -727,14 +751,14 @@ function makeMinimalCustomNodeGraph({ customClass = 'SomeThirdPartyCustomNode', 
   };
 }
 
-test('Stage 3 P0-1: trust authorization binds to content hash, invalidates on edit/reimport, and never bypasses dangerous nodes', async () => {
+test('Stage 3 P0-1: trust authorization binds to content hash, invalidates on edit/reimport, and never bypasses dangerous nodes', async (t) => {
   const tmpData = makeTempDir('comfy-trust-data-');
   const tmpComfy = makeTempDir('comfy-trust-dir-');
   createFakeComfyDir(tmpComfy);
   const mockComfy = await startMockComfyServer({ includeCustomNodes: true });
 
   try {
-    const manager = createComfyStudioManager({
+    const manager = managedStudio(t, {
       dataDir: tmpData,
       detectComfyDirFn: () => tmpComfy,
     });
@@ -846,19 +870,19 @@ test('Stage 3 P0-1: trust authorization binds to content hash, invalidates on ed
     assert.equal(runDanger.status, 400);
   } finally {
     await mockComfy.close();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
-test('Stage 3 P0-2: mid-turn room disable, live permissionMode readonly downgrade, and cross-owner resource isolation', async () => {
+test('Stage 3 P0-2: mid-turn room disable, live permissionMode readonly downgrade, and cross-owner resource isolation', async (t) => {
   const tmpData = makeTempDir('comfy-iso-data-');
   const tmpComfy = makeTempDir('comfy-iso-dir-');
   createFakeComfyDir(tmpComfy);
   const mockComfy = await startMockComfyServer();
 
   try {
-    const manager = createComfyStudioManager({
+    const manager = managedStudio(t, {
       dataDir: tmpData,
       detectComfyDirFn: () => tmpComfy,
     });
@@ -931,12 +955,12 @@ test('Stage 3 P0-2: mid-turn room disable, live permissionMode readonly downgrad
     assert.equal(getOut2.status, 404);
   } finally {
     await mockComfy.close();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
-test('Stage 3 P0-3: WS disconnect after queued prompt recovers output without duplicate POST /prompt, and skips /free when external queue is busy', async () => {
+test('Stage 3 P0-3: WS disconnect after queued prompt recovers output without duplicate POST /prompt, and skips /free when external queue is busy', async (t) => {
   const tmpData = makeTempDir('comfy-rec-data-');
   const tmpComfy = makeTempDir('comfy-rec-dir-');
   createFakeComfyDir(tmpComfy);
@@ -945,7 +969,7 @@ test('Stage 3 P0-3: WS disconnect after queued prompt recovers output without du
 
   try {
     // Part A: WS disconnect right after prompt queued
-    const mgrA = createComfyStudioManager({ dataDir: tmpData, detectComfyDirFn: () => tmpComfy });
+    const mgrA = managedStudio(t, { dataDir: tmpData, detectComfyDirFn: () => tmpComfy });
     await callManagerRoute(mgrA, {
       method: 'PUT',
       pathname: '/api/collab/comfy/config',
@@ -970,7 +994,7 @@ test('Stage 3 P0-3: WS disconnect after queued prompt recovers output without du
     // Part B: OOM retry skips /free when external ComfyUI queue has pending/running items
     const tmpDataB = makeTempDir('comfy-busy-data-');
     try {
-      const mgrB = createComfyStudioManager({
+      const mgrB = managedStudio(t, {
         dataDir: tmpDataB,
         detectComfyDirFn: () => tmpComfy,
         hardwareProfiler: async () => ({
@@ -1005,17 +1029,17 @@ test('Stage 3 P0-3: WS disconnect after queued prompt recovers output without du
       assert.equal(mockBusy.getStats().promptSeq, 2);
       assert.equal(mockBusy.getStats().freeCalls, 0);
     } finally {
-      fs.rmSync(tmpDataB, { recursive: true, force: true });
+      await removeStudioFixture(tmpDataB);
     }
   } finally {
     await mockDrop.close();
     await mockBusy.close();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
-test('Stage 3 P1: forged _meta.agentchatManagedLora stripped, truncated safetensors rejected, and 3x OOM caps cumulatively without mutating stored workflow', async () => {
+test('Stage 3 P1: forged _meta.agentchatManagedLora stripped, truncated safetensors rejected, and 3x OOM caps cumulatively without mutating stored workflow', async (t) => {
   const tmpData = makeTempDir('comfy-p1-data-');
   const tmpComfy = makeTempDir('comfy-p1-dir-');
   createFakeComfyDir(tmpComfy);
@@ -1057,7 +1081,7 @@ test('Stage 3 P1: forged _meta.agentchatManagedLora stripped, truncated safetens
     assert.throws(() => validateSafetensorsFile(emptyPath), /张量/);
 
     // Manager integration for forged _meta + 3x OOM cap
-    const mgr = createComfyStudioManager({ dataDir: tmpData, detectComfyDirFn: () => tmpComfy });
+    const mgr = managedStudio(t, { dataDir: tmpData, detectComfyDirFn: () => tmpComfy });
     await callManagerRoute(mgr, {
       method: 'PUT',
       pathname: '/api/collab/comfy/config',
@@ -1121,12 +1145,12 @@ test('Stage 3 P1: forged _meta.agentchatManagedLora stripped, truncated safetens
     assert.equal(JSON.stringify(wfAfter.body.workflow.graph), storedGraphBefore);
   } finally {
     await mockOom3.close();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
-test('Stage 4 P0-1: monotonic permission override never bypasses room readonly downgrade, cross-room workflow access is blocked, and solo skipReview cannot bypass comfy auth', async () => {
+test('Stage 4 P0-1: monotonic permission override never bypasses room readonly downgrade, cross-room workflow access is blocked, and solo skipReview cannot bypass comfy auth', async (t) => {
   assert.equal(restrictPermissionMode('readonly', 'workspace'), 'readonly');
   assert.equal(restrictPermissionMode('readonly', 'full'), 'readonly');
   assert.equal(restrictPermissionMode('plan', 'full'), 'plan');
@@ -1142,7 +1166,7 @@ test('Stage 4 P0-1: monotonic permission override never bypasses room readonly d
   const mockComfy = await startMockComfyServer();
 
   try {
-    const manager = createComfyStudioManager({ dataDir: tmpData, detectComfyDirFn: () => tmpComfy });
+    const manager = managedStudio(t, { dataDir: tmpData, detectComfyDirFn: () => tmpComfy });
     await callManagerRoute(manager, {
       method: 'PUT',
       pathname: '/api/collab/comfy/config',
@@ -1228,12 +1252,12 @@ test('Stage 4 P0-1: monotonic permission override never bypasses room readonly d
     assert.equal((await execTool(toolsB, 'comfy_run_workflow', { workflowId: wfA, wait: true })).ok, false);
   } finally {
     await mockComfy.close();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
-test('Stage 4 P0-2 & P1: lost POST /prompt response recovers via client_id history or fails closed without duplicate submit, and autoFreeVramBeforeRun defaults false', async () => {
+test('Stage 4 P0-2 & P1: lost POST /prompt response recovers via client_id history or fails closed without duplicate submit, and autoFreeVramBeforeRun defaults false', async (t) => {
   const tmpDataA = makeTempDir('comfy-s4p02a-data-');
   const tmpDataB = makeTempDir('comfy-s4p02b-data-');
   const tmpComfy = makeTempDir('comfy-s4p02-dir-');
@@ -1243,7 +1267,7 @@ test('Stage 4 P0-2 & P1: lost POST /prompt response recovers via client_id histo
 
   try {
     // 1. Default autoFreeVramBeforeRun must be false for shared ComfyUI safety
-    const mgrDefault = createComfyStudioManager({ dataDir: tmpDataA, detectComfyDirFn: () => tmpComfy });
+    const mgrDefault = managedStudio(t, { dataDir: tmpDataA, detectComfyDirFn: () => tmpComfy });
     assert.equal(mgrDefault.getConfig().autoFreeVramBeforeRun, false);
     const bootDefault = await callManagerRoute(mgrDefault, { method: 'GET', pathname: '/api/collab/comfy/bootstrap' });
     assert.equal(bootDefault.body.config.autoFreeVramBeforeRun, false);
@@ -1277,7 +1301,7 @@ test('Stage 4 P0-2 & P1: lost POST /prompt response recovers via client_id histo
     assert.equal(histMatch?.promptId, 'p99');
 
     // 3. POST /prompt response lost AND absent from both /queue and /history -> fail closed, ZERO duplicate POST /prompt!
-    const mgrLost = createComfyStudioManager({ dataDir: tmpDataB, detectComfyDirFn: () => tmpComfy });
+    const mgrLost = managedStudio(t, { dataDir: tmpDataB, detectComfyDirFn: () => tmpComfy });
     await callManagerRoute(mgrLost, {
       method: 'PUT',
       pathname: '/api/collab/comfy/config',
@@ -1301,13 +1325,13 @@ test('Stage 4 P0-2 & P1: lost POST /prompt response recovers via client_id histo
   } finally {
     await mockRecover.close();
     await mockLost.close();
-    fs.rmSync(tmpDataA, { recursive: true, force: true });
-    fs.rmSync(tmpDataB, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpDataA);
+    await removeStudioFixture(tmpDataB);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
-test('summarizeGraphStages formats VAE/HiRes CFG cleanly and workspace onboarding endpoints enforce local security & redaction', async () => {
+test('summarizeGraphStages formats VAE/HiRes CFG cleanly and workspace onboarding endpoints enforce local security & redaction', async (t) => {
   // 1. summarizeGraphStages fixes for VAE ('+' bug) & rounded HiRes CFG (2.025 -> 2)
   const animaRes = buildPresetWorkflow('anima-turbo-gguf', {
     overrides: { hiresEnabled: true, cfg: 4.5 },
@@ -1332,7 +1356,7 @@ test('summarizeGraphStages formats VAE/HiRes CFG cleanly and workspace onboardin
   createFakeComfyDir(tmpComfy);
 
   try {
-    const manager = createComfyStudioManager({ dataDir: tmpData, detectComfyDirFn: () => tmpComfy });
+    const manager = managedStudio(t, { dataDir: tmpData, detectComfyDirFn: () => tmpComfy });
     const bootInitial = await callManagerRoute(manager, { method: 'GET', pathname: '/api/collab/comfy/bootstrap', isLocal: true });
     assert.equal(bootInitial.body.config.workspaceConfirmed, false);
     assert.equal(bootInitial.body.config.workspaceDir, '');
@@ -1405,10 +1429,10 @@ test('summarizeGraphStages formats VAE/HiRes CFG cleanly and workspace onboardin
     assert.equal(existRes.status, 200);
     assert.equal(manager.getCreativeWorkspaceDir('owner1'), path.resolve(tmpExisting));
   } finally {
-    fs.rmSync(tmpData, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
     fs.rmSync(tmpParent, { recursive: true, force: true });
     fs.rmSync(tmpExisting, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpComfy);
   }
 });
 
@@ -1503,7 +1527,7 @@ test('creative-collab parser, LoRA inventory guard, mixed-risk gating, and P0 au
   assert.equal(s.reversible, true);
 });
 
-test('workspace mirror isolates owner/room, names outputs by job+sha, blocks symlinks, checks low disk, and locked update detects concurrency conflict', async () => {
+test('workspace mirror isolates owner/room, names outputs by job+sha, blocks symlinks, checks low disk, and locked update detects concurrency conflict', async (t) => {
   const tmpData = makeTempDir('comfy-mir-data-');
   const tmpComfy = makeTempDir('comfy-mir-comfy-');
   const tmpWs = makeTempDir('comfy-mir-ws-');
@@ -1517,7 +1541,7 @@ test('workspace mirror isolates owner/room, names outputs by job+sha, blocks sym
       { id: 'room_A', comfyWorkflowId: '', workspaceDir: tmpWs },
       { id: 'room_B', comfyWorkflowId: '', workspaceDir: tmpWs },
     ];
-    const manager = createComfyStudioManager({
+    const manager = managedStudio(t, {
       dataDir: tmpData,
       detectComfyDirFn: () => tmpComfy,
       resolveWorkflowRoom: (wfId) => rooms.find((r) => r.comfyWorkflowId === wfId) || null,
@@ -1640,13 +1664,13 @@ test('workspace mirror isolates owner/room, names outputs by job+sha, blocks sym
     }
   } finally {
     await mockComfy.close();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });
 
-test('Stage 3 hardening: approval-wait race, disjoint workspace sibling allocation, restart crash idempotency, mirror unbind cleanup and safe quota eviction', async () => {
+test('Stage 3 hardening: approval-wait race, disjoint workspace sibling allocation, restart crash idempotency, mirror unbind cleanup and safe quota eviction', async (t) => {
   const tmpData = makeTempDir('comfy-s3h-data-');
   const tmpComfy = makeTempDir('comfy-s3h-comfy-');
   const tmpWs = makeTempDir('comfy-s3h-ws-');
@@ -1662,7 +1686,7 @@ test('Stage 3 hardening: approval-wait race, disjoint workspace sibling allocati
     assert.equal(doWorkspacePathsOverlap(tmpWs, `${tmpWs}-other`), false);
 
     // Tight mirror quota (120 bytes) so we can deterministically test user-file preservation under eviction
-    const manager = createComfyStudioManager({
+    const manager = managedStudio(t, {
       dataDir: tmpData,
       detectComfyDirFn: () => tmpComfy,
       mirrorOutputMaxBytes: 120,
@@ -1755,7 +1779,7 @@ test('Stage 3 hardening: approval-wait race, disjoint workspace sibling allocati
     await manager.waitForJob('owner1', jobFirst.id, { timeoutMs: 10000 });
     assert.equal(mockComfy.getStats().promptSeq, 1);
 
-    const restartedManager = createComfyStudioManager({
+    const restartedManager = managedStudio(t, {
       dataDir: tmpData,
       detectComfyDirFn: () => tmpComfy,
       mirrorOutputMaxBytes: 120,
@@ -1818,8 +1842,8 @@ test('Stage 3 hardening: approval-wait race, disjoint workspace sibling allocati
     assert.equal(Object.keys(man.files).some((k) => k.includes(`${jobSecond.id}-`)), true);
   } finally {
     await mockComfy.close();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
     fs.rmSync(tmpWs, { recursive: true, force: true });
     if (extraSiblingParent && extraSiblingParent.endsWith('-rooms')) {
       fs.rmSync(extraSiblingParent, { recursive: true, force: true });
@@ -1951,8 +1975,8 @@ test('ComfyUI 0.37 execution_success before /history commit and empty /history W
   } finally {
     mgr?.dispose();
     await new Promise((r) => srv.close(r));
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
@@ -2191,8 +2215,8 @@ test('Batch Gacha mode runs sequential cards with distinct seeds, fastDraft, exe
   } finally {
     mgr?.dispose();
     await new Promise((r) => srv.close(r));
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
@@ -2262,8 +2286,8 @@ test('ltx_video compiles T2V & I2V (LTXVImgToVideo) graphs and /upload-image enf
     assert.ok(fs.existsSync(path.join(tmpComfy, 'input', rOut.payload.filename)));
   } finally {
     mgr?.dispose();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
@@ -2367,8 +2391,8 @@ test('output delete endpoints enforce local auth, block path traversal, and remo
     assert.equal(rBatch.payload.jobs[0].outputs[0].hiresDenoise, 0.48);
   } finally {
     mgr?.dispose();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
@@ -2616,8 +2640,8 @@ test('multi-segment tail-frame chaining runs sequential ComfyUI passes, stitches
     assert.ok(done2.degradationHistory.some((d) => /保留全部 3 段/.test(d)));
   } finally {
     mgr?.dispose();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
@@ -2663,10 +2687,10 @@ test('unified creative collab room supports multi-workflow binding across image 
     hardwareProfiler: async () => ({ vramTier: 'mid_vram', vramTotalMB: 11264, vramFreeMB: 9000, systemRamGB: 32, canCpuOffload: true }),
   });
 
-  t.after(() => {
+  t.after(async () => {
     mgr.dispose();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   });
 
   assert.deepEqual(roomWorkflowIds({ comfyWorkflowId: 'w1' }), ['w1']);
@@ -2964,8 +2988,8 @@ test('Keyframe-bridged long video (videoKeyframes + hardCut + auto-staging) and 
   assert.equal(computeMatchedVideoResolution(832, 480, 832, 512), null);
 
   mgr.dispose();
-  fs.rmSync(tmpData, { recursive: true, force: true });
-  fs.rmSync(tmpComfy, { recursive: true, force: true });
+  await removeStudioFixture(tmpData);
+  await removeStudioFixture(tmpComfy);
 });
 
 test('Community enhancers catalog, GPU accel flags, buildVideoUpscaleGraph, and POST /api/collab/comfy/videos/enhance', async () => {
@@ -3135,8 +3159,8 @@ test('Community enhancers catalog, GPU accel flags, buildVideoUpscaleGraph, and 
   assert.equal(seenGraphs[0]['3'].inputs.model_name, '4x-AnimeSharp.safetensors');
 
   mgr.dispose();
-  fs.rmSync(tmpData, { recursive: true, force: true });
-  fs.rmSync(tmpComfy, { recursive: true, force: true });
+  await removeStudioFixture(tmpData);
+  await removeStudioFixture(tmpComfy);
 });
 
 test('extractComfyActionBlock ignores inline prose mentions, planComfyAction supports video params & directorLongVideo, and startDirectorLongVideoFromAction executes pipeline', async () => {
@@ -3278,8 +3302,8 @@ test('extractComfyActionBlock ignores inline prose mentions, planComfyAction sup
   assert.equal(vidDone.outputs[0].bridged, true);
 
   mgr.dispose();
-  fs.rmSync(tmpData, { recursive: true, force: true });
-  fs.rmSync(tmpComfy, { recursive: true, force: true });
+  await removeStudioFixture(tmpData);
+  await removeStudioFixture(tmpComfy);
 });
 
 test('Differential Inpaint graph compiler, anatomy guard tags, and POST /api/collab/comfy/images/inpaint replace director shots cleanly', async () => {
@@ -3475,8 +3499,8 @@ test('Differential Inpaint graph compiler, anatomy guard tags, and POST /api/col
     assert.notEqual(updatedRun.shots[0].filename, origShot1);
   } finally {
     mgr?.dispose();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
   }
 });
 
@@ -3574,8 +3598,8 @@ test('batch output export tracks downloaded files on disk and detects local dele
     assert.equal(fs.existsSync(path.join(tmpExportDir, 'img_a.png')), true);
   } finally {
     mgr?.dispose();
-    fs.rmSync(tmpData, { recursive: true, force: true });
-    fs.rmSync(tmpComfy, { recursive: true, force: true });
+    await removeStudioFixture(tmpData);
+    await removeStudioFixture(tmpComfy);
     fs.rmSync(tmpExportDir, { recursive: true, force: true });
   }
 });
@@ -3674,4 +3698,38 @@ test('single_take relay, multicam_cut hard cuts, and LightX2V<=6 EasyCache guard
   assert.equal(mcParsed.directorLongVideo.transitions.length, 3);
   assert.ok(mcParsed.directorLongVideo.keyframes.every((k) => k.hardCut === true));
   assert.ok(mcParsed.directorLongVideo.transitions.every((t) => t.hardCut === true));
+});
+
+test('fleet recipe export is direct-local only and excludes machine paths and launch arguments',async t=>{
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-export-'));
+  t.after(()=>removeStudioFixture(dataDir));
+  const dir=path.join(dataDir,'comfy-studio');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir,'compute-hub.json'),JSON.stringify({
+    modelFleet:['a','b'].map((id,i)=>({id,name:id,port:8111+i,selectedModel:'private/'+id+'.gguf',extraArgs:'--log-file private/log'})),
+    fleetSquads:[{id:'demo',name:'demo',slotIds:['a','b']}],
+  }));
+  const mgr=managedStudio(t,{dataDir,detectComfyDirFn:()=>''});
+  const base='/api/collab/comfy/compute/fleet/recipe/export';
+  const pathname=base+'?id=demo';
+  const result=await callManagerRoute(mgr,{pathname});
+  assert.equal(result.status,200,result.body?.error);
+  assert.deepEqual(result.body.recipe.slots.map(s=>s.selectedModel),['a.gguf','b.gguf']);
+  assert.doesNotMatch(result.text,/private|--log-file/);
+  assert.equal((await callManagerRoute(mgr,{pathname:base})).status,400);
+  assert.equal((await callManagerRoute(mgr,{pathname,isLocal:false})).status,403);
+  assert.equal((await callManagerRoute(mgr,{pathname,headers:{'x-forwarded-for':'127.0.0.1'}})).status,403);
+});
+
+test('studio seed locking and config writes use the registered HTTP methods',()=>{
+  for(const name of ['comfy-studio.js','comfy-studio.min.js']){
+    const ui=fs.readFileSync(new URL('../../platform-ui/'+name,import.meta.url),'utf8');
+    const lock=ui.indexOf('[data-lock-seed]');
+    assert.ok(lock>=0);
+    const request=ui.slice(lock).match(/api\/collab\/comfy\/workflows\/[^\n]{0,150}?[`]['"]?\s*,\s*\{\s*method:\s*['"]([A-Z]+)['"]/);
+    assert.equal(request?.[1],'PATCH',name);
+    const config=[...ui.matchAll(/api\/collab\/comfy\/config['"]\s*,\s*\{\s*method:\s*['"]([A-Z]+)['"]/g)];
+    assert.ok(config.length>0);
+    for(const m of config) assert.equal(m[1],'PUT');
+  }
 });

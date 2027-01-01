@@ -484,6 +484,10 @@ export function createMcpHub({ dataDir, fetchImpl = globalThis.fetch, spawnImpl 
       rpcId: 0,
     };
     sessions.set(srv.id, sess);
+    if (!exitHookInstalled) {
+      process.once('exit', onExit);
+      exitHookInstalled = true;
+    }
 
     const rejectPending = () => {
       for (const p of sess.pending.values()) { clearTimeout(p.timer); p.reject(new Error('MCP 进程无法通信')); }
@@ -662,6 +666,7 @@ export function createMcpHub({ dataDir, fetchImpl = globalThis.fetch, spawnImpl 
 
   async function dispose() {
     process.off('exit',onExit);
+    exitHookInstalled = false;
     const ids = [...sessions.keys()];
     await Promise.all(ids.map((id) => disconnectServer(id).catch(() => {})));
   }
@@ -673,7 +678,7 @@ export function createMcpHub({ dataDir, fetchImpl = globalThis.fetch, spawnImpl 
       } catch {}
     }
   };
-  process.once('exit', onExit);
+  let exitHookInstalled = false;
 
   return {
     getOverview,

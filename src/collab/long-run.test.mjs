@@ -9,6 +9,7 @@ import { runOpenAiToolLoop, executeCollabTool } from '../platform-collab-tools.j
 import { createRoomEventSequencer } from '../platform-collab-security.js';
 import { startRecovery, recordStep, recoverInterrupted, resumeNote, createRecoveryGuards } from './run-recovery.js';
 import { recoverAttempts } from './attempt-leases.js';
+import { createRoomScheduler } from './room-scheduler.js';
 import { createCollabRoutes } from '../platform-collab.js';
 
 function tmp(t) {
@@ -110,6 +111,14 @@ test('streamed read bounds giant single lines and cancels; event replay stays by
 });
 
 test('boot loads an interrupted room, never silently retries uncertain operations', async t => {
+  const handlers = [];
+  t.after(() => {
+    for (const handler of handlers) {
+      handler.stopSchedules();
+      handler._testHooks.comfyStudio.dispose();
+      handler.closeCliBots();
+    }
+  });
   const dataDir = tmp(t), workspaceDir = tmp(t);
   const room = { id: 'fixture', ownerId: 'one', hostUserId: 'one', name: '断点', workspaceDir,
     messages: [], members: [], tasks: [{ id: 'a', status: 'done' }, { id: 'b', status: 'running' }], supervisorState: { running: true } };
@@ -126,7 +135,7 @@ test('boot loads an interrupted room, never silently retries uncertain operation
   assert.equal(child.status,0);
   const route = createCollabRoutes({ dataDir, isLocal: true, body: async () => ({}),
     json: (res, status, payload) => { res.status = status; res.payload = payload; } });
-  t.after(() => { route._testHooks.comfyStudio.dispose(); route.closeCliBots(); });
+  handlers.push(route);
   async function request(action) {
     const res = {};
     await route({ method: action ? 'POST' : 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } }, res,
@@ -198,6 +207,14 @@ test('packaged paths keep writes outside app.asar and honor alternate profile an
 });
 
 test('real /resume uses recovered progress without executing a completed write again', async t => {
+  const handlers = [];
+  t.after(() => {
+    for (const handler of handlers) {
+      handler.stopSchedules();
+      handler._testHooks.comfyStudio.dispose();
+      handler.closeCliBots();
+    }
+  });
   const dataDir = tmp(t), workspaceDir = tmp(t);
   const bot = { id:'worker', name:'执行师A', apiType:'openai', model:'fixture', enabled:true };
   let calls = 0, sawCheckpoint = false;
@@ -209,7 +226,7 @@ test('real /resume uses recovered progress without executing a completed write a
   const route = () => {
     const handler = createCollabRoutes({dataDir, apiBots, isLocal:true, body:async req=>req.data,
       json:(res,status,payload)=>{res.status=status;res.payload=payload;}});
-    t.after(()=>{handler._testHooks.comfyStudio.dispose();handler.closeCliBots();});
+    handlers.push(handler);
     return async (method,url,data) => {
       const res = {writeHead(status){this.status=status;},end(body){this.payload=JSON.parse(body);}};
       await handler({method,data,headers:{},socket:{remoteAddress:'127.0.0.1'}},res,new URL(url,'http://127.0.0.1'),{id:'one'});
@@ -299,4 +316,88 @@ test('older saves cannot clear a renewed operation guard, missing persistence bl
   });
   assert.equal(res.toolSteps,1);
   assert.ok(!fs.existsSync(path.join(dir,'target.js')));
+});
+
+test('room scheduler: close, rebind and overlap cannot dispatch a stale discovery result', async () => {
+  const timers = new Set();
+  const gate = Promise.withResolvers();
+  const due = { nextRunAt: 1, intervalMinutes: 8 };
+  const room = { members: [{}], schedules: [due] };
+  let launches = 0, saves = 0, requests = 0, busy = false, locked = true;
+  const scheduler = createRoomScheduler({
+    timers: {
+      setInterval(fn, ms) { assert.equal(ms, 30000); timers.add(fn); return fn; },
+      clearInterval(fn) { timers.delete(fn); },
+    },
+    getRooms: () => [room], isBusy: () => busy, now: () => 10,
+    discover: async () => { if (++requests === 1) await gate.promise; },
+    launch: () => { if (locked) return false; launches++; return true; },
+    save: () => { saves++; },
+  });
+  scheduler.start();
+  scheduler.start();
+  assert.equal(timers.size, 1);
+  const [first] = timers;
+  const pending = first();
+  await first();
+  assert.equal(requests, 1);
+  scheduler.stop();
+  scheduler.stop();
+  assert.equal(timers.size, 0);
+  scheduler.start();
+  const [second] = timers;
+  locked = false;
+  gate.resolve();
+  await pending;
+  assert.equal(launches, 0);
+  assert.equal(due.nextRunAt, 1);
+  const inFlight = second();
+  busy = true;
+  await inFlight;
+  busy = false;
+  locked = true;
+  await second();
+  assert.equal(saves, 0);
+  assert.equal(due.nextRunAt, 1);
+  locked = false;
+  await second();
+  await second();
+  assert.equal(launches, 1);
+  assert.equal(saves, 1);
+  assert.equal(due.nextRunAt, 480010);
+  scheduler.stop();
+  assert.equal(timers.size, 0);
+});
+
+test('stopping cancels pending warmup and resume, rebind runs each once', async () => {
+  const pending=new Map(), calls=[];
+  const scheduler=createRoomScheduler({
+    timers:{
+      setInterval:()=>({}), clearInterval:()=>{},
+      setTimeout(fn,ms){pending.set(fn,ms);return fn;},
+      clearTimeout(fn){pending.delete(fn);},
+    },
+    startup:[400,5000].map(delay=>({delay,run:()=>calls.push(delay)})),
+  });
+  scheduler.start();
+  const [oldWarm,oldResume]=pending.keys();
+  scheduler.stop();
+  assert.equal(pending.size,0);
+  scheduler.start();
+  await oldWarm();
+  await oldResume();
+  assert.deepEqual(calls,[]);
+  const [warm]=pending.keys();
+  pending.delete(warm);
+  await warm();
+  scheduler.stop();
+  scheduler.start();
+  assert.deepEqual([...pending.values()],[5000]);
+  await [...pending.keys()][0]();
+  pending.clear();
+  scheduler.stop();
+  scheduler.start();
+  assert.deepEqual(calls,[400,5000]);
+  assert.equal(pending.size,0);
+  scheduler.stop();
 });

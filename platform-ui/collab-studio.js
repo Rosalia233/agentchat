@@ -1508,6 +1508,7 @@
       (studio.historyPushed && history.state?.collabOpen)
       || (isMobile && !preserveWorkspaceSelection && history.state?.chatOpen)
     );
+    closeNewRoomModal();
     studio.open = false;
     window.AgentChatComfyStudio?.unmountCollabPanel?.();
     document.getElementById('collab-guide-modal')?.remove();
@@ -6113,7 +6114,12 @@
     renderInspectorBody();
   }
 
+  function onNewRoomKeydown(event) {
+    if (event.key === 'Escape') closeNewRoomModal();
+  }
+
   function closeNewRoomModal() {
+    document.removeEventListener('keydown', onNewRoomKeydown);
     const existing = document.getElementById('collab-modal-backdrop');
     if (existing) existing.remove();
   }
@@ -6195,18 +6201,8 @@
 
     nameInput.addEventListener('input', () => { nameEdited = true; });
 
-    const onEsc = (e) => {
-      if (e.key === 'Escape') {
-        document.removeEventListener('keydown', onEsc);
-        closeNewRoomModal();
-      }
-    };
-    document.addEventListener('keydown', onEsc);
-
-    const closeModal = () => {
-      document.removeEventListener('keydown', onEsc);
-      closeNewRoomModal();
-    };
+    document.addEventListener('keydown', onNewRoomKeydown);
+    const closeModal = closeNewRoomModal;
 
     $('#cm-new-close', backdrop).onclick = closeModal;
     $('#cm-new-cancel', backdrop).onclick = closeModal;
@@ -10807,10 +10803,10 @@
     }
   }
 
-  function fmtFileBytes(n) {
-    const b = Math.max(0, Number(n) || 0);
+  function fmtFileBytes(n, workspace = false) {
+    const b = workspace ? Number(n) || 0 : Math.max(0, Number(n) || 0);
     if (b < 1024) return `${b} B`;
-    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    if (b < 1024 * 1024) return `${workspace ? Math.round(b / 1024) : (b / 1024).toFixed(1)} KB`;
     return `${(b / (1024 * 1024)).toFixed(2)} MB`;
   }
 
@@ -15145,7 +15141,7 @@
   }
 
   function renderNewGroupModal() {
-    document.getElementById('collab-modal-backdrop')?.remove();
+    closeNewRoomModal();
     const sec = document.getElementById('workspace-collab');
     if (!sec) return;
     const backdrop = document.createElement('div');
@@ -15338,12 +15334,7 @@
     };
   }
 
-  function formatWsBytes(bytes) {
-    const n = Number(bytes) || 0;
-    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-    if (n >= 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
-    return `${n} B`;
-  }
+  const formatWsBytes = bytes => fmtFileBytes(bytes, true);
 
   async function openWorkspaceFilesModal() {
     const r = studio.currentRoom;

@@ -787,7 +787,12 @@ export function createComputeHub({
       } catch {}
     }
   };
-  process.once('exit', onHostExit);
+  let exitHookInstalled = false;
+  function watchHostExit() {
+    if (exitHookInstalled) return;
+    process.once('exit', onHostExit);
+    exitHookInstalled = true;
+  }
   let cachedGpuExt = null;
   let cachedGpuExtAt = 0;
   const storageCache = createScanCache(readStorageSnapshot, 120_000, nowFn, lifecycle.signal);
@@ -2441,6 +2446,7 @@ export function createComputeHub({
       llamaLogs.length = 0;
       llamaFault = '';
       pushLlamaLog(`${envKeys.length ? `环境变量: ${envKeys.map((k) => `${k}=${extraEnv[k]}`).join(' ')} | ` : ''}启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
+      watchHostExit();
       const child = spawnImpl(binPath, args, {
         cwd: path.dirname(binPath),
         windowsHide: true,
@@ -2602,6 +2608,7 @@ export function createComputeHub({
 
       strataLogs.length = 0;
       pushStrataLog(`${envKeys.length ? `环境变量: ${envKeys.map((k) => `${k}=${extraEnv[k]}`).join(' ')} | ` : ''}启动命令: ${path.basename(binPath)} ${args.join(' ')}`);
+      watchHostExit();
       const child = spawnImpl(binPath, args, {
         cwd: path.dirname(binPath),
         windowsHide: true,
@@ -3271,6 +3278,7 @@ export function createComputeHub({
     fleetProcs.set(id, rec);
     try {
       pushFleetLog(id, `启动槽位 [${slot.name}]: ${path.basename(binPath)} ${args.join(' ')}`);
+      watchHostExit();
       const child = spawnImpl(binPath, args, {
         cwd: path.dirname(binPath),
         windowsHide: true,
@@ -4565,6 +4573,7 @@ export function createComputeHub({
       clearInterval(bgGuardTimer);
       try { ggufDownloadAbort?.abort(); } catch {}
       process.off('exit', onHostExit);
+      exitHookInstalled = false;
       await Promise.all([
         stopLlamaServer(),
         stopStrataServer(),

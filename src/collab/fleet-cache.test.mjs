@@ -1,3 +1,5 @@
+import {createMcpHub} from '../local-mcp/mcp-hub.js';
+import {createLocalModelDiscovery, isLocalModelEndpoint} from './local-model-discovery.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,16 +9,13 @@ import http from 'node:http';
 import {createComputeHub} from '../comfy-studio/compute-hub.js';
 import {requestBotApi} from '../platform-apibot-transport.js';
 import {buildAssistantPrompts} from './personal-assistant.js';
-import {COMFY_ACTION_PROTOCOL,computeWorkflowActionHash,getWorkflowRevision,snapshotWorkflowForUndo} from '../comfy-studio/creative-collab.js';
+import {COMFY_ACTION_PROTOCOL} from '../comfy-studio/creative-collab.js';
 import {COMFY_EXPERIENCE_HANDBOOK} from '../comfy-studio/comfy-experience.js';
-import {listLoras} from '../comfy-studio/lora-manager.js';
 
-const section=(file,from,to)=>{
-  const source=fs.readFileSync(new URL(file,import.meta.url),'utf8');
-  const start=source.indexOf(from),end=source.indexOf(to,start);
-  assert.ok(start>=0&&end>start);
-  return source.slice(start,end);
-};
+
+import {createEphemeralExecutor} from './ephemeral-local-llama.js';
+import {createCreativeSnapshotBuilder,formatLoraCatalog} from '../comfy-studio/creative-context.js';
+
 // Exercise both the real acquisition and the outer finally, with no engine processes.
 function fleet({manual=[],enabled=true,fail='',execute=async()=>{},busy=''}={}){
   const slots=[{id:'main',name:'Qwen3-30B',port:8084},{id:'eyes',port:8083,name:'Qwen3-VL-2B'},
@@ -33,10 +32,11 @@ function fleet({manual=[],enabled=true,fail='',execute=async()=>{},busy=''}={}){
     async stopFleetSlot(id){running.delete(id);stops.push(id)}
   };
   const image={mime:'image/png'};
-  const call=Function('comfyStudio','activeRuns','resolveRuntimeMember','fetch','executeMemberCore',
-    section('../platform-collab.js','let ephemeralLocalLlamaUsers = 0','async function executeMemberCore')+';return executeMember')(
-    {computeHub},new Map([['r',{attachments:[image]}]]),x=>x,
-    async u=>({ok:running.has(slots.find(s=>s.port===Number(new URL(u).port)).id)}),execute);
+  const call=createEphemeralExecutor({
+    comfyStudio:{computeHub},activeRuns:new Map([['r',{attachments:[image]}]]),
+    resolveRuntimeMember:x=>x,executeMemberCore:execute,
+    fetch:async u=>({ok:running.has(slots.find(s=>s.port===Number(new URL(u).port)).id)})
+  });
   return {starts,stops,run:(opts={},port=8084)=>call({id:'r'},{kind:'http-openai',baseUrl:'http://127.0.0.1:'+port+'/v1'},'','',opts)};
 }
 test('fleet: explicit empty list wins, direct visual target runs, image wakes helpers, opt-out wakes all',async()=>{
@@ -88,7 +88,7 @@ test('loopback cache_prompt compatibility retry keeps model, generation settings
   assert.ok(!('cache_prompt' in calls[1]));
 });
 
-async function simulate(count, source = fs.readFileSync(new URL('../comfy-studio/studio-manager.js',import.meta.url),'utf8')) {
+async function simulate(count) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(),'ac-prefix-'));
   try {
     const names = Array.from({length:count},(_,i)=>'角色系列_'+i+'.safetensors');
@@ -96,11 +96,10 @@ async function simulate(count, source = fs.readFileSync(new URL('../comfy-studio
       loras:names.map((name,i)=>({name,enabled:true,category:'character',triggerWords:'hero_'+i,strength:0.7}))};
     const env = {inventory:{loras:names.slice(),checkpoints:['baseB','baseA']},health:{online:true},hardware:{gpuName:'GPU',vramTotalGB:24}};
     const jobs = [];
-    const deps = {dataDir,listLoras,inspectEnvironment:async()=>env,findOwnerWorkflow:()=>wf,
-      resolveMirrorContext:()=>({}),jobs,sanitizeJobForViewer:x=>x,sanitizeWorkflowForViewer:x=>x,
-      config:{comfyUrl:'http://localhost'},readLoraMetaMap:()=>({}),getWorkflowRevision,computeWorkflowActionHash,snapshotWorkflowForUndo};
-    const body = source.slice(source.indexOf('async function buildCreativeContextSnapshot'),source.indexOf('async function createWorkflowFromPreset'));
-    const snapshot = Function(...Object.keys(deps),'return '+body)(...Object.values(deps));
+    const deps = {dataDir,inspectEnvironment:async()=>env,findOwnerWorkflow:()=>wf,
+      resolveMirrorContext:()=>({}),getJobs:()=>jobs,sanitizeJobForViewer:x=>x,sanitizeWorkflowForViewer:x=>x,
+      config:{comfyUrl:'http://localhost'}};
+    const snapshot = createCreativeSnapshotBuilder(deps);
     const messages=[], rounds=[];
     let previous, shared=0,total=0;
     for (let i=0;i<5;i++) {
@@ -149,4 +148,57 @@ for(const count of [0,41]) test('prefix: five edits with '+count+' LoRAs', async
     assert.ok(p.userPrompt.indexOf('【用户最新消息】')>p.userPrompt.indexOf('scene_'+i));
     if(i) assert.deepEqual(p.history.slice(0,-2),rounds[i-1].history);
   }
+});
+
+test('idle hubs do not accumulate exit listeners',async t=>{
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'ac-idle-'));
+  const hubs=[];
+  t.after(async()=>{
+    await Promise.all(hubs.map(h=>h.dispose()));
+    fs.rmSync(dataDir,{recursive:true,force:true});
+  });
+  const before=process.listenerCount('exit');
+  for(let i=0;i<12;i++) hubs.push(createComputeHub({dataDir,systemMonitor:{}}),createMcpHub({dataDir}));
+  assert.equal(process.listenerCount('exit'),before);
+});
+
+test('async discovery merges concurrent probes, skips projector files and restricts endpoints',async t=>{
+  const dataDir=fs.mkdtempSync(path.join(os.tmpdir(),'模型 路径-'));
+  t.after(()=>fs.rmSync(dataDir,{recursive:true,force:true}));
+  const modelsDir=path.join(dataDir,'comfy-studio');
+  fs.mkdirSync(modelsDir);
+  for(const name of ['main.gguf','mmproj.gguf']){
+    const file=path.join(modelsDir,name);
+    fs.writeFileSync(file,'');
+    fs.truncateSync(file,52428800);
+  }
+  fs.writeFileSync(path.join(modelsDir,'compute-hub.json'),JSON.stringify({llamaConfig:{modelsDir}}));
+  const calls=[];
+  const list=createLocalModelDiscovery({dataDir,fetch:async (url,opts)=>{
+    calls.push([url,opts.redirect]);
+    return {ok:false};
+  }});
+  const [a,b]=await Promise.all([list(),list()]);
+  assert.deepEqual(a.map(x=>x.id),['llama-gguf:main.gguf']);
+  assert.deepEqual(a,b);
+  await list();
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(([url,mode])=>isLocalModelEndpoint(url)&&mode==='error'));
+  await list(true);
+  assert.equal(calls.length,4);
+  assert.equal(isLocalModelEndpoint('http://localhost.invalid'),false);
+  assert.equal(isLocalModelEndpoint('http://[::1]:8080/v1'),true);
+});
+
+test('catalog preserves every trigger, explicit zero, empty cells and quoted multiline metadata',()=>{
+  const items=Array.from({length:64},(_,i)=>({
+    name:'card'+i,triggerWords:'trigger_'+i,aliases:i%2?'':'a'+i,
+    appearance:'长发',recommendedStrength:i?0.7:0,fixedPrompt:'light, "sky"\nhero',
+    fixedNegative:'bad'+i,
+  }));
+  const text=formatLoraCatalog(items);
+  const lines=text.split('\n');
+  assert.deepEqual(JSON.parse(lines[1].split('：').slice(1).join('：')),{外观:'长发',固定正向:items[0].fixedPrompt});
+  assert.deepEqual(lines.slice(3).map(s=>JSON.parse(s)),
+    items.map(l=>[l.name,l.recommendedStrength,l.triggerWords,l.aliases,l.fixedNegative]));
 });

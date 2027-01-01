@@ -233,6 +233,7 @@ const server = http.createServer(async (req, res) => {
 server.requestTimeout = 5 * 60_000;
 server.keepAliveTimeout = 65000;
 
+server.once('close', collabRoutes.stopSchedules);
 server.listen(PORT, HOST, () => {
   console.log(`[collab-standalone] listening on http://${HOST}:${PORT} (version=${BOOT_VERSION}, dataDir=${DATA_DIR}, pid=${process.pid})`);
 });
@@ -263,6 +264,7 @@ function clearPendingRestartMarker() {
 function triggerAutoRestart() {
   if (restarting || getRunningRooms() > 0) return;
   restarting = true;
+  collabRoutes.stopSchedules();
   clearInterval(watchTimer);
   clearPendingRestartMarker();
   console.log('[collab-standalone] 协作室当前空闲，正在自动重启以加载新版本…');

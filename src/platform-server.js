@@ -9199,12 +9199,13 @@ function listenPlatformOnce(listenPort) {
       server.off('error', onListenError);
       try {
         collabRoutes ??= initCollabRoutes();
+        collabRoutes.startSchedules();
       } catch (error) {
         server.close();
         reject(error);
         return;
       }
-      server.once('close', () => { nativeGroupRelays?.stop(); flushStoresForShutdown(); });
+      server.once('close', () => { collabRoutes.stopSchedules(); nativeGroupRelays?.stop(); flushStoresForShutdown(); });
 
       console.log(`Agent Chat 自有聊天平台：${SCHEME}://${HOST}:${listenPort}${TLS_ON ? '（TLS 已启用）' : ''}`);
 
