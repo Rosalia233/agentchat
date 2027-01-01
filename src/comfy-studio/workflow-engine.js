@@ -2099,7 +2099,25 @@ function compileBaseGraph(workflow, { inventory = null, hardware = null } = {}) 
     buildDecodeAndSaveNodes(g, { samplesRef: latentRef, vaeRef: ['3', 0], tiledVae: p.tiledVae !== false, kind: 'image', prefix: 'agentchat_anima', inventory });
   }
   const loraRes = applyLorasToGraph(g, workflow.loras || [], { preferModelOnly: true });
-  return { graph: loraRes.graph, managedLoraNodeIds: loraRes.managedLoraNodeIds || [], loraWarning: loraRes.ok ? '' : loraRes.reason };
+  const finalG = loraRes.graph;
+  const availCls = Array.isArray(inventory?.availableClassTypes) ? inventory.availableClassTypes : null;
+  const hasEasyCacheNode = !availCls || availCls.includes('EasyCache');
+  if (p.easyCacheEnabled && hasEasyCacheNode && finalG['7']?.class_type === 'KSampler' && (Number(p.steps) || 12) >= 10 && Array.isArray(finalG['7'].inputs?.model)) {
+    const ecId = allocateNodeId(finalG);
+    finalG[ecId] = {
+      class_type: 'EasyCache',
+      inputs: {
+        model: finalG['7'].inputs.model,
+        reuse_threshold: 0.15,
+        start_percent: 0.25,
+        end_percent: 0.9,
+        verbose: false,
+      },
+      _meta: { title: '⚡ EasyCache 无损加速 (0.15)' },
+    };
+    finalG['7'].inputs.model = [ecId, 0];
+  }
+  return { graph: finalG, managedLoraNodeIds: loraRes.managedLoraNodeIds || [], loraWarning: loraRes.ok ? '' : loraRes.reason };
 }
 
 export function estimateGraphVramMB(graph, inventory, hardware) {
