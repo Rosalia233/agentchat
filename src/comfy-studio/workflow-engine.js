@@ -2053,21 +2053,31 @@ function compileBaseGraph(workflow, { inventory = null, hardware = null } = {}) 
     };
     const encId = allocateNodeId(g);
     g[encId] = { class_type: 'VAEEncode', inputs: { pixels: [splitId, 0], vae: ['3', 0] }, _meta: { title: '分块 VAE 编码' } };
-    const tilePosRef = p.thirdPassEnabled && g['90'] ? ['90', 0] : ['4', 0];
+    // Subject-free texture-only prompt for tile refine so sky/background tiles NEVER hallucinate ghost characters
+    const tilePosId = allocateNodeId(g);
+    g[tilePosId] = {
+      class_type: 'CLIPTextEncode',
+      inputs: {
+        clip: ['2', 0],
+        text: 'masterpiece, best quality, highres, ultra-detailed, sharp focus, crisp clean lineart, intricate fine textures, refined shading, natural lighting',
+      },
+      _meta: { title: '分块纯纹理精绘词（防背景鬼影）' },
+    };
+    const tileDenoise = upscaleTier === '8k' ? 0.22 : 0.28;
     const sampId = allocateNodeId(g);
     g[sampId] = {
       class_type: 'KSampler',
       inputs: {
         model: ['1', 0],
-        positive: tilePosRef,
+        positive: [tilePosId, 0],
         negative: ['5', 0],
         latent_image: [encId, 0],
         seed: seed + 3,
         steps: 8,
-        cfg: 3.2,
+        cfg: 2.8,
         sampler_name: p.sampler || 'euler',
         scheduler: 'simple',
-        denoise: 0.31,
+        denoise: tileDenoise,
       },
       _meta: { title: `${upscaleTier.toUpperCase()} 分块高精重绘` },
     };

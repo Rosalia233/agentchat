@@ -4266,8 +4266,8 @@
         ${models.map(name=>`<option value="${esc(name)}" ${name===selected?'selected':''}>${esc(name)}</option>`).join('')}
       </select>
       ${video?'':`<select aria-label="超分输出倍率" id="cs-p-upscale-size" ${selected?'':'hidden'}>
-        <option value="half" ${p.imageUpscalerHalf!==false?'selected':''}>模型倍率的一半（4× 模型输出 2×）</option>
-        <option value="full" ${p.imageUpscalerHalf===false?'selected':''}>原生倍率（4× 模型输出 4×）</option>
+        <option value="half" ${p.imageUpscalerHalf!==false?'selected':''}>超分 2K（4× 缩半 · 边缘更锐）</option>
+        <option value="full" ${p.imageUpscalerHalf===false?'selected':''}>超分 4K（4× 直出 · 尺寸最大）</option>
       </select>`}
       <small class="cs-muted" id="cs-upscale-help">${video?'用于视频高清精绘和极速渲染后的自动超分。':'在保存前放大。无需勾选 HiRes，同时开启会叠加放大，增加显存占用。'}</small>
       <button type="button" id="cs-upscale-store" class="cs-link-btn">去推荐基底下载超分模型</button>
