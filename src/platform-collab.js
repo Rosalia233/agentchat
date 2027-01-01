@@ -1,4 +1,5 @@
-import { createRoomScheduler } from './collab/room-scheduler.js';
+import { artOnly, captureArt, checkArt, readReviewImages, routeArtReviews } from './collab/art-delivery.js';
+ import { createRoomScheduler } from './collab/room-scheduler.js';
 import { createLocalModelDiscovery, isLocalModelEndpoint } from './collab/local-model-discovery.js';
 import { createEphemeralExecutor } from './collab/ephemeral-local-llama.js';
 import { recoverAttempts } from './collab/attempt-leases.js';
@@ -3248,7 +3249,7 @@ export function evaluateCollabTests(tasks, requiredCommands = [], options = {}) 
     }
   }
   const effectiveLatestFp = expectedFp || inferredLatestFp;
-  const testsNeeded = requiredCommands.length > 0 || safeTasks.some((task) => task?.changedFiles?.some((file) =>
+  const testsNeeded = requiredCommands.length > 0 || !artOnly(safeTasks,requiredCommands) && safeTasks.some((task) => task?.changedFiles?.some((file) =>
     /(?:\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|swift|cs|php|sh|ps1|lua|html?|css|scss|vue|svelte|sql|[ch](?:pp)?|toml|ya?ml|json)$|(?:^|\/)(?:Makefile|Dockerfile)$)/i.test(file)));
   for (let taskIdx = 0; taskIdx < safeTasks.length; taskIdx += 1) {
     const task = safeTasks[taskIdx];
@@ -6824,6 +6825,30 @@ export function createCollabRoutes({
     });
   }
 
+  // Keep binary data off rooms.json and SSE. Relay and promoted items may
+  // already be staged. Never remove a pre-existing file on failure.
+  function stageQueueAttachments(attachments) {
+    const created = [];
+    const undo = () => {
+      for (const file of created.reverse()) try { fs.unlinkSync(file); } catch {}
+    };
+    try {
+      if (attachments.length) fs.mkdirSync(attachmentDir, { recursive:true, mode:0o700 });
+      for (const item of attachments) {
+        if (!attachmentId.test(item.id) || !Buffer.isBuffer(item.buffer)) throw new Error('附件数据无效');
+        const file = attachmentPath(item.id);
+        if (item.cliPath && fs.existsSync(file)) {
+          if (!fs.lstatSync(file).isFile() || !fs.readFileSync(file).equals(item.buffer)) throw new Error('已保存的附件不匹配');
+          continue;
+        }
+        const fd = fs.openSync(file,'wx',0o600);
+        created.push(file);
+        try { fs.writeFileSync(fd,item.buffer); } finally { fs.closeSync(fd); }
+      }
+      return undo;
+    } catch (e) { undo(); throw e; }
+  }
+
   function restoreGuidanceAttachments(items = []) {
     return items.map(({ id, name, mime, ext, size }) => {
       if (!attachmentId.test(id)) throw new Error('补充附件编号无效');
@@ -6838,6 +6863,9 @@ export function createCollabRoutes({
   function removeAttachments(attachments = []) {
     for (const item of attachments) {
       if (attachmentId.test(item.id)) {
+        if (/^image\//.test(item.mime) && /^[a-z0-9]+$/.test(item.ext)) {
+          try { fs.unlinkSync(attachmentPath(item.id) + '.' + item.ext); } catch {}
+        }
         try { fs.unlinkSync(attachmentPath(item.id)); } catch (error) {
           if (error.code !== 'ENOENT') console.warn('[collab] 附件清理失败:', error.message);
         }
@@ -11758,7 +11786,10 @@ export function createCollabRoutes({
         }
       } catch { /* 无法建 worktree 时安全回落共享目录 */ }
     }
-    const cliBaseline = (canUseTools && execCwd && room.workspaceDir && fs.existsSync(execCwd))
+    const artBaseline = canUseTools && !enforceReadOnly && task && room.workspaceDir
+       ? await captureArt(execCwd,task) : new Map();
+     let reviewFiles = [];
+     const cliBaseline = (canUseTools && execCwd && room.workspaceDir && fs.existsSync(execCwd))
       ? await checkpointManager.captureWorkspaceBaselineAsync(room, runId, execCwd)
       : null;
     const readGitHeadSafe = async (dir) => {
@@ -12203,7 +12234,25 @@ export function createCollabRoutes({
         task.deliveryGateAdvisory = [];
       };
 
-      if (canUseTools) publishMemberImages(room, member, execCwd, finalText, signal);
+      const art = await checkArt(execCwd,artBaseline);
+       if (artBaseline.size && shouldRunDeliveryGate) {
+         // A declared image is not a receipt. Require actual bytes for an
+         // image-only handoff even when the CLI reports a successful write.
+         const imagePlan = artOnly([{...task,artHashes:{pending:true}}]);
+         if (imagePlan && (art.invalid.length || !art.fresh.length) && !task.isRework) {
+           const error = new Error('未核实本轮图片交付，请生成有效的新图片后重试：' +
+             (art.invalid.length ? art.invalid : [...artBaseline.keys()]).join('、'));
+           error.collabDeliveryGateFailed = true;
+           error.collabDeliveryGateCode = 'missing_image_artifact';
+           error.collabDeliveryGateSummary = error.message;
+           throw error;
+         }
+         if (art.fresh.length) {
+           task.artHashes = {...task.artHashes,...art.hashes};
+           task.changedFiles = [...new Set([...(task.changedFiles || []),...art.fresh])];
+         }
+       }
+       if (canUseTools) publishMemberImages(room, member, execCwd, finalText, signal);
       if (tempWtDir) {
         try {
           let gitSummary = await collectWorktreeSummary(tempWtDir);
@@ -12225,7 +12274,7 @@ export function createCollabRoutes({
               : (gitSummary.diff || '');
             const wtGate = evaluateDeliveryGate({
               diffText: wtDiffText,
-              modifiedFiles: (gitSummary.modifiedFiles || []).map((f) => f.relPath),
+              modifiedFiles: [...(gitSummary.modifiedFiles || []).map((f) => f.relPath), ...art.fresh],
               untrackedFiles: gitSummary.untracked || [],
               plannedFiles: effectivePlannedFiles,
               peerFiles: gatePeerFiles,
@@ -12244,7 +12293,16 @@ export function createCollabRoutes({
                 ...gitSummary.modifiedFiles.map((file) => file.relPath), ...gitSummary.untracked])];
             }
           }
-          worktreeMerged = true;
+          if (art.fresh.length) {
+             const merged = await checkArt(room.workspaceDir,artBaseline);
+             if (art.fresh.some(f => merged.hashes[f] !== art.hashes[f])) {
+               const error = new Error('工作树图片未完整合入主工作区，请检查忽略规则。');
+               error.collabDeliveryGateFailed = true;
+               error.collabPreserveWorktree = true;
+               throw error;
+             }
+           }
+           worktreeMerged = true;
           if (gitSummary.status || gitSummary.stat) {
             finalText += `\n\n---\n**[Git Worktree 改动已合并回主工作区]**\n\`\`\`\n${gitSummary.stat || gitSummary.status}\n\`\`\`\n${gitSummary.diff ? `<details><summary>Diff 预览</summary>\n\n\`\`\`diff\n${gitSummary.diff}\n\`\`\`\n</details>` : ''}`;
           }
@@ -12322,7 +12380,8 @@ export function createCollabRoutes({
               ? thisAttemptDiffPaths
               : (Array.isArray(task?.changedFiles) ? task.changedFiles.slice(prevChangedCount) : []),
           )];
-      const noOpCheck = evaluateWritableWorkerNoOp({
+      for (const file of art.fresh) if (!attemptChangedFiles.includes(file)) attemptChangedFiles.push(file);
+       const noOpCheck = evaluateWritableWorkerNoOp({
         member,
         task,
         enforceReadOnly,
@@ -15241,6 +15300,8 @@ export function createCollabRoutes({
           const planIsReadOnly = true;
           const planDiff = await checkpointManager.commitWorkspaceDiffToCheckpoint(room, runId, planCwd, planBaseline, {
             revertUnauthorized: planIsReadOnly,
+             planAssets: run.triggeredBy?.role === 'owner' && ['workspace','full'].includes(runEffectivePerm)
+               && /assets[\\/]anchors|refs\.index\.json|固化参考图|固化锚点/i.test(prompt),
           });
           if (planDiff?.reverted?.length) {
             pushRoomMessage(room, {
@@ -16440,6 +16501,7 @@ export function createCollabRoutes({
     };
     const recordHostVerify = async (label = '主机全量测试门禁') => {
       const commands = [...new Set([...requiredTests, ...(room.tasks || []).flatMap(t => t.requiredTests || [])])];
+       if (artOnly(room.tasks,commands)) return {executed:false,reason:'图片交付走独立读图验收'};
       // Keep each required command bound to its own observed exit code, under one shared deadline.
       const targeted = commands.filter(c => resolveHostNodeTestArgs(room.workspaceDir, c));
       if (!targeted.length) return runHostCheck(label, commands, 45000);
@@ -19534,8 +19596,14 @@ export function createCollabRoutes({
           : {}),
         createdAt: Date.now(),
       };
+      qItem.localExecution = Boolean(localExecution);
+      const undo = stageQueueAttachments(attachments);
       room.commandQueue.push(qItem);
-      saveRooms();
+      try { saveRooms(); } catch (error) {
+        room.commandQueue.pop();
+        undo();
+        throw error;
+      }
       emitEvent(room.id, 'queue-update', { roomId: room.id, commandQueue: room.commandQueue });
       syncRoomToRelayNow(room).catch(() => {});
       return { queued: true, queueItem: qItem };
@@ -20252,10 +20320,14 @@ export function createCollabRoutes({
     if (reviewedName) {
       room.lastReviewedComfyOutputs = { filenames: [reviewedName], workflowId: String(sourceRecord?.workflowId || ''), at: Date.now() };
     }
+    const activeCharLine = Array.isArray(att?.matchedCharacterDetails) && att.matchedCharacterDetails.length
+      ? `本次实际激活角色卡：${att.matchedCharacterDetails.map((d) => `${d.name}（权重 ${d.strength}${d.reason ? `，${d.reason}` : ''}）`).join(' / ')}`
+      : '';
     const prompt = [
       '【出图看图检查】附件是刚按你的方案生成的成品图，请直接看图检查，不要只凭提示词推断。',
       reviewRequest ? `用户原始要求：「${reviewRequest}」` : '',
-      '逐项核对：①角色是否正确（发色/瞳色/角或耳/服装）②姿势、构图、视角是否符合要求（第一人称要求时是否画成角色抱自己）③手指脚趾数量、关节、有无多余或缺失肢体、悬空的手 ④皮肤是否油亮或写实、脚背是否粗糙 ⑤该穿丝袜时是否穿着、是否为厚白质感 ⑥是否只画了半身而要求全身。',
+      activeCharLine,
+      '逐项核对：①角色是否正确（发色/瞳色/角或耳/服装；若多出陌生角色或串角，先对照上方「本次实际激活角色卡」排查是否有无关角色卡被宽泛别名/常驻误触，直接通过 loraMeta 修正别名或关闭误触卡，不要只盲目补 1girl）②姿势、构图、视角是否符合要求（第一人称要求时是否画成角色抱自己）③手指脚趾数量、关节、有无多余或缺失肢体、悬空的手 ④皮肤是否油亮或写实、脚背是否粗糙 ⑤该穿丝袜时是否穿着、是否为厚白质感 ⑥是否只画了半身而要求全身。',
       '没有问题就一句话确认。有问题则简述看到了什么，然后【重新写一份精简干净的完整 positive】（不是在旧提示词上打补丁）：以「用户原始要求」为唯一锚点，严格按「景别构图 → 角色触发词(不加权) → 核心外观/微调 → 姿势表情 → 背景光影」组织标准 Danbooru 短标签，每个概念只写 1~2 个高命中词；严禁文学长句、自相矛盾的布料描述（如不透明却透出轮廓）和同义词堆砌；不要继承旧提示词里堆叠的加权词。全身需求把 full body, wide shot, feet visible 放最开头，负向补 cropped legs, cut off feet, cowboy shot, upper body。按创作工作流协议输出 comfy-action 修正块（需要重新出图验证时加 "runWorkflow": true）。不要在文字里问「要不要改」——卡片本身就是让用户确认的。',
     ].filter(Boolean).join('\n');
     let parsedAtts = [];
@@ -21163,6 +21235,7 @@ export function createCollabRoutes({
     room.commandQueue.splice(idx, 1);
     if (act === 'cancel') {
       saveRooms();
+      removeAttachments(item.attachments);
       emitEvent(room.id, 'queue-update', { roomId: room.id, commandQueue: room.commandQueue });
       syncRoomToRelayNow(room).catch(() => {});
       return { status: 200, body: { ok: true, commandQueue: room.commandQueue } };
@@ -25084,6 +25157,7 @@ export function createCollabRoutes({
         if (k.startsWith(`${room.id}:`)) delete secrets[k];
       }
       for (const message of room.messages || []) removeAttachments(message.attachments);
+      for (const queued of room.commandQueue || []) removeAttachments(queued.attachments);
       if (room.groupId) {
         try { collabGroupManager.detachWorkflow(room.groupId, ownerId, room.id); } catch { /* ignore if unlinked */ }
       }
@@ -26053,25 +26127,25 @@ export function createCollabRoutes({
         emitEvent(room.id, 'collaborators-updated', { roomId: room.id, collaborators: room.collaborators });
       }
       if (activeRuns.has(room.id)) {
-        if (!isOwner) {
-          room.commandQueue ||= [];
-          const qItem = {
-            id: uid('q'),
-            userId: ownerId,
-            displayName: me.displayName || access.collaborator?.displayName || ownerId,
-            role: 'co-commander',
-            prompt: prompt || '请查看并处理我发送的附件。',
-            ...(forceFullWorkflow ? { forceFullWorkflow: true } : {}),
-            createdAt: Date.now(),
-          };
-          room.commandQueue.push(qItem);
-          saveRooms();
-          emitEvent(room.id, 'queue-update', { roomId: room.id, commandQueue: room.commandQueue });
-          syncRoomToRelayNow(room).catch(() => {});
-          json(res, 202, { ok: true, queued: true, queueItem: qItem });
+        if (ext || /^\/rollback(?:\s|$)/i.test(prompt)) {
+          json(res, 409, { ok:false, error:'请等待当前任务完成后再操作' });
           return true;
         }
-        json(res, 409, { ok: false, error: '协作室正在运行中，请在底部直接发送补充意见或等待本轮结束' });
+        const enabled = (room.members || []).filter(m => m?.enabled !== false);
+        const target = matchLeadingMemberMention(prompt, enabled);
+        if (!isOwner && (target ? isAgyCliMember(target.member) : enabled.some(isAgyCliMember))) {
+          json(res,403,{ok:false,code:'AGY_OWNER_ONLY',error:AGY_CO_COMMANDER_BLOCK_MSG});
+          return true;
+        }
+        try {
+          const queued = await startLocalWorkflowRun(room, prompt || '请查看并处理我发送的附件。', {
+            userId:ownerId, displayName:me.displayName || access.collaborator?.displayName || ownerId,
+            role:isOwner ? 'owner' : 'co-commander',
+          }, { attachments, forceFullWorkflow, localExecution:isLocalExecutionRequest(req) });
+          json(res,202,{ok:true,...queued});
+        } catch {
+          json(res,500,{ok:false,error:'任务未能排队，请检查附件和本机存储空间后重试。'});
+        }
         return true;
       }
       const rbMatch = prompt.match(/^\/rollback(?:\s+(\S+))?$/i);
@@ -27635,6 +27709,9 @@ export function decideCollabReviewMode({
   singleExecHostSkip = null,
 } = {}) {
   if (mode !== 'orchestrated') return { mode: 'full-redteam', reason: 'non-orchestrated' };
+   if (artOnly(taskOutputs.map(o=>o.task),extractRequiredTestsFromPrompt(prompt))) {
+     return {mode:'full-redteam',reason:'image-task-no-probe'};
+   }
   if (isStrictPlanMode || room?.reviewPolicy === 'strict') {
     return { mode: 'full-redteam', reason: 'strict-or-rereview' };
   }

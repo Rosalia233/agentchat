@@ -1148,6 +1148,7 @@ export function sanitizeJobForViewer(job, { isLocal = true, comfyDir = '' } = {}
     outputs: Array.isArray(job.outputs) ? job.outputs.filter((o) => o && !o.trashed) : [],
     trashedOutputsCount: Array.isArray(job.outputs) ? job.outputs.filter((o) => o && o.trashed).length : 0,
     matchedCharacters: Array.isArray(job.matchedCharacters) ? job.matchedCharacters.slice(0, 12) : [],
+    matchedCharacterDetails: Array.isArray(job.matchedCharacterDetails) ? job.matchedCharacterDetails.slice(0, 12) : [],
     review: job.review && typeof job.review === 'object' ? { status: String(job.review.status || ''), verdict: String(job.review.verdict || ''), summary: String(job.review.summary || '').slice(0, 300), issues: Array.isArray(job.review.issues) ? job.review.issues.slice(0, 6) : [], startedAt: Number(job.review.startedAt) || 0, finishedAt: Number(job.review.finishedAt) || 0 } : null,
     comicMeta: job.comicMeta || null,
     skippedCharacters: Array.isArray(job.skippedCharacters) ? job.skippedCharacters : [],
@@ -1278,7 +1279,13 @@ export function createComfyStudioManager({
     const filePath = path.join(outputsRoot, safeOwnerSlug(ownerId), path.basename(String(out.filename || '')));
     const data = await fs.promises.readFile(filePath,'base64').catch(()=>null);
     if (!data) return null;
-    return { name: path.basename(filePath), data, positive: String(out.positive || ''), negative: String(out.negative || '') };
+    return {
+      name: path.basename(filePath),
+      data,
+      positive: String(out.positive || ''),
+      negative: String(out.negative || ''),
+      matchedCharacterDetails: Array.isArray(job.matchedCharacterDetails) ? job.matchedCharacterDetails.slice(0, 12) : [],
+    };
   }
   // 2026-12-23：给协作室规划器用的 LoRA 元数据（含外观），用于「漏写触发词时自动补齐」
   function listLoraMetaForPlanner() {
@@ -6025,6 +6032,12 @@ async function polishForStudio(ownerId,wf,input) {
     return {
       workingWf: working,
       matchedCharacters: sel.matchedCharacters.map((c) => c.aliases || c.name),
+      matchedCharacterDetails: sel.matchedCharacters.map((c) => ({
+        name: c.name,
+        label: c.aliases || c.name,
+        strength: Number(c.strengthModel ?? c.strength ?? 0.75),
+        reason: String(c.matchedReason || ''),
+      })),
       skippedCharacters: sel.skippedCharacters.map((c) => c.aliases || c.name),
       familyMismatch: sel.familyMismatch.map((m) => ({
         name: m.name, family: m.family, workflowFamily: m.workflowFamily,
@@ -6154,6 +6167,7 @@ async function polishForStudio(ownerId,wf,input) {
         ...(comicMeta ? { comicMeta } : {}),
         ...(cleanReqId ? { clientRequestId: cleanReqId } : {}),
         matchedCharacters: runPlan.matchedCharacters,
+        matchedCharacterDetails: Array.isArray(runPlan.matchedCharacterDetails) ? runPlan.matchedCharacterDetails : [],
         skippedCharacters: runPlan.skippedCharacters,
         familyMismatch: mergeFamilyMismatch(priorFamilyMismatch, runPlan.familyMismatch),
         status: 'queued',

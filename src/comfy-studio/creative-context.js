@@ -147,11 +147,13 @@ export function createCreativeSnapshotBuilder({
       for (const j of ownerJobs.slice(0, compact ? 2 : 5)) {
         const outs = (j.outputs || []).map((o) => o.filename).join(', ');
         const o0 = (j.outputs || [])[0] || {};
-        const matched = Array.isArray(j.matchedCharacters) ? j.matchedCharacters.map((m) => (typeof m === 'string' ? m : m?.name)).filter(Boolean) : [];
+        const matchedDetails = Array.isArray(j.matchedCharacterDetails) && j.matchedCharacterDetails.length
+          ? j.matchedCharacterDetails.map((d) => `${d.name}(权重${d.strength}${d.reason ? `·${d.reason}` : ''})`)
+          : (Array.isArray(j.matchedCharacters) ? j.matchedCharacters.map((m) => (typeof m === 'string' ? m : m?.name)).filter(Boolean) : []);
         const review = j.review && j.review.status === 'done' ? `，看图结论=${j.review.verdict === 'pass' ? '通过' : '有问题'}${j.review.summary ? `（${String(j.review.summary).slice(0, 80)}）` : ''}` : '';
         const promptHead = o0.positive ? `，正向=${String(o0.positive).slice(0, 160)}…` : '';
         const size = o0.width && o0.height ? `，尺寸=${o0.width}×${o0.height}` : '';
-        lines.push(`  * ${j.id}：${j.status}${outs ? `（输出：${outs}）` : (j.error ? `（原因：${j.error}）` : '')}${size}${matched.length ? `，激活卡=${matched.join(' / ')}` : ''}${promptHead}${review}`);
+        lines.push(`  * ${j.id}：${j.status}${outs ? `（输出：${outs}）` : (j.error ? `（原因：${j.error}）` : '')}${size}${matchedDetails.length ? `，激活卡=${matchedDetails.join(' / ')}` : ''}${promptHead}${review}`);
       }
     }
 

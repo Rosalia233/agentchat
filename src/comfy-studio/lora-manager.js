@@ -906,6 +906,30 @@ export function doesPromptMatchLora(entry = {}, ...promptTexts) {
   return false;
 }
 
+export function explainLoraMatchReason(entry = {}, promptTexts = []) {
+  if (entry?.activationMode === 'always') return '常驻(always)';
+  const combined = (Array.isArray(promptTexts) ? promptTexts : [promptTexts])
+    .map((t) => String(t || '').trim())
+    .filter(Boolean)
+    .join('\n')
+    .toLowerCase();
+  if (!combined) return '点名命中';
+  for (const trig of tokenizeMatcherTerms(entry?.triggerWords, { isAlias: false })) {
+    if (textMatchesTerm(combined, trig, { isAlias: false })) return `命中触发词「${trig}」`;
+  }
+  for (const seg of String(entry?.aliases || '').split(/[,，、/|;；\n]+/)) {
+    const phrase = seg.trim();
+    if (phrase && /\s/.test(phrase) && !/[^\x00-\x7f]/.test(phrase) && combined.includes(phrase.toLowerCase())) {
+      return `命中英文别名「${phrase}」`;
+    }
+  }
+  for (const raw of tokenizeMatcherTerms(entry?.aliases, { isAlias: true })) {
+    const alias = stripAliasNotes(raw);
+    if (alias && textMatchesTerm(combined, alias, { isAlias: true })) return `命中别名「${alias}」`;
+  }
+  return '外观词兜底命中';
+}
+
 /**
  * Pick which of several character cards a prompt names. Trigger words and multi-character aliases
  * decide first. Only when NO card is matched that way do bare single-character aliases count,
@@ -1695,6 +1719,7 @@ export function selectWorkflowLorasForExecution({
           continue;
         }
       }
+      effective.matchedReason = explainLoraMatchReason(effective, promptTexts);
       matchedCharacters.push(effective);
       executionLoras.push(effective);
     } else {
