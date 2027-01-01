@@ -12496,22 +12496,41 @@
       localStorage.setItem(TRIAGE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
     } catch {}
   }
-  async function scoreImageLocally(url) {
-    const resp = await fetch(url, { credentials: 'include' });
-    if (!resp.ok) return null;
-    const blob = await resp.blob();
-    const objUrl = URL.createObjectURL(blob);
-    let img;
-    try {
-      img = await new Promise((resolve, reject) => {
-        const im = new Image();
-        im.onload = () => resolve(im);
-        im.onerror = () => reject(new Error('decode'));
-        im.src = objUrl;
-      });
-    } finally {
-      URL.revokeObjectURL(objUrl);
-    }
+  // Gallery, compare and scoring must use the same authenticated, epoch-aware
+  // queue as the workbench. Object URLs belong to the shared cache.
+  async function bindGalleryImage(img, url) {
+    const request = Symbol();
+    img._galleryRequest = request;
+    img.onerror = null;
+    img.removeAttribute('src');
+    if (!img.dataset.galPreview) img.style.pointerEvents = 'none';
+    img.alt = '正在加载…';
+    const blob = await fetchBlobUrl(url, img);
+    if (!img.isConnected || img._galleryRequest !== request) return;
+    const failed = () => {
+      if (img._galleryRequest !== request || !img.isConnected) return;
+      if (blob && state.objectUrls.get(url) === blob) {
+        state.objectUrls.delete(url);
+        URL.revokeObjectURL(blob);
+      }
+      img.onerror = null;
+      img.removeAttribute('src');
+      img.alt = '图片未载入，点击重试';
+      img.style.pointerEvents = 'auto';
+      img.dataset.galRetry = '1';
+    };
+    if (!blob) return failed();
+    img.onerror = failed;
+    img.alt = img.dataset.galPreview || '成品对比';
+    img.src = blob;
+  }
+
+  async function scoreImageLocally(url, modal) {
+    const objUrl = await fetchBlobUrl(url, modal);
+    if (!objUrl || !modal.isConnected) return null;
+    const img = new Image();
+    img.src = objUrl;
+    await img.decode();
     const S = 96;
     const c = document.createElement('canvas');
     c.width = S;
@@ -12620,6 +12639,9 @@
   }
 
   function openMasonryGalleryModal() {
+    let observer;
+    let page = 0;
+    const pageSize = 48;
     const starred = loadStarredSet();
     const scores = loadTriageScores();
     const allItems = [];
@@ -12633,7 +12655,7 @@
         seen.add(o.filename);
         allItems.push({
           filename: o.filename,
-          url: o.url || `/api/collab/comfy/outputs/${encodeURIComponent(o.filename)}`,
+          url: `/api/collab/comfy/outputs/${encodeURIComponent(o.filename)}`,
           jobId: j.id,
           wfId: j.workflowId || '',
           wfName: j.workflowName || '未命名工作流',
@@ -12667,6 +12689,11 @@
           <button type="button" class="cs-btn sm" id="cs-gal-hide-low" title="折叠隐藏初筛低于 50 分的疑似糊图/过曝图">隐藏低分</button>
           <button type="button" class="cs-btn sm" id="cs-gal-star-filter">★ 星标 (<span id="cs-gal-star-cnt">${starred.size}</span>)</button>
         </div>
+        <div id="cs-gal-pages" style="display:flex;gap:8px;align-items:center;justify-content:center">
+          <button type="button" class="cs-btn sm" id="cs-gal-prev">上一页</button>
+          <span id="cs-gal-page"></span>
+          <button type="button" class="cs-btn sm" id="cs-gal-next">下一页</button>
+        </div>
         <div id="cs-gal-grid" style="max-height:66vh;overflow-y:auto;padding-right:4px;"></div>
       </div>
       <div class="cs-modal-foot" style="justify-content:space-between;">
@@ -12693,7 +12720,21 @@
       const gridEl = $('#cs-gal-grid', modal);
       const summaryEl = $('#cs-gal-summary', modal);
 
+      const prev = $('#cs-gal-prev', modal);
+      const next = $('#cs-gal-next', modal);
+      if (window.IntersectionObserver) {
+        observer = new IntersectionObserver(entries => {
+          for (const {target, isIntersecting} of entries) {
+            if (!isIntersecting || !target.isConnected) continue;
+            observer.unobserve(target);
+            bindGalleryImage(target, target.dataset.galSrc);
+          }
+        }, {root:gridEl, rootMargin:'300px 0px'});
+      }
+      prev.onclick = () => { page--; render(); gridEl.scrollTop = 0; };
+      next.onclick = () => { page++; render(); gridEl.scrollTop = 0; };
       const render = () => {
+        observer?.disconnect();
         starFilterBtn.classList.toggle('primary', onlyStarred);
         sortScoreBtn.classList.toggle('primary', sortByScore);
         hideLowBtn.classList.toggle('primary', hideLowScore);
@@ -12712,14 +12753,20 @@
         if (sortByScore) {
           list = list.slice().sort((a, b) => (scores[b.filename] ?? -1) - (scores[a.filename] ?? -1));
         }
+        const pages = Math.max(1, Math.ceil(list.length / pageSize));
+        page = Math.max(0, Math.min(page, pages - 1));
+        $('#cs-gal-pages', modal).style.display = pages > 1 ? 'flex' : 'none';
+        $('#cs-gal-page', modal).textContent = (page + 1) + ' / ' + pages;
+        prev.disabled = page === 0;
+        next.disabled = page === pages - 1;
         const scoredCount = allItems.filter((x) => typeof scores[x.filename] === 'number').length;
-        if (summaryEl) summaryEl.textContent = `显示 ${list.length} / ${allItems.length} 张 · 已星标 ${starred.size} 张${scoredCount ? ` · 已初筛 ${scoredCount} 张` : ''}`;
+        if (summaryEl) summaryEl.textContent = `匹配 ${list.length} / ${allItems.length} 张 · 已星标 ${starred.size} 张${scoredCount ? ` · 已初筛 ${scoredCount} 张` : ''}`;
         if (!list.length) {
           gridEl.innerHTML = `<div style="padding:36px 12px;text-align:center;color:var(--muted-text, #949494);font-size:12.5px;">${onlyStarred ? '还没有星标收藏的成品，点击任意图片右上角 ★ 或点「⚡ 自动初筛」即可加入精选。' : '没有符合筛选条件的成品图片。'}</div>`;
           return;
         }
         const cols = window.innerWidth >= 960 ? 4 : window.innerWidth >= 680 ? 3 : 2;
-        gridEl.innerHTML = `<div style="column-count:${cols};column-gap:10px;">` + list.slice(0, 120).map((item) => {
+        gridEl.innerHTML = `<div style="column-count:${cols};column-gap:10px;">` + list.slice(page * pageSize, (page + 1) * pageSize).map((item) => {
           const isStar = starred.has(item.filename);
           const sc = scores[item.filename];
           const scBadge = typeof sc === 'number'
@@ -12729,7 +12776,7 @@
             <div style="break-inside:avoid;margin-bottom:10px;border-radius:9px;overflow:hidden;background:var(--panel, #2b2b2b);border:1px solid var(--line, rgba(255,255,255,0.08));position:relative;">
               ${scBadge}
               <button type="button" data-gal-star="${esc(item.filename)}" title="${isStar ? '取消星标' : '星标精选'}" style="position:absolute;top:7px;right:7px;z-index:2;width:26px;height:26px;border-radius:99px;border:1px solid rgba(255,255,255,0.16);background:rgba(20,20,20,0.72);color:${isStar ? '#e2be82' : '#d1d5db'};font-size:13px;cursor:pointer;display:flex;align-items:center;justify-content:center;">${isStar ? '★' : '☆'}</button>
-              <img data-gal-src="${esc(item.url)}" loading="lazy" alt="${esc(item.filename)}" data-gal-preview="${esc(item.filename)}" style="width:100%;min-height:140px;display:block;cursor:pointer;background:#161616;">
+              <img data-gal-src="${esc(item.url)}" decoding="async" alt="${esc(item.filename)}" data-gal-preview="${esc(item.filename)}" style="width:100%;min-height:140px;display:block;cursor:pointer;background:#161616;">
               <div style="padding:7px 8px;display:flex;flex-direction:column;gap:5px;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--muted-text, #949494);">
                   <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(item.wfName)}</span>
@@ -12746,12 +12793,8 @@
         }).join('') + '</div>';
 
         gridEl.querySelectorAll('img[data-gal-src]').forEach((imgEl) => {
-          const rel = imgEl.getAttribute('data-gal-src') || '';
-          if (!rel) return;
-          resolveDirectMediaUrl(rel).then((direct) => {
-            if (direct) { imgEl.src = direct; return; }
-            return loadMediaBlob(rel).then((blob) => { if (blob) imgEl.src = blob; });
-          }).catch(() => {});
+          if (observer) observer.observe(imgEl);
+          else bindGalleryImage(imgEl, imgEl.dataset.galSrc);
         });
 
         gridEl.querySelectorAll('[data-gal-star]').forEach((b) => {
@@ -12776,6 +12819,10 @@
         });
         gridEl.querySelectorAll('[data-gal-preview]').forEach((img) => {
           img.onclick = () => {
+            if (img.dataset.galRetry) {
+              delete img.dataset.galRetry;
+              return bindGalleryImage(img, img.dataset.galSrc);
+            }
             const fn = img.dataset.galPreview;
             const item = allItems.find((x) => x.filename === fn);
             if (item) { close(); openImageCompareModal(item.filename); }
@@ -12797,7 +12844,7 @@
             if (typeof scores[item.filename] !== 'number') {
               triageBtn.textContent = `初筛中 ${i + 1}/${targets.length}`;
               try {
-                const sc = await scoreImageLocally(item.url);
+                const sc = await scoreImageLocally(item.url, modal);
                 if (typeof sc === 'number') scores[item.filename] = sc;
               } catch {}
             }
@@ -12806,11 +12853,13 @@
               newlyStarred += 1;
             }
           }
+          if (!modal.isConnected) return;
+          const scored = targets.filter(item => typeof scores[item.filename] === 'number').length;
           saveTriageScores(scores);
           saveStarredSet(starred);
           sortByScore = true;
           render();
-          showToast(`初筛完成：共评分 ${targets.length} 张，自动星标 ${newlyStarred} 张高分精品！`, 'ok', 2800);
+          showToast(`初筛完成：已评分 ${scored}/${targets.length} 张，自动星标 ${newlyStarred} 张高分精品！`, 'ok', 2800);
         } finally {
           triaging = false;
           triageBtn.disabled = false;
@@ -12818,13 +12867,13 @@
         }
       };
 
-      qInput.oninput = () => { filterQ = qInput.value; render(); };
-      wfSelect.onchange = () => { filterWf = wfSelect.value; render(); };
+      qInput.oninput = () => { page = 0; filterQ = qInput.value; render(); };
+      wfSelect.onchange = () => { page = 0; filterWf = wfSelect.value; render(); };
       sortScoreBtn.onclick = () => { sortByScore = !sortByScore; render(); };
       hideLowBtn.onclick = () => { hideLowScore = !hideLowScore; render(); };
       starFilterBtn.onclick = () => { onlyStarred = !onlyStarred; render(); };
       render();
-    });
+    }, { onClose: () => observer?.disconnect() });
   }
 
   function openImageCompareModal(currentFilename = '') {
@@ -12837,7 +12886,7 @@
         seen.add(o.filename);
         allImgs.push({
           filename: o.filename,
-          url: o.url || `/api/collab/comfy/outputs/${encodeURIComponent(o.filename)}`,
+          url: `/api/collab/comfy/outputs/${encodeURIComponent(o.filename)}`,
           label: `${j.workflowName || '成品'} · ${o.filename}${j.seed ? ` · Seed ${j.seed}` : ''}`,
         });
       }
@@ -12895,8 +12944,15 @@
       const lineEl = $('#cs-cmp-line', modal);
 
       const loadBoth = () => {
-        imgL.src = allImgs[leftIdx].url;
-        imgR.src = allImgs[rightIdx].url;
+        for (const [img, idx] of [[imgL, leftIdx], [imgR, rightIdx]]) {
+          const url = allImgs[idx].url;
+          const load = () => {
+            delete img.dataset.galRetry;
+            bindGalleryImage(img, url);
+          };
+          img.onclick = () => { if (img.dataset.galRetry) load(); };
+          load();
+        }
       };
       const applySplit = (pct) => {
         splitPct = Math.max(0, Math.min(100, pct));

@@ -470,3 +470,48 @@ test('Edge desktop bridge auto-upgrades 3320 to 3323 on studio reopen without ma
   `);
   assert.deepEqual(res,{trapped:true,recovered:true,errors:[]});
 });
+
+for (const [width,theme] of [[360,'light'],[1280,'dark']]) {
+  test('Edge '+width+' gallery loads images, retries failures, pages past 120 and compares',async t=>{
+  const js=await start(t,width,theme);
+  const result=await js(`
+    const baseFetch=window.fetch;
+    const canvas=document.createElement('canvas');
+    canvas.width=13;canvas.height=12;
+    const png=await new Promise(resolve=>canvas.toBlob(resolve));
+    const outputs=Array.from({length:161},(_,i)=>({filename:'wall-'+i+'.png',kind:'image'}));
+    bootSample.jobs=[{id:'gallery-test',workflowId:'example',workflowName:'测试',status:'completed',outputs}];
+    let blocked=true;
+    window.fetch=async(input,init)=>{
+      const p=new URL(input.url||input,location.href).pathname;
+      if(p.includes('/comfy/outputs/wall-')){
+        if(blocked && p.endsWith('/wall-0.png'))return new Response('',{status:404});
+        return new Response(png);
+      }
+      return baseFetch(input,init);
+    };
+    await AgentChatComfyStudio.openWorkflow('example');
+    await nap(220);
+    getOne('#cs-gallery-btn').click();
+    const wait=async fn=>{for(let i=0;i<80&&!fn();i++)await nap(35);return !!fn()};
+    const first=()=>getOne('[data-gal-preview="wall-0.png"]');
+    const retry=await wait(()=>first()?.dataset.galRetry);
+    if(!retry)return {retry,wall:getOne('#cs-gal-summary')?.innerText,alt:first()?.alt};
+    blocked=false;
+    first().click();
+    const loaded=await wait(()=>first()?.naturalWidth===13);
+    for(let i=0;i<3;i++)getOne('#cs-gal-next').click();
+    const last=await wait(()=>getOne('[data-gal-preview="wall-144.png"]')?.naturalWidth===13);
+    const count=document.querySelectorAll('[data-gal-preview]').length;
+    getOne('[data-gal-cmp]').click();
+    const compare=await wait(()=>['l','r'].every(id=>getOne('#cs-cmp-img-'+id)?.naturalWidth===13));
+    getOne('#cs-cmp-close').click();
+    getOne('#cs-gallery-btn').click();
+    getOne('#cs-gal-triage').click();
+    const scored=await wait(()=>getOne('#cs-gal-summary')?.textContent.includes('已初筛 80'));
+    getOne('#cs-gal-close').click();
+    return {retry,loaded,last,count,compare,scored};
+  `);
+  assert.deepEqual(result,{retry:true,loaded:true,last:true,count:17,compare:true,scored:true});
+});
+}
