@@ -159,6 +159,8 @@ export const TRUSTED_COMFY_NODE_CLASSES = new Set([
   'ImageScale',
   'ImageScaleBy',
   'ImageUpscaleWithModel',
+  'SplitImageToTileList',
+  'ImageMergeTileList',
   'ImageInvert',
   'ImageBatch',
   'ImageFromBatch',
