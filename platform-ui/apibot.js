@@ -1474,6 +1474,7 @@ function apiBotFormHtml(bot, profiles = []) {
         <input id="apibot-form-model" list="apibot-form-model-list" value="${esc(b.model || '')}" placeholder="gpt-4o-mini" style="flex:1;min-width:0">
         <button type="button" class="secondary" id="apibot-form-fetch-models" title="从该 API 渠道拉取可用模型" style="flex:0 0 auto;width:auto;padding:6px 10px">↻ 拉取</button>
       </div>
+      <select id="apibot-form-model-select" hidden style="margin-top:6px;width:100%"></select>
       <datalist id="apibot-form-model-list"></datalist>
     </label>
     <div class="row"><label>温度<input id="apibot-form-temp" type="number" step="0.1" min="0" max="2" value="${b.temperature ?? 0.8}"></label>
@@ -1610,8 +1611,24 @@ function bindApiBotFormSave(bot, profiles = []) {
         const models = Array.isArray(res.models) ? res.models : [];
         const dl = $('apibot-form-model-list');
         if (dl) dl.innerHTML = models.map((id) => `<option value="${esc(id)}"></option>`).join('');
-        if ($('apibot-form-model') && !$('apibot-form-model').value.trim() && models[0]) {
-          $('apibot-form-model').value = models[0];
+        const modelSel = $('apibot-form-model-select');
+        const modelInput = $('apibot-form-model');
+        if (modelInput && !modelInput.value.trim() && models[0]) {
+          modelInput.value = models[0];
+        }
+        if (modelSel) {
+          if (models.length) {
+            const curVal = modelInput ? modelInput.value.trim() : '';
+            modelSel.innerHTML = `<option value="">从已拉取的 ${models.length} 个模型中选择…</option>`
+              + models.map((id) => `<option value="${esc(id)}"${id === curVal ? ' selected' : ''}>${esc(id)}</option>`).join('');
+            modelSel.hidden = false;
+            modelSel.onchange = () => {
+              if (modelSel.value && modelInput) modelInput.value = modelSel.value;
+            };
+          } else {
+            modelSel.hidden = true;
+            modelSel.innerHTML = '';
+          }
         }
         if (Array.isArray(res.profiles)) {
           profileList = res.profiles;

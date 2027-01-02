@@ -81,6 +81,7 @@
     videoSubFilter: 'all',
     catalogQuery: '',
     catalogOnlyReady: false,
+    catalogFitOnly: false,
     pendingI2vImage: '',
     batchCount: clampBatch(safeStorageGet('agent-chat-comfy-batch-count', '1')),
     fastDraft: safeStorageGet('agent-chat-comfy-fast-draft', '0') === '1',
@@ -392,21 +393,27 @@
     if (!force && hostProbeFailedAt && (Date.now() - hostProbeFailedAt) < 5000) return null;
     const pending = (async () => {
       const desktop = await window.AgentChatDesktop?.collabBridge?.().catch(() => null);
-      const token = /^http:\/\/127\.0\.0\.1:332[23]\/?$/.test(desktop?.baseUrl || '')
+      const desktopBase = /^http:\/\/127\.0\.0\.1:332[23]\/?$/.test(desktop?.baseUrl || '')
+        ? String(desktop.baseUrl).replace(/\/+$/, '')
+        : '';
+      const token = desktopBase
         ? desktop.token
         : (/^(127\.0\.0\.1|localhost)$/.test(location.hostname) ? readLocalBridge()?.token : '');
       if (!token) {
         hostProbeFailedAt = Date.now();
         return null;
       }
-      const host = { base: 'http://127.0.0.1:3322', token };
-      try {
-        const r = await studioFetch('/api/collab/comfy/devices', { signal: AbortSignal.timeout(3000) }, host);
-        if (r.ok && (await r.json()).ok) {
-          hostProbeFailedAt = 0;
-          return (studioHost = host);
-        }
-      } catch {}
+      const candidates = Array.from(new Set([desktopBase, 'http://127.0.0.1:3323', 'http://127.0.0.1:3322'].filter(Boolean)));
+      for (const base of candidates) {
+        const host = { base, token };
+        try {
+          const r = await studioFetch('/api/collab/comfy/devices', { signal: AbortSignal.timeout(2500) }, host);
+          if (r.ok && (await r.json()).ok) {
+            hostProbeFailedAt = 0;
+            return (studioHost = host);
+          }
+        } catch {}
+      }
       hostProbeFailedAt = Date.now();
       return null;
     })().finally(() => {
@@ -2711,15 +2718,11 @@
     }
     if (hwPill && bs?.hardware) {
       const hw = bs.hardware;
-      const gpus = Array.isArray(hw.gpus) ? hw.gpus : [];
-      const shortGpu = String(hw.gpuName || '本机显卡').replace(/^NVIDIA\s+GeForce\s+/i, '');
-      const isMulti = gpus.length >= 2;
-      const combFree = isMulti ? Number((gpus.reduce((s, g) => s + (Number(g.vramFreeMB) || 0), 0) / 1024).toFixed(1)) : hw.vramFreeGB;
-      const combTotal = isMulti ? Number((gpus.reduce((s, g) => s + (Number(g.vramTotalMB) || 0), 0) / 1024).toFixed(1)) : hw.vramTotalGB;
-      const freeTxt = combTotal ? `${combFree}/${combTotal} GB${isMulti ? ` (${gpus.length}卡)` : ''}` : `${hw.ramTotalGB} GB RAM`;
-      const detailTip = isMulti
-        ? gpus.map((g, i) => `卡${i + 1} ${String(g.name || '').replace(/^NVIDIA\s+GeForce\s+/i, '')}: ${(Number(g.vramFreeMB || 0) / 1024).toFixed(1)}/${(Number(g.vramTotalMB || 0) / 1024).toFixed(1)} GB`).join(' | ')
-        : `${hw.gpuName || '本机硬件'} · ${hw.vramTierLabel || ''}`;
+      const shortGpu = gpuCaption(hw).replace(/NVIDIA\s+GeForce\s+/i, '');
+      const freeTxt = hw.vramTotalGB
+        ? (hw.vramFreeKnown === false ? `${hw.vramTotalGB} GB 总显存` : `${hw.vramFreeGB}/${hw.vramTotalGB} GB`)
+        : '显存待检测';
+      const detailTip = `${gpuCaption(hw)} · ${hw.vramTierLabel || ""} · 按单卡显存推荐`;
       hwPill.innerHTML = `<span class="cs-dot"></span><span>${esc(shortGpu)} · ${esc(freeTxt)}</span>`;
       hwPill.className = `cs-pill ${hw.vramContention ? 'warn' : 'ok'}`;
       hwPill.title = detailTip;
@@ -3078,7 +3081,21 @@
     updateDownloadDockInPlace();
   }
 
+  function approveCatalogAction(presetId, slots) {
+    const item = state.bootstrap?.catalog?.items?.find(i => i.id === presetId);
+    if (!item || item.kind !== 'image') return true;
+    const notes = [...(item.preflight?.issues || [])];
+    if (item.precisionWarning && item.localHardwareNote) notes.push(item.localHardwareNote);
+    for (const a of item.assetChecks || []) {
+      if (a.wideEncoder && slots.includes(a.downloadSlot)) {
+        notes.push('将下载 ' + a.recommendedFilename + '（约 ' + a.approxGB + ' GB），使用 CPU 加载，建议至少 ' + a.minRamGB + ' GB 系统内存。');
+      }
+    }
+    return !notes.length || window.confirm(notes.join('\n') + '\n仍要继续' + (slots.length ? '下载' : '创建工作流') + '吗？');
+  }
+
   async function startCatalogDownloads(presetId, tier, slots = []) {
+    if (!approveCatalogAction(presetId, slots)) return;
     try {
       await enqueueModelFiles(presetId, tier, slots);
       showToast('已加入下载队列，可在下载列表查看进度', 'ok');
@@ -4012,6 +4029,24 @@
     }, { wide: true });
   }
 
+  function gpuBrand(hw) {
+    const name = hw.primaryGpuName || hw.gpuName || '';
+    if (hw.gpuVendor === 'nvidia') return 'N 卡';
+    if (hw.gpuVendor === 'amd' || hw.arch?.family === 'amd' || /Radeon|\bAMD\b|\bRX\s*\d{4}/i.test(name)) return 'A 卡';
+    if (/NVIDIA|GeForce|Quadro|RTX|GTX|Tesla/i.test(name)) return 'N 卡';
+    return '';
+  }
+
+  function gpuCaption(hw) {
+    return [gpuBrand(hw), hw.primaryGpuName || hw.gpuName || '本机显卡'].filter(Boolean).join(' · ');
+  }
+
+  function fitFilterText(catalog) {
+    const video = state.studioMode === 'video';
+    const count = (catalog.items || []).filter(item => (item.kind === 'video') === video && item.fitsBudget).length;
+    return '显存宽裕 · ' + count;
+  }
+
   function getFilteredCatalogItems(catalog) {
     const allItems = Array.isArray(catalog?.items) ? catalog.items : [];
     const isVideoMode = state.studioMode === 'video';
@@ -4026,6 +4061,7 @@
       } else if (state.styleFilter !== 'all' && item.style !== state.styleFilter) {
         return false;
       }
+      if (state.catalogFitOnly && !item.fitsBudget) return false;
       if (state.catalogOnlyReady && item.installedStatus !== 'ready') return false;
       if (!tokens.length) return true;
       const assetTexts = (item.assetChecks || []).flatMap((a) => [a.label, a.recommendedFilename, a.matchedFile]);
@@ -4072,7 +4108,7 @@
       const fitLevel = item.fitLevel || 'ok';
       const fitText = `${item.fitLabel || '可运行'}${Number.isFinite(item.fitScore) ? ` · ${item.fitScore}` : ''}`;
       const tierShortLabel = (bs.catalog?.tiers || []).find((t) => t.id === effTier)?.shortLabel || effTier;
-      const dlSlots = (item.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).map((a) => a.slot);
+      const dlSlots = (item.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).map((a) => a.downloadSlot || a.slot);
       const canDl = Boolean(bs.localExecution && hasModelDirectory(bs) && dlSlots.length);
       const needsDirForDl = Boolean(bs.localExecution && !hasModelDirectory(bs) && dlSlots.length);
       const missGB = (item.assetChecks || []).filter((a) => a.required !== false && !a.found && a.downloadable).reduce((acc, a) => acc + (Number(a.approxGB) || 0), 0);
@@ -4084,6 +4120,7 @@
               <h4 class="cs-card-title">${esc(item.name)}</h4>
               <div class="cs-tags">
                 <span class="cs-fit-tag is-${esc(fitLevel)}" title="按所选显存档位、硬件架构与本地就绪度综合评分">${esc(fitText)}</span>
+                ${item.preflight && !item.preflight.issues?.length && !item.precisionWarning ? `<span class="cs-mini-tag">${esc(item.preflight.label)}</span>` : ''}
                 ${item.isPreviewOtherTier ? `<span class="cs-mini-tag" style="border-color:rgba(168,136,242,0.42);">预览 ${esc(tierShortLabel)} 配置</span>` : ''}
                 <span class="cs-pill ${isReady ? 'ok' : (item.installedStatus === 'partial' ? 'warn' : '')}" style="height:22px;padding:0 8px;font-size:11px;"><span class="cs-dot"></span><span>${esc(item.installedLabel)}</span></span>
                 ${item.badge ? `<span class="cs-tag is-badge">${esc(item.badge)}</span>` : ''}
@@ -4099,8 +4136,9 @@
             <span>约 ~${((tp.estimatedVramMB || 0) / 1024).toFixed(1)} GB 显存</span>
           </div>
 
+          ${item.preflight?.issues?.length ? `<div class="cs-card-vram-warn">${esc(item.preflight.issues.join(' '))}${item.needsGguf && item.preflight.issues.some(issue => issue.includes('ComfyUI-GGUF')) ? ' <a style="color:inherit;text-decoration:underline" href="https://github.com/city96/ComfyUI-GGUF#installation" target="_blank" rel="noopener noreferrer">插件安装说明</a>' : ''}</div>` : ''}
           ${item.vramCheckWarning ? `<div class="cs-card-vram-warn">${csIcon('alert', 12)}<span>${esc(item.vramCheckWarning)}</span></div>` : ''}
-          ${item.localHardwareNote ? `<div class="cs-muted" style="font-size:11.5px;color:#fbbf24;line-height:1.45;">💡 ${esc(item.localHardwareNote)}</div>` : ''}
+          ${item.localHardwareNote ? `<div class="cs-muted" style="font-size:12px;line-height:1.5;overflow-wrap:anywhere;">${esc(item.localHardwareNote)}</div>` : ''}
           ${(item.assetChecks?.length || item.missingAssets?.some(m=>m.slot==='customNode') || tp.note) ? `<details class="cs-read cs-fold" data-read="files-${esc(item.id)}"><summary>配置与文件清单</summary>
           ${tp.note ? `<div class="cs-muted">${esc(tp.note)}</div>` : ''}
           <div class="cs-asset-list">
@@ -4134,7 +4172,7 @@
   }
 
   async function deployPresetFromCatalog(presetId, { downloadSlots = [], effTier = 'mid_vram', btn = null, idleHtml = '' } = {}) {
-    if (!presetId) return;
+    if (!presetId || !approveCatalogAction(presetId, downloadSlots)) return;
     if (btn) {
       btn.disabled = true;
       btn.textContent = downloadSlots.length ? '启动下载并部署中…' : '创建适配中…';
@@ -4186,6 +4224,7 @@
       state.catalogQuery = '';
       state.styleFilter = 'all';
       state.videoSubFilter = 'all';
+      state.catalogFitOnly = false;
       state.catalogOnlyReady = false;
       const searchEl = $('#cs-cat-search', root);
       if (searchEl) searchEl.value = '';
@@ -4195,6 +4234,7 @@
       root.querySelectorAll('[data-video-mode]').forEach((b) => {
         b.classList.toggle('active', b.dataset.videoMode === 'all');
       });
+      $('#cs-cat-fit', root)?.classList.remove('active');
       $('#cs-cat-only-ready', root)?.classList.remove('active');
       updateCatalogGridOnly(root);
       searchEl?.focus();
@@ -4247,8 +4287,10 @@
       grid.innerHTML = renderCatalogCardsHtml(items, bs, effTier);
       rememberReading(grid,'wb/'+state.selectedWorkflowId);
     }
+    const fitButton = $('#cs-cat-fit', root);
+    if (fitButton) fitButton.textContent = fitFilterText(catalog);
     const countEl = $('#cs-cat-count', root);
-    if (countEl) countEl.textContent = `显示 ${items.length} / ${domainTotal} 款${isVideoMode ? '视频' : '生图'}基底 · 按本机硬件适配度优先排序`;
+    if (countEl) countEl.textContent = `显示 ${items.length} / ${domainTotal} 款${isVideoMode ? '视频' : '生图'}基底 · 按显卡与所选档位排序`;
     const clearBtn = $('#cs-cat-search-clear', root);
     if (clearBtn) clearBtn.hidden = !state.catalogQuery;
     bindCatalogCardEvents(root, effTier);
@@ -4484,7 +4526,7 @@
             `;
           }).join('')}
         </div>
-        <div class="cs-enh-accel-bar">
+        ${gpuBrand(hw) === 'A 卡' ? '<div class="cs-muted">A 卡 · 建议优先使用 FP16 或 GGUF 模型。已自动跳过 RTX 专用启动选项。</div>' : `<div class="cs-enh-accel-bar">
           <div class="cs-enh-accel-head">
             <span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:12px;">${csIcon('cpu', 13)}<span>ComfyUI 启动硬件加速引擎</span></span>
             <span class="cs-muted" style="font-size:11px;">当前显卡：<b>${esc(hw.gpuName || '未检测')}</b> · 勾选后重启 ComfyUI 生效（高代显卡用户强烈推荐）</span>
@@ -4498,7 +4540,7 @@
               </label>
             `).join('')}
           </div>
-        </div>
+        </div>`}
       </section>
     `;
   }
@@ -4548,17 +4590,17 @@
     const selected = sections.some(([key]) => key === state.catalogSection) ? state.catalogSection : 'base';
     const hwGpus = Array.isArray(hw.gpus) ? hw.gpus : [];
     const isMultiGpu = hwGpus.length >= 2;
-    const totalVramFreeDisp = isMultiGpu ? Number((hwGpus.reduce((s, g) => s + (Number(g.vramFreeMB) || 0), 0) / 1024).toFixed(1)) : (hw.vramFreeGB ?? 0);
-    const totalVramCapDisp = isMultiGpu ? Number((hwGpus.reduce((s, g) => s + (Number(g.vramTotalMB) || 0), 0) / 1024).toFixed(1)) : (hw.vramTotalGB ?? 0);
+    const totalVramFreeDisp = hw.vramFreeKnown === false || !hw.vramTotalGB ? '未知' : hw.vramFreeGB ?? '未知';
+    const totalVramCapDisp = hw.vramTotalGB || '未知';
     const multiGpuSummary = isMultiGpu
-      ? hwGpus.map((g, i) => `卡${i + 1} ${String(g.name || '').replace(/^NVIDIA\s+GeForce\s+/i, '')} ${(Number(g.vramFreeMB || 0) / 1024).toFixed(1)}/${(Number(g.vramTotalMB || 0) / 1024).toFixed(1)}G`).join(' · ')
+      ? '按单卡推荐 · ' + hwGpus.map(g => (g.name || '显卡') + ' ' + (Number(g.vramTotalMB || 0) / 1024).toFixed(1) + ' GB').join(' · ')
       : '';
     root.innerHTML = `
       <div class="cs-catalog-wrap">
         ${selected==='base'?firstStep(bs,domainWfs.length>0):''}
         <div class="cs-hw-banner">
           <div class="cs-hw-main">
-            <h3>${esc(hw.gpuName || '本机硬件')} <small>${esc(isMultiGpu ? `共 ${totalVramCapDisp}GB (${hwGpus.length}卡)` : (hw.vramTierLabel || '自动匹配'))} · ${baseCount} 个底模</small></h3>
+            <h3>${esc(gpuCaption(hw))} <small>${hw.vramTotalGB ? esc(hw.vramTotalGB) + ' GB 总显存' : '显存待检测'} · ${baseCount} 个底模</small></h3>
             ${multiGpuSummary ? `<div class="cs-muted" style="font-size:12px;margin:2px 0 6px;">${esc(multiGpuSummary)}</div>` : ''}
 <details class="cs-read cs-fold" data-read="hardware"><summary>显存、模型目录与工作区</summary><div class="cs-fold-body">
             <div class="cs-muted" style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;">
@@ -4567,8 +4609,8 @@
             </div>
             ${isVideoMode ? '<div class="cs-muted" style="font-size:12px;">支持文生视频 (T2V) 与图生视频 (I2V)：按显卡自动匹配量化档位并开启 CPU 卸载 + Tiled VAE；点「一键部署」可自动后台下载缺件并直达视频工作台。</div>' : ''}
             <div class="cs-kpis">
-              <div class="cs-kpi"><span>推荐显存档位</span><b>${esc(hw.vramTierLabel || '自动匹配')}</b></div>
-              <div class="cs-kpi"><span>${isMultiGpu ? `可用 / 总显存 (${hwGpus.length}卡合计)` : '可用 / 总显存'}</span><b>${esc(totalVramFreeDisp)} / ${esc(totalVramCapDisp)} GB</b></div>
+              <div class="cs-kpi"><span>本机推荐档</span><b>${esc(hw.vramTierLabel || '自动匹配')}</b></div>
+              <div class="cs-kpi"><span>单卡可用 / 总显存</span><b>${esc(totalVramFreeDisp)} / ${esc(totalVramCapDisp)} GB</b></div>
               <div class="cs-kpi"><span>系统内存</span><b>${esc(hw.ramTotalGB ?? 0)} GB</b></div>
               <div class="cs-kpi"><span>本机底模 / LoRA</span><b>${baseCount} 个 / ${loraCount} 个</b></div>
             </div>
@@ -4606,13 +4648,14 @@
               <input id="cs-cat-search" type="search" value="${esc(state.catalogQuery)}" placeholder="${isVideoMode ? '搜索视频基底：Wan 2.2 5B / Wan 2.1 / LTX 0.9.8 / 混元 / I2V / 720p...' : '搜索生图基底：Anima / NoobAI / Illustrious / Flux Krea / MOSS / 中文排版...'}" autocomplete="off" />
               <button type="button" class="cs-cat-search-clear" id="cs-cat-search-clear" title="清空搜索" ${state.catalogQuery ? '' : 'hidden'}>${csIcon('x', 12)}</button>
             </div>
+            <button type="button" class="cs-chip ${state.catalogFitOnly ? 'active' : ''}" id="cs-cat-fit" title="按当前所选档位筛选，预估显存占用不超过预算的 90%。实际占用还取决于分辨率和工作流。">${fitFilterText(catalog)}</button>
             <button type="button" class="cs-chip ${state.catalogOnlyReady ? 'active' : ''}" id="cs-cat-only-ready">仅看本机已就绪</button>
-            <span class="cs-cat-count" id="cs-cat-count">显示 ${items.length} / ${domainTotal} 款${isVideoMode ? '视频' : '生图'}基底 · 按本机硬件适配度优先排序</span>
+            <span class="cs-cat-count" id="cs-cat-count">显示 ${items.length} / ${domainTotal} 款${isVideoMode ? '视频' : '生图'}基底 · 按显卡与所选档位排序</span>
           </div>
           <div class="cs-cat-chips-bar">
             <div class="cs-chip-row" aria-label="显存档位">
-              <span class="cs-filter-label">显存档位</span>
-              ${tiers.map((t) => `<button type="button" class="cs-chip ${effTier === t.id ? 'active' : ''}" data-tier="${esc(t.id)}">${esc(t.shortLabel)}${t.id === hw.vramTier ? ' · 本机' : ''}</button>`).join('')}
+              <span class="cs-filter-label">推荐档位</span>
+              ${tiers.map((t) => `<button type="button" class="cs-chip ${effTier === t.id ? 'active' : ''}" data-tier="${esc(t.id)}">${esc(t.shortLabel)}${t.id === hw.vramTier ? ' · 本机推荐' : ''}</button>`).join('')}
             </div>
             ${isVideoMode ? `
               <div class="cs-chip-row" aria-label="视频模式筛选">
@@ -4747,6 +4790,11 @@
         searchEl.value = '';
         searchEl.focus();
       }
+      updateCatalogGridOnly(root);
+    });
+    $('#cs-cat-fit', root)?.addEventListener('click', (e) => {
+      state.catalogFitOnly = !state.catalogFitOnly;
+      e.currentTarget.classList.toggle('active', state.catalogFitOnly);
       updateCatalogGridOnly(root);
     });
     $('#cs-cat-only-ready', root)?.addEventListener('click', (e) => {
@@ -6259,7 +6307,7 @@
           if (a.required === false || a.found || !a.recommendedFilename) continue;
           if (wf.baseModels?.[a.slot] && wf.baseModels[a.slot] !== a.recommendedFilename) continue;
           add({ slot: a.slot, file: a.recommendedFilename, targetDir: a.targetDir,
-            download: a.downloadable && { presetId: card.id, tier: boot.catalog.effectiveTier, slot: a.slot,
+            download: a.downloadable && { presetId: card.id, tier: boot.catalog.effectiveTier, slot: a.downloadSlot || a.slot,
               expectedBytes: Math.round((a.approxGB || 0) * 1073741824) } });
         }
       }
@@ -13658,16 +13706,14 @@
       <div class="cs-cfg-accel-box">
         ${(() => {
           const hw = state.bootstrap?.hardware || {};
-          const isAmdGpu = hw.family === 'amd' || /\b(?:radeon|rx\s*\d{4}|amd)\b/i.test(String(hw.gpuName || ''));
-          const sageDisabled = isAmdGpu && cfg.comfyLaunchSageAttention !== true;
-          const fp8Disabled = isAmdGpu && cfg.comfyLaunchFastFp8 !== true;
+          const isAmdGpu = gpuBrand(hw) === 'A 卡';
+          if (isAmdGpu) return `<div class="cs-muted">${esc(gpuCaption(hw))} · 已跳过 RTX 专用启动参数。使用 AMD 便携包时可先运行 run_amd_gpu.bat，再填写上方本机地址。<a style="color:inherit;text-decoration:underline" href="https://docs.comfy.org/installation/comfyui_portable_windows" target="_blank" rel="noopener noreferrer">官方安装指南</a></div>`;
           return `
             <div class="cs-cfg-accel-title">${csIcon('zap', 13)}<span>ComfyUI 启动硬件加速参数（保存后重启 ComfyUI 生效）</span></div>
-            ${isAmdGpu ? `<div class="cs-muted" style="font-size:11.5px;line-height:1.55;margin:4px 0 6px;padding:7px 9px;border-radius:8px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.35);color:#fbbf24;">检测到 AMD 显卡（${esc(hw.gpuName || 'AMD Radeon')}）：请勿勾选下方 NVIDIA RTX 专属加速参数；Windows 推荐使用原生 ROCm 或 ComfyUI-Zluda 启动 ComfyUI 后，直接填上方地址接入即可使用全部创作功能。</div>` : ''}
             <label class="cs-check"><input type="checkbox" id="cs-cfg-fast-fp16" ${cfg.comfyLaunchFastFp16 === true ? 'checked' : ''}> <b>FP16 快速累加</b>（<code>--fast fp16_accumulation</code> · 部分模型提速 8~15%）</label>
             <div class="cs-muted" style="font-size:11px;line-height:1.5;margin:2px 0 4px 24px;color:var(--airy-danger, #ff9aa5);">⚠ 开启后 <b>Wan2.2 视频生成会报错</b>「cutlass_fp16_linear: K mismatch」而无法出片（2026-12-19 实测）。要用视频生成请保持关闭。</div>
-            <label class="cs-check" ${sageDisabled ? 'style="opacity:0.55;cursor:not-allowed;"' : ''}><input type="checkbox" id="cs-cfg-sage-attn" ${cfg.comfyLaunchSageAttention === true ? 'checked' : ''} ${sageDisabled ? 'disabled' : ''}> <b>SageAttention 2</b>（<code>--use-sage-attention</code> · ${isAmdGpu ? '仅限 NVIDIA RTX · ' : ''}RTX 30 / 40 / 50 专属，视频提速 1.5~2.2×）</label>
-            <label class="cs-check" ${fp8Disabled ? 'style="opacity:0.55;cursor:not-allowed;"' : ''}><input type="checkbox" id="cs-cfg-fast-fp8" ${cfg.comfyLaunchFastFp8 === true ? 'checked' : ''} ${fp8Disabled ? 'disabled' : ''}> <b>FP8 矩阵加速</b>（<code>--fast fp8_matrix_mult</code> · ${isAmdGpu ? '仅限 NVIDIA RTX · ' : ''}RTX 40 / 50 专属，提速 15~30%）</label>
+            <label class="cs-check"><input type="checkbox" id="cs-cfg-sage-attn" ${cfg.comfyLaunchSageAttention === true ? 'checked' : ''}> <b>SageAttention 2</b>（<code>--use-sage-attention</code> · RTX 30 / 40 / 50 专属，视频提速 1.5~2.2×）</label>
+            <label class="cs-check"><input type="checkbox" id="cs-cfg-fast-fp8" ${cfg.comfyLaunchFastFp8 === true ? 'checked' : ''}> <b>FP8 矩阵加速</b>（<code>--fast fp8_matrix_mult</code> · RTX 40 / 50 专属，提速 15~30%）</label>
           `;
         })()}
       </div>
@@ -13713,9 +13759,9 @@
               comfyDir: $('#cs-cfg-dir', modal).value,
               comfyModelsDir: $('#cs-cfg-models-dir', modal).value,
               comfyPythonPath: $('#cs-cfg-py', modal).value,
-              comfyLaunchFastFp16: $('#cs-cfg-fast-fp16', modal).checked,
-              comfyLaunchSageAttention: $('#cs-cfg-sage-attn', modal).checked,
-              comfyLaunchFastFp8: $('#cs-cfg-fast-fp8', modal).checked,
+              comfyLaunchFastFp16: $('#cs-cfg-fast-fp16', modal)?.checked ?? cfg.comfyLaunchFastFp16 === true,
+              comfyLaunchSageAttention: $('#cs-cfg-sage-attn', modal)?.checked ?? cfg.comfyLaunchSageAttention === true,
+              comfyLaunchFastFp8: $('#cs-cfg-fast-fp8', modal)?.checked ?? cfg.comfyLaunchFastFp8 === true,
             }),
           });
           showToast(`已保存新实例「${name.trim()}」`, 'ok');
@@ -13780,9 +13826,9 @@
               autoStartComfy: $('#cs-cfg-autostart', modal).checked,
               autoFreeVramBeforeRun: $('#cs-cfg-autofree', modal).checked,
               autoReviewAfterGenerate: $('#cs-cfg-autoreview', modal).checked,
-              comfyLaunchFastFp16: $('#cs-cfg-fast-fp16', modal).checked,
-              comfyLaunchSageAttention: $('#cs-cfg-sage-attn', modal).checked,
-              comfyLaunchFastFp8: $('#cs-cfg-fast-fp8', modal).checked,
+              comfyLaunchFastFp16: $('#cs-cfg-fast-fp16', modal)?.checked ?? cfg.comfyLaunchFastFp16 === true,
+              comfyLaunchSageAttention: $('#cs-cfg-sage-attn', modal)?.checked ?? cfg.comfyLaunchSageAttention === true,
+              comfyLaunchFastFp8: $('#cs-cfg-fast-fp8', modal)?.checked ?? cfg.comfyLaunchFastFp8 === true,
             }),
           });
           close();
@@ -16809,14 +16855,10 @@
       if (recentOuts.length >= 12) break;
     }
 
-    const cpGpus = Array.isArray(hw.gpus) ? hw.gpus : [];
-    const cpMulti = cpGpus.length >= 2;
-    const vramFree = cpMulti ? Number((cpGpus.reduce((s, g) => s + (Number(g.vramFreeMB) || 0), 0) / 1024).toFixed(1)) : Number(hw.vramFreeGB || 0);
-    const vramTotal = cpMulti ? Number((cpGpus.reduce((s, g) => s + (Number(g.vramTotalMB) || 0), 0) / 1024).toFixed(1)) : Number(hw.vramTotalGB || 0);
-    const cpGpuTip = cpMulti
-      ? cpGpus.map((g, i) => `卡${i + 1} ${String(g.name || '').replace(/^NVIDIA\s+GeForce\s+/i, '')}: ${(Number(g.vramFreeMB || 0) / 1024).toFixed(1)}/${(Number(g.vramTotalMB || 0) / 1024).toFixed(1)} GB`).join(' | ')
-      : '本机 GPU 显存';
-    const lowFreeWarn = vramTotal > 0 && vramFree < Math.max(3, vramTotal * 0.3);
+    const vramFree = hw.vramFreeKnown === false ? null : hw.vramFreeGB ?? null;
+    const vramTotal = Number(hw.vramTotalGB || 0);
+    const cpGpuTip = gpuCaption(hw) + ' · 单卡可用 / 总显存';
+    const lowFreeWarn = vramTotal > 0 && vramFree !== null && vramFree < Math.max(3, vramTotal * 0.3);
     const val = wf?.lastValidation || null;
     const estGb = val?.vramEstimate?.estimatedTotalGB;
     const loras = Array.isArray(wf?.loras) ? wf.loras : [];
@@ -16839,7 +16881,7 @@
           <div class="cs-cp-row">
             <span class="cs-pill ${lowFreeWarn ? 'warn' : 'ok'}" title="${esc(cpGpuTip)}">
               <span class="cs-dot"></span>
-              <span>${esc(hw.gpuName ? hw.gpuName.replace('NVIDIA GeForce ', '') : (panelState.loading ? '检测硬件…' : '本机 GPU'))}${vramTotal ? ` · ${vramFree}/${vramTotal} GB${cpMulti ? ` (${cpGpus.length}卡)` : ''}` : ''}</span>
+              <span>${esc(hw.gpuName ? gpuCaption(hw).replace('NVIDIA GeForce ', '') : (panelState.loading ? '检测硬件…' : '本机 GPU'))}${vramTotal ? ` · ${vramFree ?? '未知'}/${vramTotal} GB` : ''}</span>
             </span>
             <span class="cs-pill ${health.online ? 'ok' : 'warn'}">
               <span class="cs-dot"></span>
