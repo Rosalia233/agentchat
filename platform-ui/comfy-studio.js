@@ -885,7 +885,7 @@
     }
   }
 
-  async function outpaintImageOutput(filename, targetWf = null) {
+  async function outpaintImageOutput(filename, targetWf = null, { aspectRatio = 'auto', prompt = '' } = {}) {
     const cleanName = String(filename || '').trim();
     if (!cleanName) return;
     if (!state.upscalingImageKeys) state.upscalingImageKeys = new Set();
@@ -901,6 +901,8 @@
       body: JSON.stringify({
         filename: cleanName,
         workflowId: targetWf?.id || currentWorkflow()?.id || '',
+        aspectRatio: aspectRatio || 'auto',
+        ...(prompt ? { prompt } : {}),
         ...(confirmStart ? { confirmStartComfy: true } : {}),
       }),
     });
@@ -922,7 +924,7 @@
         const prevJobs = (state.bootstrap?.jobs || []).filter((j) => j.id !== res.job.id);
         state.bootstrap.jobs = [res.job, ...prevJobs];
         subscribeJobEvents(res.job.id);
-        showToast(`已启动 2-Pass 无缝扩宽幅（目标 ${res.targetW}×${res.targetH}，零拼缝全图融合）`, 'ok');
+        showToast(`已启动无缝扩宽幅（${aspectRatio === 'auto' ? '四周延展' : aspectRatio} · ${res.targetW}×${res.targetH}）`, 'ok');
         renderBody();
       }
     } catch (err) {
@@ -930,6 +932,58 @@
     } finally {
       state.upscalingImageKeys.delete(key);
     }
+  }
+
+  function openOutpaintModal(filename, targetWf = null) {
+    const cleanName = String(filename || '').trim();
+    if (!cleanName) return;
+    const wfName = targetWf?.name || currentWorkflow()?.name || '当前工作流';
+    let pickedRatio = '16:9';
+    openModal(`
+      <div class="cs-modal-head">
+        <h3>↔ 无缝扩宽幅 · 选择目标比例</h3>
+        <button type="button" class="cs-btn sm icon-only" id="cs-modal-x">×</button>
+      </div>
+      <div class="cs-modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <div style="font-size:12px;opacity:.78;">当前将在 <b>${esc(wfName)}</b> 中执行扩图（复杂建筑/竖图推荐先切到 FLUX.1-Fill 专业场景扩图）。</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;" id="cs-op-ratios">
+          ${[
+            ['16:9', '16:9 宽屏壁纸', '竖图/横图直接扩成标准 16:9'],
+            ['21:9', '21:9 影院超宽', '带鱼屏 / 电影感超广角'],
+            ['3:2', '3:2 自然横图', '竖图温和扩成横构图'],
+            ['auto', '四周微扩 (+30%)', '按原图比例向四周自然延展'],
+          ].map(([val, title, desc]) => `
+            <button type="button" class="cs-btn ${val === pickedRatio ? 'primary' : ''}" data-op-ratio="${val}" style="flex-direction:column;align-items:flex-start;padding:9px 11px;height:auto;text-align:left;gap:2px;">
+              <b style="font-size:12.5px;">${title}</b>
+              <span style="font-size:11px;opacity:.75;font-weight:400;">${desc}</span>
+            </button>
+          `).join('')}
+        </div>
+        <label style="display:flex;flex-direction:column;gap:5px;font-size:12px;">
+          <span style="opacity:.82;">周围延展环境描述（可选，留空自动沿用原图画风与背景）</span>
+          <input type="text" id="cs-op-prompt" placeholder="例如：sunny rooftop cafe terrace, city skyline, blue sky（建议英文或留空）" style="width:100%;">
+        </label>
+      </div>
+      <div class="cs-modal-foot">
+        <button type="button" class="cs-btn sm" id="cs-op-cancel">取消</button>
+        <button type="button" class="cs-btn sm primary" id="cs-op-go">开始无缝扩宽幅</button>
+      </div>
+    `, (modal, close) => {
+      $('#cs-modal-x', modal).onclick = close;
+      $('#cs-op-cancel', modal).onclick = close;
+      modal.onclick = (e) => { if (e.target === modal) close(); };
+      modal.querySelectorAll('[data-op-ratio]').forEach((btn) => {
+        btn.onclick = () => {
+          pickedRatio = String(btn.dataset.opRatio || '16:9');
+          modal.querySelectorAll('[data-op-ratio]').forEach((b) => b.classList.toggle('primary', b === btn));
+        };
+      });
+      $('#cs-op-go', modal).onclick = () => {
+        const extraPrompt = String($('#cs-op-prompt', modal)?.value || '').trim();
+        close();
+        outpaintImageOutput(cleanName, targetWf, { aspectRatio: pickedRatio, prompt: extraPrompt });
+      };
+    });
   }
 
   async function openLocalInpaintModal({
@@ -9373,7 +9427,7 @@
         const filename = String(btn.dataset.outpaintImg || card?.dataset?.outName || '').trim();
         const cardWfId = card?.dataset?.outWfid || '';
         const targetWf = (wf && wf.kind !== 'video' ? wf : null) || (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
-        outpaintImageOutput(filename, targetWf);
+        openOutpaintModal(filename, targetWf);
       };
     });
     root.querySelectorAll('[data-copy-seed]').forEach((btn) => {

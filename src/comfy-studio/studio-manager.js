@@ -9117,6 +9117,7 @@ async function polishForStudio(ownerId,wf,input) {
             imageFile: stagedName,
             srcWidth: srcDims?.width || 1344,
             srcHeight: srcDims?.height || 768,
+            aspectRatio: String(input?.aspectRatio || 'auto').trim(),
             prompt: effPrompt,
             negative: effNegative,
             hasDifferentialDiffusion: hasDiffDiff,

@@ -3104,6 +3104,7 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
   imageFile,
   srcWidth = 1344,
   srcHeight = 768,
+  aspectRatio = 'auto',
   prompt = '',
   negative = '',
   hasDifferentialDiffusion = true,
@@ -3114,14 +3115,44 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
   if (!cleanImg) throw new Error('扩宽幅缺少原图文件名');
   const rawW = Math.max(256, Number(srcWidth) || 1344);
   const rawH = Math.max(256, Number(srcHeight) || 768);
-  // Keep working input within safe VRAM budget before padding (<= 1600px long edge -> padded <= ~2400px)
-  const preScale = Math.min(1, 1600 / Math.max(rawW, rawH));
-  const baseW = Math.max(256, Math.round((rawW * preScale) / 16) * 16);
-  const baseH = Math.max(256, Math.round((rawH * preScale) / 16) * 16);
-  const padX = Math.max(192, Math.min(448, Math.round((baseW * 0.28) / 16) * 16));
-  const padY = Math.max(32, Math.min(96, Math.round((baseH * 0.08) / 16) * 16));
-  const targetW = baseW + padX * 2;
-  const targetH = baseH + padY * 2;
+  const ratioMap = { '16:9': 16 / 9, '21:9': 21 / 9, '3:2': 3 / 2, '4:3': 4 / 3, '1:1': 1 };
+  const desiredRatio = ratioMap[String(aspectRatio || '').trim()] || 0;
+  const computeOutpaintGeometry = (maxSrcEdge, maxOutW, maxOutH) => {
+    let preScale = Math.min(1, maxSrcEdge / Math.max(rawW, rawH));
+    let bw = Math.max(256, Math.round((rawW * preScale) / 16) * 16);
+    let bh = Math.max(256, Math.round((rawH * preScale) / 16) * 16);
+    let px = Math.max(192, Math.min(448, Math.round((bw * 0.28) / 16) * 16));
+    let py = Math.max(32, Math.min(96, Math.round((bh * 0.06) / 16) * 16));
+    if (desiredRatio > 0) {
+      const curRatio = bw / bh;
+      if (desiredRatio >= curRatio) {
+        // Expand horizontally to hit desiredRatio (with slight vertical breathing room)
+        py = Math.max(16, Math.min(64, Math.round((bh * 0.04) / 16) * 16));
+        const th = bh + py * 2;
+        const tw = Math.max(bw + 128, Math.round((th * desiredRatio) / 16) * 16);
+        px = Math.max(64, Math.round(((tw - bw) / 2) / 16) * 16);
+      } else {
+        // Expand vertically to hit desiredRatio
+        px = Math.max(16, Math.min(64, Math.round((bw * 0.04) / 16) * 16));
+        const tw = bw + px * 2;
+        const th = Math.max(bh + 128, Math.round((tw / desiredRatio) / 16) * 16);
+        py = Math.max(64, Math.round(((th - bh) / 2) / 16) * 16);
+      }
+      // If total expanded canvas exceeds VRAM-safe ceiling, shrink source & pads proportionally
+      const outW = bw + px * 2;
+      const outH = bh + py * 2;
+      const capScale = Math.min(1, maxOutW / outW, maxOutH / outH);
+      if (capScale < 0.999) {
+        preScale *= capScale;
+        bw = Math.max(256, Math.round((bw * capScale) / 16) * 16);
+        bh = Math.max(256, Math.round((bh * capScale) / 16) * 16);
+        px = Math.max(48, Math.round((px * capScale) / 16) * 16);
+        py = Math.max(16, Math.round((py * capScale) / 16) * 16);
+      }
+    }
+    return { preScale, baseW: bw, baseH: bh, padX: px, padY: py, targetW: bw + px * 2, targetH: bh + py * 2 };
+  };
+  const { preScale, baseW, baseH, padX, padY, targetW, targetH } = computeOutpaintGeometry(1600, 2432, 1664);
   const feathering = Math.min(128, Math.max(48, Math.round(Math.min(padX, baseW * 0.25) / 16) * 16));
 
   const src = cloneGraph(compiledGraph || {});
@@ -3218,15 +3249,10 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
 
   if (isFluxFill) {
     // Official FLUX.1-Fill-dev 384-channel InpaintModelConditioning + FluxGuidance(30.0) outpaint graph:
-    // - Cap working input to <=1152px long edge for 3-4x faster execution (~2-3 min on 11GB GPUs)
+    // - Cap working canvas to <=1792x1280 for 3-4x faster execution (~2-3 min on 11GB GPUs)
     // - Use binary mask (feathering=0) WITHOUT DifferentialDiffusion so grey pad never leaks as hazy fog!
-    const fluxPreScale = Math.min(1, 1152 / Math.max(rawW, rawH));
-    const fBaseW = Math.max(256, Math.round((rawW * fluxPreScale) / 16) * 16);
-    const fBaseH = Math.max(256, Math.round((rawH * fluxPreScale) / 16) * 16);
-    const fPadX = Math.max(192, Math.min(384, Math.round((fBaseW * 0.30) / 16) * 16));
-    const fPadY = Math.max(32, Math.min(80, Math.round((fBaseH * 0.06) / 16) * 16));
-    const fTargetW = fBaseW + fPadX * 2;
-    const fTargetH = fBaseH + fPadY * 2;
+    const fg = computeOutpaintGeometry(1152, 1792, 1280);
+    const { preScale: fluxPreScale, baseW: fBaseW, baseH: fBaseH, padX: fPadX, padY: fPadY, targetW: fTargetW, targetH: fTargetH } = fg;
     let fluxSrcRef = [loadId, 0];
     if (fluxPreScale < 0.999) {
       const fPreId = add('ImageScale', { image: [loadId, 0], upscale_method: 'lanczos', width: fBaseW, height: fBaseH, crop: 'disabled' }, `FLUX Fill 提速预缩放 (${fBaseW}×${fBaseH})`);
