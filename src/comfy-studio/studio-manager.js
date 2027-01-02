@@ -8946,8 +8946,8 @@ async function polishForStudio(ownerId,wf,input) {
             fs.copyFileSync(srcReal, stagedPath);
             const cid = `ac_up_${crypto.randomBytes(4).toString('hex')}`;
             const execRes = await env.client.executePromptWithWatch(built.graph, cid, {
-              onNode: (nodeId) => {
-                const nid = String(nodeId || '');
+              onNode: (evt) => {
+                const nid = String((evt && typeof evt === 'object' ? evt.node : evt) || '');
                 const title = built.graph[nid]?._meta?.title || nid;
                 let pct = job.progress?.percent || 5;
                 let lbl = title;
