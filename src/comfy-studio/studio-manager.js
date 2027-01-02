@@ -9087,8 +9087,9 @@ async function polishForStudio(ownerId,wf,input) {
         const srcOut = srcJob?.outputs?.find((o) => o && o.filename === cleanName) || {};
         const customPrompt = String(input?.prompt || '').trim();
         const customNegative = String(input?.negative || '').trim();
-        const effPrompt = customPrompt || srcOut.positive || '';
-        const effNegative = customNegative || srcOut.negative || '';
+        // Never feed character subject tags from srcOut.positive into outpaint margins (causes duplicate character ghosts)
+        const effPrompt = customPrompt;
+        const effNegative = customNegative || 'extra person, duplicate character, face, portrait, 1girl, 2girls, people, seam, border, frame, haze, fog';
         const workingWf = JSON.parse(JSON.stringify(wf));
         const loraSel = selectWorkflowLorasForExecution({
           workflow: workingWf,

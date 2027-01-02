@@ -3261,8 +3261,8 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
     const padId = add('ImagePadForOutpaint', { image: fluxSrcRef, left: fPadX, top: fPadY, right: fPadX, bottom: fPadY, feathering: 0 }, `FLUX Fill 清晰无雾扩展 (${fTargetW}×${fTargetH})`);
     const maskGrowId = add('GrowMask', { mask: [padId, 1], expand: 8, tapered_corners: true }, '微幅内侵自然衔接');
     const fluxPosText = srcPosText
-      ? `crisp high contrast anime illustration, sharp focus, vivid clear colors, no haze, no fog, seamless wide angle environment extension matching original artstyle and lighting, ${srcPosText}`
-      : 'crisp high contrast anime illustration, sharp focus, vivid clear colors, no haze, no fog, seamless wide angle environment extension matching original artstyle and lighting';
+      ? `crisp high contrast anime background scenery, sharp focus, vivid clear colors, no haze, no fog, no extra people or faces in margins, seamless wide angle environment extension matching center lighting and artstyle, ${srcPosText}`
+      : 'crisp high contrast anime background scenery extension only, empty surrounding environment, no people, no faces, no characters in the extended left and right areas, sharp focus, vivid clear colors, no haze, seamlessly continuing the background architecture, sky, lighting and atmosphere of the center image';
     const fPosId = add('CLIPTextEncode', { clip: clipRef, text: fluxPosText }, 'FLUX Fill 场景延展词');
     const fGuidId = add('FluxGuidance', { conditioning: [fPosId, 0], guidance: 30.0 }, 'FluxGuidance (30.0)');
     const fNegId = add('CLIPTextEncode', { clip: clipRef, text: '' }, '空负向 (FLUX Fill 标准)');
