@@ -9278,7 +9278,7 @@
         openLocalInpaintModal({
           filename,
           url,
-          workflowId: cardWfId || (wf.kind !== 'video' ? wf.id : ''),
+          workflowId: (wf && wf.kind !== 'video' ? wf.id : '') || cardWfId,
           positive: rec?.output?.positive || '',
           negative: rec?.output?.negative || '',
         });
@@ -9302,7 +9302,7 @@
         const jobId = card?.dataset?.outJobid || '';
         const filename = card?.dataset?.outName || '';
         const cardWfId = card?.dataset?.outWfid || '';
-        const targetWf = (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
+        const targetWf = (wf && wf.kind !== 'video' ? wf : null) || (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
         // SMART-REFINE（2026-12-19）：改为"看图找问题 → 原图重绘"，不再只是加步数
         openSmartRefineModal({ filename, targetWf, jobId });
       };
@@ -9314,7 +9314,7 @@
         const filename = String(btn.dataset.upscaleImg || card?.dataset?.outName || '').trim();
         const tier = String(btn.dataset.upscaleTier || '4k').trim();
         const cardWfId = card?.dataset?.outWfid || '';
-        const targetWf = (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
+        const targetWf = (wf && wf.kind !== 'video' ? wf : null) || (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
         upscaleImageOutput(filename, tier, targetWf);
       };
     });
@@ -9324,7 +9324,7 @@
         const card = btn.closest('.cs-output-card');
         const filename = String(btn.dataset.outpaintImg || card?.dataset?.outName || '').trim();
         const cardWfId = card?.dataset?.outWfid || '';
-        const targetWf = (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
+        const targetWf = (wf && wf.kind !== 'video' ? wf : null) || (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
         outpaintImageOutput(filename, targetWf);
       };
     });
