@@ -647,12 +647,13 @@ export function applyLorasToGraph(rawGraph, loras = [], { preferModelOnly = true
  * Build a complete preset workflow record + compiled API graph matched to local hardware & assets.
  */
 export function buildPresetWorkflow(presetId, {
+  resolvedCatalog = null,
   hardware = null,
   inventory = null,
   name = '',
   overrides = {},
 } = {}) {
-  const catalog = matchCatalogToEnvironment(hardware, inventory, { style: 'all', tier: overrides?.vramTier });
+  const catalog = resolvedCatalog ?? matchCatalogToEnvironment(hardware, inventory, { style: 'all', tier: overrides?.vramTier });
   const item = catalog.items.find((x) => x.id === presetId) || BASE_MODEL_CATALOG.find((x) => x.id === presetId);
   if (!item) throw new Error(`未知工作流预设模板：${presetId}`);
 
@@ -732,6 +733,56 @@ export function buildPresetWorkflow(presetId, {
   workflow.graph = compiled.graph;
   workflow.managedLoraNodeIds = compiled.managedLoraNodeIds || [];
   return workflow;
+}
+
+// Compile the actual selected variant, not a generic list of nodes for the family.
+// No model is loaded and no request is sent. A matching node list is not proof of inference.
+export function inspectImageCatalog({hardware, inventory, objectInfo, health}, options = {}) {
+  const catalog = matchCatalogToEnvironment(hardware, inventory, options);
+  const live = health?.online && objectInfo && Object.keys(objectInfo).length > 0;
+  const clipType = {qwen_image:'qwen_image', moss_image:'moss_image', flux2:'flux2'};
+  for (const item of catalog.items) {
+    if (item.kind !== 'image') continue;
+    const issues = [];
+    let missing = [];
+    try {
+      const wf = buildPresetWorkflow(item.id, {hardware, inventory, resolvedCatalog:catalog});
+      const {workflow} = adaptWorkflowForHardware(wf, hardware, inventory);
+      const types = [...new Set(Object.values(workflow.graph).map(n => n.class_type))];
+      if (live) {
+        missing = types.filter(type => !Object.hasOwn(objectInfo,type));
+        if (missing.some(type => /LoaderGGUF$/i.test(type))) issues.push('请在 ComfyUI 管理器安装或启用 ComfyUI-GGUF，再重启并刷新。');
+        const other = missing.filter(type => !/LoaderGGUF$/i.test(type));
+        if (other.length) issues.push('请更新 ComfyUI 或补齐节点：' + other.join('、'));
+        const needed = clipType[item.loaderFamily];
+        if (needed && types.includes('CLIPLoader') && inventory?.clipTypes?.length && !inventory.clipTypes.includes(needed)) {
+          issues.push('请更新 ComfyUI，文字编码器缺少 ' + needed + ' 类型。');
+        }
+      } else if (types.some(type => /LoaderGGUF$/i.test(type)) && !inventory?.ggufSupported) {
+        issues.push('需 ComfyUI-GGUF 插件，请启动 ComfyUI 后刷新检查。');
+      }
+    } catch {
+      issues.push('无法预检工作流，请刷新创作台后重试。');
+    }
+    const label = issues.length ? (live ? '需补齐环境' : '需检查插件') :
+      item.precisionWarning ? '需确认精度' : live ? '节点齐全' : '节点待检测';
+    item.preflight = {label, issues, missing, live:Boolean(live)};
+    if (issues.length) {
+      item.fitScore = Math.min(35,item.fitScore);
+      item.fitLabel = label;
+      item.fitLevel = 'tight';
+      item.recommendedForTier = false;
+      item.fitsBudget = false;
+      if (item.installedStatus === 'ready') {
+        item.installedStatus = 'partial';
+        item.installedLabel = '文件已齐 · 环境待检查';
+      }
+    } else if (item.installedStatus === 'ready' && (!live || item.precisionWarning)) {
+      item.installedLabel = '文件已齐 · ' + label;
+    }
+  }
+  catalog.items.sort((a,b) => b.fitScore - a.fitScore);
+  return catalog;
 }
 
 function buildDecodeAndSaveNodes(graph, {

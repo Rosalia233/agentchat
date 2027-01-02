@@ -39,6 +39,7 @@ import {
   evaluateEnhancersAgainstInventory,
   matchCatalogToEnvironment,
   resolveCatalogDownloadSpecs,
+  describeMissingModel,
   resolveEnhancerDownloadSpecs,
 } from './base-catalog.js';
 import { importExternalLora, listLoras, validateSafetensorsBuffer, validateSafetensorsFile } from './lora-manager.js';
@@ -49,6 +50,7 @@ import {
   applyOomDegradationStep,
   buildInpaintGraphFromCompiled,
   buildPresetWorkflow,
+  inspectImageCatalog,
   buildVideoUpscaleGraph,
   compileWorkflowGraph,
   computeWorkflowTrustFingerprint,
@@ -323,6 +325,110 @@ test('hardware profiler classifies 8G / 11G Turing / 16G / 24G+ and flags live V
     osImpl: { totalmem: () => 16 * 1024 ** 3, freemem: () => 8 * 1024 ** 3 },
   });
   assert.equal(fallbackHw.vramTier, 'cpu_or_unknown');
+});
+
+test('AMD 20 GB is reported independently of the preset tier and other GPUs', async () => {
+  const memory = 1024 ** 3;
+  const rx = { type:'cuda', name:'cuda:0 AMD Radeon RX 7900 XT', vram_total:20*memory, vram_free:2*memory };
+  const execFileImpl = async () => ({stdout:'NVIDIA GeForce RTX 3060, 12288, 11264, 581.57\n'});
+  const hw = await probeLocalHardware({execFileImpl,comfySystemStats:{devices:[rx]}});
+  assert.equal(hw.gpuVendor,'amd');
+  assert.equal(hw.primaryGpuName,'AMD Radeon RX 7900 XT');
+  assert.equal(hw.vramTotalGB,20);
+  assert.equal(hw.totalCombinedVramMB,32*1024);
+  assert.equal(hw.vramTier,'high_vram');
+  assert.match(hw.vramTierLabel,/20/);
+  assert.equal(hw.vramContention,true);
+  assert.equal(hw.vramFreeGB,2);
+  if (process.platform === 'win32') {
+    const registry = await probeLocalHardware({execFileImpl:async cmd => ({stdout:cmd === 'powershell.exe' ? 'AMD Radeon RX 7900 XT|20480|test' : ''})});
+    assert.equal(registry.gpuVendor,'amd');
+    assert.equal(registry.vramTotalGB,20);
+    assert.equal(registry.vramFreeKnown,false);
+    assert.equal(registry.vramUsedMB,0);
+  }
+  const offline = await probeLocalHardware({execFileImpl});
+  assert.equal(offline.gpuVendor,'nvidia');
+  assert.equal(offline.vramTotalGB,12);
+  const cpu = await probeLocalHardware({execFileImpl: async()=>({stdout:''}),comfySystemStats:{devices:[{type:'cpu',name:'CPU',vram_total:64*memory}]}});
+  assert.equal(cpu.vramTotalGB,0);
+  const unknown = await probeLocalHardware({execFileImpl:async()=>({stdout:''}),comfySystemStats:{devices:[{...rx,vram_free:undefined}]}});
+  assert.equal(unknown.vramFreeKnown,false);
+  assert.equal(unknown.vramContention,false);
+});
+
+test('catalog filters by measured single-card capacity, preserves manual preview and guards AMD precision', () => {
+  const suggestions = [];
+  for (const gb of [8,12,16,20,24]) {
+    for (const gpuVendor of ['amd','nvidia']) {
+      const vramTotalMB = gb * 1024;
+      const hw = { gpuVendor, vramTotalMB, vramTier:classifyVramTier(vramTotalMB) };
+      const {items} = matchCatalogToEnvironment(hw,{});
+      assert.equal(items.length, BASE_MODEL_CATALOG.length);
+      const candidates = items.filter(i => i.fitsBudget);
+      assert.ok(candidates.filter(i => i.kind !== 'video').length >= 3);
+      assert.ok(candidates.every(i => i.tierParams.estimatedVramMB <= vramTotalMB * 0.9));
+      if (gpuVendor === 'amd') {
+        assert.ok(candidates.every(i => !/NVFP4|FP8/i.test(i.tierParams.variantLabel)));
+        suggestions.push(candidates.length);
+      }
+      if (gb === 20) {
+        const preview = matchCatalogToEnvironment(hw,{}, {tier:'low_vram'});
+        assert.equal(preview.effectiveTier,'low_vram');
+        assert.ok(preview.items.filter(i=>i.fitsBudget).every(i=>i.tierParams.estimatedVramMB<=8192*0.90));
+      }
+    }
+  }
+  assert.ok(suggestions[3]>suggestions[2]);
+});
+
+test('AMD wide encoders share an exact allowlisted filename across download, workflow and repair', () => {
+  const hardware = {gpuVendor:'amd',vramTier:'high_vram',vramTotalMB:20480,ramTotalGB:64};
+  const inventory = {};
+  const catalog = matchCatalogToEnvironment(hardware,inventory);
+  for (const [id,slot,file] of [
+    ...['flux-gguf','flux-krea-gguf','flux-schnell-gguf','flux-kontext-gguf'].map(id=>[id,'clip2','t5xxl_fp16.safetensors']),
+    ['qwen-image','clip','qwen_2.5_vl_7b.safetensors'],
+    ['moss-image-gguf','clip','qwen3.5_9b_bf16.safetensors'],
+  ]) {
+    const item = catalog.items.find(i=>i.id===id);
+    const a = item.assetChecks.find(x=>x.slot===slot);
+    assert.equal(a.downloadSlot,slot+'-wide');
+    const [spec] = resolveCatalogDownloadSpecs(id,'high_vram',[a.downloadSlot]);
+    assert.equal(spec.filename,file);
+    assert.match(spec.sha256,/^[0-9a-f]{64}$/);
+    assert.equal(spec.expectedBytes,describeMissingModel('clips',file).download.expectedBytes);
+    const repair = describeMissingModel('clips',file).download;
+    assert.equal(resolveCatalogDownloadSpecs(repair.presetId,repair.tier,[repair.slot])[0].filename,file);
+    const wf = buildPresetWorkflow(id,{hardware,inventory});
+    assert.equal(wf.baseModels[slot],file);
+    assert.ok(Object.values(wf.graph).some(n=>n.inputs.device==='cpu' && Object.values(n.inputs).includes(file)));
+    assert.equal(item.precisionWarning,false);
+  }
+  assert.deepEqual(resolveCatalogDownloadSpecs('flux-gguf','high_vram',['unet-wide']),[]);
+  const existing = buildPresetWorkflow('flux-gguf',{hardware,inventory:{clips:['local/t5xxl_fp8_e4m3fn.safetensors']}});
+  assert.equal(existing.baseModels.clip2,'local/t5xxl_fp8_e4m3fn.safetensors');
+  for (const h of [{...hardware,ramTotalGB:16},{...hardware,gpuVendor:'nvidia'}]) {
+    assert.equal(buildPresetWorkflow('flux-gguf',{hardware:h,inventory}).baseModels.clip2,'t5xxl_fp8_e4m3fn.safetensors');
+  }
+});
+
+test('catalog validates actual live graph classes before recommending models without claiming GPU execution', () => {
+  const hardware = {gpuVendor:'amd',vramTier:'high_vram',vramTotalMB:20480,ramTotalGB:32};
+  const env = {hardware,inventory:{ggufSupported:true},health:{online:true},objectInfo:{}};
+  const wf = buildPresetWorkflow('flux-gguf',env);
+  for (const node of Object.values(wf.graph)) env.objectInfo[node.class_type]={};
+  const get = (id) => inspectImageCatalog(env).items.find(i=>i.id===id);
+  assert.equal(get('flux-gguf').preflight.label,'节点齐全');
+  delete env.objectInfo.UnetLoaderGGUF;
+  const missing = get('flux-gguf');
+  assert.ok(missing.preflight.missing.includes('UnetLoaderGGUF'));
+  assert.equal(missing.fitsBudget,false);
+  assert.equal(get('qwen-image-21').precisionWarning,true);
+  assert.equal(get('qwen-image').precisionWarning,true);
+  assert.equal(get('anima-turbo-gguf').needsGguf,false);
+  env.health.online=false;
+  assert.equal(get('sdxl-anime').preflight.label,'节点待检测');
 });
 
 test('catalog matches mock assets and an independent disk scan without a cached inventory', async () => {

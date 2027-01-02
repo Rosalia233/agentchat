@@ -181,6 +181,7 @@ export function detectComfyPython(comfyDir = '', configuredPath = '', { platform
 export function createComfyProcessManager({
   dataDir,
   getConfig,
+  getLaunchHardware = () => null,
   getClient,
   isJobQueueBusy = () => false,
   platform = process.platform,
@@ -622,12 +623,16 @@ export function createComfyProcessManager({
     if (reserveGb > 0) {
       argv.push('--reserve-vram', String(reserveGb));
     }
-    if (cfg.comfyLaunchSageAttention === true) {
+    // Ignore stale RTX options after a GPU or profile switch. Keep the saved profile intact.
+    const accelRequested = cfg.comfyLaunchSageAttention || cfg.comfyLaunchFastFp16 || cfg.comfyLaunchFastFp8;
+    const hw = accelRequested ? await getLaunchHardware() : null;
+    const amd = hw?.gpuVendor === 'amd' || hw?.arch?.family === 'amd';
+    if (!amd && cfg.comfyLaunchSageAttention === true) {
       argv.push('--use-sage-attention');
     }
     const fastModes = [];
-    if (cfg.comfyLaunchFastFp16 === true) fastModes.push('fp16_accumulation');
-    if (cfg.comfyLaunchFastFp8 === true) fastModes.push('fp8_matrix_mult');
+    if (!amd && cfg.comfyLaunchFastFp16 === true) fastModes.push('fp16_accumulation');
+    if (!amd && cfg.comfyLaunchFastFp8 === true) fastModes.push('fp8_matrix_mult');
     if (fastModes.length) {
       argv.push('--fast', ...fastModes);
     }

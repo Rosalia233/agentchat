@@ -79,7 +79,7 @@ import { createMcpHub } from '../local-mcp/mcp-hub.js';
 import { hasPrivateMarker } from '../local-mcp/model-tools.js';
 import { createAutomationHub } from '../local-automation/automation-hub.js';
 import { createUserExtensionsManager } from './user-extensions.js';
-import { communityPatch, evaluateEnhancersAgainstInventory, matchCatalogToEnvironment } from './base-catalog.js';
+import { communityPatch, evaluateEnhancersAgainstInventory } from './base-catalog.js';
 import {
   buildPreviewRunPlan,
   filterLorasByWorkflowFamily,
@@ -114,6 +114,7 @@ import {
   buildMultiRegionRemovalGraph,
   buildObjectRemovalGraph,
   buildPresetWorkflow,
+  inspectImageCatalog,
   buildVideoUpscaleGraph,
   cloneGraph,
   compileWorkflowGraph,
@@ -1634,6 +1635,7 @@ async function polishForStudio(ownerId,wf,input) {
 
   const processManager = createComfyProcessManager({
     dataDir,
+    getLaunchHardware: () => cachedHardware || hardwareProfiler({}),
     getConfig: () => config,
     getClient: () => comfyClientFactory(config.comfyUrl),
     isJobQueueBusy: () => queueBusy || runtimeQueue.length > 0,
@@ -6686,7 +6688,7 @@ async function polishForStudio(ownerId,wf,input) {
 
       if (toolName === 'comfy_inspect_env') {
         const env = await inspectEnvironment();
-        const catalog = matchCatalogToEnvironment(env.hardware, env.inventory, { style: args.style || 'all' });
+        const catalog = inspectImageCatalog(env, { style: args.style || 'all' });
         const payload = {
           hardware: {
             gpuName: env.hardware.gpuName,
@@ -6706,6 +6708,7 @@ async function polishForStudio(ownerId,wf,input) {
             name: item.name,
             style: item.style,
             installedStatus: item.installedStatus,
+            ...(item.preflight ? { preflight: item.preflight.label, issues: item.preflight.issues, hardwareNote:item.localHardwareNote } : {}),
             matchedModels: item.matchedModels,
             missingAssets: item.missingAssets.map((m) => ({ label: m.label, targetDir: m.targetDir, recommendedFilename: m.recommendedFilename })),
             tierParams: item.tierParams,
@@ -7172,7 +7175,7 @@ async function polishForStudio(ownerId,wf,input) {
 
       if (route === '/api/collab/comfy/bootstrap' && req.method === 'GET') {
         const env = await inspectEnvironment({ refreshObjectInfo: url.searchParams.get('refresh') === '1' });
-        const catalog = matchCatalogToEnvironment(env.hardware, env.inventory, { style: 'all' });
+        const catalog = inspectImageCatalog(env, { style: 'all' });
         const rescan = url.searchParams.get('refresh') === '1';
         const ownerWorkflows = workflows
           .filter((w) => String(w.ownerId) === String(ownerId))
@@ -8143,7 +8146,7 @@ async function polishForStudio(ownerId,wf,input) {
         const tier = String(url.searchParams.get('tier') || '').trim();
         const style = String(url.searchParams.get('style') || 'all').trim();
         const query = String(url.searchParams.get('q') || '').trim();
-        json(res, 200, { ok: true, hardware: env.hardware, catalog: matchCatalogToEnvironment(env.hardware, env.inventory, { tier, style, query }) });
+        json(res, 200, { ok: true, hardware: env.hardware, catalog: inspectImageCatalog(env, { tier, style, query }) });
         return true;
       }
 

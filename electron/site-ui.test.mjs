@@ -41,6 +41,13 @@ function setup() {
       settings: {}, enabled: true, config: { enabled: true }, hardware: { gpus: [] },
       overview: { profile: 'balanced', hardware: { gpus: [] }, engines: {}, profiles: [], logs: [] },
       catalog: [], inventory: {}, jobs: [], presets: [], status: {}, outputs: [], skills: [], remoteDevices: [] };
+    if (p === '/api/collab/comfy/bootstrap' && !window.fixtureWorkflow) {
+      const amd = innerWidth > 600;
+      const gpuName = amd ? 'AMD Radeon RX 7900 XT' : 'NVIDIA GeForce RTX 3060';
+      data.hardware = { gpuName, primaryGpuName: gpuName, gpuVendor: amd ? 'amd' : 'nvidia',
+        vramTotalGB:amd ? 20 : 12, vramFreeKnown:false, vramTier:amd ? 'high_vram' : 'mid_vram' };
+      data.catalog = { items:[{id:'light',name:'轻量底模',kind:'image',fitsBudget:true,preflight:{label:'节点齐全',issues:[]}},{id:'large',name:'大底模',kind:'image',fitsBudget:false,needsGguf:true,preflight:{label:'需检查插件',issues:['请安装 ComfyUI-GGUF']}}],tiers:[{id:'high_vram',shortLabel:'16–20G'},{id:'mid_vram',shortLabel:'10–12G'}] };
+    }
     if (p.endsWith('/bootstrap') && window.fixtureWorkflow) {
       Object.assign(data,{health:{online:true},catalog:{items:[]},workflows:[{
         id:'example', name:'海边灯塔',mode:'preset',kind:'image',params:{width:512,height:512,steps:20},loras:[],
@@ -256,6 +263,14 @@ async function exercise(theme) {
     openChapter('comfy');
     clickGuide('[data-tour=close]');
     report.checks.dismissGuide=!guide();
+    const gpuText = q('.cs-hw-main h3').textContent;
+    report.checks.gpuCapacity = innerWidth > 600 ? /A 卡.*7900 XT.*20 GB 总显存/.test(gpuText) : /N 卡.*3060.*12 GB 总显存/.test(gpuText);
+    report.checks.pluginHelp = !!q('#cs-cards-grid a[href*="city96/ComfyUI-GGUF"]') && q('#cs-cards-grid').textContent.includes('节点齐全');
+    const budget = q('#cs-cat-fit');
+    budget.click();
+    report.checks.gpuFilter = budget.classList.contains('active') && q('#cs-cards-grid').querySelectorAll('.cs-model-card').length === 1
+      && q('#cs-cards-grid').textContent.includes('轻量底模');
+    budget.click();
     const hardware=q('[data-read=hardware]');
     hardware.open=true;
     await wait(80);

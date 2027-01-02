@@ -32,8 +32,8 @@ export const VRAM_TIER_DEFS = [
   },
   {
     id: 'high_vram',
-    label: '16GB 显存',
-    shortLabel: '16G',
+    label: '16–20 GB 推荐档',
+    shortLabel: '16–20G',
     minMB: 13313,
     maxMB: 20480,
     description: '高阶创作档（可跑高精 Q8/FP16 与更高帧数图生视频）',
@@ -188,19 +188,22 @@ function parseNvidiaSmiCsv(stdout = '') {
 function parseComfySystemStats(stats) {
   if (!stats || typeof stats !== 'object') return null;
   const devices = Array.isArray(stats.devices) ? stats.devices : [];
-  const cudaDevs = devices.filter((d) => String(d?.type || '').toLowerCase().includes('cuda') || Number(d?.vram_total) > 0);
-  const gpus = cudaDevs.map((d) => {
+  const gpuDevices = devices.filter(d => d && !/^(cpu|mps)$/i.test(d.type) &&
+    Number.isFinite(Number(d.vram_total)) && Number(d.vram_total) > 0);
+  const gpus = gpuDevices.map((d) => {
     const totalMB = d?.vram_total ? Math.round(Number(d.vram_total) / (1024 * 1024)) : 0;
-    const freeMB = d?.vram_free ? Math.round(Number(d.vram_free) / (1024 * 1024)) : 0;
+    const freeMB = Math.round(Number(d.vram_free) / (1024 * 1024));
+    const known = d.vram_free != null && Number.isFinite(freeMB) && freeMB >= 0 && freeMB <= totalMB;
     return {
-      name: String(d?.name || '').replace(/^cuda:\d+\s+/i, '').trim(),
+      name: String(d?.name || '').replace(/^(?:hip|cuda|rocm):\d+\s+/i, '').trim(),
       vramTotalMB: totalMB,
-      vramFreeMB: freeMB,
-      vramUsedMB: Math.max(0, totalMB - freeMB),
+      vramFreeKnown: known,
+      vramFreeMB: known ? freeMB : 0,
+      vramUsedMB: known ? totalMB - freeMB : 0,
       driverVersion: '',
     };
   }).filter((g) => g.name || g.vramTotalMB > 0);
-  const cudaDev = cudaDevs[0] || null;
+  const cudaDev = gpuDevices[0] || null;
   const sys = stats.system || {};
   return {
     comfyVersion: String(sys.comfyui_version || ''),
@@ -241,6 +244,7 @@ function formatMultiGpuDisplayName(sortedGpus = []) {
   return [...counts.entries()].map(([k, c]) => (c > 1 ? `${k} ×${c}` : k)).join(' + ');
 }
 
+let cachedGpuSource = 'os';
 let cachedNvidiaSmiGpus = null;
 let cachedNvidiaSmiAt = 0;
 const NVIDIA_SMI_CACHE_TTL_MS = 10_000;
@@ -275,7 +279,7 @@ async function probeWindowsRegistryGpus(execFileImpl) {
   try {
     const psCmd = [
       "$ErrorActionPreference='SilentlyContinue';",
-      "$items = Get-ItemProperty 'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*';",
+      "$items = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*';",
       "foreach ($i in $items) {",
       "  $n = $i.DriverDesc; if (-not $n) { continue }",
       "  $q = $i.'HardwareInformation.qwMemorySize';",
@@ -297,6 +301,7 @@ async function probeWindowsRegistryGpus(execFileImpl) {
       out.push({
         name,
         vramTotalMB: totalMB,
+        vramFreeKnown: false,
         vramFreeMB: 0,
         vramUsedMB: 0,
         driverVersion: drv || '',
@@ -326,35 +331,47 @@ export async function probeLocalHardware({
   const canUseCache = execFileImpl === execFileAsync;
   if (canUseCache && cachedNvidiaSmiGpus && (Date.now() - cachedNvidiaSmiAt) < NVIDIA_SMI_CACHE_TTL_MS) {
     gpus = cachedNvidiaSmiGpus;
-    if (gpus.length) probeSource = 'nvidia-smi';
+    if (gpus.length) probeSource = cachedGpuSource;
   } else {
     gpus = await probeNvidiaSmi(execFileImpl);
     if (gpus.length) {
       probeSource = 'nvidia-smi';
-    } else if (process.platform === 'win32' && canUseCache) {
+    } else if (process.platform === 'win32') {
       gpus = await probeWindowsRegistryGpus(execFileImpl);
       if (gpus.length) probeSource = 'win-registry';
     }
     if (canUseCache && gpus.length) {
+      cachedGpuSource = probeSource;
       cachedNvidiaSmiGpus = gpus;
       cachedNvidiaSmiAt = Date.now();
     }
   }
 
   const comfyParsed = parseComfySystemStats(comfySystemStats);
-  const effectiveGpus = gpus.length ? gpus : (comfyParsed?.gpus || []);
-  const sortedGpus = effectiveGpus.slice().sort((a, b) => gpuPriorityScore(b) - gpuPriorityScore(a));
+  // ComfyUI's first GPU is the render device. Never sum cards for a single-model budget.
+  const sortedGpus = gpus.slice().sort((a, b) => gpuPriorityScore(b) - gpuPriorityScore(a));
+  const normalized = name => String(name || '').toLowerCase().split(/\s+:\s+/)[0]
+    .replace(/^(?:hip|cuda|rocm):\d+\s*/, '').replace(/^(?:amd|nvidia)\s+/,'').replace(/[^a-z0-9]/g, '');
+  const active = comfyParsed?.gpus[0];
+  if (active) {
+    const remaining = sortedGpus.splice(0);
+    for (const device of comfyParsed.gpus) {
+      const index = remaining.findIndex(g => normalized(device.name) && normalized(g.name) === normalized(device.name));
+      const local = index >= 0 ? remaining.splice(index, 1)[0] : null;
+      if (local && probeSource === 'nvidia-smi') sortedGpus.push(local);
+      else sortedGpus.push({ ...device, driverVersion: local?.driverVersion || '' });
+    }
+    sortedGpus.push(...remaining);
+    if (!gpus.includes(sortedGpus[0])) probeSource = 'comfy-system-stats';
+  }
   const primaryGpu = sortedGpus[0] || null;
 
   const gpuName = formatMultiGpuDisplayName(sortedGpus) || comfyParsed?.deviceName || '';
   const vramTotalMB = primaryGpu?.vramTotalMB || comfyParsed?.vramTotalMB || 0;
   const vramFreeMB = primaryGpu ? primaryGpu.vramFreeMB : (comfyParsed?.vramFreeMB || 0);
-  const vramUsedMB = vramTotalMB > 0 ? Math.max(0, vramTotalMB - vramFreeMB) : 0;
+  const vramFreeKnown = !!primaryGpu && primaryGpu.vramFreeKnown !== false;
+  const vramUsedMB = vramFreeKnown && vramTotalMB > 0 ? Math.max(0, vramTotalMB - vramFreeMB) : 0;
   const totalCombinedVramMB = sortedGpus.reduce((sum, g) => sum + (Number(g.vramTotalMB) || 0), 0);
-
-  if (!gpus.length && comfyParsed?.vramTotalMB) {
-    probeSource = 'comfy-system-stats';
-  }
 
   const ramTotalMB = Math.round((Number(osImpl.totalmem?.() || 0)) / (1024 * 1024)) || comfyParsed?.ramTotalMB || 0;
   const ramFreeMB = Math.round((Number(osImpl.freemem?.() || 0)) / (1024 * 1024)) || comfyParsed?.ramFreeMB || 0;
@@ -363,13 +380,13 @@ export async function probeLocalHardware({
   const tierDef = VRAM_TIER_DEFS.find((t) => t.id === vramTier) || null;
   const arch = detectGpuArchFlags(primaryGpu?.name || gpuName);
 
-  const bestFreeMB = sortedGpus.length ? Math.max(...sortedGpus.map((g) => Number(g.vramFreeMB) || 0)) : vramFreeMB;
-  const vramContention = Boolean(vramTotalMB >= 8000 && bestFreeMB > 0 && bestFreeMB < 4500);
+  const bestFreeMB = active ? vramFreeMB : sortedGpus.length ? Math.max(...sortedGpus.map((g) => Number(g.vramFreeMB) || 0)) : vramFreeMB;
+  const vramContention = Boolean(vramTotalMB >= 8000 && vramFreeKnown && bestFreeMB >= 0 && bestFreeMB < 4500);
   const warnings = [];
   if (vramContention) {
     const warnFreeGB = (bestFreeMB / 1024).toFixed(1);
     warnings.push(
-      sortedGpus.length >= 2
+      !active && sortedGpus.length >= 2
         ? `当前所有显卡最高可用显存仅剩 ${warnFreeGB} GB，可能有本地大模型或其它程序正在占用显存；跑大图/视频前建议先释放显存或开启 CPU 内存卸载。`
         : `当前显卡可用显存仅剩 ${warnFreeGB} GB（总计 ${(vramTotalMB / 1024).toFixed(1)} GB），可能有本地大模型或其它程序正在占用显存；跑大图/视频前建议先释放显存或开启 CPU 内存卸载。`,
     );
@@ -385,7 +402,9 @@ export async function probeLocalHardware({
   return {
     probeSource,
     probedAt: Date.now(),
-    gpuName: gpuName || '未检测到 NVIDIA GPU',
+    gpuName: gpuName || '未检测到独立显卡',
+    gpuVendor: arch.family === 'amd' ? 'amd' : /NVIDIA|GeForce|Quadro|RTX|GTX|Tesla/i.test(primaryGpu?.name || '') ? 'nvidia' : 'other',
+    vramFreeKnown,
     primaryGpuName: primaryGpu?.name || '',
     gpuCount: sortedGpus.length,
     multiGpu: sortedGpus.length >= 2,

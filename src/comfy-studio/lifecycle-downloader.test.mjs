@@ -393,16 +393,20 @@ test('comfy-process-manager handles reload adoption, fail-closed ownership, grac
     let fakeNow = 1_000_000;
     let jobBusy = false;
 
+    Object.assign(cfg, { comfyLaunchSageAttention:true, comfyLaunchFastFp16:true, comfyLaunchFastFp8:true });
+    let launchArgs;
     const makePm = () => createComfyProcessManager({
       dataDir,
       getConfig: () => cfg,
+      getLaunchHardware: () => ({gpuVendor:'amd'}),
       getClient: () => fakeComfy.createClient(cfg.comfyUrl),
       isJobQueueBusy: () => jobBusy,
       startTimeoutMs: 3000,
       gracefulTimeoutMs: 250,
       idleCheckIntervalMs: 0,
       nowFn: () => fakeNow,
-      spawnFn: () => {
+      spawnFn: (_exe,args) => {
+        launchArgs = args;
         alive = true;
         fakeComfy.setOnline(true);
         portOwners = [42424];
@@ -435,6 +439,9 @@ test('comfy-process-manager handles reload adoption, fail-closed ownership, grac
     const startRes = await pm1.ensureStarted();
     assert.equal(startRes.ok, true);
     assert.equal(startRes.managedByUs, true);
+
+    assert.ok(!launchArgs.includes('--fast') && !launchArgs.includes('--use-sage-attention'));
+    assert.equal(cfg.comfyLaunchFastFp8,true);
 
     // Reload handover: new manager instance adopts managed-comfy.json
     const pm2 = makePm();

@@ -5949,6 +5949,33 @@ function resolveRequirementDownloadSpec(presetId, req, tierId) {
   };
 }
 
+// Alternative encoders share the existing preset allowlist. The client selects
+// a slot, never a filename, URL or revision. RAM thresholds include CPU offload.
+const wideEncoders = {
+  't5xxl_fp8_e4m3fn.safetensors': {
+    repo:'comfyanonymous/flux_text_encoders', revision:'6af2a98e3f615bdfa612fbd85da93d1ed5f69ef5',
+    filePath:'t5xxl_fp16.safetensors', expectedBytes:9787841024, ram:32,
+    sha256:'6e480b09fae049a72d2a8c5fbccb8d3e92febeb233bbe9dfe7256958a9167635',
+  },
+  'qwen_2.5_vl_7b_fp8_scaled.safetensors': {
+    repo:'Comfy-Org/Qwen-Image', revision:'1f12b17be14c89b026c51a91d67c32f84bb047bc',
+    filePath:'split_files/text_encoders/qwen_2.5_vl_7b.safetensors', expectedBytes:16584415576, ram:48,
+    sha256:'cfafd739459bc86257397259f612a9aee88e5b98e85b5c0d0d1717e898b3463a',
+  },
+  'qwen3.5_9b_int8_convrot.safetensors': {
+    repo:'Comfy-Org/MOSS-Image', revision:'2929efe3cdd506c0a430bcfca70a9a8d805cc095',
+    filePath:'text_encoders/qwen3.5_9b_bf16.safetensors', expectedBytes:19306312328, ram:48,
+    sha256:'7e6e9f08d598f829cb940e60ac0c698e1f1c27a47daffd7e598cd78c78b4cc53',
+  },
+};
+
+function wideEncoder(spec) {
+  if (!spec || !['clip','clip2'].includes(spec.slot) || !Object.hasOwn(wideEncoders,spec.filename)) return null;
+  const {ram, ...source} = wideEncoders[spec.filename];
+  return {...spec, ...source, filename:source.filePath.split('/').pop(), slot:spec.slot+'-wide',
+    label:'高精度文本编码器 · CPU 卸载', modelKey:spec.modelKey+':wide', minRamGB:ram};
+}
+
 export function resolveCatalogDownloadSpecs(presetId, tierId = 'mid_vram', slots = []) {
   const entry = BASE_MODEL_CATALOG.find((x) => x.id === String(presetId || '').trim());
   if (!entry) return [];
@@ -5958,14 +5985,16 @@ export function resolveCatalogDownloadSpecs(presetId, tierId = 'mid_vram', slots
     : null;
   const out = [];
   for (const req of entry.requirements || []) {
-    if (slotFilter && !slotFilter.has(req.slot)) continue;
-    const resolved = resolveRequirementDownloadSpec(entry.id, req, effTier);
+    const wide = entry.kind !== 'video' && slotFilter?.has(req.slot+'-wide');
+    if (!wide && slotFilter && !slotFilter.has(req.slot)) continue;
+    const normal = resolveRequirementDownloadSpec(entry.id, req, effTier);
+    const resolved = wide ? wideEncoder(normal) : normal;
     if (resolved) out.push(resolved);
   }
   return out;
 }
 
-function matchRequirementAgainstInventory(presetId, req, inventory, tierId) {
+function matchRequirementAgainstInventory(presetId, req, inventory, tierId, hardware) {
   const keys = Array.isArray(req.inventoryKeys) ? req.inventoryKeys : [];
   const pool = [];
   const seen = new Set();
@@ -5980,7 +6009,10 @@ function matchRequirementAgainstInventory(presetId, req, inventory, tierId) {
     }
   }
   const patterns = req.patternsByTier?.[tierId] || req.patterns || [];
-  const dlSpec = resolveRequirementDownloadSpec(presetId, req, tierId);
+  let dlSpec = resolveRequirementDownloadSpec(presetId, req, tierId);
+  const wide = hardware && wideEncoder(dlSpec);
+  const preferWide = wide && (hardware.gpuVendor === 'amd' || hardware.arch?.family === 'amd')
+    && Number(hardware.ramTotalGB ?? hardware.systemRamGB) >= wide.minRamGB - 1;
   const expected = dlSpec?.filename;
   let matched = expected && pool.find(p => String(p.name).split(/[\\/]/).pop().toLowerCase() === expected.toLowerCase());
   for (const pat of patterns) {
@@ -5989,6 +6021,14 @@ function matchRequirementAgainstInventory(presetId, req, inventory, tierId) {
     if (hit) {
       matched = hit;
       break;
+    }
+  }
+  if (preferWide) {
+    const existing = pool.find(p => String(p.name).split(/[\\/]/).pop().toLowerCase() === wide.filename);
+    // Do not replace an installed quantized model or ignore existing subfolders.
+    if (existing || !matched) {
+      dlSpec = wide;
+      matched = existing;
     }
   }
   // The workflow must request the very same filename that will land on disk.
@@ -6000,6 +6040,9 @@ function matchRequirementAgainstInventory(presetId, req, inventory, tierId) {
     targetDir: dlSpec ? `models/${dlSpec.targetSubdir}` : req.targetDir,
     approxGB: dlSpec?.expectedBytes ? Number((dlSpec.expectedBytes / 1073741824).toFixed(2)) : (req.approxGB || 0),
     recommendedFilename,
+    downloadSlot: dlSpec?.slot || req.slot,
+    wideEncoder: Boolean(dlSpec?.minRamGB),
+    minRamGB: dlSpec?.minRamGB || 0,
     downloadHint: req.downloadHint || '',
     downloadable: Boolean(dlSpec),
     modelKey: dlSpec ? dlSpec.modelKey : '',
@@ -6034,7 +6077,7 @@ function computePresetFitScore({
   const isTuringOrOlder = Boolean(
     hardware?.turingOrOlder || /\b(20\d0|16\d0|10\d0|turing|pascal)\b/i.test(String(hardware?.gpuName || '')),
   );
-  const systemRamGB = Number(hardware?.systemRamGB) || 0;
+  const systemRamGB = Number(hardware?.systemRamGB ?? hardware?.ramTotalGB) || 0;
 
   let score = 0;
   // 1. Hardware & VRAM headroom compatibility (up to ~55 pts; penalize over-budget)
@@ -6064,6 +6107,15 @@ function computePresetFitScore({
   score += Math.max(0, Math.min(11, Math.round((pop - 55) * 0.25)));
   if (entry.featured) score += 4;
 
+  const amd = hardware?.gpuVendor === 'amd' || hardware?.arch?.family === 'amd';
+  const precision = String(tierParams?.variantLabel || '');
+  const needsNvidia = /NVFP4|TensorRT|CUDA[- ]only/i.test(precision);
+  if (amd && needsNvidia) {
+    return { fitScore: 0, fitLevel: 'tight', fitLabel: '需核对后端', deviceNote: '该方案依赖特定加速后端，A 卡请优先选择 FP16 或 GGUF 方案。' };
+  }
+  const checkFp8 = amd && /FP8/i.test(precision);
+  if (amd && entry.loaderFamily === 'sdxl' && ratio <= 0.9) score += 5;
+  if (checkFp8) score -= 12;
   const fitScore = Math.max(0, Math.min(100, Math.round(score)));
   const overVram = Boolean(vramCheckWarning) || ratio > 0.96;
 
@@ -6083,6 +6135,7 @@ function computePresetFitScore({
     fitLabel = isPreviewTier ? '该档推荐' : '推荐适配';
   }
 
+  if (checkFp8) return { fitScore, fitLevel: overVram ? 'tight' : 'ok', fitLabel: overVram ? '显存偏紧' : '需确认 FP8', deviceNote: '请确认当前 AMD 运行环境支持此 FP8 工作流。' };
   return { fitScore, fitLevel, fitLabel };
 }
 
@@ -6135,15 +6188,20 @@ export function matchCatalogToEnvironment(hardware, inventory, { tier = '', styl
     })
     .map((entry) => {
       const styleLabel = STYLE_CATEGORIES.find((s) => s.id === entry.style)?.label || entry.style;
-      const tierParams = entry.tiers[effectiveTier] || entry.tiers.mid_vram;
-      const assetChecks = entry.requirements.map((req) => matchRequirementAgainstInventory(entry.id, req, inventory, effectiveTier));
+      let tierParams = entry.tiers[effectiveTier] || entry.tiers.mid_vram;
+      const assetChecks = entry.requirements.map((req) => matchRequirementAgainstInventory(entry.id, req, inventory, effectiveTier, entry.kind === 'video' ? null : hardware));
+      const wide = assetChecks.find(a => a.wideEncoder);
+      if (wide) tierParams = {...tierParams, clipDevice:'cpu'};
       const matchedModels = {};
       const missingAssets = [];
       for (const chk of assetChecks) {
         if (chk.found) matchedModels[chk.slot] = chk.matchedFile;
         else if (chk.required) missingAssets.push(chk);
       }
-      const needCustomNode = Boolean(entry.requiresCustomNode);
+      const files = assetChecks.map(a => a.matchedFile || a.recommendedFilename || '');
+      const needsGguf = files.some(name => /\.gguf$/i.test(name));
+      const needCustomNode = Boolean(entry.requiresCustomNode) &&
+        (entry.kind === 'video' || entry.requiresCustomNode !== 'ComfyUI-GGUF' || needsGguf);
       const hasCustomNode = !needCustomNode || (
         entry.requiresCustomNode === 'ComfyUI-GGUF'
           ? Boolean(inventory?.ggufSupported || (matchedModels.unet && /\.safetensors$/i.test(matchedModels.unet)))
@@ -6187,7 +6245,7 @@ export function matchCatalogToEnvironment(hardware, inventory, { tier = '', styl
         ? `当前预览「${effectiveTierLabel}」档配置（约 ${(tierParams.estimatedVramMB / 1024).toFixed(1)} GB）；你本机总显存 ${(hardware.vramTotalMB / 1024).toFixed(1)} GB，下载或部署前建议切回「${detectedTierLabel}」档位匹配对应量化精度`
         : '';
 
-      const { fitScore, fitLevel, fitLabel } = computePresetFitScore({
+      let { fitScore, fitLevel, fitLabel, deviceNote } = computePresetFitScore({
         entry,
         tierParams,
         effectiveTier,
@@ -6200,6 +6258,18 @@ export function matchCatalogToEnvironment(hardware, inventory, { tier = '', styl
         vramCheckWarning,
       });
 
+      const amdImage = entry.kind !== 'video' && (hardware?.gpuVendor === 'amd' || hardware?.arch?.family === 'amd');
+      if (amdImage) {
+        const risky = files.filter(f => /fp8|nvfp4|convrot|w4a8/i.test(f));
+        if (risky.length) {
+          deviceNote = '需确认当前 ComfyUI 支持这些量化组件：' + risky.map(f => f.split(/[\\/]/).pop()).join('、');
+          fitScore = Math.min(39, fitScore);
+          fitLabel = '需确认量化支持';
+          fitLevel = 'tight';
+        }
+      }
+      const encoderNote = wide ? '文本编码器采用 ' + wide.recommendedFilename + '（约 ' + wide.approxGB +
+        ' GB），使用 CPU 加载，建议系统内存至少 ' + wide.minRamGB + ' GB。' : '';
       return {
         id: entry.id,
         name: entry.name,
@@ -6222,7 +6292,9 @@ export function matchCatalogToEnvironment(hardware, inventory, { tier = '', styl
         effectiveTier,
         detectedTier,
         isPreviewOtherTier,
-        recommendedForTier: Boolean(tierParams.recommended),
+        recommendedForTier: Boolean(tierParams.recommended) && !deviceNote,
+        fitsBudget: Boolean(!deviceNote && tierParams.recommended && tierParams.estimatedVramMB > 0
+          && tierParams.estimatedVramMB <= evalTotalMB * 0.90),
         installedStatus,
         installedLabel: installedStatus === 'ready' ? '本机已就绪 · 一键可用' : (installedStatus === 'partial' ? '部分就绪 · 缺少量组件' : '未下载模型'),
         fitScore,
@@ -6233,7 +6305,9 @@ export function matchCatalogToEnvironment(hardware, inventory, { tier = '', styl
         missingAssets,
         tierParams,
         vramCheckWarning,
-        localHardwareNote,
+        needsGguf,
+        precisionWarning: Boolean(deviceNote),
+        localHardwareNote: [deviceNote, encoderNote, localHardwareNote].filter(Boolean).join(" "),
       };
     });
 
@@ -6627,7 +6701,10 @@ function indexRepairs() {
     else if (index.get(key)?.sha256 !== spec.sha256) index.set(key, null);
   };
   for (const preset of BASE_MODEL_CATALOG) {
-    for (const tier of VRAM_TIER_DEFS) resolveCatalogDownloadSpecs(preset.id, tier.id).forEach(add);
+    for (const tier of VRAM_TIER_DEFS) {
+      resolveCatalogDownloadSpecs(preset.id, tier.id).forEach(add);
+      if (preset.kind !== 'video') resolveCatalogDownloadSpecs(preset.id, tier.id, ['clip-wide','clip2-wide']).forEach(add);
+    }
   }
   for (const item of COMMUNITY_ENHANCERS) resolveEnhancerDownloadSpecs(item.id).forEach(add);
   return index;
