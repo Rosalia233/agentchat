@@ -939,12 +939,8 @@
     if (!cleanName) return;
     const wfName = targetWf?.name || currentWorkflow()?.name || '当前工作流';
     let pickedRatio = '16:9';
-    openModal(`
-      <div class="cs-modal-head">
-        <h3>↔ 无缝扩宽幅 · 选择目标比例</h3>
-        <button type="button" class="cs-btn sm icon-only" id="cs-modal-x">×</button>
-      </div>
-      <div class="cs-modal-body" style="display:flex;flex-direction:column;gap:12px;">
+    showModal('↔ 无缝扩宽幅 · 选择目标比例', `
+      <div style="display:flex;flex-direction:column;gap:12px;">
         <div style="font-size:12px;opacity:.78;">当前将在 <b>${esc(wfName)}</b> 中执行扩图（复杂建筑/竖图推荐先切到 FLUX.1-Fill 专业场景扩图）。</div>
         <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;" id="cs-op-ratios">
           ${[
@@ -963,15 +959,13 @@
           <span style="opacity:.82;">周围延展环境描述（可选，留空自动沿用原图画风与背景）</span>
           <input type="text" id="cs-op-prompt" placeholder="例如：sunny rooftop cafe terrace, city skyline, blue sky（建议英文或留空）" style="width:100%;">
         </label>
-      </div>
-      <div class="cs-modal-foot">
-        <button type="button" class="cs-btn sm" id="cs-op-cancel">取消</button>
-        <button type="button" class="cs-btn sm primary" id="cs-op-go">开始无缝扩宽幅</button>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button type="button" class="cs-btn sm" id="cs-op-cancel">取消</button>
+          <button type="button" class="cs-btn sm primary" id="cs-op-go">开始无缝扩宽幅</button>
+        </div>
       </div>
     `, (modal, close) => {
-      $('#cs-modal-x', modal).onclick = close;
       $('#cs-op-cancel', modal).onclick = close;
-      modal.onclick = (e) => { if (e.target === modal) close(); };
       modal.querySelectorAll('[data-op-ratio]').forEach((btn) => {
         btn.onclick = () => {
           pickedRatio = String(btn.dataset.opRatio || '16:9');
