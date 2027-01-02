@@ -8894,6 +8894,14 @@ async function polishForStudio(ownerId,wf,input) {
             upscalerName: chosenUpscaler,
             prefix: `agentchat_up_${jobId}`,
           });
+          for (const node of Object.values(built.graph)) {
+            const type = node.class_type;
+            const field = type === 'UpscaleModelLoader' ? 'model_name'
+              : (type === 'LoraLoaderModelOnly' || type === 'LoraLoader') ? 'lora_name' : '';
+            if (field && node.inputs?.[field]) {
+              node.inputs[field] = liveModelName(env.objectInfo, type, field, node.inputs[field]);
+            }
+          }
           const check = validateWorkflowGraph(built.graph, { allowUntrusted: false, inventory: env.inventory });
           if (!check.valid || !check.executable) {
             throw new Error((check.errors || check.warnings || []).join('；') || '超分重绘工作流校验失败');
