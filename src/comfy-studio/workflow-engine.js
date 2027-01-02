@@ -2911,8 +2911,11 @@ export function buildImageTiledUpscaleFromCompiled(compiledGraph, {
   const scale = scaleMap[cleanTier];
   const baseW = Math.max(256, Number(srcWidth) || 1080);
   const baseH = Math.max(256, Number(srcHeight) || 1584);
-  const targetW = Math.max(64, Math.min(8192, Math.round((baseW * scale) / 16) * 16));
-  const targetH = Math.max(64, Math.min(8192, Math.round((baseH * scale) / 16) * 16));
+  const rawW = baseW * scale;
+  const rawH = baseH * scale;
+  const clampRatio = Math.min(1, 8192 / Math.max(rawW, rawH));
+  const targetW = Math.max(64, Math.round((rawW * clampRatio) / 16) * 16);
+  const targetH = Math.max(64, Math.round((rawH * clampRatio) / 16) * 16);
   const overlap = 128;
   const cols = targetW <= 1152 ? 1 : (targetW <= 2688 ? 3 : 5);
   const tileW = Math.min(targetW, Math.ceil((targetW + (cols - 1) * overlap) / cols / 16) * 16);
