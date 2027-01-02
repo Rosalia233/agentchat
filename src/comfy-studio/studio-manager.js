@@ -4497,18 +4497,35 @@ async function polishForStudio(ownerId,wf,input) {
       }
       const { loraMetaUpdates, ...workflowPatch } = (patchInput && typeof patchInput === 'object') ? patchInput : {};
       if (Array.isArray(loraMetaUpdates) && loraMetaUpdates.length) {
+        let wfLorasTouched = false;
         for (const item of loraMetaUpdates) {
           if (!item || !item.loraName) continue;
           const hasPos = typeof item.fixedPrompt === 'string';
           const hasNeg = typeof item.fixedNegative === 'string';
-          if (!hasPos && !hasNeg) continue;
+          const hasTrig = typeof item.triggerWords === 'string';
+          const hasAlias = typeof item.aliases === 'string';
+          if (!hasPos && !hasNeg && !hasTrig && !hasAlias) continue;
           updateLoraMeta({
             dataDir,
             loraName: item.loraName,
             ...(hasPos ? { fixedPrompt: item.fixedPrompt } : {}),
             ...(hasNeg ? { fixedNegative: item.fixedNegative } : {}),
+            ...(hasTrig ? { triggerWords: item.triggerWords } : {}),
+            ...(hasAlias ? { aliases: item.aliases } : {}),
           });
+          if ((hasTrig || hasAlias) && Array.isArray(wf?.loras)) {
+            const normTarget = String(item.loraName).replace(/\\/g, '/').toLowerCase();
+            for (const entry of wf.loras) {
+              if (!entry) continue;
+              if (String(entry.name || '').replace(/\\/g, '/').toLowerCase() === normTarget) {
+                if (hasTrig) entry.triggerWords = item.triggerWords;
+                if (hasAlias) entry.aliases = item.aliases;
+                wfLorasTouched = true;
+              }
+            }
+          }
         }
+        if (wfLorasTouched) saveWorkflows();
       }
       const hasWorkflowPatch = Object.keys(workflowPatch).length > 0;
       if (!hasWorkflowPatch) {

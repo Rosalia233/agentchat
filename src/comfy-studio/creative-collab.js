@@ -1074,8 +1074,10 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
       }
       const hasPos = typeof item.fixedPrompt === 'string';
       const hasNeg = typeof item.fixedNegative === 'string';
-      if (!hasPos && !hasNeg) {
-        ignored.push({ path: `loraMeta[${i}]`, reason: '至少提供 fixedPrompt 或 fixedNegative 字符串（传空字符串可清空）' });
+      const hasTrig = typeof item.triggerWords === 'string';
+      const hasAlias = typeof item.aliases === 'string';
+      if (!hasPos && !hasNeg && !hasTrig && !hasAlias) {
+        ignored.push({ path: `loraMeta[${i}]`, reason: '至少提供 fixedPrompt / fixedNegative / triggerWords / aliases 之一' });
         continue;
       }
       const resolved = resolveLocalLoraFilename(targetQuery, allKnownLoras);
@@ -1085,19 +1087,25 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
       }
       const nextFixed = hasPos ? trimStr(item.fixedPrompt, 4000) : undefined;
       const nextNeg = hasNeg ? trimStr(item.fixedNegative, 4000) : undefined;
+      const nextTrig = hasTrig ? trimStr(item.triggerWords, 1000) : undefined;
+      const nextAlias = hasAlias ? trimStr(item.aliases, 500) : undefined;
       const short = resolved.name.split('/').pop().replace(/\.safetensors$/i, '');
       updates.push({
         loraName: resolved.name,
         ...(hasPos ? { fixedPrompt: nextFixed } : {}),
         ...(hasNeg ? { fixedNegative: nextNeg } : {}),
+        ...(hasTrig ? { triggerWords: nextTrig } : {}),
+        ...(hasAlias ? { aliases: nextAlias } : {}),
       });
       const parts = [];
       if (hasPos) parts.push(nextFixed ? `正向「${nextFixed.slice(0, 44)}${nextFixed.length > 44 ? '…' : ''}」` : '清空正向');
       if (hasNeg) parts.push(nextNeg ? `负向「${nextNeg.slice(0, 44)}${nextNeg.length > 44 ? '…' : ''}」` : '清空负向');
+      if (hasTrig) parts.push(nextTrig ? `触发词「${nextTrig.slice(0, 44)}${nextTrig.length > 44 ? '…' : ''}」` : '清空触发词');
+      if (hasAlias) parts.push(nextAlias ? `别名「${nextAlias.slice(0, 44)}${nextAlias.length > 44 ? '…' : ''}」` : '清空别名');
       ops.push({
         type: 'update_lora_meta',
         risk: 'low',
-        text: `更新角色卡「${short}」固定微调：${parts.join('，')}`,
+        text: `更新角色卡「${short}」元信息：${parts.join('，')}`,
       });
     }
     if (updates.length) {
@@ -1245,6 +1253,6 @@ export const COMFY_ACTION_PROTOCOL = [
   '  2. **锁定 LoRA 链**：仅在用户明确点名改 LoRA/权重时才允许输出 `loras`（文件名须完全匹配清单）。',
   '  3. 需确认的改词/调参/出图须出 ```comfy-action``` 卡；未确认前切勿谎称已出图或已修改。',
   '  4. 多角色/多方案须出 `batchRun.items`（最多 8 项）。',
-  '  5. **写词铁律**：只用标准短 Danbooru 标签，严禁英文长句与自造词（遮胸 `covering own breasts, arm across chest, convenient arm`，解衣 `unbuttoned shirt, open collar, clothes pulled down, cleavage`）；全身最前加 `full body, wide shot, feet visible` 且负向加 `cropped legs, cut off feet, cowboy shot, upper body`；半身/特写严禁混入 `long legs` 等腿词；角色触发词不加权紧随构图词；解衣/换装时负向改压 `leotard, shirt, necktie, arms at sides`（勿写 `exposed breasts` 打架）；哑光肌配 `matte skin, anime skin, flat anime shading` + 负向 `oily/shiny/glossy skin`。',
-  '  6. 改图按原话重写 `positive`（勿把抱怨写进正向）；只要用户设定或修改某角色卡的常驻特征（如「表情性格应该是/以后默认带/固定提示词/身材气质」），**必须**同时输出 `loraMeta`（写入 `fixedPrompt`/`fixedNegative` 持久化，不可只写进单次 `positive`）；已存的固定词出图会自动注入，仅在用户明确说「不要带固定提示词」时在 `runWorkflow` 传 `skipFixedPrompt: true`；纯问答不出块。',
+  '  5. **写词铁律**：只用标准短 Danbooru 标签，严禁英文长句与自造词（遮胸 `covering own breasts, arm across chest, convenient arm`，解衣 `unbuttoned shirt, open collar, clothes pulled down, cleavage`）；全身最前加 `full body, wide shot, feet visible` 且负向加 `cropped legs, cut off feet, cowboy shot, upper body`；大远景/重背景/21:9/含大道具（如三角钢琴）把 `景别 + 核心大道具 + 场景` 放最前，**严禁写 `small person in distance`**（会多画一个小人，改用 `vast landscape, wide angle, far shot`）；半身/特写严禁混入 `long legs` 等腿词；角色触发词不加权紧随构图词；解衣/换装时负向改压 `leotard, shirt, necktie, arms at sides`（勿写 `exposed breasts` 打架）；哑光肌配 `matte skin, anime skin, flat anime shading` + 负向 `oily/shiny/glossy skin`。',
+  '  6. 改图按原话重写 `positive`（勿把抱怨写进正向）；只要用户设定或修改某角色卡的常驻特征，**必须**输出 `loraMeta`（支持 `fixedPrompt`/`fixedNegative`/`triggerWords`/`aliases`）：发现 Civitai 导入把校服等杂词混进 `triggerWords` 或宽泛别名（如「少女」）误触发串角时，**直接用 `loraMeta` 清理 `triggerWords`/`aliases` 治本**；已存固定词出图会自动注入，仅在用户要求跳过或大远景冲突时在 `runWorkflow` 传 `skipFixedPrompt: true`；纯问答不出块。',
 ].join('\n');

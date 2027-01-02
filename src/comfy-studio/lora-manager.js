@@ -1487,6 +1487,18 @@ export function composeCharacterPromptInjection(positive = '', {
   if (!addTriggers.length && !addFixed.length && !addAppearance.length) {
     return String(positive || '');
   }
+  // 远景/大场景/全景构图：绝不能把胸腰胯等近景固定词插在场景与大道具（如三角钢琴、镜面湖）前面抢占构图权重
+  const isWideScene = /\b(very wide shot|panoramic|scenery|vast landscape|wide angle|far shot|distant view|establishing shot)\b/i.test(String(positive || ''));
+  if (isWideScene) {
+    return [
+      ...leadFraming,
+      ...leadTriggers,
+      ...addTriggers,
+      ...parts.slice(splitIdx),
+      ...addFixed,
+      ...addAppearance,
+    ].filter(Boolean).join(', ');
+  }
   return [
     ...leadFraming,
     ...leadTriggers,
