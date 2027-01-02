@@ -10974,22 +10974,28 @@ async function polishForStudio(ownerId,wf,input) {
     };
   }
 
-  async function enqueueWideOutpaintJob(ownerId, wfId, { filename = '', prompt = '', negative = '' } = {}) {
+  async function enqueueWideOutpaintJob(ownerId, wfId, { filename = '', sourceFilePath = '', prompt = '', negative = '' } = {}) {
     const ownerOutDir = path.join(outputsRoot, safeOwnerSlug(ownerId));
     let cleanName = path.basename(String(filename || '').trim());
-    if (!cleanName || !SAFE_OUTPUT_NAME_RE.test(cleanName) || !fs.existsSync(path.join(ownerOutDir, cleanName))) {
-      const ownerJobs = jobs
-        .filter((j) => j && String(j.ownerId) === String(ownerId) && j.status === 'completed' && Array.isArray(j.outputs) && j.outputs.length)
-        .sort((a, b) => Number(b.finishedAt || b.createdAt || 0) - Number(a.finishedAt || a.createdAt || 0));
-      const picked = ownerJobs.find((j) => String(j.workflowId) === String(wfId) && j.outputs.some((o) => o?.kind === 'image' && o.filename))
-        || ownerJobs.find((j) => j.outputs.some((o) => o?.kind === 'image' && o.filename));
-      const imgOut = picked?.outputs?.slice().reverse().find((o) => o?.kind === 'image' && o.filename);
-      cleanName = imgOut?.filename ? path.basename(imgOut.filename) : '';
+    let srcReal = '';
+    if (sourceFilePath && fs.existsSync(sourceFilePath)) {
+      srcReal = fs.realpathSync(sourceFilePath);
+      if (!cleanName) cleanName = path.basename(srcReal);
+    } else {
+      if (!cleanName || !SAFE_OUTPUT_NAME_RE.test(cleanName) || !fs.existsSync(path.join(ownerOutDir, cleanName))) {
+        const ownerJobs = jobs
+          .filter((j) => j && String(j.ownerId) === String(ownerId) && j.status === 'completed' && Array.isArray(j.outputs) && j.outputs.length)
+          .sort((a, b) => Number(b.finishedAt || b.createdAt || 0) - Number(a.finishedAt || a.createdAt || 0));
+        const picked = ownerJobs.find((j) => String(j.workflowId) === String(wfId) && j.outputs.some((o) => o?.kind === 'image' && o.filename))
+          || ownerJobs.find((j) => j.outputs.some((o) => o?.kind === 'image' && o.filename));
+        const imgOut = picked?.outputs?.slice().reverse().find((o) => o?.kind === 'image' && o.filename);
+        cleanName = imgOut?.filename ? path.basename(imgOut.filename) : '';
+      }
+      if (!cleanName || !fs.existsSync(path.join(ownerOutDir, cleanName))) {
+        throw new Error('找不到可供扩宽幅的成品图，请先生成一张图或指定成品文件名');
+      }
+      srcReal = fs.realpathSync(path.join(ownerOutDir, cleanName));
     }
-    if (!cleanName || !fs.existsSync(path.join(ownerOutDir, cleanName))) {
-      throw new Error('找不到可供扩宽幅的成品图，请先生成一张图或指定成品文件名');
-    }
-    const srcReal = fs.realpathSync(path.join(ownerOutDir, cleanName));
     const env = await inspectEnvironment({ refreshObjectInfo: true });
     if (!env.health?.online) {
       if (config.comfyDir) {

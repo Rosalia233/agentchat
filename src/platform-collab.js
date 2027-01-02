@@ -20200,8 +20200,28 @@ export function createCollabRoutes({
   async function enqueueComfyRecordJobs(room, ownerId, liveWfId, record, confirmReqId) {
     if (record.runOverrides?.outpaint && typeof comfyStudio?.enqueueWideOutpaintJob === 'function') {
       const op = record.runOverrides.outpaint;
+      let sourceFilePath = '';
+      let resolvedName = String(op.filename || '').trim();
+      const threadMsgs = Array.isArray(room?.assistantThread?.messages) ? room.assistantThread.messages : [];
+      for (let i = threadMsgs.length - 1; i >= 0; i -= 1) {
+        const m = threadMsgs[i];
+        if (!m || m.type !== 'user' || !Array.isArray(m.attachments) || !m.attachments.length) continue;
+        const imgAtt = m.attachments.find((a) => a && a.id && (
+          /^image\//i.test(String(a.mime || '')) || /\.(png|jpe?g|webp)$/i.test(String(a.name || ''))
+        ) && (!resolvedName || String(a.name || '').trim() === resolvedName));
+        if (imgAtt) {
+          const p = attachmentPath(imgAtt.id);
+          if (fs.existsSync(p)) {
+            sourceFilePath = p;
+            if (!resolvedName) resolvedName = String(imgAtt.name || '').trim();
+            break;
+          }
+        }
+        if (!resolvedName) break; // only inherit attachment from the most recent user message with attachments
+      }
       const job = await comfyStudio.enqueueWideOutpaintJob(ownerId, liveWfId, {
-        filename: op.filename || '',
+        filename: resolvedName,
+        sourceFilePath,
         prompt: op.prompt || '',
         negative: op.negative || '',
       });
@@ -20209,7 +20229,7 @@ export function createCollabRoutes({
         record.jobId = job.id;
         record.jobIds = [job.id];
       }
-      return;
+      return { job, jobs: job ? [job] : [] };
     }
     const trashDiscardedAfterEnqueue = () => {
       if (Array.isArray(record.discardOutputs) && record.discardOutputs.length) {
