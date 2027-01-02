@@ -2925,12 +2925,17 @@ export function buildImageTiledUpscaleFromCompiled(compiledGraph, {
   const src = cloneGraph(compiledGraph || {});
   const g = {};
   const keepTypes = new Set([
-    'UNETLoader', 'UnetLoaderGGUF', 'CheckpointLoaderSimple', 'CLIPLoader', 'DualCLIPLoader', 'VAELoader',
+    'UNETLoader', 'UnetLoaderGGUF', 'UNETLoaderGGUF', 'CheckpointLoaderSimple',
+    'CLIPLoader', 'CLIPLoaderGGUF', 'DualCLIPLoader', 'DualCLIPLoaderGGUF', 'VAELoader',
     'LoraLoader', 'LoraLoaderModelOnly', 'ModelSamplingAuraFlow', 'ModelSamplingSD3', 'PatchModelAddDownscale',
   ]);
   for (const [nid, node] of Object.entries(src)) {
     if (keepTypes.has(node?.class_type)) g[nid] = node;
   }
+  const isFluxFill = Object.values(g).some((n) => (
+    /UNETLoader|UnetLoaderGGUF|UNETLoaderGGUF/i.test(String(n?.class_type || ''))
+    && /flux.*fill|fill.*flux/i.test(String(n?.inputs?.unet_name || ''))
+  ));
 
   let modelRef = null;
   let clipRef = null;
@@ -2971,7 +2976,7 @@ export function buildImageTiledUpscaleFromCompiled(compiledGraph, {
     if (ckpt) modelRef = [ckpt[0], 0];
   }
   if (!clipRef) {
-    const cl = Object.entries(g).find(([, n]) => n.class_type === 'CLIPLoader' || n.class_type === 'DualCLIPLoader');
+    const cl = Object.entries(g).find(([, n]) => n.class_type === 'CLIPLoader' || n.class_type === 'CLIPLoaderGGUF' || n.class_type === 'DualCLIPLoader' || n.class_type === 'DualCLIPLoaderGGUF');
     if (cl) clipRef = [cl[0], 0];
     else {
       const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple');
@@ -3071,12 +3076,17 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
   const src = cloneGraph(compiledGraph || {});
   const g = {};
   const keepTypes = new Set([
-    'UNETLoader', 'UnetLoaderGGUF', 'CheckpointLoaderSimple', 'CLIPLoader', 'DualCLIPLoader', 'VAELoader',
+    'UNETLoader', 'UnetLoaderGGUF', 'UNETLoaderGGUF', 'CheckpointLoaderSimple',
+    'CLIPLoader', 'CLIPLoaderGGUF', 'DualCLIPLoader', 'DualCLIPLoaderGGUF', 'VAELoader',
     'LoraLoader', 'LoraLoaderModelOnly', 'ModelSamplingAuraFlow', 'ModelSamplingSD3', 'PatchModelAddDownscale',
   ]);
   for (const [nid, node] of Object.entries(src)) {
     if (keepTypes.has(node?.class_type)) g[nid] = node;
   }
+  const isFluxFill = Object.values(g).some((n) => (
+    /UNETLoader|UnetLoaderGGUF|UNETLoaderGGUF/i.test(String(n?.class_type || ''))
+    && /flux.*fill|fill.*flux/i.test(String(n?.inputs?.unet_name || ''))
+  ));
 
   let modelRef = null;
   let clipRef = null;
@@ -3116,7 +3126,7 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
     if (ckpt) modelRef = [ckpt[0], 0];
   }
   if (!clipRef) {
-    const cl = Object.entries(g).find(([, n]) => n.class_type === 'CLIPLoader' || n.class_type === 'DualCLIPLoader');
+    const cl = Object.entries(g).find(([, n]) => n.class_type === 'CLIPLoader' || n.class_type === 'CLIPLoaderGGUF' || n.class_type === 'DualCLIPLoader' || n.class_type === 'DualCLIPLoaderGGUF');
     if (cl) clipRef = [cl[0], 0];
     else {
       const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple');
@@ -3147,23 +3157,58 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
     pass1ModelRef = [ddId, 0];
   }
 
-  const outpaintPos = srcPosText
-    ? `extreme wide shot, seamless continuous background extension, ${srcPosText}`
-    : 'extreme wide shot, seamless continuous anime background scenery, consistent lighting and atmosphere, natural horizon';
-  const posId = add('CLIPTextEncode', { clip: clipRef, text: outpaintPos }, '扩宽幅正向词');
-  const negId = add('CLIPTextEncode', { clip: clipRef, text: negText }, '扩宽幅防拼缝负向词');
-
   const loadId = add('LoadImage', { image: cleanImg }, '载入原图');
   let srcRef = [loadId, 0];
   if (preScale < 0.999) {
     const preId = add('ImageScale', { image: [loadId, 0], upscale_method: 'lanczos', width: baseW, height: baseH, crop: 'disabled' }, `显存安全预缩放 (${baseW}×${baseH})`);
     srcRef = [preId, 0];
   }
+  const effSeed = Number.isFinite(Number(seed)) && Number(seed) >= 0 ? Math.floor(Number(seed)) : Math.floor(Math.random() * 2147483647);
+
+  if (isFluxFill) {
+    // Official FLUX.1-Fill-dev 384-channel InpaintModelConditioning + FluxGuidance(30.0) outpaint graph
+    const padId = add('ImagePadForOutpaint', { image: srcRef, left: padX, top: padY, right: padX, bottom: padY, feathering: 64 }, `FLUX Fill 四周扩展 (${targetW}×${targetH})`);
+    const maskGrowId = add('GrowMask', { mask: [padId, 1], expand: 16, tapered_corners: true }, '边界自然衔接');
+    const fluxPosText = srcPosText
+      ? `detailed anime background art, clean anime lineart, seamless wide angle environment extension matching original artstyle and lighting, ${srcPosText}`
+      : 'detailed anime background art, clean anime lineart, seamless wide angle environment extension matching original artstyle and lighting';
+    const fPosId = add('CLIPTextEncode', { clip: clipRef, text: fluxPosText }, 'FLUX Fill 场景延展词');
+    const fGuidId = add('FluxGuidance', { conditioning: [fPosId, 0], guidance: 30.0 }, 'FluxGuidance (30.0)');
+    const fNegId = add('CLIPTextEncode', { clip: clipRef, text: '' }, '空负向 (FLUX Fill 标准)');
+    const imcId = add('InpaintModelConditioning', {
+      positive: [fGuidId, 0],
+      negative: [fNegId, 0],
+      vae: vaeRef,
+      pixels: [padId, 0],
+      mask: [maskGrowId, 0],
+      noise_mask: true,
+    }, 'FLUX Fill 384通道原图条件融合');
+    const sampId = add('KSampler', {
+      model: pass1ModelRef,
+      positive: [imcId, 0],
+      negative: [imcId, 1],
+      latent_image: [imcId, 2],
+      seed: effSeed,
+      steps: 20,
+      cfg: 1.0,
+      sampler_name: 'euler',
+      scheduler: 'simple',
+      denoise: 1.0,
+    }, 'FLUX.1-Fill 专业无缝扩图 (20步)');
+    const decId = add('VAEDecodeTiled', { samples: [sampId, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, 'VAE 解码');
+    add('SaveImage', { images: [decId, 0], filename_prefix: `${prefix}_fluxfill` }, `输出 FLUX Fill 宽幅 (${targetW}×${targetH})`);
+    return { graph: g, targetW, targetH, padX, padY, pass1SamplerId: sampId, pass2SamplerId: '', seed: effSeed, isFluxFill: true };
+  }
+
+  const outpaintPos = srcPosText
+    ? `extreme wide shot, seamless continuous background extension, ${srcPosText}`
+    : 'extreme wide shot, seamless continuous anime background scenery, consistent lighting and atmosphere, natural horizon';
+  const posId = add('CLIPTextEncode', { clip: clipRef, text: outpaintPos }, '扩宽幅正向词');
+  const negId = add('CLIPTextEncode', { clip: clipRef, text: negText }, '扩宽幅防拼缝负向词');
   const padId = add('ImagePadForOutpaint', { image: srcRef, left: padX, top: padY, right: padX, bottom: padY, feathering: Math.min(160, Math.max(96, feathering)) }, `四周羽化扩展 (${targetW}×${targetH})`);
   const maskGrowId = add('GrowMask', { mask: [padId, 1], expand: 16, tapered_corners: true }, '边界内侵消除硬缝');
   const enc1Id = add('VAEEncodeTiled', { pixels: [padId, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, '扩图 VAE 编码');
   const maskId = add('SetLatentNoiseMask', { samples: [enc1Id, 0], mask: [maskGrowId, 0] }, '锁定原图主体区域');
-  const effSeed = Number.isFinite(Number(seed)) && Number(seed) >= 0 ? Math.floor(Number(seed)) : Math.floor(Math.random() * 2147483647);
   const samp1Id = add('KSampler', {
     model: pass1ModelRef,
     positive: [posId, 0],
