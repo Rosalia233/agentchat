@@ -20202,22 +20202,13 @@ export function createCollabRoutes({
       const op = record.runOverrides.outpaint;
       let sourceFilePath = '';
       let resolvedName = String(op.filename || '').trim();
-      const threadMsgs = Array.isArray(room?.assistantThread?.messages) ? room.assistantThread.messages : [];
-      for (let i = threadMsgs.length - 1; i >= 0; i -= 1) {
-        const m = threadMsgs[i];
-        if (!m || m.type !== 'user' || !Array.isArray(m.attachments) || !m.attachments.length) continue;
-        const imgAtt = m.attachments.find((a) => a && a.id && (
-          /^image\//i.test(String(a.mime || '')) || /\.(png|jpe?g|webp)$/i.test(String(a.name || ''))
-        ) && (!resolvedName || String(a.name || '').trim() === resolvedName));
-        if (imgAtt) {
-          const p = attachmentPath(imgAtt.id);
-          if (fs.existsSync(p)) {
-            sourceFilePath = p;
-            if (!resolvedName) resolvedName = String(imgAtt.name || '').trim();
-            break;
-          }
+      const ownerThread = room?.assistantThreads?.[String(ownerId)] || room?.assistantThread || null;
+      const lastUp = ownerThread?.lastUploadedImage;
+      if (lastUp?.path && fs.existsSync(lastUp.path) && (Date.now() - Number(lastUp.at || 0)) < 30 * 60 * 1000) {
+        if (!resolvedName || resolvedName === lastUp.name || !/\.(png|jpe?g|webp)$/i.test(resolvedName)) {
+          sourceFilePath = lastUp.path;
+          resolvedName = lastUp.name || path.basename(lastUp.path);
         }
-        if (!resolvedName) break; // only inherit attachment from the most recent user message with attachments
       }
       const job = await comfyStudio.enqueueWideOutpaintJob(ownerId, liveWfId, {
         filename: resolvedName,
@@ -20838,6 +20829,18 @@ export function createCollabRoutes({
     let turnTempDir = '';
     const runtimeAttachments = preparedAttachments.map((item) => ({ ...item }));
     const imageAtts = runtimeAttachments.filter((a) => a.mime?.startsWith('image/'));
+    if (room.comfyStudioEnabled === true && imageAtts.length > 0) {
+      try {
+        const lastImg = imageAtts[imageAtts.length - 1];
+        const rawAttPath = lastImg?.id ? attachmentPath(lastImg.id) : '';
+        if (rawAttPath && fs.existsSync(rawAttPath)) {
+          const ext = path.extname(String(lastImg.name || '')).toLowerCase() || '.png';
+          const keepPath = path.join(attachmentDir, `creative_last_${String(room.id).replace(/[^a-zA-Z0-9_-]/g, '')}_${String(uidStr).replace(/[^a-zA-Z0-9_-]/g, '')}${ext}`);
+          fs.copyFileSync(rawAttPath, keepPath);
+          thread.lastUploadedImage = { path: keepPath, name: String(lastImg.name || ''), at: Date.now() };
+        }
+      } catch {}
+    }
     if (imageAtts.length) {
       const safeUid = uidStr.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'owner';
       turnTempDir = path.join(assistantInstanceTempDir, safeUid, turnId);

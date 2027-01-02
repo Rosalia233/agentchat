@@ -3159,9 +3159,11 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
     const preId = add('ImageScale', { image: [loadId, 0], upscale_method: 'lanczos', width: baseW, height: baseH, crop: 'disabled' }, `显存安全预缩放 (${baseW}×${baseH})`);
     srcRef = [preId, 0];
   }
-  const padId = add('ImagePadForOutpaint', { image: srcRef, left: padX, top: padY, right: padX, bottom: padY, feathering }, `四周羽化扩展 (${targetW}×${targetH})`);
+  const padId = add('ImagePadForOutpaint', { image: srcRef, left: padX, top: padY, right: padX, bottom: padY, feathering: Math.min(160, Math.max(96, feathering)) }, `四周羽化扩展 (${targetW}×${targetH})`);
+  const maskGrowId = add('GrowMask', { mask: [padId, 1], expand: 24, tapered_corners: true }, '边界内侵消除硬缝');
+  const maskSoftId = add('FeatherMask', { mask: [maskGrowId, 0], left: 64, top: 48, right: 64, bottom: 48 }, '柔和渐变过渡');
   const enc1Id = add('VAEEncodeTiled', { pixels: [padId, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, '扩图 VAE 编码');
-  const maskId = add('SetLatentNoiseMask', { samples: [enc1Id, 0], mask: [padId, 1] }, '锁定原图主体区域');
+  const maskId = add('SetLatentNoiseMask', { samples: [enc1Id, 0], mask: [maskSoftId, 0] }, '锁定原图主体区域');
   const effSeed = Number.isFinite(Number(seed)) && Number(seed) >= 0 ? Math.floor(Number(seed)) : Math.floor(Math.random() * 2147483647);
   const samp1Id = add('KSampler', {
     model: pass1ModelRef,
@@ -3169,7 +3171,7 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
     negative: [negId, 0],
     latent_image: [maskId, 0],
     seed: effSeed,
-    steps: 18,
+    steps: 20,
     cfg: 3.5,
     sampler_name: samplerName,
     scheduler,
@@ -3183,11 +3185,11 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
     negative: [negId, 0],
     latent_image: [enc2Id, 0],
     seed: (effSeed + 1) % 2147483647,
-    steps: 8,
+    steps: 10,
     cfg: 3.0,
     sampler_name: samplerName,
     scheduler,
-    denoise: 0.22,
+    denoise: 0.27,
   }, '二阶 · 全图去色差无缝融合');
   const dec2Id = add('VAEDecodeTiled', { samples: [samp2Id, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, '最终解码');
   add('SaveImage', { images: [dec2Id, 0], filename_prefix: `${prefix}_wide` }, `输出无缝宽幅 (${targetW}×${targetH})`);
