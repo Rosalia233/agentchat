@@ -278,8 +278,12 @@ test('2. 房间权限隔离与副指挥越权 403 拦截 + 队列排班', async 
     assert.equal(override.status, 200);
     assert.equal(override.data.collaborators[0].permissionMode, 'full');
     assert.equal((await call('PUT', `${roomPath}/collaborators`, 'friend_2', { userId: 'friend_2', permissionMode: null })).status, 403);
-    const pendingWrite = path.join(dataDir, 'collab', 'rooms.json.' + process.pid + '.tmp');
-    fs.mkdirSync(pendingWrite);
+    // Simulate a disk failure regardless of the per-write sequence in the temp filename.
+    const originalWrite = fs.writeFileSync;
+    fs.writeFileSync = function(file, ...args) {
+      if (String(file).startsWith(path.join(dataDir,'collab','rooms.json.'))) throw new Error('simulated write failure');
+      return originalWrite.call(this,file,...args);
+    };
     try {
       const failedCommon = await call('PUT', roomPath + '/collab-policy', 'host_1', { coDefaultPermissionMode: 'full' });
       assert.equal(failedCommon.status, 500);
@@ -289,7 +293,7 @@ test('2. 房间权限隔离与副指挥越权 403 拦截 + 队列排班', async 
       assert.equal(unchanged.data.room.coDefaultPermissionMode, 'readonly');
       assert.equal(unchanged.data.room.collaborators[0].permissionMode, 'full');
     } finally {
-      fs.rmdirSync(pendingWrite);
+      fs.writeFileSync = originalWrite;
     }
     const cleared = await call('PUT', `${roomPath}/collaborators`, 'host_1', { userId: 'friend_2', permissionMode: null });
     assert.equal(cleared.status, 200);

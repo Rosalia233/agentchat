@@ -1,5 +1,5 @@
-import { artOnly, captureArt, checkArt, readReviewImages, routeArtReviews } from './collab/art-delivery.js';
- import { createRoomScheduler } from './collab/room-scheduler.js';
+import { withArtReviewPrompt, isArtPlan, artOnly, captureArt, checkArt, readReviewImages, routeArtReviews } from './collab/art-delivery.js';
+import { createRoomScheduler } from './collab/room-scheduler.js';
 import { createLocalModelDiscovery, isLocalModelEndpoint } from './collab/local-model-discovery.js';
 import { createEphemeralExecutor } from './collab/ephemeral-local-llama.js';
 import { recoverAttempts } from './collab/attempt-leases.js';
@@ -7228,6 +7228,7 @@ export function createCollabRoutes({
       fs.renameSync(tmp, roomsFile);
       saved();
       saveRoomsFailCount = 0;
+      return true;
     } catch (err) {
       saveRoomsDirty = true;
       saveRoomsFailCount += 1;
@@ -11788,8 +11789,8 @@ export function createCollabRoutes({
     }
     const artBaseline = canUseTools && !enforceReadOnly && task && room.workspaceDir
        ? await captureArt(execCwd,task) : new Map();
-     let reviewFiles = [];
-     const cliBaseline = (canUseTools && execCwd && room.workspaceDir && fs.existsSync(execCwd))
+    let reviewFiles = [];
+    const cliBaseline = (canUseTools && execCwd && room.workspaceDir && fs.existsSync(execCwd))
       ? await checkpointManager.captureWorkspaceBaselineAsync(room, runId, execCwd)
       : null;
     const readGitHeadSafe = async (dir) => {
@@ -12003,6 +12004,26 @@ export function createCollabRoutes({
       const toolBlockedPeerFiles = (!enforceReadOnly && canUseTools && task && member.role !== 'reviewer' && hasActiveParallelPeers && !task.hostWideRepair)
         ? collectPeerDeclaredFiles(room.tasks || [], task.id, { activeBatchOnly: true })
         : [];
+      let reviewOptions = {};
+      if (task?.artReview) {
+        const writers = (room.tasks || []).filter(t => t.artHashes && !t.readOnly);
+        if (!enforceReadOnly || !['reviewer','supervisor'].includes(member.role) ||
+            !supportsCollabImages(member, apiBotObj) || writers.some(t => [t.assigneeId,t.artAuthorId].includes(member.id))) {
+          throw new Error('请指定支持看图且未参与出图的独立审查席。');
+        }
+        const originals = activeRuns.get(room.id)?.attachments || [];
+        const files = await readReviewImages(room.workspaceDir, writers, attachmentLimit - originals.reduce((n,f) => n + f.size, 0));
+        if (!files.length && (task.isReviewTask || !originals.some(f => f.mime?.startsWith('image/')))) throw new Error('缺少可核验的成品图片，请先生成或附图。');
+        if (files.length + originals.length > 6) throw new Error('参考图和成品合计超过 6 个附件，请分批审图。');
+        const prepared = prepareAttachments(files);
+        if (member.kind && !['apibot','http-openai'].includes(member.kind) && prepared.length) {
+          stageQueueAttachments(prepared);
+          reviewFiles = prepared;
+          reviewFiles = restoreGuidanceAttachments(prepared);
+        }
+        reviewOptions = { attachmentsOverride: [...originals, ...(reviewFiles.length ? reviewFiles : prepared)], allowTools: false };
+        userPrompt = withArtReviewPrompt(userPrompt, files);
+      }
       const res = await executeMember(room, member, `${systemPrompt}${readOnlyNotice}${restartNote}${scratchNote}`, userPrompt, {
         cwd: execCwd,
         signal,
@@ -12019,6 +12040,7 @@ export function createCollabRoutes({
         hardMaxSteps: 0, // 2026-12-22 放开步数上限：模型仍在执行就不按步数打断，交由用户判断（保留 maxTotalToolCalls / maxTaskTokens 成本护栏）
         nudgeEarly: Boolean(task && (task.complexity === 'simple' || task.size === 'small' || stepBudget <= 80)),
         ...loopTuning,
+        ...reviewOptions,
         feedbackFocus: Boolean(task?.assistantItem && !task.readOnly && !task.isReviewTask && !isReadOnlyAudit && !task.isTestOnly),
         ...(task && canUseTools ? { onTestEvent(event) {
           if (event.workspaceMayHaveChanged) {
@@ -12234,12 +12256,12 @@ export function createCollabRoutes({
         task.deliveryGateAdvisory = [];
       };
 
-      const art = await checkArt(execCwd,artBaseline);
-       if (artBaseline.size && shouldRunDeliveryGate) {
+      const art = await checkArt(execCwd, artBaseline);
+      const imagePlan = shouldRunDeliveryGate && isArtPlan({ ...task, changedFiles: [] });
+      if (shouldRunDeliveryGate && (artBaseline.size || imagePlan)) {
          // A declared image is not a receipt. Require actual bytes for an
          // image-only handoff even when the CLI reports a successful write.
-         const imagePlan = artOnly([{...task,artHashes:{pending:true}}]);
-         if (imagePlan && (art.invalid.length || !art.fresh.length) && !task.isRework) {
+         if (imagePlan && (art.invalid.length || !art.fresh.length)) {
            const error = new Error('未核实本轮图片交付，请生成有效的新图片后重试：' +
              (art.invalid.length ? art.invalid : [...artBaseline.keys()]).join('、'));
            error.collabDeliveryGateFailed = true;
@@ -12248,7 +12270,8 @@ export function createCollabRoutes({
            throw error;
          }
          if (art.fresh.length) {
-           task.artHashes = {...task.artHashes,...art.hashes};
+           task.artHashes = art.hashes;
+           task.artAuthorId = member.id;
            task.changedFiles = [...new Set([...(task.changedFiles || []),...art.fresh])];
          }
        }
@@ -12381,7 +12404,7 @@ export function createCollabRoutes({
               : (Array.isArray(task?.changedFiles) ? task.changedFiles.slice(prevChangedCount) : []),
           )];
       for (const file of art.fresh) if (!attemptChangedFiles.includes(file)) attemptChangedFiles.push(file);
-       const noOpCheck = evaluateWritableWorkerNoOp({
+      const noOpCheck = evaluateWritableWorkerNoOp({
         member,
         task,
         enforceReadOnly,
@@ -12467,6 +12490,7 @@ export function createCollabRoutes({
         try { cleanupStrayWorkspaceTempFiles(execCwd, cliBaseline.files); } catch {}
       }
       try { await commitCliBaseline(); } catch {}
+      if (reviewFiles.length) removeAttachments(reviewFiles);
       if (task) {
         task.runId = String(runId || task.runId || '');
         task.workspaceDir = canonicalizeDirPath(room.workspaceDir || '');
@@ -14192,6 +14216,7 @@ export function createCollabRoutes({
 
     const lead = effectiveMembers.find((m) => m.role === 'lead') || effectiveMembers[0];
     const reviewers = effectiveMembers.filter((m) => (m.role === 'reviewer' || m.role === 'supervisor') && m.id !== lead.id);
+    const artReviewers = reviewers.filter(m => supportsCollabImages(m, lastDiscovered?.apiBots?.find(b => b.id === m.botId)));
     const supervisors = reviewers;
     const workers = effectiveMembers.filter((m) => m.id !== lead.id && m.role !== 'reviewer' && m.role !== 'supervisor');
     const allDoers = workers.length ? workers : (effectiveMembers.length > 1 ? effectiveMembers.filter((m) => m.id !== lead.id && m.role !== 'supervisor') : [lead]);
@@ -15869,6 +15894,7 @@ export function createCollabRoutes({
           status: 'done',
         });
       }
+      routeArtReviews(plannedTasks, artReviewers);
       const taskGroups = groupPlannedTasksForExecution(plannedTasks, members, Date.now());
       serialFeedbackBatch = taskGroups.length === 1 && plannedTasks.every(t=>t.assistantItem);
       const remainingCount = plannedTasks.filter((t) => t.status !== 'done').length;
@@ -15893,7 +15919,8 @@ export function createCollabRoutes({
         : null;
       try {
         const MAX_PARALLEL_LANES = 4;
-        const groupList = [...taskGroups.values()];
+        const reviewLane = taskGroups.flat().filter(e => e.task.artReview);
+        const groupList = taskGroups.map(g => g.filter(e => !e.task.artReview)).filter(g => g.length);
         const runGroupLane = async (group) => {
           const hasPendingTask = Array.isArray(group) && group.some(({ task }) => task && task.status !== 'done');
           if (hasPendingTask) phaseTelemetry.startLane();
@@ -16008,7 +16035,7 @@ export function createCollabRoutes({
                     userPrompt: usr,
                     runId,
                     signal: execSignal,
-                    backups,
+                    backups: task.artReview ? [] : backups,
                     runUsageCollector,
                     writeGuard: runWriteGuard,
                     planScopeGuard: runPlanScopeGuard,
@@ -16017,7 +16044,7 @@ export function createCollabRoutes({
                     feedbackWorkers: allDoers,
                     onSpinAlert: () => { runSupervisorCheck('防空转异常预警', { force: true }).catch(() => {}); },
                     readOnly: Boolean(task.readOnly),
-                    allowTools: noToolsTask ? false : true,
+                    allowTools: !task.artReview && !noToolsTask,
                     sessionPolicy: taskSessionPolicy,
                   });
                 } catch (execErr) {
@@ -16079,6 +16106,7 @@ export function createCollabRoutes({
         }));
         const failure = outcomes.find((outcome) => outcome?.status === 'rejected');
         if (failure && !signal.aborted) throw failure.reason;
+        if (reviewLane.length && !signal.aborted) await runGroupLane(reviewLane);
       } finally {
         if (supTicker) clearInterval(supTicker);
         phaseTelemetry.endPhase('execute');
@@ -16501,7 +16529,7 @@ export function createCollabRoutes({
     };
     const recordHostVerify = async (label = '主机全量测试门禁') => {
       const commands = [...new Set([...requiredTests, ...(room.tasks || []).flatMap(t => t.requiredTests || [])])];
-       if (artOnly(room.tasks,commands)) return {executed:false,reason:'图片交付走独立读图验收'};
+      if (artOnly(room.tasks,commands)) return {executed:false,reason:'图片交付走独立读图验收'};
       // Keep each required command bound to its own observed exit code, under one shared deadline.
       const targeted = commands.filter(c => resolveHostNodeTestArgs(room.workspaceDir, c));
       if (!targeted.length) return runHostCheck(label, commands, 45000);
@@ -17068,9 +17096,22 @@ export function createCollabRoutes({
         status: 'error',
       });
     }
+    const visualReview = artOnly(taskOutputs.map(o => o.task), extractRequiredTestsFromPrompt(prompt));
+    const independent = artReviewers.filter(m => !taskOutputs.some(o =>
+      !o.task?.readOnly && [o.member?.id, o.task?.artAuthorId, o.task?.assigneeId].includes(m.id)));
+    if (visualReview && room.enableReview && !run.blocked && !signal.aborted) {
+      skipReviewByPlan = !independent.length;
+      if (!independent.length) {
+        run.blocked = run.failed = true;
+        run.reviewPassed = false;
+        const reason = '缺少支持看图的独立审查席，请添加成员后重新验收。';
+        run.reviewVerdict = { passed:false, blocked:true, verdict:'BLOCKED', reason };
+        pushRoomMessage(room, {type:'system', senderName:'审查调度', text:reason, status:'error'});
+      }
+    }
     if (room.enableReview && !skipReviewByPlan && !signal.aborted && taskOutputs.length > 0 && (reviewers.length > 0 || effectiveMembers.length > 1)) {
       reviewAttempted = true;
-      const primaryReviewer = reviewers[0] || lead;
+      const primaryReviewer = visualReview ? independent[0] : reviewers[0] || lead;
       const primaryReviewerBot = primaryReviewer?.kind === 'apibot'
         ? (lastDiscovered?.apiBots || []).find((b) => b.id === primaryReviewer.botId)
         : null;
@@ -17244,7 +17285,7 @@ export function createCollabRoutes({
       }
       for (let revRound = 0; revRound <= MAX_REVIEW_REWORK_ROUNDS && effectiveInitialReviewMode !== 'skip' && !run.blocked; revRound += 1) {
         if (signal.aborted) break;
-        const rawReviewPool = [
+        const rawReviewPool = visualReview ? independent : [
           primaryReviewer,
           ...backups,
           ...(lead && lead.id !== primaryReviewer?.id ? [lead] : []),
@@ -17340,7 +17381,7 @@ export function createCollabRoutes({
               revRound,
             })
           : { eligible: false, reason: isDiffOnlyAudit ? 'diff-only' : (isExecProbe ? 'exec-probe' : 're-review'), changedFiles: [], totalChangedLines: 0, diffStat: '', diffSnippet: '' };
-        const isLightFastReview = !isDiffOnlyAudit && !isExecProbe && fastReviewCtx.eligible === true;
+        const isLightFastReview = !visualReview && !isDiffOnlyAudit && !isExecProbe && fastReviewCtx.eligible === true;
         emitEvent(room.id, 'phase', {
           phase: 'review',
           label: isDeepEscalate
@@ -17394,7 +17435,7 @@ export function createCollabRoutes({
           isDiffOnlyAudit,
           isReReview,
           isDeepEscalate,
-          ...(isStrictPlanMode || isDiffOnlyAudit ? { readOnly: true } : {}),
+          ...(visualReview ? { artReview:true, readOnly:true } : isStrictPlanMode || isDiffOnlyAudit ? { readOnly:true } : {}),
           status: 'pending',
           output: '',
         };
@@ -17431,7 +17472,9 @@ export function createCollabRoutes({
         const hostGreenCalibrationRule = (roundTestGate?.status === 'passed' && latestHostVerify?.executed && latestHostVerify.exitCode === 0 && !latestHostVerify.timedOut)
           ? '【宿主实测全绿校准】当前宿主测试已全绿通过（exit=0）。严禁因主观风格偏好、未在 SPEC 要求的假设性边界或纯吹毛求疵打回返工；仅当发现可复现的真实缺陷（必须指明具体文件、行号与失败路径/违反的 SPEC 条款）时才可判 `VERDICT: REWORK`，否则应直接给出 `VERDICT: PASS`。'
           : '';
-        const revSys = [
+        const revSys = visualReview
+          ? '你是独立审图员。只读对照本轮原图和验收要求，逐张说明可见证据。不得以文件名、执行者自评或代码测试代替看图。按约定的审查格式返回 PASS、REWORK 或 BLOCKED。看不到图必须 BLOCKED。'
+          : [
           ...(numberedOutputs.length ? ["对每项反馈单独列一行，格式为 #编号 已通过 或 #编号 需返工，说明实测证据或缺陷。编号为 " + numberedOutputs.map(o => feedbackNumber(o.task)).join("、")] : []),
           `你是务实严格的质量审查官「${reviewer.name}」。`,
           '首行单列：`VERDICT: PASS`、`VERDICT: REWORK` 或 `VERDICT: BLOCKED`（后附说明）。',
@@ -17568,7 +17611,7 @@ export function createCollabRoutes({
             `【本轮用户原目标（唯一验收基准）】\n${prompt}`,
             guidanceNotesBlock,
             executionLedger,
-            relatedRepoTestsBlock,
+            visualReview ? '' : relatedRepoTestsBlock,
             diskEvidence,
             probeContextBlock,
             diffOnlyAuditBlock,
@@ -17626,8 +17669,8 @@ export function createCollabRoutes({
           try {
             outText = await runMemberTask({
               room, member: cappedRevMember, task: targetTask, systemPrompt: revSys, userPrompt: revUsr,
-              runId, signal: revSignal, backups, runUsageCollector,
-              allowTools: !isDiffOnlyAudit,
+              runId, signal: revSignal, backups: visualReview ? [] : backups, runUsageCollector,
+              allowTools: !visualReview && !isDiffOnlyAudit,
               readOnly: Boolean(forceReadOnly || isStrictPlanMode || isDiffOnlyAudit),
               effortOverride: isDeepEscalate ? 'xhigh' : '',
               submitTool: isDiffOnlyAudit ? null : { ...SUBMIT_REVIEW_TOOL_SPEC, validate: (obj) => validateReviewPayload(obj, { requireVerifiedChecks: true }) },
@@ -17745,7 +17788,7 @@ export function createCollabRoutes({
           }
         }
 
-        if (reviewerCrashed && room.disableAutoFailover !== true && !run.quotaExhausted && !run.envBlocked && !isCollabEnvBlockedText(reviewText)) {
+        if (!visualReview && reviewerCrashed && room.disableAutoFailover !== true && !run.quotaExhausted && !run.envBlocked && !isCollabEnvBlockedText(reviewText)) {
           const fallbackPool = [
             ...backups.filter((b) => b.id !== roundReviewer.id && b.enabled !== false),
             ...(lead && lead.id !== roundReviewer.id && lead.enabled !== false ? [lead] : []),
@@ -17808,6 +17851,17 @@ export function createCollabRoutes({
         }
 
         const verdict = parseReviewVerdictWithDiagnostics(reviewText);
+        if (visualReview && verdict.passed) {
+          try {
+            const verified = await readReviewImages(room.workspaceDir, taskOutputs.map(o => o.task), attachmentLimit);
+            if (!verified.length) throw new Error('缺少成品');
+          } catch (error) {
+            verdict.passed = false;
+            verdict.verdict = 'BLOCKED';
+            verdict.reason = error.message;
+            run.blocked = run.failed = true;
+          }
+        }
         applyReviewVerdictRespectingBlocked(run, {
           passed: verdict.passed === true,
           envBlocked: Boolean(verdict.envBlocked),
@@ -19599,7 +19653,9 @@ export function createCollabRoutes({
       qItem.localExecution = Boolean(localExecution);
       const undo = stageQueueAttachments(attachments);
       room.commandQueue.push(qItem);
-      try { saveRooms(); } catch (error) {
+      try {
+        if (!flushRoomsSync()) throw new Error("队列保存失败");
+      } catch (error) {
         room.commandQueue.pop();
         undo();
         throw error;
@@ -21164,7 +21220,7 @@ export function createCollabRoutes({
     if ((room.collaborators || []).length > 0 || room.groupId) {
       syncRoomToRelayNow(room).catch(() => {});
     }
-    if (Array.isArray(room.commandQueue) && room.commandQueue.length && room.pauseCoCommanders !== true && !room.pausedRun && !activeRuns.has(room.id)) {
+    if (Array.isArray(room.commandQueue) && room.commandQueue.length && (room.pauseCoCommanders !== true || room.commandQueue[0]?.role === 'owner') && !room.pausedRun && !activeRuns.has(room.id)) {
       const next = room.commandQueue[0];
       let attachments;
       try { attachments = restoreGuidanceAttachments(next?.attachments); }
@@ -21234,7 +21290,10 @@ export function createCollabRoutes({
 
     room.commandQueue.splice(idx, 1);
     if (act === 'cancel') {
-      saveRooms();
+      if (!flushRoomsSync()) {
+        room.commandQueue.splice(idx, 0, item);
+        return { status:500, body:{ok:false,error:'取消未保存，请检查本机存储空间。'} };
+      }
       removeAttachments(item.attachments);
       emitEvent(room.id, 'queue-update', { roomId: room.id, commandQueue: room.commandQueue });
       syncRoomToRelayNow(room).catch(() => {});
@@ -26490,7 +26549,7 @@ export function createCollabRoutes({
         }
         room.collaborators[index] = updated;
         try {
-          saveRooms();
+          if (!flushRoomsSync()) throw new Error('无法保存权限');
         } catch {
           room.collaborators[index] = col;
           json(res, 500, { ok: false, error: '保存副指挥权限失败' });
@@ -26543,7 +26602,7 @@ export function createCollabRoutes({
         room.defaultCoCommanderDailyLimit = nextDefaultLimit;
       }
       try {
-        saveRooms();
+        if (!flushRoomsSync()) throw new Error('无法保存权限');
       } catch {
         for (const field of fields) delete room[field];
         Object.assign(room, previous);

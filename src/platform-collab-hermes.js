@@ -1,3 +1,4 @@
+import { allowPlanAsset } from './collab/art-delivery.js';
 /**
  * Hermes-inspired capabilities for AgentChat Collab Studio (platform-collab-hermes.js):
  * 1. Safety Checkpoints & /rollback
@@ -578,7 +579,7 @@ export function createCheckpointManager(collabDir) {
     return withRepoBaselineLock(`checkpoint:${room.id}`, () => writeCheckpointDiff(room, runId, baseline, options));
   }
 
-  async function writeCheckpointDiff(room, runId, baseline, { revertUnauthorized = false }) {
+  async function writeCheckpointDiff(room, runId, baseline, { revertUnauthorized = false, planAssets = false }) {
     const reverted = [];
     const changedFiles = [];
     let recorded = 0;
@@ -628,7 +629,7 @@ export function createCheckpointManager(collabDir) {
             }
           }
           // Newly created file
-          if (revertUnauthorized) {
+          if (revertUnauthorized && !(planAssets && await allowPlanAsset(baseline.rootReal, relNorm))) {
             try {
               await backupRevertedTarget(relNorm, absTarget);
               await fs.promises.unlink(absTarget);
@@ -646,7 +647,7 @@ export function createCheckpointManager(collabDir) {
           // Modified existing file
           const preName = baseline.backups.get(relNorm);
           const prePath = preName ? path.join(baseline.baselineDir, preName) : '';
-          if (revertUnauthorized) {
+          if (revertUnauthorized && !(planAssets && await allowPlanAsset(baseline.rootReal, relNorm))) {
             if (prePath && await pathPresent(prePath)) {
               try {
                 await backupRevertedTarget(relNorm, absTarget);
