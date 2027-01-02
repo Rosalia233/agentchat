@@ -3217,12 +3217,26 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
   const effSeed = Number.isFinite(Number(seed)) && Number(seed) >= 0 ? Math.floor(Number(seed)) : Math.floor(Math.random() * 2147483647);
 
   if (isFluxFill) {
-    // Official FLUX.1-Fill-dev 384-channel InpaintModelConditioning + FluxGuidance(30.0) outpaint graph
-    const padId = add('ImagePadForOutpaint', { image: srcRef, left: padX, top: padY, right: padX, bottom: padY, feathering: 64 }, `FLUX Fill 四周扩展 (${targetW}×${targetH})`);
-    const maskGrowId = add('GrowMask', { mask: [padId, 1], expand: 16, tapered_corners: true }, '边界自然衔接');
+    // Official FLUX.1-Fill-dev 384-channel InpaintModelConditioning + FluxGuidance(30.0) outpaint graph:
+    // - Cap working input to <=1152px long edge for 3-4x faster execution (~2-3 min on 11GB GPUs)
+    // - Use binary mask (feathering=0) WITHOUT DifferentialDiffusion so grey pad never leaks as hazy fog!
+    const fluxPreScale = Math.min(1, 1152 / Math.max(rawW, rawH));
+    const fBaseW = Math.max(256, Math.round((rawW * fluxPreScale) / 16) * 16);
+    const fBaseH = Math.max(256, Math.round((rawH * fluxPreScale) / 16) * 16);
+    const fPadX = Math.max(192, Math.min(384, Math.round((fBaseW * 0.30) / 16) * 16));
+    const fPadY = Math.max(32, Math.min(80, Math.round((fBaseH * 0.06) / 16) * 16));
+    const fTargetW = fBaseW + fPadX * 2;
+    const fTargetH = fBaseH + fPadY * 2;
+    let fluxSrcRef = [loadId, 0];
+    if (fluxPreScale < 0.999) {
+      const fPreId = add('ImageScale', { image: [loadId, 0], upscale_method: 'lanczos', width: fBaseW, height: fBaseH, crop: 'disabled' }, `FLUX Fill 提速预缩放 (${fBaseW}×${fBaseH})`);
+      fluxSrcRef = [fPreId, 0];
+    }
+    const padId = add('ImagePadForOutpaint', { image: fluxSrcRef, left: fPadX, top: fPadY, right: fPadX, bottom: fPadY, feathering: 0 }, `FLUX Fill 清晰无雾扩展 (${fTargetW}×${fTargetH})`);
+    const maskGrowId = add('GrowMask', { mask: [padId, 1], expand: 8, tapered_corners: true }, '微幅内侵自然衔接');
     const fluxPosText = srcPosText
-      ? `detailed anime background art, clean anime lineart, seamless wide angle environment extension matching original artstyle and lighting, ${srcPosText}`
-      : 'detailed anime background art, clean anime lineart, seamless wide angle environment extension matching original artstyle and lighting';
+      ? `crisp high contrast anime illustration, sharp focus, vivid clear colors, no haze, no fog, seamless wide angle environment extension matching original artstyle and lighting, ${srcPosText}`
+      : 'crisp high contrast anime illustration, sharp focus, vivid clear colors, no haze, no fog, seamless wide angle environment extension matching original artstyle and lighting';
     const fPosId = add('CLIPTextEncode', { clip: clipRef, text: fluxPosText }, 'FLUX Fill 场景延展词');
     const fGuidId = add('FluxGuidance', { conditioning: [fPosId, 0], guidance: 30.0 }, 'FluxGuidance (30.0)');
     const fNegId = add('CLIPTextEncode', { clip: clipRef, text: '' }, '空负向 (FLUX Fill 标准)');
@@ -3235,20 +3249,20 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
       noise_mask: true,
     }, 'FLUX Fill 384通道原图条件融合');
     const sampId = add('KSampler', {
-      model: pass1ModelRef,
+      model: modelRef,
       positive: [imcId, 0],
       negative: [imcId, 1],
       latent_image: [imcId, 2],
       seed: effSeed,
-      steps: 20,
+      steps: 24,
       cfg: 1.0,
       sampler_name: 'euler',
       scheduler: 'simple',
       denoise: 1.0,
-    }, 'FLUX.1-Fill 专业无缝扩图 (20步)');
+    }, 'FLUX.1-Fill 专业清晰扩图 (24步)');
     const decId = add('VAEDecodeTiled', { samples: [sampId, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, 'VAE 解码');
-    add('SaveImage', { images: [decId, 0], filename_prefix: `${prefix}_fluxfill` }, `输出 FLUX Fill 宽幅 (${targetW}×${targetH})`);
-    return { graph: g, targetW, targetH, padX, padY, pass1SamplerId: sampId, pass2SamplerId: '', seed: effSeed, isFluxFill: true };
+    add('SaveImage', { images: [decId, 0], filename_prefix: `${prefix}_fluxfill` }, `输出 FLUX Fill 宽幅 (${fTargetW}×${fTargetH})`);
+    return { graph: g, targetW: fTargetW, targetH: fTargetH, padX: fPadX, padY: fPadY, pass1SamplerId: sampId, pass2SamplerId: '', seed: effSeed, isFluxFill: true };
   }
 
   const outpaintPos = srcPosText
