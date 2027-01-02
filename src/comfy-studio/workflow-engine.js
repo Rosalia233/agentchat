@@ -2938,7 +2938,20 @@ export function buildImageTiledUpscaleFromCompiled(compiledGraph, {
   let negText = 'worst quality, low quality, blurry, watermark, signature, text, bad anatomy';
   for (const node of Object.values(src)) {
     if (node?.class_type === 'KSampler' && Array.isArray(node.inputs?.model)) {
-      modelRef = node.inputs.model;
+      let ref = node.inputs.model;
+      let guard = 0;
+      while (Array.isArray(ref) && !g[String(ref[0])] && guard++ < 16) {
+        const upstream = src[String(ref[0])];
+        if (upstream && Array.isArray(upstream.inputs?.model)) {
+          ref = upstream.inputs.model;
+        } else {
+          ref = null;
+          break;
+        }
+      }
+      if (Array.isArray(ref) && g[String(ref[0])]) {
+        modelRef = ref;
+      }
       if (Array.isArray(node.inputs?.negative)) {
         const negNode = src[String(node.inputs.negative[0])];
         if (negNode?.class_type === 'CLIPTextEncode' && typeof negNode.inputs?.text === 'string') {
