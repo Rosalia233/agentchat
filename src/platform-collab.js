@@ -20384,7 +20384,7 @@ export function createCollabRoutes({
       reviewRequest ? `用户原始要求：「${reviewRequest}」` : '',
       activeCharLine,
       '逐项核对：①角色是否正确（发色/瞳色/角或耳/服装；若多出陌生角色或串角，先对照上方「本次实际激活角色卡」排查是否有无关角色卡被宽泛别名/常驻误触，直接通过 loraMeta 修正别名或关闭误触卡，不要只盲目补 1girl）②姿势、构图、视角是否符合要求（第一人称要求时是否画成角色抱自己）③手指脚趾数量、关节、有无多余或缺失肢体、悬空的手 ④皮肤是否油亮或写实、脚背是否粗糙 ⑤该穿丝袜时是否穿着、是否为厚白质感 ⑥是否只画了半身而要求全身。',
-      '没有问题就一句话确认。有问题则简述看到了什么，然后【重新写一份精简干净的完整 positive】（不是在旧提示词上打补丁）：以「用户原始要求」为唯一锚点，严格按「景别构图 → 角色触发词(不加权) → 核心外观/微调 → 姿势表情 → 背景光影」组织标准 Danbooru 短标签，每个概念只写 1~2 个高命中词；严禁文学长句、自相矛盾的布料描述（如不透明却透出轮廓）和同义词堆砌；不要继承旧提示词里堆叠的加权词。全身需求把 full body, wide shot, feet visible 放最开头，负向补 cropped legs, cut off feet, cowboy shot, upper body。按创作工作流协议输出 comfy-action 修正块（需要重新出图验证时加 "runWorkflow": true）。不要在文字里问「要不要改」——卡片本身就是让用户确认的。',
+      '没有问题就一句话确认。有问题则先做【跨层根因诊断】（不要只盯着提示词打补丁：同步排查 ①是否被近景身体/肌肤 LoRA 或过高角色权重拉近构图、②是否有无关角色卡被别名误触、③分辨率高度是否过矮导致细节挤爆），再输出精简干净的完整 `positive` 与必要的 `loras` / `loraMeta` / 尺寸修正。按创作工作流协议输出 comfy-action 修正块（需要重新出图验证时加 "runWorkflow": true）。不要在文字里问「要不要改」——卡片本身就是让用户确认的。',
     ].filter(Boolean).join('\n');
     let parsedAtts = [];
     try { parsedAtts = prepareAttachments([{ name: att.name, data: att.data }]); }

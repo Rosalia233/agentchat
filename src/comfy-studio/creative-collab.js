@@ -592,7 +592,7 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
   const rawLoraOpsAll = Array.isArray(p.loras) ? p.loras : (Array.isArray(p.loraOps) ? p.loraOps : null);
   // LoRA 锁：用户常规改画面时默认锁定 LoRA 栈防误改；当用户点名调 LoRA/权重/查原因/串角，或处于看图复盘（需机主确认卡片）时放行。
   const isSystemReviewPrompt = /^【(?:出图|批量出图)看图检查】/.test(String(userText || '').trim());
-  const LORA_INTENT_RE = /(?:(?:挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低|改|调整)[^，。！？\n]{0,8}(?:lora|角色卡|画风卡|权重)|(?:lora|角色卡|画风卡)[^，。！？\n]{0,8}(?:权重|挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低)|(?:调高|调低)(?:到|至)?\s*\d+(?:\.\d+)?|(?:权重|\bstrength\b)|(?:串角|串脸|脸崩|画歪|歪了|歪的|歪得|画风不对|不像本人|像别人|常驻|触发词|别名|误触|查原因))/i;
+  const LORA_INTENT_RE = /(?:(?:挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低|改|调整)[^，。！？\n]{0,8}(?:lora|角色卡|画风卡|权重)|(?:lora|角色卡|画风卡)[^，。！？\n]{0,8}(?:权重|挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低)|(?:调高|调低)(?:到|至)?\s*\d+(?:\.\d+)?|(?:权重|\bstrength\b)|(?:串角|串脸|脸崩|画歪|歪了|歪的|歪得|画风不对|不像本人|像别人|常驻|触发词|别名|误触|查原因|超广角|广角|大远景|远景|拉远|重背景|大场景|风景|镜头太近|拉不远))/i;
   const mentionsLora = isSystemReviewPrompt || LORA_INTENT_RE.test(String(userText || ''));
   const rawLoraOps = (rawLoraOpsAll && rawLoraOpsAll.length && !mentionsLora) ? null : rawLoraOpsAll;
   if (rawLoraOpsAll && rawLoraOpsAll.length && !mentionsLora) {
@@ -921,7 +921,7 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
 
   // 5. run_workflow (HIGH RISK -> ALWAYS require confirmation, never auto-execute GPU)
   const SKIP_FIXED_PROMPT_RE = /(?:不(?:要|用)?(?:带|加|用|拼|套|启用)|跳过|去掉|忽略|关掉|不用|别(?:带|加|用|拼|套))[^，。！？\n]{0,8}(?:固定(?:正向|负向|微调)?(?:提示词|词|prompt)|pinned\s*prompt)|\bskip[_\s-]?fixed[_\s-]?prompt\b/i;
-  const userSkipFixed = SKIP_FIXED_PROMPT_RE.test(String(userText || ''));
+  const userSkipFixed = SKIP_FIXED_PROMPT_RE.test(String(userText || '')) || p.skipFixedPrompt === true || p.params?.skipFixedPrompt === true;
   if (p.runWorkflow === true || (p.runWorkflow && typeof p.runWorkflow === 'object')) {
     hasRun = true;
     const rawOv = typeof p.runWorkflow === 'object' ? p.runWorkflow : {};
@@ -1277,6 +1277,6 @@ export const COMFY_ACTION_PROTOCOL = [
   '  2. **锁定 LoRA 链**：仅在用户明确点名改 LoRA/权重时才允许输出 `loras`（文件名须完全匹配清单）。',
   '  3. 需确认的改词/调参/出图须出 ```comfy-action``` 卡；未确认前切勿谎称已出图或已修改。',
   '  4. 多角色/多方案须出 `batchRun.items`（最多 8 项）。',
-  '  5. **写词铁律**：只用标准短 Danbooru 标签，严禁英文长句与自造词；全身最前加 `full body, wide shot, feet visible`（负向加 `cropped legs, cut off feet, cowboy shot, upper body`）；大远景/21:9/含大道具把 `景别 + 大道具 + 场景` 放最前，**禁写 `small person in distance`**（会多画小人，改 `vast landscape, wide angle, far shot`）；半身/特写禁混腿词；触发词不加权紧随构图词；解衣/换装负向压 `leotard, shirt, necktie, arms at sides`；哑光肌配 `matte skin, anime skin, flat anime shading`。',
-  '  6. 改图按原话重写 `positive`；你拥有完整 `loraMeta` 自修权（`fixedPrompt/fixedNegative/triggerWords/aliases/appearance/suppressAliases/category/activationMode/recommendedStrength/notes`）及 `params` 的 `upscaleTier/thirdPassEnabled/easyCacheEnabled`；发现触发词混杂衣词、宽泛别名误触串角或误设 `always` 时直接用 `loraMeta` 治本；大远景冲突或用户要求跳过固定词时 `runWorkflow` 传 `skipFixedPrompt: true`；纯问答不出块。',
+  '  5. **写词与跨层诊断**：只用短 Danbooru 标签，禁长句/自造词；全身最前 `full body, wide shot, feet visible`（负向压 `cropped legs, cut off feet, cowboy shot, upper body`）；大远景/重背景把 `scenery, vast landscape, extreme wide shot + 大道具` 放最前且**大幅精简人物局部细节词**（禁写 `small person in distance`）；若镜头仍拉不远，**跨层排查近景身体/肌肤 LoRA（如 thigh/foot/nylon/skin 卡）引力与过矮画幅**，直接提议临时停用近景卡、降角色权重至 0.55~0.6 并改 16:9，勿死堆权重词。',
+  '  6. 改图按原话重写 `positive`；你拥有完整 `loraMeta` 自修权（`fixedPrompt/fixedNegative/triggerWords/aliases/appearance/suppressAliases/category/activationMode/recommendedStrength/notes`）及 `params` 的 `upscaleTier/thirdPassEnabled/easyCacheEnabled`；发现触发词混杂衣词、宽泛别名误触串角或误设 `always` 时直接用 `loraMeta` 治本；冲突或要求跳过固定词时 `runWorkflow` 或顶层传 `skipFixedPrompt: true`；纯问答不出块。',
 ].join('\n');
