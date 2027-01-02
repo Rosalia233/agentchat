@@ -3040,6 +3040,162 @@ export function buildImageTiledUpscaleFromCompiled(compiledGraph, {
 }
 
 /**
+ * 2-Pass seamless wide outpaint (e.g. 16:9 -> ~21:9 cinema wide) from an existing output image:
+ *   Pass 1: ImagePadForOutpaint (128px feathering) + DifferentialDiffusion + SetLatentNoiseMask (18 steps, denoise 1.0)
+ *   Pass 2: Clean full-canvas VAEDecodeTiled -> VAEEncodeTiled -> KSampler (8 steps, denoise 0.22) to erase any seam or color shift.
+ */
+export function buildImageWideOutpaintFromCompiled(compiledGraph, {
+  imageFile,
+  srcWidth = 1344,
+  srcHeight = 768,
+  prompt = '',
+  negative = '',
+  hasDifferentialDiffusion = true,
+  seed = null,
+  prefix = 'agentchat_wide',
+} = {}) {
+  const cleanImg = String(imageFile || '').trim();
+  if (!cleanImg) throw new Error('扩宽幅缺少原图文件名');
+  const rawW = Math.max(256, Number(srcWidth) || 1344);
+  const rawH = Math.max(256, Number(srcHeight) || 768);
+  // Keep working input within safe VRAM budget before padding (<= 1600px long edge -> padded <= ~2400px)
+  const preScale = Math.min(1, 1600 / Math.max(rawW, rawH));
+  const baseW = Math.max(256, Math.round((rawW * preScale) / 16) * 16);
+  const baseH = Math.max(256, Math.round((rawH * preScale) / 16) * 16);
+  const padX = Math.max(192, Math.min(448, Math.round((baseW * 0.28) / 16) * 16));
+  const padY = Math.max(32, Math.min(96, Math.round((baseH * 0.08) / 16) * 16));
+  const targetW = baseW + padX * 2;
+  const targetH = baseH + padY * 2;
+  const feathering = Math.min(128, Math.max(48, Math.round(Math.min(padX, baseW * 0.25) / 16) * 16));
+
+  const src = cloneGraph(compiledGraph || {});
+  const g = {};
+  const keepTypes = new Set([
+    'UNETLoader', 'UnetLoaderGGUF', 'CheckpointLoaderSimple', 'CLIPLoader', 'DualCLIPLoader', 'VAELoader',
+    'LoraLoader', 'LoraLoaderModelOnly', 'ModelSamplingAuraFlow', 'ModelSamplingSD3', 'PatchModelAddDownscale',
+  ]);
+  for (const [nid, node] of Object.entries(src)) {
+    if (keepTypes.has(node?.class_type)) g[nid] = node;
+  }
+
+  let modelRef = null;
+  let clipRef = null;
+  let vaeRef = null;
+  let samplerName = 'er_sde';
+  let scheduler = 'simple';
+  let negText = String(negative || '').trim() || 'worst quality, low quality, blurry, seam, border, frame, color shift, hard edge, extra person, duplicate, text, watermark';
+  let srcPosText = String(prompt || '').trim();
+  for (const node of Object.values(src)) {
+    if (node?.class_type === 'KSampler' && Array.isArray(node.inputs?.model)) {
+      let ref = node.inputs.model;
+      let guard = 0;
+      while (Array.isArray(ref) && !g[String(ref[0])] && guard++ < 16) {
+        const upstream = src[String(ref[0])];
+        if (upstream && Array.isArray(upstream.inputs?.model)) ref = upstream.inputs.model;
+        else { ref = null; break; }
+      }
+      if (Array.isArray(ref) && g[String(ref[0])]) modelRef = ref;
+      if (typeof node.inputs?.sampler_name === 'string') samplerName = node.inputs.sampler_name;
+      if (typeof node.inputs?.scheduler === 'string') scheduler = node.inputs.scheduler;
+      if (!srcPosText && Array.isArray(node.inputs?.positive)) {
+        const pNode = src[String(node.inputs.positive[0])];
+        if (pNode?.class_type === 'CLIPTextEncode' && typeof pNode.inputs?.text === 'string') srcPosText = pNode.inputs.text;
+      }
+      if (!negative && Array.isArray(node.inputs?.negative)) {
+        const nNode = src[String(node.inputs.negative[0])];
+        if (nNode?.class_type === 'CLIPTextEncode' && typeof nNode.inputs?.text === 'string') {
+          negText = `${nNode.inputs.text}, seam, border, frame, split screen, color shift, hard edge`;
+        }
+      }
+    }
+    if ((node?.class_type === 'VAEDecode' || node?.class_type === 'VAEDecodeTiled') && Array.isArray(node.inputs?.vae)) vaeRef = node.inputs.vae;
+    if (node?.class_type === 'CLIPTextEncode' && Array.isArray(node.inputs?.clip)) clipRef = node.inputs.clip;
+  }
+  if (!modelRef) {
+    const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple' || n.class_type === 'UNETLoader' || n.class_type === 'UnetLoaderGGUF');
+    if (ckpt) modelRef = [ckpt[0], 0];
+  }
+  if (!clipRef) {
+    const cl = Object.entries(g).find(([, n]) => n.class_type === 'CLIPLoader' || n.class_type === 'DualCLIPLoader');
+    if (cl) clipRef = [cl[0], 0];
+    else {
+      const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple');
+      if (ckpt) clipRef = [ckpt[0], 1];
+    }
+  }
+  if (!vaeRef) {
+    const vl = Object.entries(g).find(([, n]) => n.class_type === 'VAELoader');
+    if (vl) vaeRef = [vl[0], 0];
+    else {
+      const ckpt = Object.entries(g).find(([, n]) => n.class_type === 'CheckpointLoaderSimple');
+      if (ckpt) vaeRef = [ckpt[0], 2];
+    }
+  }
+  if (!modelRef || !clipRef || !vaeRef) {
+    throw new Error('当前工作流缺少可用的底模/CLIP/VAE 链路，无法执行无缝扩宽幅');
+  }
+
+  const add = (class_type, inputs, title) => {
+    const id = allocateNodeId(g);
+    g[id] = { class_type, inputs, _meta: { title } };
+    return id;
+  };
+
+  let pass1ModelRef = modelRef;
+  if (hasDifferentialDiffusion) {
+    const ddId = add('DifferentialDiffusion', { model: modelRef }, '无缝渐变过渡 (DifferentialDiffusion)');
+    pass1ModelRef = [ddId, 0];
+  }
+
+  const outpaintPos = srcPosText
+    ? `extreme wide shot, seamless continuous background extension, ${srcPosText}`
+    : 'extreme wide shot, seamless continuous anime background scenery, consistent lighting and atmosphere, natural horizon';
+  const posId = add('CLIPTextEncode', { clip: clipRef, text: outpaintPos }, '扩宽幅正向词');
+  const negId = add('CLIPTextEncode', { clip: clipRef, text: negText }, '扩宽幅防拼缝负向词');
+
+  const loadId = add('LoadImage', { image: cleanImg }, '载入原图');
+  let srcRef = [loadId, 0];
+  if (preScale < 0.999) {
+    const preId = add('ImageScale', { image: [loadId, 0], upscale_method: 'lanczos', width: baseW, height: baseH, crop: 'disabled' }, `显存安全预缩放 (${baseW}×${baseH})`);
+    srcRef = [preId, 0];
+  }
+  const padId = add('ImagePadForOutpaint', { image: srcRef, left: padX, top: padY, right: padX, bottom: padY, feathering }, `四周羽化扩展 (${targetW}×${targetH})`);
+  const enc1Id = add('VAEEncodeTiled', { pixels: [padId, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, '扩图 VAE 编码');
+  const maskId = add('SetLatentNoiseMask', { samples: [enc1Id, 0], mask: [padId, 1] }, '锁定原图主体区域');
+  const effSeed = Number.isFinite(Number(seed)) && Number(seed) >= 0 ? Math.floor(Number(seed)) : Math.floor(Math.random() * 2147483647);
+  const samp1Id = add('KSampler', {
+    model: pass1ModelRef,
+    positive: [posId, 0],
+    negative: [negId, 0],
+    latent_image: [maskId, 0],
+    seed: effSeed,
+    steps: 18,
+    cfg: 3.5,
+    sampler_name: samplerName,
+    scheduler,
+    denoise: 1.0,
+  }, '一阶 · 无缝扩宽幅重绘');
+  const dec1Id = add('VAEDecodeTiled', { samples: [samp1Id, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, '一阶解码');
+  const enc2Id = add('VAEEncodeTiled', { pixels: [dec1Id, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, '二阶全图融合编码');
+  const samp2Id = add('KSampler', {
+    model: modelRef,
+    positive: [posId, 0],
+    negative: [negId, 0],
+    latent_image: [enc2Id, 0],
+    seed: (effSeed + 1) % 2147483647,
+    steps: 8,
+    cfg: 3.0,
+    sampler_name: samplerName,
+    scheduler,
+    denoise: 0.22,
+  }, '二阶 · 全图去色差无缝融合');
+  const dec2Id = add('VAEDecodeTiled', { samples: [samp2Id, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, '最终解码');
+  add('SaveImage', { images: [dec2Id, 0], filename_prefix: `${prefix}_wide` }, `输出无缝宽幅 (${targetW}×${targetH})`);
+
+  return { graph: g, targetW, targetH, padX, padY, pass1SamplerId: samp1Id, pass2SamplerId: samp2Id, seed: effSeed };
+}
+
+/**
  * Turn a painted region into the box LaMa should work on. LaMa resizes whatever it gets to 256x256, so:
  *  - the box is SQUARE (a wide strip would squash the object horizontally and lose detail),
  *  - centred on the painted region,

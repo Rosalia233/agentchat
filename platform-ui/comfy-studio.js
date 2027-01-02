@@ -878,6 +878,53 @@
     }
   }
 
+  async function outpaintImageOutput(filename, targetWf = null) {
+    const cleanName = String(filename || '').trim();
+    if (!cleanName) return;
+    if (!state.upscalingImageKeys) state.upscalingImageKeys = new Set();
+    const key = `${cleanName}:wide`;
+    if (state.upscalingImageKeys.has(key)) {
+      showToast('该成品正在提交无缝扩宽幅，请稍候', 'info');
+      return;
+    }
+    state.upscalingImageKeys.add(key);
+    const submitWide = async (confirmStart = false) => comfyApi('/api/collab/comfy/images/outpaint', {
+      method: 'POST',
+      timeoutMs: 95000,
+      body: JSON.stringify({
+        filename: cleanName,
+        workflowId: targetWf?.id || currentWorkflow()?.id || '',
+        ...(confirmStart ? { confirmStartComfy: true } : {}),
+      }),
+    });
+    try {
+      let res;
+      try {
+        res = await submitWide(false);
+      } catch (err) {
+        if (err?.data?.needsStartConfirm) {
+          const ok = await askConfirmStartComfy(err.message);
+          if (!ok) return;
+          res = await submitWide(true);
+        } else {
+          throw err;
+        }
+      }
+      if (res?.job) {
+        state.activeJob = res.job;
+        const prevJobs = (state.bootstrap?.jobs || []).filter((j) => j.id !== res.job.id);
+        state.bootstrap.jobs = [res.job, ...prevJobs];
+        subscribeJobEvents(res.job.id);
+        showToast(`已启动 2-Pass 无缝扩宽幅（目标 ${res.targetW}×${res.targetH}，零拼缝全图融合）`, 'ok');
+        renderBody();
+      }
+    } catch (err) {
+      if (err?.message !== '已取消启动') showToast(err.message || '启动无缝扩宽幅失败', 'error');
+    } finally {
+      state.upscalingImageKeys.delete(key);
+    }
+  }
+
   async function openLocalInpaintModal({
     filename,
     url,
@@ -6152,7 +6199,7 @@
             ${isImgOut && stage ? `<button type="button" class="cs-btn sm" data-showcase-card="${esc(o.filename)}" data-showcase-job="${esc(o.jobId || '')}" title="导出带模型、提示词与参数的暗色质感展示卡 PNG">${csIcon('image', 11)}<span>参数卡</span></button>` : ''}
             ${isImgOut && stage ? `<button type="button" class="cs-btn sm" data-share-chat="${esc(o.filename)}" data-share-job="${esc(o.jobId || '')}" title="将成品图与可一键复刻的咒语卡片发到当前聊天">${csIcon('send', 11)}<span>发到聊天</span></button>` : ''}
             ${isImgOut
-              ? `${hasSeed ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-refine-seed="${esc(o.seed)}" title="让 Gemma 看图找出画错的地方，再在原图上重绘修正（低/中/高三档）">${csIcon('sparkle', 11)}<span>精修</span></button>` : ''}<button type="button" class="cs-btn sm" data-upscale-img="${esc(o.filename)}" data-upscale-tier="4k" title="直接拿这张成品图做 4K 避中轴分块超分重绘（约 4 分钟，不改常驻档位）">4K</button><button type="button" class="cs-btn sm" data-upscale-img="${esc(o.filename)}" data-upscale-tier="8k" title="直接拿这张成品图做 8K 避中轴分块超分重绘（约 15 分钟，不改常驻档位）">8K</button>`
+              ? `${hasSeed ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-refine-seed="${esc(o.seed)}" title="让 Gemma 看图找出画错的地方，再在原图上重绘修正（低/中/高三档）">${csIcon('sparkle', 11)}<span>精修</span></button>` : ''}<button type="button" class="cs-btn sm" data-outpaint-img="${esc(o.filename)}" title="2-Pass 无缝扩宽幅：把画面左右延展为超宽影院比例（自动羽化 + 全图去色差融合，零拼缝）">↔ 扩宽幅</button><button type="button" class="cs-btn sm" data-upscale-img="${esc(o.filename)}" data-upscale-tier="4k" title="直接拿这张成品图做 4K 避中轴分块超分重绘（约 4 分钟，不改常驻档位）">4K</button><button type="button" class="cs-btn sm" data-upscale-img="${esc(o.filename)}" data-upscale-tier="8k" title="直接拿这张成品图做 8K 避中轴分块超分重绘（约 15 分钟，不改常驻档位）">8K</button>`
               : (!o.enhanced ? `<button type="button" class="cs-btn sm cs-seed-refine-btn" data-enhance-video="${esc(o.filename)}" ${state.enhancingVideoNames?.has(o.filename) ? 'disabled' : ''} title="${refineTitle}">${csIcon('sparkle', 11)}<span>${state.enhancingVideoNames?.has(o.filename) ? '精绘中…' : '高清精绘'}</span></button>` : '')}
             ${hasSeed ? `<button type="button" class="cs-btn sm icon-only cs-seed-copy-btn" data-copy-seed="${esc(o.seed)}" title="复制 Seed (${esc(o.seed)})：随机种子号，用来复现同一张图">${csIcon('copy', 11)}</button>` : ''}
             ${isImgOut && hasSeed ? (() => {
@@ -9269,6 +9316,16 @@
         const cardWfId = card?.dataset?.outWfid || '';
         const targetWf = (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
         upscaleImageOutput(filename, tier, targetWf);
+      };
+    });
+    root.querySelectorAll('[data-outpaint-img]').forEach((btn) => {
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const card = btn.closest('.cs-output-card');
+        const filename = String(btn.dataset.outpaintImg || card?.dataset?.outName || '').trim();
+        const cardWfId = card?.dataset?.outWfid || '';
+        const targetWf = (cardWfId ? (state.bootstrap?.workflows || []).find((w) => w.id === cardWfId) : null) || wf;
+        outpaintImageOutput(filename, targetWf);
       };
     });
     root.querySelectorAll('[data-copy-seed]').forEach((btn) => {
