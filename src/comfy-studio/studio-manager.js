@@ -8858,7 +8858,13 @@ async function polishForStudio(ownerId,wf,input) {
             chosenLoras.push(JSON.parse(JSON.stringify(l)));
           }
         }
-        workingWf.loras = chosenLoras;
+        const invLoras = Array.isArray(env.inventory?.loras) ? env.inventory.loras : [];
+        const invLoraByNorm = new Map(invLoras.map((n) => [String(n || '').replace(/\\/g, '/').toLowerCase(), n]));
+        workingWf.loras = chosenLoras.map((l) => {
+          const norm = String(l?.name || '').replace(/\\/g, '/').toLowerCase();
+          const canonical = invLoraByNorm.get(norm);
+          return canonical ? { ...l, name: canonical } : l;
+        });
         const compiled = compileWorkflowGraph(workingWf, env.inventory);
         const srcDims = probeImageDimensions(await fs.promises.readFile(srcReal));
         const upscalers = Array.isArray(env.inventory?.upscalers) ? env.inventory.upscalers : [];
