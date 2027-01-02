@@ -8784,7 +8784,7 @@ async function polishForStudio(ownerId,wf,input) {
           return true;
         }
 
-        const env = await getEnvironment({ refresh: true });
+        const env = await inspectEnvironment({ refreshObjectInfo: true });
         if (!env.health?.online) {
           if (config.comfyDir && !input?.confirmStartComfy) {
             json(res, 409, { ok: false, needsStartConfirm: true, error: '本机 ComfyUI 尚未启动，是否现在自动启动并开始超分重绘？' });
