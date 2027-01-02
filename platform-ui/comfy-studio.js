@@ -6218,7 +6218,7 @@
 
   function previewItems(wf) {
     const video = wfDomain(wf) === 'video';
-    return (state.bootstrap?.jobs || []).filter(j => j.workflowId === wf.id)
+    return (state.bootstrap?.jobs || [])
       .flatMap(j => (j.outputs || []).slice().reverse().filter(o => o.url && outputMatchesDomain(o,video))
         .map(o => ({...o, jobId:j.id, jobName:j.workflowName, wfId:j.workflowId}))).slice(0,300);
   }
@@ -16799,11 +16799,11 @@
       : (boundWfId ? allJobs.find((j) => j.workflowId === boundWfId && ['running', 'queued'].includes(j.status)) : null);
     const jobRunning = Boolean(job && ['running', 'queued'].includes(job.status));
     const recentOuts = [];
+    const wantVideo = wfDomain(wf) === 'video';
     for (const j of allJobs) {
-      if (boundWfId && j.workflowId !== boundWfId) continue;
       if (j.status !== 'completed' || !Array.isArray(j.outputs)) continue;
       for (const o of j.outputs) {
-        if (o?.url) recentOuts.push(o);
+        if (o?.url && outputMatchesDomain(o, wantVideo)) recentOuts.push(o);
         if (recentOuts.length >= 4) break;
       }
       if (recentOuts.length >= 4) break;
