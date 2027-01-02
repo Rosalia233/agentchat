@@ -10207,6 +10207,67 @@
         csPermEl.hidden = !creative;   // 创作室一律显示权限切换（房间对象缺字段时默认「观察」）
         csPermEl.querySelectorAll('button[data-perm]').forEach((b) => b.classList.toggle('active', b.dataset.perm === csPerm));
       }
+      let csWfWrap = aModeBar.querySelector('#collab-cs-wf-switch');
+      if (!csWfWrap && csPermEl) {
+        csWfWrap = document.createElement('label');
+        csWfWrap.id = 'collab-cs-wf-switch';
+        csWfWrap.title = '在同一个创作室助手下随时切换目标工作流';
+        csWfWrap.style.cssText = 'display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);font-size:11.5px;color:var(--text-2,#c9cde0);max-width:240px;';
+        csWfWrap.innerHTML = '<span style="opacity:.72;flex-shrink:0;">工作流</span><select id="collab-cs-wf-select" style="background:transparent;border:none;color:inherit;font-size:11.5px;outline:none;cursor:pointer;max-width:175px;text-overflow:ellipsis;"></select>';
+        csPermEl.insertAdjacentElement('afterend', csWfWrap);
+        const sel = csWfWrap.querySelector('#collab-cs-wf-select');
+        sel.addEventListener('change', async () => {
+          const curRoom = studio.currentRoom;
+          const nextWfId = String(sel.value || '').trim();
+          if (!curRoom || !nextWfId || nextWfId === curRoom.comfyWorkflowId) return;
+          sel.disabled = true;
+          try {
+            const res = await apiJson(`/api/collab/rooms/${encodeURIComponent(curRoom.id)}`, {
+              method: 'PUT',
+              body: JSON.stringify({ comfyStudioEnabled: true, comfyWorkflowId: nextWfId }),
+            });
+            if (res?.room) studio.currentRoom = { ...res.room, isRemote: false };
+            else studio.currentRoom.comfyWorkflowId = nextWfId;
+            const pickedName = (studio._creativeWfList || []).find((w) => w.id === nextWfId)?.name || nextWfId;
+            renderRoomsList();
+            renderRoomHeader();
+            renderInspectorBody();
+            if (studio.currentRoom?.id) window.AgentChatComfyStudio?.refreshCollabPanel?.(studio.currentRoom.id);
+            showToast(`已切换工作流：${pickedName}（同一助手继续对话）`, 'ok');
+          } catch (err) {
+            showToast(`切换工作流失败：${err?.message || err}`, 'error');
+            sel.value = curRoom.comfyWorkflowId || '';
+          } finally {
+            sel.disabled = false;
+          }
+        });
+      }
+      if (csWfWrap) {
+        csWfWrap.style.display = creative ? 'inline-flex' : 'none';
+        if (creative) {
+          const sel = csWfWrap.querySelector('#collab-cs-wf-select');
+          const fillOpts = (list) => {
+            if (!sel || !Array.isArray(list)) return;
+            const curId = String(studio.currentRoom?.comfyWorkflowId || '');
+            const sig = list.map((w) => `${w.id}:${w.name}`).join('|') + '||' + curId;
+            if (sel.dataset.sig === sig) return;
+            sel.dataset.sig = sig;
+            sel.innerHTML = list.length
+              ? list.map((w) => `<option value="${esc(w.id)}" ${w.id === curId ? 'selected' : ''} style="background:#1b1d26;color:#eef0fa;">${w.kind === 'video' ? '🎬 ' : '🖼️ '}${esc(w.name)}</option>`).join('')
+              : '<option value="">暂无工作流</option>';
+          };
+          if (Array.isArray(studio._creativeWfList) && studio._creativeWfList.length) fillOpts(studio._creativeWfList);
+          const now = Date.now();
+          if (!studio._creativeWfLoading && (!studio._creativeWfAt || now - studio._creativeWfAt > 15000)) {
+            studio._creativeWfLoading = true;
+            apiJson('/api/collab/comfy/workflows').then((r) => {
+              studio._creativeWfList = Array.isArray(r?.workflows) ? r.workflows : [];
+              studio._creativeWfAt = Date.now();
+              fillOpts(studio._creativeWfList);
+            }).catch(() => {}).finally(() => { studio._creativeWfLoading = false; });
+          }
+        }
+      }
       if (pill) {
         const permHint = csPerm === 'auto' ? '直接改、直接出图、自动看图修正' : csPerm === 'assist' ? '改动经你确认后生效' : '只看图，改动先出方案卡';
         pill.innerHTML = creative
