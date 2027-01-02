@@ -16804,9 +16804,9 @@
       if (j.status !== 'completed' || !Array.isArray(j.outputs)) continue;
       for (const o of j.outputs) {
         if (o?.url && outputMatchesDomain(o, wantVideo)) recentOuts.push(o);
-        if (recentOuts.length >= 4) break;
+        if (recentOuts.length >= 12) break;
       }
-      if (recentOuts.length >= 4) break;
+      if (recentOuts.length >= 12) break;
     }
 
     const cpGpus = Array.isArray(hw.gpus) ? hw.gpus : [];
@@ -16993,15 +16993,18 @@
               ${recentOuts.length ? `<button type="button" class="cs-btn sm" id="cs-cp-ask-out">让助手点评</button>` : ''}
             </div>
             ${recentOuts.length ? `
-              <div class="cs-cp-thumb-grid">
-                ${recentOuts.map((o, idx) => `
-                  <button type="button" class="cs-cp-thumb" data-cp-out-idx="${idx}" title="${esc(o.filename)}">
-                    ${o.kind === 'video'
-                      ? `<span class="cs-cp-thumb-vid">🎬 ${esc(o.filename)}</span>`
-                      : `<img data-cp-url="${esc(o.url)}" alt="${esc(o.filename)}">`}
-                  </button>
-                `).join('')}
-              </div>
+              <details class="cs-read" data-read="recent-outs">
+                <summary>查看成品缩略图（${recentOuts.length} 张）</summary>
+                <div class="cs-cp-thumb-grid" style="max-height:340px;overflow-y:auto;margin-top:8px;">
+                  ${recentOuts.map((o, idx) => `
+                    <button type="button" class="cs-cp-thumb" data-cp-out-idx="${idx}" title="${esc(o.filename)}">
+                      ${o.kind === 'video'
+                        ? `<span class="cs-cp-thumb-vid">🎬 ${esc(o.filename)}</span>`
+                        : `<img data-cp-url="${esc(o.url)}" alt="${esc(o.filename)}">`}
+                    </button>
+                  `).join('')}
+                </div>
+              </details>
             ` : `<div class="cs-cp-muted">${health.online ? '生成后在这里查看成品。' : '请先启动 ComfyUI。'}</div>`}
           </div>
         `}
