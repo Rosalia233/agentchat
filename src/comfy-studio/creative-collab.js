@@ -1078,7 +1078,7 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
       const hasAlias = typeof item.aliases === 'string';
       const hasApp = typeof item.appearance === 'string';
       const hasSuppress = typeof item.suppressAliases === 'string';
-      const hasCat = typeof item.category === 'string' && ['character', 'style'].includes(item.category.trim().toLowerCase());
+      const hasCat = typeof item.category === 'string' && ['character', 'style', 'scene'].includes(item.category.trim().toLowerCase());
       const hasMode = typeof item.activationMode === 'string' && ['always', 'on_mention'].includes(item.activationMode.trim().toLowerCase());
       const hasRecStr = Number.isFinite(Number(item.recommendedStrength));
       const hasNotes = typeof item.notes === 'string';

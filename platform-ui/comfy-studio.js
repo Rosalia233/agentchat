@@ -8242,7 +8242,8 @@
 
     if (rt === 'loras') {
       const indexedLoras = loras.map((l, idx) => ({ l, idx, meta: resolveLoraMetaForEntry(l) }));
-      const styleEntries = indexedLoras.filter((x) => x.meta.category !== 'character');
+      const styleEntries = indexedLoras.filter((x) => x.meta.category !== 'character' && x.meta.category !== 'scene');
+      const sceneEntries = indexedLoras.filter((x) => x.meta.category === 'scene');
       const charEntries = indexedLoras.filter((x) => x.meta.category === 'character');
       const mountedNames = new Set(loras.map((l) => l.name));
       const curPosText = String(wf.params?.positive || '');
@@ -8254,18 +8255,21 @@
         .slice()
         .sort((a, b) => (a.category === 'character' ? 0 : 1) - (b.category === 'character' ? 0 : 1));
 
-      const renderLoraCardHtml = ({ l, idx, meta }, isCharSection) => {
+      const renderLoraCardHtml = ({ l, idx, meta }, sectionKind) => {
+        const isCharSection = sectionKind === true || sectionKind === 'character';
+        const isSceneSection = sectionKind === 'scene';
+        const isKeywordTriggered = isCharSection || isSceneSection;
         const { triggerWords: effTrig, aliases: effAlias, activationMode } = meta;
         const primaryAlias = (effAlias || '').split(/[,，、/|;\s]+/).find(Boolean) || '';
-        const matchedNow = isCharSection && l.enabled !== false && (activationMode === 'always' || doesTextMatchCharLora(meta, curPosText));
-        const statusChip = isCharSection
+        const matchedNow = isKeywordTriggered && l.enabled !== false && (activationMode === 'always' || doesTextMatchCharLora(meta, curPosText));
+        const statusChip = isKeywordTriggered
           ? (l.enabled === false
             ? '<span class="cs-mini-tag">已停用</span>'
             : (activationMode === 'always'
               ? '<span class="cs-mini-tag is-bound">始终固定</span>'
               : (matchedNow
-                ? '<span class="cs-mini-tag is-char-matched" title="当前工作流提示词中已提到该角色，生图时会自动调用">✓ 当前已点名</span>'
-                : '<span class="cs-mini-tag is-char-standby" title="当前提示词未提及该角色，生图时会自动跳过、不占权重">💤 待命·未点名不加载</span>')))
+                ? `<span class="cs-mini-tag is-char-matched" title="当前工作流提示词中已命中关键词，生图时会自动调用">${isSceneSection ? '✓ 场景已触发' : '✓ 当前已点名'}</span>`
+                : `<span class="cs-mini-tag is-char-standby" title="当前提示词未命中关键词，生图时会自动跳过、不占权重">${isSceneSection ? '💤 待命·未提场景不加载' : '💤 待命·未点名不加载'}</span>`)))
           : '';
         return `
           <div class="cs-lora-item ${isCharSection ? 'is-character-card' : ''}" data-lora-idx="${idx}">
@@ -8273,33 +8277,34 @@
               <label style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;cursor:pointer;">
                 <input type="checkbox" class="cs-lora-toggle" ${l.enabled !== false ? 'checked' : ''} style="accent-color:var(--accent,#a888f2);">
                 <div style="min-width:0;display:flex;flex-direction:column;">
-                  ${isCharSection && primaryAlias
+                  ${isKeywordTriggered && primaryAlias
                     ? `<span class="cs-lora-name"><b>${esc(primaryAlias)}</b> <span class="cs-muted" style="font-size:10.5px;font-weight:400;">(${esc(l.name)})</span></span>`
                     : `<span class="cs-lora-name">${esc(l.name)}</span>`}
                 </div>
               </label>
               <div style="display:flex;gap:4px;flex-shrink:0;">
-                ${isCharSection
-                  ? `<button type="button" class="cs-btn sm" data-lora-act-mode="${idx}" title="切换触发方式：按点名自动调用 / 每张图都始终固定">${activationMode === 'always' ? '锁死中' : '按点名'}</button>
+                ${isKeywordTriggered
+                  ? `<button type="button" class="cs-btn sm" data-lora-act-mode="${idx}" title="切换触发方式：按关键词自动调用 / 每张图都始终固定">${activationMode === 'always' ? '锁死中' : (isSceneSection ? '按词触发' : '按点名')}</button>
                      <button type="button" class="cs-btn sm" data-lora-set-cat="${idx}" data-next-cat="style" title="移回画风/通用 LoRA 区">移回画风</button>`
-                  : `<button type="button" class="cs-btn sm" data-lora-set-cat="${idx}" data-next-cat="character" title="移入角色卡专区（仅在提示词指定角色名/触发词时调用）">设为角色卡</button>
+                  : `<button type="button" class="cs-btn sm" data-lora-set-cat="${idx}" data-next-cat="scene" title="移入场景环境卡专区（仅在提示词提到场景关键词时自动调用，不与角色卡冲突）">设为场景卡</button>
+                     <button type="button" class="cs-btn sm" data-lora-set-cat="${idx}" data-next-cat="character" title="移入角色卡专区（仅在提示词指定角色名/触发词时调用）">设为角色卡</button>
                      <button type="button" class="cs-btn sm icon-only" data-lora-up="${idx}" ${idx === 0 ? 'disabled' : ''} title="上移">${csIcon('up', 12)}</button>
                      <button type="button" class="cs-btn sm icon-only" data-lora-down="${idx}" ${idx === loras.length - 1 ? 'disabled' : ''} title="下移">${csIcon('down', 12)}</button>`}
                 <button type="button" class="cs-btn sm icon-only danger" data-lora-rm="${idx}" title="从工作流移除">${csIcon('x', 12)}</button>
               </div>
             </div>
-            ${statusChip ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${statusChip}${isCharSection && !effAlias && !effTrig ? '<span class="cs-mini-tag" style="color:#fbbf24;">请填写角色别名或触发词以便点名</span>' : ''}</div>` : ''}
+            ${statusChip ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">${statusChip}${isKeywordTriggered && !effAlias && !effTrig ? `<span class="cs-mini-tag" style="color:#fbbf24;">${isSceneSection ? '请填写场景关键词（如：暗巷, 街景, alley）以便自动触发' : '请填写角色别名或触发词以便点名'}</span>` : ''}</div>` : ''}
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="cs-muted">权重</span>
               <input type="range" class="cs-lora-slider" min="-1.5" max="1.8" step="0.05" value="${Number(l.strengthModel ?? 0.75)}">
               <input type="number" class="cs-lora-val" min="-2" max="2" step="0.05" value="${Number(l.strengthModel ?? 0.75).toFixed(2)}" title="直接输入权重数值（如 0.85），回车或失焦生效" style="width:56px;height:26px;padding:0 6px;border-radius:6px;border:1px solid var(--cs-border,rgba(255,255,255,0.14));background:var(--cs-input,rgba(0,0,0,0.25));color:inherit;font-size:12px;text-align:center;font-variant-numeric:tabular-nums;">
             </div>
             <div class="cs-lora-meta-row">
-              <input type="text" class="cs-lora-meta-input cs-lora-alias-in" value="${esc(effAlias)}" placeholder="${isCharSection ? '角色名/别名(如:椿花, 小椿)' : '中文别名(选填)'}" title="${isCharSection ? '写角色中文名，只有提示词提到这些名字或触发词时才会调用此角色卡' : '画风或概念中文别名'}">
+              <input type="text" class="cs-lora-meta-input cs-lora-alias-in" value="${esc(effAlias)}" placeholder="${isSceneSection ? '场景关键词(如:暗巷, 街角, alley)' : (isCharSection ? '角色名/别名(如:椿花, 小椿)' : '中文别名(选填)')}" title="${isSceneSection ? '填写中英文场景关键词，提示词命中时自动挂载此场景卡，不与角色卡冲突' : (isCharSection ? '写角色中文名，只有提示词提到这些名字或触发词时才会调用此角色卡' : '画风或概念中文别名')}">
               <input type="text" class="cs-lora-meta-input cs-lora-trig-in" value="${esc(effTrig)}" placeholder="触发词(自动识别)" title="LoRA 训练触发词，调用该 LoRA 时自动注入">
             </div>
             ${isCharSection ? `<input type="text" class="cs-lora-meta-input cs-lora-look-in" style="width:100%;" value="${esc(l.appearance || '')}" placeholder="固定形象（英文标签，选填）" title="这个角色默认的发型、眼睛、服装。润色提示词时会自动带上；你在提示词里说要换衣服时，以你说的为准">` : ''}
-            ${effTrig ? `<button type="button" class="cs-btn sm" data-insert-trigger="${esc(effTrig)}" title="点击插入触发词到提示词">${isCharSection ? `点名插入：${esc(primaryAlias ? `${primaryAlias} (${effTrig})` : effTrig)}` : `插入触发词：${esc(effTrig)}`}</button>` : ''}
+            ${effTrig ? `<button type="button" class="cs-btn sm" data-insert-trigger="${esc(effTrig)}" title="点击插入触发词到提示词">${isKeywordTriggered ? `点名插入：${esc(primaryAlias ? `${primaryAlias} (${effTrig})` : effTrig)}` : `插入触发词：${esc(effTrig)}`}</button>` : ''}
           </div>
         `;
       };
@@ -8307,7 +8312,7 @@
       return `
         <div class="cs-right-subbar">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap;">
-            <span class="cs-section-h" style="margin:0;">LoRA (${styleEntries.length} 画风 · ${charEntries.length} 角色)</span>
+            <span class="cs-section-h" style="margin:0;">LoRA (${styleEntries.length} 画风 · ${sceneEntries.length} 场景 · ${charEntries.length} 角色)</span>
             ${vramPillHtml}
             ${wf ? `<span class="cs-mini-tag" title="这里的 LoRA 搭配只属于当前工作流，切换左栏的其它工作流不会互相影响" style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">属于：${esc(wf.name)}</span>` : ''}
           </div>
@@ -8334,6 +8339,18 @@
               }).join('')}
             </div>
           ` : '<div class="cs-empty-box" style="padding:10px;font-size:11.5px;">暂无角色卡；点上方「打开独立角色库」一键挑选挂载。</div>'}
+        </section>
+
+        <section class="cs-lora-section is-scene">
+          <div class="cs-lora-sec-head">
+            <b>🏞️ 场景环境卡 (${sceneEntries.length})</b>
+            <span class="cs-mini-tag">按场景词触发 · 不与角色互斥</span>
+          </div>
+          <div class="cs-lora-stack">
+            ${sceneEntries.length
+              ? sceneEntries.map((item) => renderLoraCardHtml(item, 'scene')).join('')
+              : '<div class="cs-empty-box" style="padding:10px;font-size:11.5px;">暂无场景环境卡；导入外景/内饰/光影 LoRA 时选「场景环境卡」，或在下方点「设为场景卡」移入。</div>'}
+          </div>
         </section>
 
         <section class="cs-lora-section is-style">
@@ -11231,12 +11248,12 @@
     root.querySelectorAll('[data-lora-set-cat]').forEach((b) => {
       b.onclick = () => {
         const idx = Number(b.dataset.loraSetCat);
-        const nextCat = b.dataset.nextCat === 'character' ? 'character' : 'style';
+        const nextCat = ['character', 'scene'].includes(b.dataset.nextCat) ? b.dataset.nextCat : 'style';
         const next = JSON.parse(JSON.stringify(wf.loras || []));
         const item = next[idx];
         if (!item) return;
         item.category = nextCat;
-        item.activationMode = nextCat === 'character' ? 'on_mention' : 'always';
+        item.activationMode = (nextCat === 'character' || nextCat === 'scene') ? 'on_mention' : 'always';
         const cacheItem = (state.lorasCache || []).find((c) => c.name === item.name);
         if (cacheItem) cacheItem.category = nextCat;
         comfyApi('/api/collab/comfy/loras/meta', {
@@ -14841,7 +14858,7 @@
       </div>
       <div class="cs-field"><label>方式 B：或选择文件上传（≤ 64MB）</label><input id="cs-lora-file" type="file" accept=".safetensors"></div>
       <div class="cs-row-2">
-        <div class="cs-field"><label>LoRA 分区定位</label><select id="cs-lora-cat"><option value="style">🎨 画风 / 通用 LoRA（每次常驻）</option><option value="character">👤 角色卡 LoRA（仅点名时调用）</option></select></div>
+        <div class="cs-field"><label>LoRA 分区定位</label><select id="cs-lora-cat"><option value="style">🎨 画风 / 通用 LoRA（每次常驻）</option><option value="scene">🏞️ 场景环境 LoRA（按关键词触发）</option><option value="character">👤 角色卡 LoRA（仅点名时调用）</option></select></div>
         <div class="cs-field"><label>适用底模家族</label><select id="cs-lora-fam"><option value="anima">Anima</option><option value="sdxl">SDXL</option><option value="flux">Flux</option><option value="wan">Wan</option><option value="general">通用</option></select></div>
       </div>
       <div class="cs-row-2">
@@ -14856,7 +14873,8 @@
         const submitBtn = $('#cs-lora-submit', modal);
         submitBtn.disabled = true;
         try {
-          const category = $('#cs-lora-cat', modal).value === 'character' ? 'character' : 'style';
+          const rawCat = $('#cs-lora-cat', modal).value;
+          const category = ['character', 'scene'].includes(rawCat) ? rawCat : 'style';
           const payload = {
             category,
             aliases: $('#cs-lora-alias', modal).value.trim(),

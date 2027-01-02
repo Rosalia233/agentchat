@@ -803,6 +803,7 @@ const CHAR_DIR_RE = /(?:^|\/)(?:characters?|char|oc|persona|actors?|角色|角�
 export function normalizeLoraCategory(raw = '') {
   const v = String(raw || '').trim().toLowerCase();
   if (v === 'character' || v === 'char' || v === '角色' || v === '角色卡') return 'character';
+  if (v === 'scene' || v === 'env' || v === 'environment' || v === 'background' || v === 'bg' || v === '场景' || v === '环境' || v === '场景卡' || v === '场景环境卡') return 'scene';
   if (v === 'style' || v === 'general' || v === '画风' || v === '通用') return 'style';
   return '';
 }
@@ -821,7 +822,7 @@ export function normalizeLoraActivationMode(raw = '', category = 'style') {
   const v = String(raw || '').trim().toLowerCase();
   if (v === 'always' || v === 'pinned' || v === 'lock') return 'always';
   if (v === 'on_mention' || v === 'mention' || v === 'auto') return 'on_mention';
-  return category === 'character' ? 'on_mention' : 'always';
+  return (category === 'character' || category === 'scene') ? 'on_mention' : 'always';
 }
 
 function escapeRegExp(str = '') {
@@ -1522,6 +1523,7 @@ export function selectWorkflowLorasForExecution({
   const executionLoras = [];
   const styleLoras = [];
   const matchedCharacters = [];
+  const matchedScenes = [];
   const skippedCharacters = [];
   const promptSuppressed = [];
   const missingCharacterTriggers = [];
@@ -1592,6 +1594,33 @@ export function selectWorkflowLorasForExecution({
     const suppressAliases = String(l.suppressAliases || meta.suppressAliases || '').trim();
     if (suppressAliases && promptMatchesSuppressAlias(promptTexts, suppressAliases)) {
       promptSuppressed.push({ name, aliases, triggerWords, suppressAliases, category, activationMode });
+      continue;
+    }
+
+    if (category === 'scene') {
+      const sceneEntry = {
+        ...l,
+        name,
+        family,
+        category: 'scene',
+        activationMode,
+        aliases,
+        triggerWords,
+        suppressAliases,
+        notes: String(meta.notes || '').trim(),
+      };
+      if (activationMode === 'always' || doesPromptMatchLora(sceneEntry, ...promptTexts)) {
+        sceneEntry.matchedReason = explainLoraMatchReason(sceneEntry, promptTexts);
+        matchedScenes.push(sceneEntry);
+        executionLoras.push(sceneEntry);
+        if (triggerWords) {
+          for (const tok of tokenizeMatcherTerms(triggerWords, { isAlias: false })) {
+            if (!positiveLower.includes(tok.toLowerCase()) && !missingCharacterTriggers.includes(tok)) {
+              missingCharacterTriggers.push(tok);
+            }
+          }
+        }
+      }
       continue;
     }
 
@@ -1759,6 +1788,7 @@ export function selectWorkflowLorasForExecution({
     executionLoras,
     styleLoras,
     matchedCharacters,
+    matchedScenes,
     skippedCharacters,
     promptSuppressed,
     missingCharacterTriggers,
