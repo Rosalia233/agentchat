@@ -4772,14 +4772,17 @@
               const itemBound = state.boundRoomByWfId.has(item.id);
               return `
                 <div class="cs-wf-item ${wf && wf.id === item.id ? 'active' : ''}" data-wf-select="${esc(item.id)}">
-                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                    <b style="display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="双击重命名">${csIcon(item.kind === 'video' ? 'film' : 'image', 13)}<span class="cs-wf-name" data-wf-rename="${esc(item.id)}">${esc(item.name)}</span></b>
-                    <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
-                      <button type="button" class="cs-btn sm icon-only cs-wf-rename-btn" data-wf-rename-btn="${esc(item.id)}" title="重命名工作流">${csIcon('edit', 12)}</button>
-                      <button type="button" class="cs-btn sm icon-only danger cs-wf-del-btn" data-wf-del="${esc(item.id)}" title="删除">${csIcon('x', 12)}</button>
+                  <div style="display:flex;align-items:flex-start;gap:6px;min-width:0;">
+                    <span style="flex-shrink:0;margin-top:2px;opacity:.8;">${csIcon(item.kind === 'video' ? 'film' : 'image', 13)}</span>
+                    <b style="flex:1;min-width:0;font-size:12.5px;line-height:1.35;white-space:normal;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;" title="${esc(item.name)}（双击重命名）"><span class="cs-wf-name" data-wf-rename="${esc(item.id)}">${esc(item.name)}</span></b>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-top:4px;">
+                    <small style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.mode === 'raw' ? '外部工作流' : esc(item.presetId || '预设')} · LoRA ${(item.loras || []).filter((l) => l.enabled !== false).length} 个${itemBound ? ' · 已绑协作室' : ''}</small>
+                    <span style="display:inline-flex;align-items:center;gap:3px;flex-shrink:0;">
+                      <button type="button" class="cs-btn sm icon-only cs-wf-rename-btn" data-wf-rename-btn="${esc(item.id)}" title="重命名工作流">${csIcon('edit', 11)}</button>
+                      <button type="button" class="cs-btn sm icon-only danger cs-wf-del-btn" data-wf-del="${esc(item.id)}" title="删除">${csIcon('x', 11)}</button>
                     </span>
                   </div>
-                  <small>${item.mode === 'raw' ? '外部工作流' : esc(item.presetId || '预设')} · LoRA ${(item.loras || []).filter((l) => l.enabled !== false).length} 个${itemBound ? ' · 已绑协作室' : ''}</small>
                 </div>
               `;
             }).join('') : `<div class="cs-empty-box">暂无${isVideoMode ? '视频' : '生图'}工作流<br><button type="button" class="cs-link-btn" id="cs-left-goto-cat" style="margin-top:6px;">去「${isVideoMode ? '视频推荐基底' : '生图推荐基底'}」一键部署 →</button></div>`}
