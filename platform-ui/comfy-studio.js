@@ -13365,6 +13365,7 @@
         if (graph && typeof graph === 'object') {
           out.format = 'ComfyUI';
           const texts = [];
+          const ksamplers = [];
           for (const node of Object.values(graph)) {
             if (!node || typeof node !== 'object') continue;
             const ct = String(node.class_type || '');
@@ -13381,14 +13382,25 @@
               out.loras.push(`${inp.lora_name}${st !== '' ? ` (${st})` : ''}`);
             }
             if (/KSampler/i.test(ct)) {
-              if (!out.seed && inp.seed !== undefined && !Array.isArray(inp.seed)) out.seed = String(inp.seed);
-              if (!out.steps && inp.steps !== undefined && !Array.isArray(inp.steps)) out.steps = String(inp.steps);
-              if (!out.cfg && inp.cfg !== undefined && !Array.isArray(inp.cfg)) out.cfg = String(inp.cfg);
-              if (!out.sampler && typeof inp.sampler_name === 'string') out.sampler = inp.sampler_name;
+              ksamplers.push(inp);
             }
             if (/Empty.*Latent/i.test(ct) && inp.width && inp.height && !out.size) {
               out.size = `${inp.width}×${inp.height}`;
             }
+          }
+          if (ksamplers.length) {
+            // Prefer primary pass KSampler (denoise >= 0.99, highest steps) rather than Hires/3rd-pass refine KSampler
+            ksamplers.sort((a, b) => {
+              const ad = Number(a.denoise ?? 1) >= 0.99 ? 1 : 0;
+              const bd = Number(b.denoise ?? 1) >= 0.99 ? 1 : 0;
+              if (bd !== ad) return bd - ad;
+              return (Number(b.steps) || 0) - (Number(a.steps) || 0);
+            });
+            const primary = ksamplers[0];
+            if (primary.seed !== undefined && !Array.isArray(primary.seed)) out.seed = String(primary.seed);
+            if (primary.steps !== undefined && !Array.isArray(primary.steps)) out.steps = String(primary.steps);
+            if (primary.cfg !== undefined && !Array.isArray(primary.cfg)) out.cfg = String(primary.cfg);
+            if (typeof primary.sampler_name === 'string') out.sampler = primary.sampler_name;
           }
           const negNode = texts.find((t) => /neg|负向|反向/i.test(t.title) || /worst quality|low quality|bad anatomy/i.test(t.text));
           const posNode = texts.find((t) => t !== negNode);
