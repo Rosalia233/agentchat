@@ -3280,12 +3280,12 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
       negative: [imcId, 1],
       latent_image: [imcId, 2],
       seed: effSeed,
-      steps: 24,
+      steps: 18,
       cfg: 1.0,
       sampler_name: 'euler',
       scheduler: 'simple',
       denoise: 1.0,
-    }, 'FLUX.1-Fill 专业清晰扩图 (24步)');
+    }, 'FLUX.1-Fill 专业清晰扩图 (18步)');
     const decId = add('VAEDecodeTiled', { samples: [sampId, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, 'VAE 解码');
     add('SaveImage', { images: [decId, 0], filename_prefix: `${prefix}_fluxfill` }, `输出 FLUX Fill 宽幅 (${fTargetW}×${fTargetH})`);
     return { graph: g, targetW: fTargetW, targetH: fTargetH, padX: fPadX, padY: fPadY, pass1SamplerId: sampId, pass2SamplerId: '', seed: effSeed, isFluxFill: true };
