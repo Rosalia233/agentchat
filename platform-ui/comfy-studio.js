@@ -13538,25 +13538,41 @@
           : parsedMeta.positive;
         try { await navigator.clipboard.writeText(txt); showToast('已复制提示词', 'ok', 2000); } catch {}
       };
-      applyBtn.onclick = () => {
+      applyBtn.onclick = async () => {
         if (!parsedMeta?.positive) return;
+        const wf = currentWorkflow();
+        if (!wf) { showToast('请先选择一个生图工作流', 'warn'); return; }
+        const nextParams = { ...(wf.params || {}), positive: parsedMeta.positive };
+        if (parsedMeta.negative) nextParams.negative = parsedMeta.negative;
+        if (parsedMeta.size) {
+          const m = String(parsedMeta.size).match(/^(\d+)\s*[×xX*]\s*(\d+)$/);
+          if (m) {
+            const w = Math.max(256, Math.min(2048, Number(m[1])));
+            const h = Math.max(256, Math.min(2048, Number(m[2])));
+            if (Number.isFinite(w) && Number.isFinite(h)) { nextParams.width = w; nextParams.height = h; }
+          }
+        }
+        if (parsedMeta.steps && Number.isFinite(Number(parsedMeta.steps))) nextParams.steps = Math.max(1, Math.min(80, Math.round(Number(parsedMeta.steps))));
+        if (parsedMeta.cfg && Number.isFinite(Number(parsedMeta.cfg))) nextParams.cfg = Math.max(0.5, Math.min(20, Number(parsedMeta.cfg)));
+        if (parsedMeta.seed !== '' && parsedMeta.seed !== undefined && Number.isFinite(Number(parsedMeta.seed))) nextParams.seed = Math.round(Number(parsedMeta.seed));
+        if (parsedMeta.sampler) nextParams.sampler = String(parsedMeta.sampler).trim();
+        wf.params = nextParams;
+        state.simplePrompt = '';
         close();
         state.viewTab = 'workbench';
         state.rightTab = 'params';
         renderBody();
-        setTimeout(() => {
-          const posEl = $('#cs-p-pos');
-          const negEl = $('#cs-p-neg');
-          if (posEl) {
-            posEl.value = parsedMeta.positive;
-            posEl.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-          if (negEl && parsedMeta.negative) {
-            negEl.value = parsedMeta.negative;
-            negEl.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-          showToast('已将 PNG 咒语填入当前工作流提示词', 'ok', 2800);
-        }, 80);
+        try {
+          const saved = await comfyApi(`/api/collab/comfy/workflows/${encodeURIComponent(wf.id)}`, {
+            method: 'PUT',
+            body: JSON.stringify({ params: nextParams }),
+          });
+          if (saved?.workflow) Object.assign(wf, saved.workflow);
+          renderBody();
+          showToast('已完整替换正负提示词、尺寸与采样参数，可直接出图复刻', 'ok', 3200);
+        } catch (err) {
+          showToast(`已填入表单，但同步保存失败：${err?.message || err}`, 'warn', 3200);
+        }
       };
     }, true);
   }
