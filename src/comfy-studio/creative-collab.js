@@ -590,10 +590,10 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
 
   // 2. manage_loras (low risk, real inventory checked)
   const rawLoraOpsAll = Array.isArray(p.loras) ? p.loras : (Array.isArray(p.loraOps) ? p.loraOps : null);
-  // LoRA 锁：用户已固定好的 LoRA 链默认严格锁定，出图复盘/改画面时绝不碰 LoRA；仅当用户明确点名要调整 LoRA/权重时才放行。
+  // LoRA 锁：用户常规改画面时默认锁定 LoRA 栈防误改；当用户点名调 LoRA/权重/查原因/串角，或处于看图复盘（需机主确认卡片）时放行。
   const isSystemReviewPrompt = /^【(?:出图|批量出图)看图检查】/.test(String(userText || '').trim());
-  const LORA_INTENT_RE = /(?:(?:挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低|改|调整)[^，。！？\n]{0,8}(?:lora|角色卡|画风卡|权重)|(?:lora|角色卡|画风卡)[^，。！？\n]{0,8}(?:权重|挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|调高|调低)|(?:调高|调低)(?:到|至)?\s*\d+(?:\.\d+)?|(?:权重|\bstrength\b)|(?:串角|串脸|脸崩|画歪|歪了|歪的|歪得|画风不对|不像本人|像别人|常驻))/i;
-  const mentionsLora = !isSystemReviewPrompt && LORA_INTENT_RE.test(String(userText || ''));
+  const LORA_INTENT_RE = /(?:(?:挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低|改|调整)[^，。！？\n]{0,8}(?:lora|角色卡|画风卡|权重)|(?:lora|角色卡|画风卡)[^，。！？\n]{0,8}(?:权重|挂载|挂上|卸载|卸掉|移除|停用|启用|换掉|替换|调高|调低)|(?:调高|调低)(?:到|至)?\s*\d+(?:\.\d+)?|(?:权重|\bstrength\b)|(?:串角|串脸|脸崩|画歪|歪了|歪的|歪得|画风不对|不像本人|像别人|常驻|触发词|别名|误触|查原因))/i;
+  const mentionsLora = isSystemReviewPrompt || LORA_INTENT_RE.test(String(userText || ''));
   const rawLoraOps = (rawLoraOpsAll && rawLoraOpsAll.length && !mentionsLora) ? null : rawLoraOpsAll;
   if (rawLoraOpsAll && rawLoraOpsAll.length && !mentionsLora) {
     ignored.push({ type: 'lora', reason: 'LoRA 权重已锁定：用户本次未要求调整 LoRA，已忽略 AI 输出的 LoRA 改动', items: rawLoraOpsAll.map((x) => String(x?.name || x?.action || '')) });
@@ -1076,8 +1076,14 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
       const hasNeg = typeof item.fixedNegative === 'string';
       const hasTrig = typeof item.triggerWords === 'string';
       const hasAlias = typeof item.aliases === 'string';
-      if (!hasPos && !hasNeg && !hasTrig && !hasAlias) {
-        ignored.push({ path: `loraMeta[${i}]`, reason: '至少提供 fixedPrompt / fixedNegative / triggerWords / aliases 之一' });
+      const hasApp = typeof item.appearance === 'string';
+      const hasSuppress = typeof item.suppressAliases === 'string';
+      const hasCat = typeof item.category === 'string' && ['character', 'style'].includes(item.category.trim().toLowerCase());
+      const hasMode = typeof item.activationMode === 'string' && ['always', 'on_mention'].includes(item.activationMode.trim().toLowerCase());
+      const hasRecStr = Number.isFinite(Number(item.recommendedStrength));
+      const hasNotes = typeof item.notes === 'string';
+      if (!hasPos && !hasNeg && !hasTrig && !hasAlias && !hasApp && !hasSuppress && !hasCat && !hasMode && !hasRecStr && !hasNotes) {
+        ignored.push({ path: `loraMeta[${i}]`, reason: '至少提供一项有效 LoRA 元信息字段（fixedPrompt/fixedNegative/triggerWords/aliases/appearance/suppressAliases/category/activationMode/recommendedStrength/notes）' });
         continue;
       }
       const resolved = resolveLocalLoraFilename(targetQuery, allKnownLoras);
@@ -1088,7 +1094,13 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
       const nextFixed = hasPos ? trimStr(item.fixedPrompt, 4000) : undefined;
       const nextNeg = hasNeg ? trimStr(item.fixedNegative, 4000) : undefined;
       const nextTrig = hasTrig ? trimStr(item.triggerWords, 1000) : undefined;
-      const nextAlias = hasAlias ? trimStr(item.aliases, 500) : undefined;
+      const nextAlias = hasAlias ? trimStr(item.aliases, 1600) : undefined;
+      const nextApp = hasApp ? trimStr(item.appearance, 1600) : undefined;
+      const nextSuppress = hasSuppress ? trimStr(item.suppressAliases, 500) : undefined;
+      const nextCat = hasCat ? item.category.trim().toLowerCase() : undefined;
+      const nextMode = hasMode ? item.activationMode.trim().toLowerCase() : undefined;
+      const nextRecStr = hasRecStr ? Math.max(-2, Math.min(2, Number(Number(item.recommendedStrength).toFixed(2)))) : undefined;
+      const nextNotes = hasNotes ? trimStr(item.notes, 800) : undefined;
       const short = resolved.name.split('/').pop().replace(/\.safetensors$/i, '');
       updates.push({
         loraName: resolved.name,
@@ -1096,12 +1108,24 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
         ...(hasNeg ? { fixedNegative: nextNeg } : {}),
         ...(hasTrig ? { triggerWords: nextTrig } : {}),
         ...(hasAlias ? { aliases: nextAlias } : {}),
+        ...(hasApp ? { appearance: nextApp } : {}),
+        ...(hasSuppress ? { suppressAliases: nextSuppress } : {}),
+        ...(hasCat ? { category: nextCat } : {}),
+        ...(hasMode ? { activationMode: nextMode } : {}),
+        ...(hasRecStr ? { recommendedStrength: nextRecStr } : {}),
+        ...(hasNotes ? { notes: nextNotes } : {}),
       });
       const parts = [];
       if (hasPos) parts.push(nextFixed ? `正向「${nextFixed.slice(0, 44)}${nextFixed.length > 44 ? '…' : ''}」` : '清空正向');
       if (hasNeg) parts.push(nextNeg ? `负向「${nextNeg.slice(0, 44)}${nextNeg.length > 44 ? '…' : ''}」` : '清空负向');
       if (hasTrig) parts.push(nextTrig ? `触发词「${nextTrig.slice(0, 44)}${nextTrig.length > 44 ? '…' : ''}」` : '清空触发词');
       if (hasAlias) parts.push(nextAlias ? `别名「${nextAlias.slice(0, 44)}${nextAlias.length > 44 ? '…' : ''}」` : '清空别名');
+      if (hasApp) parts.push(nextApp ? `外观「${nextApp.slice(0, 44)}${nextApp.length > 44 ? '…' : ''}」` : '清空外观');
+      if (hasSuppress) parts.push(nextSuppress ? `互斥词「${nextSuppress.slice(0, 32)}」` : '清空互斥词');
+      if (hasCat) parts.push(`分类=${nextCat}`);
+      if (hasMode) parts.push(`激活=${nextMode}`);
+      if (hasRecStr) parts.push(`推荐权重=${nextRecStr}`);
+      if (hasNotes) parts.push('更新备注');
       ops.push({
         type: 'update_lora_meta',
         risk: 'low',
@@ -1253,6 +1277,6 @@ export const COMFY_ACTION_PROTOCOL = [
   '  2. **锁定 LoRA 链**：仅在用户明确点名改 LoRA/权重时才允许输出 `loras`（文件名须完全匹配清单）。',
   '  3. 需确认的改词/调参/出图须出 ```comfy-action``` 卡；未确认前切勿谎称已出图或已修改。',
   '  4. 多角色/多方案须出 `batchRun.items`（最多 8 项）。',
-  '  5. **写词铁律**：只用标准短 Danbooru 标签，严禁英文长句与自造词（遮胸 `covering own breasts, arm across chest, convenient arm`，解衣 `unbuttoned shirt, open collar, clothes pulled down, cleavage`）；全身最前加 `full body, wide shot, feet visible` 且负向加 `cropped legs, cut off feet, cowboy shot, upper body`；大远景/重背景/21:9/含大道具（如三角钢琴）把 `景别 + 核心大道具 + 场景` 放最前，**严禁写 `small person in distance`**（会多画一个小人，改用 `vast landscape, wide angle, far shot`）；半身/特写严禁混入 `long legs` 等腿词；角色触发词不加权紧随构图词；解衣/换装时负向改压 `leotard, shirt, necktie, arms at sides`（勿写 `exposed breasts` 打架）；哑光肌配 `matte skin, anime skin, flat anime shading` + 负向 `oily/shiny/glossy skin`。',
-  '  6. 改图按原话重写 `positive`（勿把抱怨写进正向）；只要用户设定或修改某角色卡的常驻特征，**必须**输出 `loraMeta`（支持 `fixedPrompt`/`fixedNegative`/`triggerWords`/`aliases`）：发现 Civitai 导入把校服等杂词混进 `triggerWords` 或宽泛别名（如「少女」）误触发串角时，**直接用 `loraMeta` 清理 `triggerWords`/`aliases` 治本**；已存固定词出图会自动注入，仅在用户要求跳过或大远景冲突时在 `runWorkflow` 传 `skipFixedPrompt: true`；纯问答不出块。',
+  '  5. **写词铁律**：只用标准短 Danbooru 标签，严禁英文长句与自造词；全身最前加 `full body, wide shot, feet visible`（负向加 `cropped legs, cut off feet, cowboy shot, upper body`）；大远景/21:9/含大道具把 `景别 + 大道具 + 场景` 放最前，**禁写 `small person in distance`**（会多画小人，改 `vast landscape, wide angle, far shot`）；半身/特写禁混腿词；触发词不加权紧随构图词；解衣/换装负向压 `leotard, shirt, necktie, arms at sides`；哑光肌配 `matte skin, anime skin, flat anime shading`。',
+  '  6. 改图按原话重写 `positive`；你拥有完整 `loraMeta` 自修权（`fixedPrompt/fixedNegative/triggerWords/aliases/appearance/suppressAliases/category/activationMode/recommendedStrength/notes`）及 `params` 的 `upscaleTier/thirdPassEnabled/easyCacheEnabled`；发现触发词混杂衣词、宽泛别名误触串角或误设 `always` 时直接用 `loraMeta` 治本；大远景冲突或用户要求跳过固定词时 `runWorkflow` 传 `skipFixedPrompt: true`；纯问答不出块。',
 ].join('\n');

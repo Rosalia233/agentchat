@@ -4504,7 +4504,13 @@ async function polishForStudio(ownerId,wf,input) {
           const hasNeg = typeof item.fixedNegative === 'string';
           const hasTrig = typeof item.triggerWords === 'string';
           const hasAlias = typeof item.aliases === 'string';
-          if (!hasPos && !hasNeg && !hasTrig && !hasAlias) continue;
+          const hasApp = typeof item.appearance === 'string';
+          const hasSuppress = typeof item.suppressAliases === 'string';
+          const hasCat = typeof item.category === 'string';
+          const hasMode = typeof item.activationMode === 'string';
+          const hasRecStr = Number.isFinite(Number(item.recommendedStrength));
+          const hasNotes = typeof item.notes === 'string';
+          if (!hasPos && !hasNeg && !hasTrig && !hasAlias && !hasApp && !hasSuppress && !hasCat && !hasMode && !hasRecStr && !hasNotes) continue;
           updateLoraMeta({
             dataDir,
             loraName: item.loraName,
@@ -4512,14 +4518,22 @@ async function polishForStudio(ownerId,wf,input) {
             ...(hasNeg ? { fixedNegative: item.fixedNegative } : {}),
             ...(hasTrig ? { triggerWords: item.triggerWords } : {}),
             ...(hasAlias ? { aliases: item.aliases } : {}),
+            ...(hasApp ? { appearance: item.appearance } : {}),
+            ...(hasSuppress ? { suppressAliases: item.suppressAliases } : {}),
+            ...(hasCat ? { category: item.category } : {}),
+            ...(hasRecStr ? { recommendedStrength: Number(item.recommendedStrength) } : {}),
+            ...(hasNotes ? { notes: item.notes } : {}),
           });
-          if ((hasTrig || hasAlias) && Array.isArray(wf?.loras)) {
+          if ((hasTrig || hasAlias || hasSuppress || hasCat || hasMode) && Array.isArray(wf?.loras)) {
             const normTarget = String(item.loraName).replace(/\\/g, '/').toLowerCase();
             for (const entry of wf.loras) {
               if (!entry) continue;
               if (String(entry.name || '').replace(/\\/g, '/').toLowerCase() === normTarget) {
                 if (hasTrig) entry.triggerWords = item.triggerWords;
                 if (hasAlias) entry.aliases = item.aliases;
+                if (hasSuppress) entry.suppressAliases = item.suppressAliases;
+                if (hasCat) entry.category = item.category;
+                if (hasMode) entry.activationMode = item.activationMode;
                 wfLorasTouched = true;
               }
             }
