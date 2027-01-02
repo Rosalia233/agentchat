@@ -3160,10 +3160,9 @@ export function buildImageWideOutpaintFromCompiled(compiledGraph, {
     srcRef = [preId, 0];
   }
   const padId = add('ImagePadForOutpaint', { image: srcRef, left: padX, top: padY, right: padX, bottom: padY, feathering: Math.min(160, Math.max(96, feathering)) }, `四周羽化扩展 (${targetW}×${targetH})`);
-  const maskGrowId = add('GrowMask', { mask: [padId, 1], expand: 24, tapered_corners: true }, '边界内侵消除硬缝');
-  const maskSoftId = add('FeatherMask', { mask: [maskGrowId, 0], left: 64, top: 48, right: 64, bottom: 48 }, '柔和渐变过渡');
+  const maskGrowId = add('GrowMask', { mask: [padId, 1], expand: 16, tapered_corners: true }, '边界内侵消除硬缝');
   const enc1Id = add('VAEEncodeTiled', { pixels: [padId, 0], vae: vaeRef, tile_size: 512, overlap: 64, temporal_size: 64, temporal_overlap: 8 }, '扩图 VAE 编码');
-  const maskId = add('SetLatentNoiseMask', { samples: [enc1Id, 0], mask: [maskSoftId, 0] }, '锁定原图主体区域');
+  const maskId = add('SetLatentNoiseMask', { samples: [enc1Id, 0], mask: [maskGrowId, 0] }, '锁定原图主体区域');
   const effSeed = Number.isFinite(Number(seed)) && Number(seed) >= 0 ? Math.floor(Number(seed)) : Math.floor(Math.random() * 2147483647);
   const samp1Id = add('KSampler', {
     model: pass1ModelRef,
