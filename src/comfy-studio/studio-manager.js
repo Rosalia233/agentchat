@@ -8805,16 +8805,60 @@ async function polishForStudio(ownerId,wf,input) {
           || workflows.find((w) => w && String(w.ownerId) === String(ownerId) && (w.kind || 'image') === 'image');
         if (!wf) { json(res, 404, { ok: false, error: '未找到可用的生图工作流底模' }); return true; }
 
-        // Keep only style/always LoRAs so no foreign character LoRA leaks into tiled texture refine
+        // Two-stage pipeline polish:
+        // 1) If drawn from a lightweight wide-shot workflow, automatically inherit the owner's richest same-family
+        //    style/texture LoRA stack so 4K/8K restores full artstyle fidelity without pulling the camera closer.
+        // 2) Re-attach ONLY the matched character LoRA(s) from the source job (never unrelated characters) so
+        //    distant faces, eyes, hair, and accessories regain crisp character likeness at 4K/8K.
         const metaMap = readLoraMetaMap(dataDir);
-        const workingWf = JSON.parse(JSON.stringify(wf));
-        workingWf.params = { ...(workingWf.params || {}), upscaleTier: '', thirdPassEnabled: false, hiresEnabled: false };
-        workingWf.loras = (workingWf.loras || []).filter((l) => {
+        const isStyleEntry = (l) => {
           if (!l || l.enabled === false) return false;
           const m = metaMap[l.name] || metaMap[String(l.name || '').replace(/\\/g, '/')] || {};
+          return normalizeLoraCategory(l.category || m.category || inferLoraCategory(l.name)) !== 'character';
+        };
+        const wfFamily = String(wf.family || wf.presetId || '').toLowerCase();
+        const sameFamilyWfs = workflows.filter((w) => w && String(w.ownerId) === String(ownerId) && (w.kind || 'image') === 'image'
+          && (!wfFamily || String(w.family || w.presetId || '').toLowerCase() === wfFamily));
+        const richestStyleWf = sameFamilyWfs
+          .slice()
+          .sort((a, b) => (b.loras || []).filter(isStyleEntry).length - (a.loras || []).filter(isStyleEntry).length)[0] || wf;
+        const styleSourceLoras = (richestStyleWf.loras || []).filter(isStyleEntry).length > (wf.loras || []).filter(isStyleEntry).length
+          ? richestStyleWf.loras
+          : wf.loras;
+
+        const matchedCharNames = new Set(
+          (Array.isArray(srcJob?.matchedCharacterDetails) ? srcJob.matchedCharacterDetails.map((d) => String(d?.name || '').replace(/\\/g, '/').toLowerCase()) : [])
+            .filter(Boolean),
+        );
+        const matchedCharLabels = new Set(
+          (Array.isArray(srcJob?.matchedCharacters) ? srcJob.matchedCharacters.map((s) => String(s || '').trim().toLowerCase()) : [])
+            .filter(Boolean),
+        );
+        const workingWf = JSON.parse(JSON.stringify(wf));
+        workingWf.params = { ...(workingWf.params || {}), upscaleTier: '', thirdPassEnabled: false, hiresEnabled: false };
+        const chosenLoras = [];
+        const seenLoraKeys = new Set();
+        for (const l of styleSourceLoras || []) {
+          if (!isStyleEntry(l)) continue;
+          const k = String(l.name || '').replace(/\\/g, '/').toLowerCase();
+          if (seenLoraKeys.has(k)) continue;
+          seenLoraKeys.add(k);
+          chosenLoras.push(JSON.parse(JSON.stringify(l)));
+        }
+        for (const l of [...(wf.loras || []), ...(richestStyleWf.loras || [])]) {
+          if (!l || l.enabled === false) continue;
+          const normName = String(l.name || '').replace(/\\/g, '/').toLowerCase();
+          if (seenLoraKeys.has(normName)) continue;
+          const m = metaMap[l.name] || metaMap[normName] || {};
           const cat = normalizeLoraCategory(l.category || m.category || inferLoraCategory(l.name));
-          return cat !== 'character';
-        });
+          if (cat !== 'character') continue;
+          const aliasLbl = String(l.aliases || m.aliases || l.name || '').trim().toLowerCase();
+          if (matchedCharNames.has(normName) || (aliasLbl && matchedCharLabels.has(aliasLbl))) {
+            seenLoraKeys.add(normName);
+            chosenLoras.push(JSON.parse(JSON.stringify(l)));
+          }
+        }
+        workingWf.loras = chosenLoras;
         const compiled = compileWorkflowGraph(workingWf, env.inventory);
         const srcDims = probeImageDimensions(await fs.promises.readFile(srcReal));
         const upscalers = Array.isArray(env.inventory?.upscalers) ? env.inventory.upscalers : [];
