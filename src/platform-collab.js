@@ -20198,6 +20198,19 @@ export function createCollabRoutes({
   // 把结论写回助手对话；发现可修正的问题时自动生成一张「修正方案卡」等用户确认（不自动出图，避免 GPU 浪费）。
   // 全自动档：修正卡不等待确认，直接应用并重新出图（受轮数上限约束）
   async function enqueueComfyRecordJobs(room, ownerId, liveWfId, record, confirmReqId) {
+    if (record.runOverrides?.outpaint && typeof comfyStudio?.enqueueWideOutpaintJob === 'function') {
+      const op = record.runOverrides.outpaint;
+      const job = await comfyStudio.enqueueWideOutpaintJob(ownerId, liveWfId, {
+        filename: op.filename || '',
+        prompt: op.prompt || '',
+        negative: op.negative || '',
+      });
+      if (job?.id) {
+        record.jobId = job.id;
+        record.jobIds = [job.id];
+      }
+      return;
+    }
     const trashDiscardedAfterEnqueue = () => {
       if (Array.isArray(record.discardOutputs) && record.discardOutputs.length) {
         try {

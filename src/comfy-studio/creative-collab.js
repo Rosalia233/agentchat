@@ -940,6 +940,23 @@ export function planComfyAction(wf, payload, { inventory = { loras: [] }, loraMe
     });
   }
 
+  // 5a. 成品无缝扩宽幅（支持自由加周围环境，如沙滩/花海/晚霞，并在当前选中的工作流里执行）
+  if (p.outpaint === true || (p.outpaint && typeof p.outpaint === 'object')) {
+    const rawOp = typeof p.outpaint === 'object' ? p.outpaint : {};
+    const outpaintCfg = {
+      filename: typeof rawOp.filename === 'string' ? trimStr(rawOp.filename, 260) : '',
+      prompt: typeof rawOp.prompt === 'string' ? trimStr(rawOp.prompt, 4000) : '',
+      negative: typeof rawOp.negative === 'string' ? trimStr(rawOp.negative, 4000) : '',
+    };
+    hasRun = true;
+    runOverrides = { ...(runOverrides || {}), outpaint: outpaintCfg };
+    ops.push({
+      type: 'outpaint',
+      risk: 'high',
+      text: `无缝扩宽幅（2-Pass 去色差融合${outpaintCfg.prompt ? ' · 按自定义周围环境延展' : ''}）`,
+    });
+  }
+
   // 5b. 防历史「由创作台接力 / 不出图」串味：用户在创作室直接要求出图/重写画图，模型却受历史消息影响漏掉 runWorkflow 时自动补上出图
   if (!hasRun && typeof patchInput?.params?.positive === 'string' && patchInput.params.positive.trim()) {
     const ut = String(userText || '');
@@ -1268,6 +1285,7 @@ export const COMFY_ACTION_PROTOCOL = [
   '  "loraMeta": [{ "name": "角色LoRA", "fixedPrompt": "正向微调(勿抄默认外观)", "fixedNegative": "负向排除" }],',
   '  "autoAdapt": false,',
   '  "runWorkflow": false,',
+  '  "outpaint": { "filename": "可选,默认最新图", "prompt": "周围新增环境英文标签", "negative": "可选" },',
   '  "batchRun": { "items": [{ "label": "方案/角色名", "positive": "构图+触发词+标签", "negative": "可选" }] },',
   '  "directorLongVideo": { "mode": "full_auto|keyframes_only", "length": 49, "keyframes": [{ "prompt": "英文关键帧", "hardCut": false }], "transitions": [{ "prompt": "过渡词", "hardCut": false }] }',
   '}',
@@ -1275,8 +1293,8 @@ export const COMFY_ACTION_PROTOCOL = [
   '- 通用规则：',
   '  1. 全字段可选，只填修改项；长视频仅填 `directorLongVideo`（2~12 帧），勿把生图 LoRA 挂到视频流。',
   '  2. **锁定 LoRA 链**：仅在用户明确点名改 LoRA/权重时才允许输出 `loras`（文件名须完全匹配清单）。',
-  '  3. 需确认的改词/调参/出图须出 ```comfy-action``` 卡；未确认前切勿谎称已出图或已修改。',
-  '  4. 多角色/多方案须出 `batchRun.items`（最多 8 项）。',
-  '  5. **写词与跨层诊断**：只用短 Danbooru 标签，禁长句/自造词；全身最前 `full body, wide shot, feet visible`（负向压 `cropped legs, cut off feet, cowboy shot, upper body`）；大远景/重背景把 `scenery, vast landscape, extreme wide shot + 大道具` 放最前且**大幅精简人物局部细节词**（禁写 `small person in distance`）；若镜头仍拉不远，**跨层排查近景身体/肌肤 LoRA（如 thigh/foot/nylon/skin 卡）引力与过矮画幅**，直接提议临时停用近景卡、降角色权重至 0.55~0.6 并改 16:9，勿死堆权重词。',
-  '  6. 改图按原话重写 `positive`；你拥有完整 `loraMeta` 自修权（`fixedPrompt/fixedNegative/triggerWords/aliases/appearance/suppressAliases/category/activationMode/recommendedStrength/notes`）及 `params` 的 `upscaleTier/thirdPassEnabled/easyCacheEnabled`；发现触发词混杂衣词、宽泛别名误触串角或误设 `always` 时直接用 `loraMeta` 治本；冲突或要求跳过固定词时 `runWorkflow` 或顶层传 `skipFixedPrompt: true`；纯问答不出块。',
+  '  3. 需确认的改词/调参/出图/扩宽幅须出 ```comfy-action``` 卡；未确认前勿谎称已执行。',
+  '  4. 多角色/多方案须出 `batchRun.items`（最多 8 项）；用户要对成品扩宽幅或给周围加新环境（如沙滩/花海/晚霞）时填 `outpaint`（`prompt` 写周围环境英文标签）。',
+  '  5. **写词与跨层诊断**：只用短 Danbooru 标签，禁长句/自造词；全身最前 `full body, wide shot, feet visible`（负向压 `cropped legs, cut off feet, cowboy shot, upper body`）；大远景把 `scenery, vast landscape, extreme wide shot + 大道具` 放最前且精简人物局部词（禁写 `small person in distance`）；镜头拉不远时跨层排查近景身体/肌肤 LoRA 引力与画幅，提议停用近景卡、降角色权重至 0.55~0.6 并改 16:9。',
+  '  6. 改图按原话重写 `positive`；你拥有完整 `loraMeta` 自修权（`fixedPrompt/fixedNegative/triggerWords/aliases/appearance/suppressAliases/category/activationMode/recommendedStrength/notes`）及 `params` 的 `upscaleTier/thirdPassEnabled/easyCacheEnabled`；发现触发词混杂衣词、宽泛别名串角或误设 `always` 直接用 `loraMeta` 治本；冲突或跳过固定词时传 `skipFixedPrompt: true`；纯问答不出块。',
 ].join('\n');

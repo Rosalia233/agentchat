@@ -9082,13 +9082,17 @@ async function polishForStudio(ownerId,wf,input) {
         if (!wf) { json(res, 404, { ok: false, error: '未找到可用的生图工作流底模' }); return true; }
 
         const srcOut = srcJob?.outputs?.find((o) => o && o.filename === cleanName) || {};
+        const customPrompt = String(input?.prompt || '').trim();
+        const customNegative = String(input?.negative || '').trim();
+        const effPrompt = customPrompt || srcOut.positive || '';
+        const effNegative = customNegative || srcOut.negative || '';
         const workingWf = JSON.parse(JSON.stringify(wf));
         const loraSel = selectWorkflowLorasForExecution({
           workflow: workingWf,
           dataDir,
           comfyDir: config.comfyDir || detectDefaultComfyDir() || '',
           extraModelsDir: config.comfyModelsDir || '',
-          promptTexts: [srcOut.positive || wf.params?.positive || ''],
+          promptTexts: [effPrompt || wf.params?.positive || ''],
         });
         workingWf.loras = loraSel.executionLoras || [];
         const compiled = compileWorkflowGraph(workingWf, env.inventory);
@@ -9110,8 +9114,8 @@ async function polishForStudio(ownerId,wf,input) {
             imageFile: stagedName,
             srcWidth: srcDims?.width || 1344,
             srcHeight: srcDims?.height || 768,
-            prompt: srcOut.positive || '',
-            negative: srcOut.negative || '',
+            prompt: effPrompt,
+            negative: effNegative,
             hasDifferentialDiffusion: hasDiffDiff,
             prefix: `agentchat_wide_${jobId}`,
           });
@@ -10970,6 +10974,174 @@ async function polishForStudio(ownerId,wf,input) {
     };
   }
 
+  async function enqueueWideOutpaintJob(ownerId, wfId, { filename = '', prompt = '', negative = '' } = {}) {
+    const ownerOutDir = path.join(outputsRoot, safeOwnerSlug(ownerId));
+    let cleanName = path.basename(String(filename || '').trim());
+    if (!cleanName || !SAFE_OUTPUT_NAME_RE.test(cleanName) || !fs.existsSync(path.join(ownerOutDir, cleanName))) {
+      const ownerJobs = jobs
+        .filter((j) => j && String(j.ownerId) === String(ownerId) && j.status === 'completed' && Array.isArray(j.outputs) && j.outputs.length)
+        .sort((a, b) => Number(b.finishedAt || b.createdAt || 0) - Number(a.finishedAt || a.createdAt || 0));
+      const picked = ownerJobs.find((j) => String(j.workflowId) === String(wfId) && j.outputs.some((o) => o?.kind === 'image' && o.filename))
+        || ownerJobs.find((j) => j.outputs.some((o) => o?.kind === 'image' && o.filename));
+      const imgOut = picked?.outputs?.slice().reverse().find((o) => o?.kind === 'image' && o.filename);
+      cleanName = imgOut?.filename ? path.basename(imgOut.filename) : '';
+    }
+    if (!cleanName || !fs.existsSync(path.join(ownerOutDir, cleanName))) {
+      throw new Error('找不到可供扩宽幅的成品图，请先生成一张图或指定成品文件名');
+    }
+    const srcReal = fs.realpathSync(path.join(ownerOutDir, cleanName));
+    const env = await inspectEnvironment({ refreshObjectInfo: true });
+    if (!env.health?.online) {
+      if (config.comfyDir) {
+        const st = await procMgr.ensureRunning(config.comfyDir, config.comfyUrl);
+        if (!st?.ok) throw new Error(st?.error || '自动启动 ComfyUI 失败');
+      } else {
+        throw new Error('本地 ComfyUI 未启动');
+      }
+    }
+    const wf = workflows.find((w) => w && String(w.ownerId) === String(ownerId) && w.id === String(wfId) && (w.kind || 'image') === 'image')
+      || workflows.find((w) => w && String(w.ownerId) === String(ownerId) && (w.kind || 'image') === 'image');
+    if (!wf) throw new Error('未找到可用的生图工作流');
+    const srcJob = jobs.find((j) => j && String(j.ownerId) === String(ownerId) && (j.outputs || []).some((o) => o && o.filename === cleanName));
+    const srcOut = srcJob?.outputs?.find((o) => o && o.filename === cleanName) || {};
+    const effPrompt = String(prompt || '').trim() || srcOut.positive || '';
+    const effNegative = String(negative || '').trim() || srcOut.negative || '';
+    const workingWf = JSON.parse(JSON.stringify(wf));
+    const loraSel = selectWorkflowLorasForExecution({
+      workflow: workingWf,
+      dataDir,
+      comfyDir: config.comfyDir || detectDefaultComfyDir() || '',
+      extraModelsDir: config.comfyModelsDir || '',
+      promptTexts: [effPrompt || wf.params?.positive || ''],
+    });
+    workingWf.loras = loraSel.executionLoras || [];
+    const compiled = compileWorkflowGraph(workingWf, env.inventory);
+    const srcDims = probeImageDimensions(await fs.promises.readFile(srcReal));
+    const comfyInputDir = path.join(config.comfyDir || detectDefaultComfyDir() || '', 'input');
+    const jobId = uid('cjob');
+    const tok = crypto.randomBytes(2).toString('hex');
+    const stagedName = `agentchat_wide_src_${jobId}_${tok}${path.extname(cleanName) || '.png'}`;
+    const stagedPath = path.join(comfyInputDir, stagedName);
+    const built = buildImageWideOutpaintFromCompiled(compiled.graph, {
+      imageFile: stagedName,
+      srcWidth: srcDims?.width || 1344,
+      srcHeight: srcDims?.height || 768,
+      prompt: effPrompt,
+      negative: effNegative,
+      hasDifferentialDiffusion: Boolean(env.objectInfo && env.objectInfo.DifferentialDiffusion),
+      prefix: `agentchat_wide_${jobId}`,
+    });
+    for (const node of Object.values(built.graph)) {
+      const type = node.class_type;
+      const field = type === 'UpscaleModelLoader' ? 'model_name'
+        : (type === 'LoraLoaderModelOnly' || type === 'LoraLoader') ? 'lora_name' : '';
+      if (field && node.inputs?.[field]) node.inputs[field] = liveModelName(env.objectInfo, type, field, node.inputs[field]);
+    }
+    const check = validateWorkflowGraph(built.graph, { allowUntrusted: false, inventory: env.inventory });
+    if (!check.valid || !check.executable) throw new Error((check.errors || check.warnings || []).join('；') || '无缝扩宽幅校验失败');
+    const job = {
+      id: jobId,
+      ownerId: String(ownerId),
+      workflowId: wf.id,
+      workflowName: `${wf.name} · ↔ 无缝扩宽幅`,
+      kind: 'image',
+      status: 'running',
+      progress: { value: 0, max: 26, percent: 2, node: '1', nodeTitle: `准备 2-Pass 无缝扩宽幅 (${built.targetW}×${built.targetH})…` },
+      previewDataUrl: '',
+      attempt: 1,
+      maxAttempts: 1,
+      batchTotal: 1,
+      batchCompleted: 0,
+      batchCurrent: 1,
+      fastDraft: false,
+      completedNodes: [],
+      currentSeed: built.seed,
+      degradationHistory: [],
+      outputs: [],
+      error: '',
+      createdAt: Date.now(),
+      startedAt: Date.now(),
+      finishedAt: 0,
+    };
+    jobs.push(job);
+    saveJobs();
+    void (async () => {
+      const startedAt = Date.now();
+      try {
+        fs.copyFileSync(srcReal, stagedPath);
+        const cid = `ac_wide_${crypto.randomBytes(4).toString('hex')}`;
+        const execRes = await env.client.executePromptWithWatch(built.graph, cid, {
+          onNode: (evt) => {
+            const nid = String((evt && typeof evt === 'object' ? evt.node : evt) || '');
+            const title = built.graph[nid]?._meta?.title || nid;
+            const pct = nid === built.pass2SamplerId ? 72 : (nid === built.pass1SamplerId ? 15 : (job.progress?.percent || 5));
+            job.progress = { value: 0, max: nid === built.pass2SamplerId ? 8 : 18, percent: pct, node: nid, nodeTitle: title };
+            emitJobSse(job.id, 'job-progress', { progress: job.progress, attempt: 1, completedNodes: job.completedNodes });
+          },
+          onProgress: ({ value, max, node }) => {
+            const nid = String(node || job.progress?.node || '');
+            let pct = 50;
+            if (nid === built.pass1SamplerId && max > 0) pct = Math.min(68, Math.max(10, Math.round(10 + (value / max) * 58)));
+            else if (nid === built.pass2SamplerId && max > 0) pct = Math.min(96, Math.max(72, Math.round(72 + (value / max) * 24)));
+            job.progress = { value, max, percent: pct, node: nid, nodeTitle: built.graph[nid]?._meta?.title || job.progress?.nodeTitle || '无缝扩宽幅' };
+            emitJobSse(job.id, 'job-progress', { progress: job.progress, attempt: 1, completedNodes: job.completedNodes });
+          },
+          timeoutMs: 10 * 60 * 1000,
+        });
+        const pickImg = (outputsObj) => {
+          for (const nodeOut of Object.values(outputsObj || {})) {
+            if (!nodeOut || !Array.isArray(nodeOut.images)) continue;
+            const hit = nodeOut.images.find((r) => r && r.filename && /\.(png|jpg|jpeg|webp)$/i.test(r.filename));
+            if (hit) return hit;
+          }
+          return null;
+        };
+        let outRef = pickImg(execRes?.executedOutputs);
+        if (!outRef && execRes?.promptId && typeof env.client.getHistory === 'function') {
+          const hist = await env.client.getHistory(execRes.promptId).catch(() => ({}));
+          outRef = pickImg(hist?.[execRes.promptId]?.outputs);
+        }
+        if (!outRef) throw new Error('无缝扩宽幅完成但未返回图片');
+        const outBuf = await env.client.fetchOutput({ filename: outRef.filename, subfolder: outRef.subfolder || '', type: outRef.type || 'output' });
+        const outMagic = detectMediaMagic(outBuf);
+        if (!outMagic || outMagic.kind !== 'image') throw new Error('无缝扩宽幅返回的不是合法图片');
+        const finalName = `${job.id}-wide-1.${outMagic.ext}`;
+        fs.writeFileSync(path.join(ownerOutDir, finalName), outBuf, { mode: 0o600 });
+        job.outputs = [{
+          filename: finalName,
+          kind: 'image',
+          mime: outMagic.mime,
+          sizeBytes: outBuf.length,
+          sha256: crypto.createHash('sha256').update(outBuf).digest('hex'),
+          width: built.targetW,
+          height: built.targetH,
+          seed: srcOut.seed ?? built.seed,
+          positive: effPrompt,
+          negative: effNegative,
+          enhanced: true,
+          sourceFilename: cleanName,
+          elapsedMs: Date.now() - startedAt,
+          url: `/api/collab/comfy/outputs/${encodeURIComponent(finalName)}`,
+        }];
+        job.status = 'completed';
+        job.batchCompleted = 1;
+        job.progress = { value: 26, max: 26, percent: 100, node: '', nodeTitle: `无缝扩宽幅完成 (${built.targetW}×${built.targetH})` };
+        job.finishedAt = Date.now();
+        saveJobs();
+        emitJobSse(job.id, 'job-complete', { status: 'completed', job: sanitizeJobForViewer(job, { isLocal: true, comfyDir: config.comfyDir }) });
+      } catch (err) {
+        job.status = 'failed';
+        job.error = String(err?.message || '无缝扩宽幅失败');
+        job.finishedAt = Date.now();
+        saveJobs();
+        emitJobSse(job.id, 'job-complete', { status: 'failed', error: job.error, job: sanitizeJobForViewer(job, { isLocal: true, comfyDir: config.comfyDir }) });
+      } finally {
+        try { if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath); } catch {}
+      }
+    })();
+    return job;
+  }
+
   return {
     handleDevice:deviceHub.handle,
     handleRoute,
@@ -10991,6 +11163,7 @@ async function polishForStudio(ownerId,wf,input) {
     importRawWorkflowJson,
     updateWorkflow,
     enqueueJob,
+    enqueueWideOutpaintJob,
     cancelJob,
     waitForJob,
     reviewJobOutput,
