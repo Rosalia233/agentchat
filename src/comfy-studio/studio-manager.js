@@ -8814,7 +8814,7 @@ async function polishForStudio(ownerId,wf,input) {
         const isStyleEntry = (l) => {
           if (!l || l.enabled === false) return false;
           const m = metaMap[l.name] || metaMap[String(l.name || '').replace(/\\/g, '/')] || {};
-          return normalizeLoraCategory(l.category || m.category || inferLoraCategory(l.name)) !== 'character';
+          return normalizeLoraCategory(l.category || m.category || inferLoraCategory(l.name)) === 'style';
         };
         const wfFamily = String(wf.family || wf.presetId || '').toLowerCase();
         const sameFamilyWfs = workflows.filter((w) => w && String(w.ownerId) === String(ownerId) && (w.kind || 'image') === 'image'
